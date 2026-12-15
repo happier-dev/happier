@@ -1,10 +1,12 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import type { ActionExecutorContext, DeploymentEnvironmentGetResultV1, DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DeploymentEnvironmentContentV1, DeploymentEnvironmentHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentContentV1, DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1,
+    DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { DeploymentEnvironmentListResultV1Schema, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import type { DeploymentPreviewForkEligibilityV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
+import type { DeploymentPreviewDataSelectionV1, DeploymentPreviewForkEligibilityV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
+import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 /** One admission proves the actual code execution Machines from complete inventory. */
@@ -109,7 +111,59 @@ export async function admitPreviewEnvironmentForHost(input: Readonly<{
         || !sameScmHostingRepositoryIdentity(policy.repository, repository)) return refuse('source_mismatch');
     if (template.environment.runtimeTargetLinkId !== provenance.runtimeTargetLinkId
         || policy.runtimeTargetLinkId !== provenance.runtimeTargetLinkId) return refuse('target_mismatch');
-    if (sameScmHostingRepositoryIdentity(repository, headRepository)) return { fork: false };
+    if (sameScmHostingRepositoryIdentity(repository, headRepository)) {
+        // The current branch roles cannot establish a provider-owned repository/PR relation.
+        if (policy.data.some(selection => selection.kind === 'managed' && selection.ownership === 'providerNative'))
+            return refuse('deployment_target_role_unavailable');
+        return { fork: false };
+    }
     if (policy.forkPreviews === 'off') return refuse('deployment_access_denied');
     return { fork: true };
+}
+
+export type PreviewManagedDataAdmissionHost = Readonly<{
+    readTargetLink(targetLinkId: string): Promise<Readonly<{
+        header: DeploymentTargetLinkHeaderV1; provider: DeploymentTargetLinkProviderContentV1;
+    }>>;
+    readTargetDeclaration(source: DeploymentTargetV1['source']): Promise<DeploymentTargetV1 | null>;
+}>;
+
+/** Admit the automatic data effects before the Workflow can create a child or a provider branch. */
+export async function admitPreviewManagedDataForHost(selections: readonly DeploymentPreviewDataSelectionV1[],
+    host: PreviewManagedDataAdmissionHost) {
+    const managed = selections.flatMap((selection, index) => selection.kind === 'managed' ? [{ index, selection }] : []);
+    const reads = await Promise.allSettled(managed.map(async ({ index, selection }) => {
+        const linked = await host.readTargetLink(selection.dataTargetLinkId);
+        const target = await host.readTargetDeclaration(linked.header.source);
+        return { index, selection, linked, target };
+    }));
+    const refuse = (reason: string) => ({ kind: 'refused' as const, reason });
+    const targets = [];
+    let hasConnection = false;
+    for (const read of reads) {
+        if (read.status === 'rejected') throw read.reason;
+        const { index, selection, linked, target } = read.value;
+        if (linked.header.role !== 'data' || target?.role !== 'data' || target.targetKind !== linked.header.targetKind)
+            return refuse('target_mismatch');
+        const native = linked.provider.providerEnvironment;
+        if (native.kind !== 'native' || selection.parentBranchRef.providerProjectId !== linked.provider.providerIdentity.providerResourceId
+            || selection.parentBranchRef.branchId !== native.selection.branchId) return refuse('target_mismatch');
+        const branch = target.dataV1?.branches;
+        if (!branch?.create || !branch.previewInput) return refuse('unsupported_action');
+        const principal = linked.provider.credentialPrincipal;
+        if (principal.kind !== 'account' || principal.target.kind !== 'account') return refuse('deployment_target_role_unavailable');
+        const connection = target.dataV1?.connectionSecret;
+        let automaticConnection;
+        if (connection?.save) {
+            if (!connection.previewInput) return refuse('unsupported_action');
+            // Every automatic connection binds the app's same DATABASE_URL and DIRECT_URL inputs.
+            if (hasConnection) return refuse('deployment_conflict');
+            hasConnection = true;
+            automaticConnection = { save: connection.save, previewInput: connection.previewInput,
+                saveDuringCreate: connection.previewSaveDuringBranchCreate === true };
+        }
+        targets.push({ index, selection, linked, target, principal, credentialRef: principal.target.account,
+            branch: { create: branch.create, previewInput: branch.previewInput }, automaticConnection });
+    }
+    return { kind: 'admitted' as const, targets };
 }

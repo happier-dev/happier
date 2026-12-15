@@ -100,7 +100,7 @@ describe('Workflow data creation result projection', () => {
         try {
             const output = await kit.invokeAction('branches-create', { ...input, name: branch.name, correlation, initialization: 'parent-schema',
                 ...(mode === 'reviewed-save' ? { id: 'database', purpose: 'data.connection', database: 'app', role: 'owner', audience: { accountGrants: ['account-A'] },
-                    labels: { DATABASE_URL: 'Application database', DIRECT_URL: 'Migration database' }, rolePasswordLabel: 'Generated password' } : {}) });
+                    labels: { DATABASE_URL: 'Application database', DIRECT_URL: 'Migration database' } } : {}) });
             if (mode === 'reviewed-save') expect(output).toMatchObject({ connectionSave: { status: 'complete' } });
             expect(stored).toEqual(mode === 'reviewed-save' ? ['synthetic-child-password', 'synthetic-child-password'] : []);
             const captured = WorkflowDataCreationResultSchema.parse(prepare(neon.manifest.id)(output));

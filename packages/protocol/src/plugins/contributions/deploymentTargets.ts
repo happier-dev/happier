@@ -52,6 +52,15 @@ export const DeploymentDataParentBranchRefV1Schema = lazyZodSchema(() => z.stric
 export type DeploymentDataParentBranchRefV1 = z.infer<typeof DeploymentDataParentBranchRefV1Schema>;
 export const DeploymentDataParentBranchRefV1ProtocolSchema = projectZodProtocolSchema(DeploymentDataParentBranchRefV1Schema);
 
+/** Name-only choices on the selected link's exact parent. */
+export const DeploymentDataPreviewParentV1Schema = lazyZodSchema(() => z.strictObject({
+    parentBranchRef: DeploymentDataParentBranchRefV1Schema,
+    title: z.string().check(z.minLength(1)),
+    databases: z.array(z.string().check(z.minLength(1))),
+    roles: z.optional(z.array(z.string().check(z.minLength(1)))),
+}));
+export const DeploymentDataPreviewParentV1ProtocolSchema = projectZodProtocolSchema(DeploymentDataPreviewParentV1Schema);
+
 /** Optional managed-data capabilities share one grammar across declaration and normalized refs. */
 export function createDeploymentTargetDataV1Schema<TAction extends z.ZodMiniType, TResource extends z.ZodMiniType>(action: TAction, resource: TResource) {
     return z.strictObject({
@@ -63,9 +72,15 @@ export function createDeploymentTargetDataV1Schema<TAction extends z.ZodMiniType
             teardownPreview: z.optional(action) })),
         branches: z.optional(z.strictObject({ list: z.optional(resource), listAction: z.optional(action),
             create: z.optional(action), delete: z.optional(action),
+            /** The list Action supports the exact linked parent and its name-only choices. */
+            previewChoices: z.optional(z.literal(true)),
             /** Plugin-owned preview operands, evaluated against the occurrence's neutral preview input. */
             previewInput: z.optional(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema)) })),
-        connectionSecret: z.optional(z.strictObject({ save: z.optional(action), reference: z.optional(action) })),
+        connectionSecret: z.optional(z.strictObject({ save: z.optional(action), reference: z.optional(action),
+            /** The preview Create Action saves and returns the verified connection pair. */
+            previewSaveDuringBranchCreate: z.optional(z.literal(true)),
+            /** Provider operands for saving the preview branch's pooled and direct connections. */
+            previewInput: z.optional(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema)) })),
     });
 }
 

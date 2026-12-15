@@ -24,6 +24,7 @@ export const DeploymentPreviewDataSelectionV1Schema = lazyZodSchema(() => z.disc
     }),
     z.strictObject({ kind: z.literal('managed'), dataTargetLinkId: id,
         ownership: z.enum(['happierManaged', 'providerNative']),
+        database: z.optional(text), role: z.optional(text),
         parentBranchRef: z.extend(DeploymentDataParentBranchRefV1Schema, { displayName: z.optional(text) }) }),
 ]));
 export type DeploymentPreviewDataSelectionV1 = z.infer<typeof DeploymentPreviewDataSelectionV1Schema>;

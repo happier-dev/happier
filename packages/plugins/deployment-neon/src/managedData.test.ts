@@ -5,6 +5,7 @@ import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import * as entry from './index.js';
 import { dataActions } from './data/actions.js';
+import { mutationResult } from './data/schemas.js';
 
 const service = { pluginId: 'happier.deploy.neon', localId: 'neon' };
 const credentialRef = { service, accountId: 'connected-neon' };
@@ -23,7 +24,7 @@ const previewLink = DeploymentTargetPreparationBaseV1ProtocolSchema.parse({ ...l
 const pair = { id: 'database', purpose: 'data.connection', database: 'neondb', role: 'owner', endpointId: 'ep-main',
   labels: { DATABASE_URL: 'Application database', DIRECT_URL: 'Migration database' }, audience: { accountGrants: ['owner'] } };
 const { endpointId: _endpointId, ...createdSaveIntent } = pair;
-const createPair = { ...createdSaveIntent, rolePasswordLabel: 'Generated Neon role password' };
+const projectSaveIntent = { ...createdSaveIntent, rolePasswordLabel: 'Generated Neon role password' };
 const correlation = { repository: { kind: 'gitlab', deployment: 'https://gitlab.example', repository: 'group/repo' }, pullRequestId: '17' };
 const annotation = { 'happier.environment': 'environment', 'happier.scm.kind': 'gitlab',
   'happier.scm.deployment': 'https://gitlab.example', 'happier.scm.repository': 'group/repo', 'happier.pullRequest': '17' };
@@ -82,6 +83,14 @@ async function host(respond: (request: HttpRequest) => unknown | Promise<unknown
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, secrets } });
   const invoke = kit.invokeAction;
   return { kit, invoke, requests, saved };
+}
+
+function existingBranchHost(respond: Parameters<typeof host>[0], failSave?: number) {
+  return host(request => {
+    const path = `/api/v2/projects/${project.id}/branches/${mainBranch.id}`;
+    if (request.method === 'GET' && new URL(request.url).pathname === path) return { branch: mainBranch };
+    return respond(request);
+  }, failSave);
 }
 
 describe('activated Neon managed data target', () => {
@@ -289,7 +298,8 @@ describe('activated Neon managed data target', () => {
     try {
       expect(entry.manifest.contributes.deploymentTargets).toEqual([expect.objectContaining({ role: 'data', targetKind: 'neon',
         dataV1: expect.objectContaining({ projects: expect.objectContaining({ provision: 'projects-provision' }),
-          branches: expect.objectContaining({ create: 'branches-create', delete: 'branches-delete' }), connectionSecret: { save: 'connections-save' } }) })]);
+          branches: expect.objectContaining({ create: 'branches-create', delete: 'branches-delete' }),
+          connectionSecret: expect.objectContaining({ save: 'connections-save' }) }) })]);
       expect(h.kit.registration('actions', 'connections-save')).toBeDefined();
       for (const id of Object.keys(dataActions)) expect(entry.manifest.contributes.actions?.find(action => action.id === id)?.surfaces)
         .toEqual(expect.arrayContaining(['ui', 'agent', 'mcp']));
@@ -338,7 +348,7 @@ describe('activated Neon managed data target', () => {
   });
 
   it('saves the provider pooled and direct pair through exact reviewed secret ids and returns refs only', async () => {
-    const h = await host(request => ({ uri: new URL(request.url).searchParams.get('pooled') === 'true'
+    const h = await existingBranchHost(request => ({ uri: new URL(request.url).searchParams.get('pooled') === 'true'
       ? 'postgresql://owner:private-pool@example-pooler/neondb' : 'postgresql://owner:private-direct@example/neondb' }));
     try {
       const result = await h.kit.invokeAction('connections-save', { ...linked, ...pair });
@@ -346,31 +356,114 @@ describe('activated Neon managed data target', () => {
         DATABASE_URL: { ref: 'saved:1', resourceRevision: 1 }, DIRECT_URL: { ref: 'saved:2', resourceRevision: 1 } } });
       expect(h.saved.map(item => item.id)).toEqual(['database', 'database']);
       expect(h.saved.every(item => JSON.stringify(item.audience) === JSON.stringify(pair.audience))).toBe(true);
-      expect(h.requests.map(request => new URL(request.url).searchParams.get('pooled'))).toEqual(['true', 'false']);
+      expect(h.requests.map(request => new URL(request.url).searchParams.get('pooled'))).toEqual([null, 'true', 'false']);
       expect(h.requests.every(request => request.credentialBinding?.kind === 'connectedAccountPurpose'
         && request.credentialBinding.purpose === 'deploy-manage' && !request.headers?.authorization)).toBe(true);
       expect(JSON.stringify(result)).not.toMatch(/postgresql|private-pool|private-direct/u);
     } finally { await h.kit.dispose(); }
   });
 
+  it('reads name-only preview choices from the exact linked parent for an agent', async () => {
+    const path = `/api/v2/projects/${project.id}/branches/${mainBranch.id}`;
+    const h = await host(request => {
+      switch (new URL(request.url).pathname) {
+        case path: return { branch: mainBranch };
+        case `${path}/databases`: return { databases: [{ name: 'first', branch_id: mainBranch.id }, { name: 'second', branch_id: mainBranch.id }] };
+        case `${path}/roles`: return { roles: [{ name: 'owner', branch_id: mainBranch.id, password: 'provider-only' },
+          { name: 'app', branch_id: mainBranch.id }] };
+        default: throw new Error('Expected only exact linked parent reads');
+      }
+    });
+    try {
+      const observed = await h.kit.invokeAction('branches-list-read', { ...linked, previewChoices: true }, { surface: 'agent' });
+      expect(observed).toMatchObject({ previewParent: {
+        parentBranchRef: { providerProjectId: project.id, branchId: mainBranch.id }, title: mainBranch.name,
+        databases: ['first', 'second'], roles: ['owner', 'app'],
+      } });
+      expect(JSON.stringify(observed)).not.toContain('provider-only');
+      expect(h.saved).toEqual([]);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it.each(['database', 'role'] as const)('refuses a saved %s missing from the exact child before secret custody', async missing => {
+    const path = `/api/v2/projects/${project.id}/branches/${branch.id}`;
+    const h = await host(request => {
+      switch (new URL(request.url).pathname) {
+        case path: return { branch };
+        case `${path}/endpoints`: return { endpoints: [endpoint('ep-preview', branch.id)] };
+        case `${path}/databases`: return { databases: [{ name: missing === 'database' ? 'other' : pair.database,
+          owner_name: pair.role, branch_id: branch.id }] };
+        case `${path}/roles`: return { roles: [{ name: 'other', branch_id: branch.id }] };
+        default: throw new Error('No URI is fetched for missing saved choices');
+      }
+    });
+    try {
+      const { endpointId: _endpointId, ...intent } = pair;
+      await expect(h.kit.invokeAction('connections-save', { ...previewLink, ...intent })).rejects.toMatchObject({
+        code: `neon_preview_${missing}_unavailable`,
+      });
+      expect(h.saved).toEqual([]);
+    } finally { await h.kit.dispose(); }
+  });
+
   it('retains a partial pair and reuses only refs for the same selected native resource', async () => {
-    const first = await host(() => ({ uri: 'postgresql://owner:private@example/neondb' }), 2);
+    const first = await existingBranchHost(() => ({ uri: 'postgresql://owner:private@example/neondb' }), 2);
     let retained: JsonValue | null = null;
     try {
       retained = await first.kit.invokeAction('connections-save', { ...linked, ...pair });
       expect(retained).toMatchObject({ status: 'partial', connections: { DATABASE_URL: { ref: 'saved:1' } }, incomplete: ['DIRECT_URL'] });
     } finally { await first.kit.dispose(); }
-    const h = await host(() => ({ uri: 'postgresql://owner:private@example/neondb' }));
+    const h = await existingBranchHost(() => ({ uri: 'postgresql://owner:private@example/neondb' }));
     try {
       if (retained === null) throw new Error('Missing partial-save result');
       const previous = retained;
       const result = await h.kit.invokeAction('connections-save', { ...linked, ...pair, previous });
       expect(result).toMatchObject({ status: 'complete' });
       expect(h.saved.map(item => item.id)).toEqual(['database']);
-      expect(h.requests).toHaveLength(1);
+      expect(h.requests).toHaveLength(2);
       await expect(h.kit.invokeAction('connections-save', { ...linked, ...pair, endpointId: 'ep-foreign', previous })).rejects.toMatchObject({ code: 'deployment_conflict' });
     } finally { await h.kit.dispose(); }
   });
+
+  it.each(['unique', 'explicit', 'multiple databases', 'multiple endpoints', 'multiple roles', 'empty endpoint'] as const)(
+    'resolves a branch Save before writing any secrets: %s', async mode => {
+      const { database: _database, role: _role, endpointId: _endpoint, ...unselected } = pair;
+      const database = { name: 'child_db', branch_id: branch.id };
+      const branchPath = `/api/v2/projects/${project.id}/branches/${branch.id}`;
+      const h = await host(request => {
+        const url = new URL(request.url);
+        if (url.pathname === branchPath) return { branch };
+        if (url.pathname === `${branchPath}/endpoints`) return { endpoints: mode === 'empty endpoint' ? [] : [
+          endpoint('ep-preview', branch.id),
+          mode === 'multiple endpoints' ? endpoint('ep-other', branch.id) : { ...endpoint('ep-replica', branch.id), type: 'read_only' },
+        ] };
+        if (url.pathname === `${branchPath}/databases`) return { databases: mode === 'multiple databases'
+          ? [database, { ...database, name: 'another' }] : [database] };
+        if (url.pathname === `${branchPath}/roles`) return { roles: [
+          { name: 'child_owner', branch_id: branch.id },
+          ...(mode === 'multiple roles' ? [{ name: 'other', branch_id: branch.id }] : []),
+        ] };
+        expect(url.pathname).toBe(`/api/v2/projects/${project.id}/connection_uri`);
+        expect(Object.fromEntries(url.searchParams)).toMatchObject({ branch_id: branch.id,
+          endpoint_id: mode === 'explicit' ? pair.endpointId : 'ep-preview',
+          database_name: mode === 'explicit' ? pair.database : database.name,
+          role_name: mode === 'explicit' ? pair.role : 'child_owner' });
+        return { uri: 'postgresql://owner:fixture@example/child_db' };
+      });
+      try {
+        const save = h.kit.invokeAction('connections-save', { ...previewLink, ...(mode === 'explicit' ? pair : unselected) });
+        if (mode === 'unique' || mode === 'explicit') {
+          await expect(save).resolves.toMatchObject({ status: 'complete', connections: { DATABASE_URL: { ref: 'saved:1' }, DIRECT_URL: { ref: 'saved:2' } } });
+          expect(h.saved).toHaveLength(2);
+          if (mode === 'explicit') expect(h.requests).toHaveLength(3);
+        } else {
+          const fact = mode === 'multiple databases' ? 'database' : mode === 'multiple roles' ? 'role' : 'endpoint';
+          await expect(save).rejects.toMatchObject({ code: `neon_preview_${fact}_unavailable` });
+          expect(h.saved).toEqual([]);
+          expect(h.requests.some(request => new URL(request.url).pathname.endsWith('/connection_uri'))).toBe(false);
+        }
+      } finally { await h.kit.dispose(); }
+    });
 
   it.each(['parent-schema', 'parent-data'] as const)('saves only the reset child role password for %s', async initialization => {
     const child = endpoint('ep-preview', branch.id);
@@ -409,10 +502,75 @@ describe('activated Neon managed data target', () => {
       return { uri: `postgresql://owner:${resetFinished ? 'child-password' : 'copied-password'}@example/neondb` };
     });
     try {
-      const result = await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization });
+      const result = await h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization });
       expect(h.saved.map(item => new URL(item.value).password)).toEqual(['child-password', 'child-password']);
       expect(result).toMatchObject({ status: 'provisioned', branchId: branch.id, connectionSave: { status: 'complete' } });
       expect(JSON.stringify(result)).not.toMatch(/copied-password|child-password|postgresql/u);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('refuses separate Save after branch Create without storing a copied password', async () => {
+    const branchCollection = `/api/v2/projects/${project.id}/branches`;
+    const endpointId = 'ep-preview';
+    const recreated = { ...branch, id: 'br-recreated' };
+    const parentPassword = 'copied-parent-password';
+    const childPassword = 'new-child-only-password';
+    let activeBranch: typeof branch | undefined;
+    let recordedAnnotation: Record<string, unknown> | undefined;
+    let didDelete = false;
+    let didReset = false;
+    const h = await host(request => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (request.method === 'GET' && pathname === branchCollection) {
+        return { branches: activeBranch ? [activeBranch] : [], annotations: {} };
+      }
+      if (request.method === 'POST' && pathname === branchCollection) {
+        if (activeBranch) throw new Error('The previous branch still exists');
+        activeBranch = didDelete ? recreated : branch;
+        recordedAnnotation = JSON.parse(new TextDecoder().decode(request.body)).annotation_value;
+        return { branch: activeBranch, endpoints: [endpoint(endpointId, activeBranch.id)] };
+      }
+      if (request.method === 'GET' && activeBranch && pathname === `${branchCollection}/${activeBranch.id}`) {
+        return { branch: activeBranch, annotation: { object: { type: 'console/branch', id: activeBranch.id }, value: recordedAnnotation } };
+      }
+      if (request.method === 'DELETE' && activeBranch?.id === branch.id && pathname === `${branchCollection}/${branch.id}`) {
+        activeBranch = undefined;
+        didDelete = true;
+        return {};
+      }
+      if (request.method === 'POST' && activeBranch?.id === recreated.id && pathname === `${branchCollection}/${recreated.id}/roles/owner/reset_password`) {
+        didReset = true;
+        return { role: { branch_id: recreated.id, name: 'owner', password: childPassword } };
+      }
+      if (request.method === 'GET' && pathname === `/api/v2/projects/${project.id}/connection_uri`) {
+        expect(searchParams.get('branch_id')).toBe(activeBranch?.id);
+        return { uri: `postgresql://owner:${didReset ? childPassword : parentPassword}@example/neondb` };
+      }
+      throw new Error('Unexpected Neon request');
+    });
+    try {
+      const create = { ...linked, name: branch.name, correlation, initialization: 'parent-data' };
+      const created = mutationResult.parse(await h.kit.invokeAction('branches-create', create));
+      expect(created).toMatchObject({ status: 'provisioned', branchId: branch.id });
+      expect(h.saved).toHaveLength(0);
+      if (!created.providerIdentity || !created.providerEnvironment) throw new Error('Create did not return branch coordinates');
+      const selectedBranch = { ...previewLink, providerIdentity: created.providerIdentity, providerEnvironment: created.providerEnvironment };
+      const refusal = await h.kit.invokeAction('connections-save', { ...selectedBranch, ...pair, endpointId })
+        .then(() => null, error => error);
+      expect(h.saved.length, 'a separate Save wrote copied connection material').toBe(0);
+      expect(refusal).toMatchObject({ code: 'neon_preview_connection_requires_create_save',
+        details: { remedy: expect.stringMatching(/delete.*branch.*create.*Save/isu) } });
+      expect(h.requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+        ['POST', branchCollection], ['GET', `${branchCollection}/${branch.id}`],
+      ]);
+      await expect(h.kit.invokeAction('branches-delete', { ...selectedBranch, branchId: branch.id, correlation }))
+        .resolves.toMatchObject({ status: 'deleted', branchId: branch.id });
+      await expect(h.kit.invokeAction('branches-create', { ...create, ...createdSaveIntent }))
+        .resolves.toMatchObject({ status: 'provisioned', branchId: recreated.id, connectionSave: { status: 'complete' } });
+      expect(h.saved.map(item => {
+        const password = new URL(item.value).password;
+        return password === childPassword && password !== parentPassword;
+      })).toEqual([true, true]);
     } finally { await h.kit.dispose(); }
   });
 
@@ -463,7 +621,7 @@ describe('activated Neon managed data target', () => {
       return { uri: 'postgresql://owner:child-password@example/neondb' };
     });
     try {
-      const input = { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' };
+      const input = { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization: 'parent-schema' };
       expect(await h.kit.invokeAction('branches-create', input))
         .toMatchObject({ status: 'provisioned', branchId: branch.id, recovered: true, connectionSave: { status: 'complete' } });
       expect(h.saved.map(item => new URL(item.value).password)).toEqual(['child-password', 'child-password']);
@@ -493,7 +651,7 @@ describe('activated Neon managed data target', () => {
       return { uri: 'postgresql://owner:child-password@example/neondb' };
     });
     try {
-      const input = { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' };
+      const input = { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization: 'parent-schema' };
       await expect(h.kit.invokeAction('branches-create', input)).resolves.toMatchObject({ connectionSave: { status: 'complete' } });
       await expect(h.kit.invokeAction('branches-create', input)).rejects.toMatchObject({ code: 'deployment_conflict' });
       expect(h.requests.filter(request => request.method !== 'GET').map(request => new URL(request.url).pathname))
@@ -538,8 +696,9 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  const { labels: _labels, ...saveWithoutLabels } = createdSaveIntent;
   const incompleteCreationCustody: Record<string, JsonValue>[] = [
-    { database: 'neondb' }, { id: 'database', purpose: 'data.connection' }, { ...createdSaveIntent },
+    { database: 'neondb' }, { id: 'database', purpose: 'data.connection' }, saveWithoutLabels,
   ];
   it.each(incompleteCreationCustody)(
     'refuses incomplete creation custody before contacting Neon (%j)', async partial => {
@@ -631,7 +790,7 @@ describe('activated Neon managed data target', () => {
       ] };
     }, undefined, request => request.url.endsWith(reset) ? resetStatus : request.method === 'DELETE' ? deleteStatus : 200);
     try {
-      await expect(h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' }))
+      await expect(h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization: 'parent-schema' }))
         .rejects.toMatchObject({ code, ...(resetStatus >= 400 ? { details: { httpStatus: resetStatus,
           ...(deleteStatus >= 400 ? { remedy: expect.stringMatching(new RegExp(`${branch.id}.*deployment_access_denied.*delete this branch at Neon`)) } : {}),
         } } : {}) });
@@ -663,7 +822,7 @@ describe('activated Neon managed data target', () => {
       return { branch, endpoints: [endpoint('ep-preview', branch.id)] };
     });
     try {
-      await expect(h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' },
+      await expect(h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization: 'parent-schema' },
         { signal: controller.signal })).rejects.toMatchObject({ code: mode === 'failed' ? 'neon_branch_operation_failed' : 'cancelled' });
       expect(h.saved).toEqual([]);
       expect(h.requests.some(request => request.url.includes('/connection_uri'))).toBe(false);
@@ -680,7 +839,7 @@ describe('activated Neon managed data target', () => {
       return { uri: 'postgresql://owner:child-password@example/neondb' };
     }, 2);
     try {
-      expect(await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' }))
+      expect(await h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: branch.name, correlation, initialization: 'parent-schema' }))
         .toMatchObject({ status: 'provisioned', branchId: branch.id,
           connectionSave: { status: 'partial', connections: { DATABASE_URL: { ref: 'saved:1' } }, incomplete: ['DIRECT_URL'] } });
       expect(h.saved.map(item => new URL(item.value).password)).toEqual(['child-password']);
@@ -710,7 +869,7 @@ describe('activated Neon managed data target', () => {
       : request.url.includes('/regions') ? { regions: [region] }
       : organization);
     try {
-      const result = await h.kit.invokeAction('projects-provision', { ...base, ...createPair,
+      const result = await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent,
         name: 'Example', regionId: project.region_id, requestKey: 'existing-reviewed-request' });
       expect(result).toMatchObject({ status: 'provisioned', providerResourceOrigin: 'created', providerProjectId: project.id, branchId: 'br-main', ready: false,
         operationIds: [projectOperationId], connectionSave: { status: 'partial', connections: { DIRECT_URL: { ref: 'saved:1' } } } });
@@ -733,7 +892,7 @@ describe('activated Neon managed data target', () => {
         object: { type: 'console/branch', id: mainBranch.id }, value: { 'happier.environment': 'environment', 'happier.operation': 'reviewed-request' } } } };
     });
     try {
-      const result = await h.kit.invokeAction('projects-provision', { ...base, ...createPair,
+      const result = await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent,
         name: 'Example', regionId: project.region_id, requestKey: 'reviewed-request', ...(recover ? { recover: true } : {}) });
       expect(result).toMatchObject({ status: 'provisioned', providerProjectId: project.id, branchId: mainBranch.id, recovered: true });
       expect(result).not.toHaveProperty('providerResourceOrigin');
@@ -757,7 +916,7 @@ describe('activated Neon managed data target', () => {
         object: { type: 'console/branch', id: found.id }, value: { 'happier.environment': 'environment', 'happier.operation': 'reviewed-request' } } } };
     });
     try {
-      expect(await h.kit.invokeAction('projects-provision', { ...base, ...createPair,
+      expect(await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent,
         name: project.name, regionId: project.region_id, requestKey: 'reviewed-request', recover: true }))
         .toMatchObject({ status: 'outcome_unknown' });
       expect(h.requests.every(request => request.method === 'GET')).toBe(true);
@@ -773,7 +932,7 @@ describe('activated Neon managed data target', () => {
       return { projects: [], unavailable_project_ids: [], pagination: { cursor: 'next-page' } };
     });
     try {
-      expect(await h.kit.invokeAction('projects-provision', { ...base, ...createPair,
+      expect(await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent,
         name: 'Example', regionId: project.region_id, requestKey: 'existing-reviewed-request' }))
         .toMatchObject({ status: 'outcome_unknown', nextCursor: 'next-page' });
       expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
@@ -788,9 +947,9 @@ describe('activated Neon managed data target', () => {
         value: kind === 'branch' ? annotation : { 'happier.environment': 'environment', 'happier.operation': 'reviewed-request' } } } });
     try {
       const result = kind === 'branch'
-        ? await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation,
+        ? await h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent, name: branch.name, correlation,
           initialization: 'parent-schema', recover: true, cursor: 'later-page' })
-        : await h.kit.invokeAction('projects-provision', { ...base, ...createPair, name: project.name, regionId: project.region_id,
+        : await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent, name: project.name, regionId: project.region_id,
           requestKey: 'reviewed-request', recover: true, cursor: 'later-page' });
       expect(result).toMatchObject({ status: 'outcome_unknown' });
       expect(h.requests.every(request => request.method === 'GET')).toBe(true);
@@ -849,7 +1008,7 @@ describe('activated Neon managed data target', () => {
         annotations: created && differentRecovery ? { 'br-unrelated': { object: { type: 'branch', id: 'br-unrelated' }, value: annotation } } : {}, pagination: {} };
     });
     try {
-      expect(await h.kit.invokeAction('branches-create', { ...linked, ...createPair,
+      expect(await h.kit.invokeAction('branches-create', { ...linked, ...createdSaveIntent,
         name: branch.name, correlation, initialization: 'parent-schema' }))
         .toMatchObject({ status: 'outcome_unknown', providerProjectId: project.id, branchId: branch.id, code: 'provider_response_invalid' });
       expect(h.saved).toHaveLength(0);
@@ -887,7 +1046,7 @@ describe('activated Neon managed data target', () => {
       false: createDeferred<{ uri: string }>(),
     };
     const started: string[] = [];
-    const h = await host(request => {
+    const h = await existingBranchHost(request => {
       const pooled = new URL(request.url).searchParams.get('pooled') as 'true' | 'false';
       started.push(pooled);
       return gates[pooled].promise;
@@ -909,7 +1068,7 @@ describe('activated Neon managed data target', () => {
       false: createDeferred<{ uri: string }>(),
     };
     const partialStarted: string[] = [];
-    const hPartial = await host(request => {
+    const hPartial = await existingBranchHost(request => {
       const pooled = new URL(request.url).searchParams.get('pooled') as 'true' | 'false';
       partialStarted.push(pooled);
       return partialGates[pooled].promise;
@@ -930,7 +1089,7 @@ describe('activated Neon managed data target', () => {
     } finally { await hPartial.kit.dispose(); }
 
     // 3. Both fail -> exact error propagated
-    const failBoth = await host(() => { throw new PluginError({ code: 'provider_request_failed' }); });
+    const failBoth = await existingBranchHost(() => { throw new PluginError({ code: 'provider_request_failed' }); });
     try {
       await expect(failBoth.kit.invokeAction('connections-save', { ...linked, ...pair }))
         .rejects.toMatchObject({ code: 'provider_request_failed' });
@@ -965,7 +1124,7 @@ describe('activated Neon managed data target', () => {
       return {};
     });
     try {
-      const pending = h.kit.invokeAction('projects-provision', { ...base, ...createPair,
+      const pending = h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent,
         name: 'Example', regionId: project.region_id, requestKey: 'reviewed-request', recover: true });
       await flush();
       expect(started).toEqual(['project-a', 'project-b']);
@@ -1021,10 +1180,10 @@ describe('activated Neon managed data target', () => {
     const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, secrets } });
     try {
       const pending = kit.invokeAction('projects-provision', {
-        ...base, ...createPair, name: 'Concurrent Save', regionId: project.region_id, requestKey: 'concurrent-save',
+        ...base, ...projectSaveIntent, name: 'Concurrent Save', regionId: project.region_id, requestKey: 'concurrent-save',
       });
       await new Promise<void>(resolve => setTimeout(resolve, 20));
-      expect(started).toEqual([createPair.labels.DATABASE_URL, createPair.labels.DIRECT_URL]);
+      expect(started).toEqual([projectSaveIntent.labels.DATABASE_URL, projectSaveIntent.labels.DIRECT_URL]);
       for (const resolve of resolvers) resolve();
       const result = await pending;
       expect(result).toMatchObject({
@@ -1032,8 +1191,8 @@ describe('activated Neon managed data target', () => {
         connectionSave: {
           status: 'complete',
           connections: {
-            DATABASE_URL: { ref: `saved:${createPair.labels.DATABASE_URL}`, resourceRevision: 1 },
-            DIRECT_URL: { ref: `saved:${createPair.labels.DIRECT_URL}`, resourceRevision: 1 },
+            DATABASE_URL: { ref: `saved:${projectSaveIntent.labels.DATABASE_URL}`, resourceRevision: 1 },
+            DIRECT_URL: { ref: `saved:${projectSaveIntent.labels.DIRECT_URL}`, resourceRevision: 1 },
           },
         },
       });

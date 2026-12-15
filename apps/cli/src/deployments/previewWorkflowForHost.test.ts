@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -7,6 +8,12 @@ import { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentTargetLinkAct
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionV1Schema, type WorkflowActionFieldBindingV1, type WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
 import { preparePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -15,6 +22,7 @@ import { PLUGIN_MANIFEST as supabase } from '../../../../packages/plugins/deploy
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { readBundledPluginManifestInput } from '@/plugins/projection/registry/builtIn/manifestFile';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { evaluateWorkflowCondition, resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
@@ -77,7 +85,7 @@ const event: PreviewLifecycleEventForHost = { id: '77', number: 12, action: 'ope
 const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'automation-1',
     triggerId: 'preview-trigger', triggerRevision: 7, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
 
-function fixture(manifest: typeof neon | typeof supabase) {
+function fixture(manifest: Parameters<typeof normalizePluginManifestV2>[0]) {
     const parsed = normalizePluginManifestV2(manifest);
     const loaded: LoadedPlugin = { pluginId: parsed.id, pluginRootPath: '/plugins/data', manifestPath: '/plugins/data/plugin.json',
         daemonEntryPath: '/plugins/data/daemon.js', devDaemonEntryPath: null,
@@ -88,11 +96,13 @@ function fixture(manifest: typeof neon | typeof supabase) {
     const header = createDeploymentTargetLinkHeaderV1({ id: 'template-database', role: 'data',
         source: { kind: 'plugin', contribution: { pluginId: parsed.id, localId: 'database' } },
         targetKind: parsed.contributes.deploymentTargets![0]!.targetKind, machines: [], members: [] });
+    const parentBranchId = parsed.id === neon.id ? 'saved-parent-branch-uuid' : 'project-1';
+    const linkedProjectId = parsed.id === neon.id ? 'project-1' : 'root-project-1';
     const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
         credentialPrincipal: { kind: 'account', accountId: 'owner', purpose: { consumer: { pluginId: parsed.id, localId: 'database' }, purpose: 'deploy-manage' },
             target: { kind: 'account', account: { service: { pluginId: parsed.id, localId: parsed.id === neon.id ? 'neon' : 'supabase' }, accountId: 'selected-account' } } },
-        providerIdentity: { providerAccountId: 'org-1', providerResourceId: 'project-1', providerEnvironment: 'parent-1' },
-        providerEnvironment: { kind: 'native', selection: { branchId: 'parent-1' } },
+        providerIdentity: { providerAccountId: 'org-1', providerResourceId: linkedProjectId, providerEnvironment: parentBranchId },
+        providerEnvironment: { kind: 'native', selection: { branchId: parentBranchId } },
         repositoryAccess: { status: 'ready', repository }, preparedNative: { projectName: 'widgets' },
         data: { engine: 'postgresql', version: '16', providerConsole: { url: 'https://console.neon.tech/app/projects/project-1', label: 'Neon' } },
     });
@@ -100,7 +110,7 @@ function fixture(manifest: typeof neon | typeof supabase) {
         definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [], primaryService: 'app' } },
         previewTemplate: { v: 1, enabled: true, forkPreviews: 'off', repository, runtimeTargetLinkId: environment.runtimeTargetLinkId,
             domain: null, bindingBlueprints: [], data: [{ kind: 'managed', ownership: 'happierManaged', dataTargetLinkId: header.id,
-                parentBranchRef: { providerProjectId: 'project-1', branchId: 'saved-parent-branch-uuid' } }] } });
+                parentBranchRef: { providerProjectId: linkedProjectId, branchId: parentBranchId } }] } });
     const saved = AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/workspace/widgets' }, executionTarget: { kind: 'session' },
         deploymentPreview: { serverId: environment.serverId, environmentId: environment.id } });
     const detail = { environment, content, targetLinks: [header] };
@@ -112,12 +122,13 @@ function fixture(manifest: typeof neon | typeof supabase) {
         reads: () => reads };
 }
 
-async function bindings(input: Readonly<Record<string, WorkflowActionFieldBindingV1>>, results: Readonly<Record<string, unknown>> = {}) {
-    const resolve = (reference: WorkflowActionFieldBindingV1) => resolveWorkflowActionFieldBinding(reference, {
+async function bindings(input: Readonly<Record<string, WorkflowActionFieldBindingV1>>, results: Readonly<Record<string, unknown>> = {},
+    schema?: unknown) {
+    const resolve = (name: string, reference: WorkflowActionFieldBindingV1) => resolveWorkflowActionFieldBinding(reference, {
         inputs: {}, resolveResult: async producer => StrictJsonValueSchema.parse(results[producer.blockId]),
         resolveWorkspace: async () => { throw new Error('Unexpected workspace'); },
-    });
-    return Object.fromEntries(await Promise.all(Object.entries(input).map(async ([name, value]) => [name, await resolve(value)])));
+    }, undefined, reference.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(schema, name) : undefined);
+    return Object.fromEntries(await Promise.all(Object.entries(input).map(async ([name, value]) => [name, await resolve(name, value)])));
 }
 
 describe('saved deployment preview Workflow composition', () => {
@@ -366,11 +377,33 @@ describe('saved deployment preview Workflow composition', () => {
         if (first?.kind !== 'action' || next?.kind !== 'action') throw new Error('Expected create Actions');
         expect((await bindings(first.input)).requestKey).not.toBe((await bindings(next.input)).requestKey);
     });
+    it('uses the bundled Neon declaration to save the preview connection during branch Create', async () => {
+        const manifest = readBundledPluginManifestInput(
+            { manifestRelativePath: 'assets/bundled-plugin-manifests/deployment-neon.json' },
+            fileURLToPath(new URL('../../', import.meta.url)),
+        );
+        const current = fixture(manifest);
+        const source = current.detail.targetLinks[0]!.source;
+        const target = readDeploymentTargetV1(source, current.registry.deploymentTargets);
+        if (target?.role !== 'data') throw new Error('Expected bundled Neon data target');
+        expect(target.dataV1?.connectionSecret?.previewSaveDuringBranchCreate).toBe(true);
+
+        const preview = await resolvePreviewWorkflowForHost(current.input);
+        if (preview.kind !== 'available') throw new Error(preview.reason);
+        const actions = preview.definition.blocks.filter((block): block is WorkflowActionLeafV1 => block.kind === 'action');
+        const branch = actions.find(block => block.id === 'preview-data-0');
+        expect(branch?.input).toHaveProperty('audience');
+        expect(actions.some(block => block.id === 'preview-data-save-0')).toBe(false);
+    });
+
     it.each([neon, supabase])('composes real $id branch declarations from saved template.data and exact occurrence', async manifest => {
         const current = fixture(manifest);
         const managed = current.detail.content.previewTemplate!.data.find(selection => selection.kind === 'managed');
         if (!managed || managed.kind !== 'managed') throw new Error('Expected saved managed parent');
         Object.assign(managed.parentBranchRef, { displayName: 'Production database' });
+        const selected = { database: 'preview-app', ...(manifest.id === neon.id ? { role: 'app-role' } : {}) };
+        current.detail.content = DeploymentEnvironmentContentV1Schema.parse({ ...current.detail.content,
+            previewTemplate: { ...current.detail.content.previewTemplate!, data: [{ ...managed, ...selected }] } });
         const result = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, title: 'Add ranger station hours' } });
         expect(result.kind).toBe('available');
         if (result.kind !== 'available') throw new Error(result.reason);
@@ -389,7 +422,7 @@ describe('saved deployment preview Workflow composition', () => {
         expect(declaration).toBeDefined();
         expect(preparePluginJsonSchema(declaration!.inputSchema!).validate(branch)).toBe(true);
         expect(branch).toMatchObject({ environmentId: 'child', targetLinkId: 'child-database', expectedRevision: 2, expectedTargetLinkRevision: 1, name: 'pr-12' });
-        expect(branch).toHaveProperty('parentBranchRef', { providerProjectId: 'project-1', branchId: 'saved-parent-branch-uuid' });
+        expect(branch).toHaveProperty('parentBranchRef', { providerProjectId: managed.parentBranchRef.providerProjectId, branchId: managed.parentBranchRef.branchId });
         expect(branch).toMatchObject(manifest.id === neon.id ? { initialization: 'parent-schema', correlation: { repository, pullRequestId: '77' } }
             : { gitBranch: 'feature/preview', withData: false });
         const createdProvider = { ...current.provider, providerIdentity: { ...current.provider.providerIdentity, providerEnvironment: 'branch-new' },
@@ -398,29 +431,43 @@ describe('saved deployment preview Workflow composition', () => {
             'preview-data-0': { providerIdentity: createdProvider.providerIdentity, providerEnvironment: createdProvider.providerEnvironment } }));
         expect(link).toMatchObject({ environmentId: 'child', replacesLinkId: 'child-database', provider: createdProvider });
         const saveAction = actions.find(block => block.id === 'preview-data-save-0');
-        expect(saveAction?.actionId).toBe(`${manifest.id}/actions/connections-save`);
-        const savedConnection = await bindings(saveAction!.input, {
-            'preview-create': child,
-            'preview-data-0': { providerIdentity: createdProvider.providerIdentity, providerEnvironment: createdProvider.providerEnvironment },
-            'preview-data-link-0': { environmentId: 'child', revision: 3, targetLinkId: 'child-database', targetLinkRevision: 2 },
-        });
-        expect(savedConnection).toMatchObject({
-            environmentId: 'child', expectedRevision: 3, targetLinkId: 'child-database', expectedTargetLinkRevision: 2,
-            id: 'database', purpose: 'data.connection',
-            providerIdentity: createdProvider.providerIdentity, providerEnvironment: createdProvider.providerEnvironment,
-        });
+        const nextLink = { environmentId: 'child', revision: 3, targetLinkId: 'child-database', targetLinkRevision: 2 };
+        const saveIntent = { ...selected, id: 'database', purpose: 'data.connection', audience: { accountGrants: ['owner'] } };
+        if (manifest.id === neon.id) {
+            expect(saveAction).toBeUndefined();
+            expect(branch).toMatchObject(saveIntent);
+        } else {
+            expect(saveAction?.actionId).toBe(`${manifest.id}/actions/connections-save`);
+            const savedConnection = await bindings(saveAction!.input, {
+                'preview-create': child,
+                'preview-data-0': { providerIdentity: createdProvider.providerIdentity, providerEnvironment: createdProvider.providerEnvironment },
+                'preview-data-link-0': nextLink,
+            });
+            const saveDeclaration = current.parsed.contributes.actions!.find(action => saveAction!.actionId.endsWith(`/actions/${action.id}`));
+            expect(preparePluginJsonSchema(saveDeclaration!.inputSchema!).validate(savedConnection)).toBe(true);
+            expect(savedConnection).toMatchObject({ ...saveIntent,
+                environmentId: 'child', expectedRevision: 3, targetLinkId: 'child-database', expectedTargetLinkRevision: 2,
+                providerIdentity: createdProvider.providerIdentity, providerEnvironment: createdProvider.providerEnvironment,
+            });
+        }
         const bindAction = actions.find(block => block.id === 'preview-data-bind-0');
-        expect(bindAction?.actionId).toBe('deployments.bindings.set');
+        expect(bindAction?.actionId).toBe(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1);
+        const connections = {
+            DATABASE_URL: { ref: formatSharedSavedSecretRefV1('pooled'), resourceRevision: 4 },
+            DIRECT_URL: { ref: formatSharedSavedSecretRefV1('direct'), resourceRevision: 5 },
+        };
         const expectedBindings = [
-            { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', source: { kind: 'secret', ref: 'secret:pooled', resourceRevision: 4 } },
-            { purpose: 'variable', phase: 'runtime', name: 'DIRECT_URL', source: { kind: 'secret', ref: 'secret:direct', resourceRevision: 5 } },
+            { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', source: { kind: 'secret', ...connections.DATABASE_URL } },
+            { purpose: 'variable', phase: 'runtime', name: 'DIRECT_URL', source: { kind: 'secret', ...connections.DIRECT_URL } },
         ];
+        const bindContract = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1)));
         const bound = await bindings(bindAction!.input, {
             'preview-create': child,
-            'preview-data-link-0': { environmentId: 'child', revision: 3, targetLinkId: 'child-database', targetLinkRevision: 2 },
-            'preview-data-save-0': { bindings: expectedBindings },
-        });
-        expect(bound).toMatchObject({
+            'preview-data-link-0': nextLink,
+            ...(manifest.id === neon.id ? { 'preview-data-0': { connectionSave: { status: 'complete', connections } } }
+                : { 'preview-data-save-0': { status: 'complete', connections } }),
+        }, bindContract?.inputSchema);
+        expect(DeploymentBindingsPatchInputV1Schema.parse(bound)).toMatchObject({
             environmentId: 'child', expectedRevision: 3, remove: [],
             set: expectedBindings,
         });
@@ -431,44 +478,118 @@ describe('saved deployment preview Workflow composition', () => {
         expect(noData.kind === 'available' && noData.definition.blocks.some(block => block.kind === 'action' && block.actionId === actions[1]!.actionId)).toBe(false);
     });
 
-    it.each([neon, supabase])('skips branches.create, connectionSecret.save and bindings.set when $id ownership is providerNative', async manifest => {
+    it.each([
+        { manifest: neon, coordinates: { providerProjectId: 'foreign-project', branchId: 'saved-parent-branch-uuid' } },
+        { manifest: neon, coordinates: { providerProjectId: 'project-1', branchId: 'foreign-branch' } },
+        { manifest: supabase, coordinates: { providerProjectId: 'foreign-project', branchId: 'project-1' } },
+        { manifest: supabase, coordinates: { providerProjectId: 'root-project-1', branchId: 'foreign-branch' } },
+    ])('refuses a saved parent outside the installed $manifest.id data link at admission', async ({ manifest, coordinates }) => {
+        const current = fixture(manifest);
+        const template = current.detail.content.previewTemplate!;
+        const managed = template.data[0];
+        if (managed?.kind !== 'managed') throw new Error('Expected saved managed parent');
+        current.detail.content = DeploymentEnvironmentContentV1Schema.parse({ ...current.detail.content,
+            previewTemplate: { ...template, data: [{ ...managed, parentBranchRef: coordinates }] } });
+
+        await expect(resolvePreviewWorkflowForHost(current.input)).resolves.toEqual({ kind: 'refused', reason: 'target_mismatch' });
+    });
+
+    it('carries the installed provider’s shared Save operands into the reviewed Workflow', async () => {
+        const target = neon.contributes.deploymentTargets?.[0];
+        if (target?.role !== 'data') throw new Error('Expected Neon data target');
+        const { dataV1 } = target;
+        const connection = dataV1?.connectionSecret;
+        if (!dataV1 || !connection) throw new Error('Expected Neon connection Save declaration');
+        const audience = { accountGrants: ['preview-reader'], teamGrants: ['preview-team'] };
+        const current = fixture({ ...neon, contributes: { ...neon.contributes, deploymentTargets: [{ ...target, dataV1: {
+            ...dataV1, connectionSecret: { ...connection, previewInput: { ...connection.previewInput,
+                id: { kind: 'literal', value: 'preview-application' },
+                purpose: { kind: 'literal', value: 'data.preview' },
+                audience: { kind: 'literal', value: audience },
+            } },
+        } }] } });
+        const workflow = await resolvePreviewWorkflowForHost(current.input);
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        const action = workflow.definition.blocks.find(block => block.id === 'preview-data-0');
+        if (action?.kind !== 'action') throw new Error('Missing installed branch Create Action');
+        expect(action.input).toMatchObject({
+            id: { kind: 'literal', value: 'preview-application' },
+            purpose: { kind: 'literal', value: 'data.preview' },
+            audience: { kind: 'literal', value: audience },
+            credentialPrincipal: { kind: 'literal', value: current.provider.credentialPrincipal },
+        });
+    });
+
+    it('does not deploy the preview or write bindings for a partial managed Save', async () => {
+        const workflow = await resolvePreviewWorkflowForHost(fixture(neon).input);
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        for (const id of ['preview-data-bind-0', 'preview-deploy']) {
+            const block = workflow.definition.blocks.find(candidate => candidate.id === id);
+            if (block?.kind !== 'action' || !block.onlyWhen) throw new Error(`${id} runs without a completed Save`);
+            expect(await evaluateWorkflowCondition(block.onlyWhen, {
+                inputs: {}, resolveResult: async ({ blockId }) => {
+                    if (blockId !== 'preview-data-0') throw new Error(`Unexpected dependency ${blockId}`);
+                    return { connectionSave: { status: 'partial', connections: { DATABASE_URL: { ref: 'saved:1', resourceRevision: 1 } },
+                        code: 'plugin_secret_custody_unavailable' } };
+                }, resolveWorkspace: async () => { throw new Error('Unneeded workspace'); },
+            })).toBe(false);
+        }
+    });
+
+    it.each([neon, supabase])('refuses $id provider-native data without an exact provider-owned PR relation', async manifest => {
         const current = fixture(manifest);
         current.detail.content.previewTemplate!.data = [{
             kind: 'managed', ownership: 'providerNative', dataTargetLinkId: 'template-database',
             parentBranchRef: { providerProjectId: 'project-1', branchId: 'saved-parent-branch-uuid' },
         }];
-        current.input.readTargetLink = async () => { throw new Error('providerNative must not invoke branch creation reads'); };
+        current.input.readTargetLink = async () => { throw new Error('Do not infer a provider-native PR relation from a data link'); };
         const workflow = await resolvePreviewWorkflowForHost(current.input);
-        expect(workflow.kind).toBe('available');
-        if (workflow.kind !== 'available') throw new Error(workflow.reason);
-        const actions = workflow.definition.blocks.filter((block): block is WorkflowActionLeafV1 => block.kind === 'action');
-        expect(actions.map(block => block.actionId)).toEqual(['deployments.environments.create', 'deployments.deploy']);
+        expect(workflow).toEqual({ kind: 'refused', reason: 'deployment_target_role_unavailable' });
+        const synchronize = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
+            readServingHead: async () => { throw new Error('A serving commit does not prove that native data is ready'); },
+        });
+        expect(synchronize).toEqual(workflow);
     });
 
-    it('overlaps the managed data artifact reads while retaining workflow dependency order', async () => {
+    it('overlaps managed artifact reads and sequences a branch that does not save automatic connections', async () => {
         const current = fixture(neon);
+        const second = fixture(supabase);
         const policy = current.detail.content.previewTemplate!;
         const first = policy.data[0]!;
         if (first.kind !== 'managed') throw new Error('Expected managed data');
-        const secondHeader = { ...current.detail.targetLinks[0]!, id: 'second-database' };
+        const secondHeader = { ...second.detail.targetLinks[0]!, id: 'second-database' };
         current.detail.targetLinks.push(secondHeader);
-        policy.data.push({ ...first, dataTargetLinkId: secondHeader.id });
+        const secondChoice = second.detail.content.previewTemplate!.data[0];
+        if (secondChoice?.kind !== 'managed') throw new Error('Expected second managed data choice');
+        policy.data.push({ ...secondChoice, dataTargetLinkId: secondHeader.id });
         let opened = 0;
         let peak = 0;
         let inFlight = 0;
-        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, readTargetLink: async reference => {
-            opened++;
-            peak = Math.max(peak, ++inFlight);
-            await Promise.resolve();
-            inFlight--;
-            return { header: current.detail.targetLinks.find(link => link.id === reference.targetLinkId) ?? current.detail.targetLinks[0]!, provider: current.provider };
-        } });
+        const workflow = await resolvePreviewWorkflowForHost({ ...current.input,
+            readTargetLink: async reference => {
+                opened++;
+                peak = Math.max(peak, ++inFlight);
+                await Promise.resolve();
+                inFlight--;
+                return reference.targetLinkId === secondHeader.id ? { header: secondHeader, provider: second.provider }
+                    : current.input.readTargetLink();
+            },
+            readTargetDeclaration: async source => {
+                const firstTarget = await current.input.readTargetDeclaration(source);
+                if (firstTarget) return firstTarget;
+                const target = await second.input.readTargetDeclaration(source);
+                if (target?.role !== 'data' || !target.dataV1) throw new Error('Expected branch target');
+                const { connectionSecret: _connectionSecret, ...dataV1 } = target.dataV1;
+                return { ...target, dataV1 };
+            },
+        });
         expect.soft({ opened, peak }).toEqual({ opened: 2, peak: 2 });
         expect(workflow.kind).toBe('available');
         if (workflow.kind !== 'available') throw new Error(workflow.reason);
         expect(workflow.definition.blocks.find(block => block.id === 'preview-data-1')).toMatchObject({
-            input: { expectedRevision: { producer: { blockId: 'preview-data-link-0', scope: { kind: 'current' } } } },
+            input: { expectedRevision: { producer: { blockId: 'preview-data-bind-0', scope: { kind: 'current' } } } },
         });
+        expect(workflow.definition.blocks.some(block => block.id === 'preview-data-bind-1')).toBe(false);
     });
 
     it('refuses fork occurrences through canonical preview admission before data reads', async () => {

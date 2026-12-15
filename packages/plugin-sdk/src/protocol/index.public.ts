@@ -186,7 +186,8 @@ export type { ProtocolCollectionOpaqueCursorV1 } from './collectionCursor.js';
 export { ProtocolCollectionOpaqueCursorV1Schema } from './collectionCursor.js';
 export { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1, ProtocolCollectionContractRefV1Schema, type ProtocolCollectionContractRefV1 } from './collectionContractRef.js';
 /** Canonical native parent selection used by managed-data branch Actions. */
-export { DeploymentDataParentBranchRefV1ProtocolSchema } from '../deploymentTargets.js';
+export { DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewParentV1ProtocolSchema,
+    DeploymentTargetPreviewChoicesV1ProtocolSchema } from '../deploymentTargets.js';
 /** Canonical Launch Profile V2 identity admission for feature Action references. */
 export { ProtocolLaunchProfileIdV2Schema } from './launchProfileId.js';
 /** Canonical Approval Profile references for feature Action and configuration schemas. */

@@ -4,7 +4,7 @@ import { isDeploymentCredentialRefusalV1 } from '@happier-dev/deployment-protoco
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { HttpMethod, HttpService } from '@happier-dev/plugin-sdk/http';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
-import type { ConnectionResource, ConnectionResult, Correlation, CreateBranchInput, CreatedSaveIntent, SaveIntent } from './schemas.js';
+import type { BranchListInput, BranchSaveIntent, ConnectionInput, ConnectionResource, ConnectionResult, Correlation, CreateBranchInput, CreatedSaveIntent, SaveIntent } from './schemas.js';
 
 export const origin = 'https://console.neon.tech';
 export const api = `${origin}/api/v2`;
@@ -183,8 +183,28 @@ export async function link(input: Input & { projectId: string; branchId: string 
     ...(foundProject.engineVersion === undefined ? {} : { engineVersion: foundProject.engineVersion }),
     providerConsole: foundProject.providerConsole, ready: foundBranch.ready };
 }
-export async function branches(input: Input & { cursor?: string; search?: string; branchId?: string; operationIds?: readonly string[] }, context: Context) {
+function branchPath(projectId: string, branchId: string): string {
+  return `${projectPath(projectId)}/branches/${segment(branchId)}`;
+}
+async function branchNames(context: Context, selected: ReturnType<typeof selection>, kind: 'databases' | 'roles'): Promise<string[]> {
+  const body = await request(context, `${branchPath(selected.providerProjectId, selected.branchId)}/${kind}`);
+  return [...new Set(list(body[kind]).map(value => {
+    const item = record(value);
+    if (item.branch_id !== selected.branchId) throw new PluginError({ code: 'deployment_conflict' });
+    return text(item.name);
+  }))];
+}
+export async function branches(input: Input & BranchListInput, context: Context) {
   const selected = selection(input);
+  if (input.previewChoices) {
+    const body = await request(context, branchPath(selected.providerProjectId, selected.branchId));
+    const found = branch(body.branch, selected.providerProjectId);
+    if (found.branchId !== selected.branchId) throw new PluginError({ code: 'deployment_conflict' });
+    const [databases, roles] = await Promise.all([branchNames(context, selected, 'databases'), branchNames(context, selected, 'roles')]);
+    return { branches: [found], operations: [], previewParent: {
+      parentBranchRef: selected, title: found.name, databases, roles,
+    } };
+  }
   const path = `${projectPath(selected.providerProjectId)}/branches`;
   const query = new URLSearchParams();
   if (input.cursor) query.set('cursor', input.cursor);
@@ -213,11 +233,12 @@ function lifecycleEnvironmentId(input: Input): string {
   if (!input.environmentId) throw new PluginError({ code: 'invalid_parameters' });
   return input.environmentId;
 }
+const happierEnvironmentAnnotation = 'happier.environment';
 function annotation(input: Input, correlation: Correlation) {
   // P44 creates the child Environment first, with a same-Environment link to
   // the parent branch. Create returns the preview branch for association there;
   // recovery and teardown keep that child's exact Environment annotation.
-  return { 'happier.environment': lifecycleEnvironmentId(input), 'happier.scm.kind': correlation.repository.kind,
+  return { [happierEnvironmentAnnotation]: lifecycleEnvironmentId(input), 'happier.scm.kind': correlation.repository.kind,
     'happier.scm.deployment': correlation.repository.deployment, 'happier.scm.repository': correlation.repository.repository,
     'happier.pullRequest': correlation.pullRequestId };
 }
@@ -246,6 +267,31 @@ function uri(value: unknown): string {
   try { parsed = new URL(result); } catch { throw new PluginError({ code: 'provider_response_invalid' }); }
   if (parsed.protocol !== 'postgresql:' && parsed.protocol !== 'postgres:') throw new PluginError({ code: 'provider_response_invalid' });
   return result;
+}
+function soleWriteEndpoint(value: unknown, branchId: string): string | undefined {
+  const endpoints = list(value).map(record).filter(endpoint => endpoint.branch_id === branchId && endpoint.type === 'read_write');
+  return endpoints.length === 1 ? text(endpoints[0]!.id) : undefined;
+}
+function chooseBranchName(names: readonly string[], supplied: string | undefined, code: string): string {
+  const chosen = supplied === undefined ? names.length === 1 ? names[0] : undefined : names.find(name => name === supplied);
+  if (chosen === undefined) throw new PluginError({ code });
+  return chosen;
+}
+async function connectionResource(selected: ReturnType<typeof selection>,
+  input: Pick<ConnectionInput, 'endpointId' | 'database' | 'role'>, context: Context): Promise<ConnectionResource> {
+  if (input.endpointId && input.database && input.role) {
+    return { ...selected, endpointId: input.endpointId, database: input.database, role: input.role };
+  }
+  const [endpoints, databases, roles] = await Promise.all([
+    input.endpointId ? undefined : request(context, `${branchPath(selected.providerProjectId, selected.branchId)}/endpoints`),
+    branchNames(context, selected, 'databases'),
+    branchNames(context, selected, 'roles'),
+  ]);
+  const endpointId = input.endpointId ?? soleWriteEndpoint(endpoints?.endpoints, selected.branchId);
+  if (!endpointId) throw new PluginError({ code: 'neon_preview_endpoint_unavailable' });
+  const database = chooseBranchName(databases, input.database, 'neon_preview_database_unavailable');
+  const role = chooseBranchName(roles, input.role, 'neon_preview_role_unavailable');
+  return { ...selected, endpointId, database, role };
 }
 type ConnectionName = 'DATABASE_URL' | 'DIRECT_URL';
 async function readConnection(resource: ConnectionResource, name: ConnectionName, context: Context) {
@@ -288,8 +334,22 @@ async function saveConnectionPair(resource: ConnectionResource, input: SaveInten
   }
   return savedResult(resource, input, refs);
 }
-export async function saveConnections(input: Input & SaveIntent & { endpointId: string; previous?: ConnectionResult }, context: Context) {
-  const resource = { ...selection(input), endpointId: input.endpointId, database: input.database, role: input.role };
+export async function saveConnections(input: Input & ConnectionInput, context: Context) {
+  const selected = selection(input);
+  const existing = await request(context, branchPath(selected.providerProjectId, selected.branchId));
+  if (branchIdentity(record(existing.branch), selected.providerProjectId) !== selected.branchId) {
+    throw new PluginError({ code: 'deployment_conflict' });
+  }
+  if (existing.annotation !== undefined && existing.annotation !== null) {
+    const branchAnnotation = record(existing.annotation);
+    if (record(branchAnnotation.object).id !== selected.branchId) throw new PluginError({ code: 'provider_response_invalid' });
+    if (Object.hasOwn(record(branchAnnotation.value), happierEnvironmentAnnotation)) {
+      throw new PluginError({ code: 'neon_preview_connection_requires_create_save', details: {
+        remedy: 'Use the connection saved during Create. If no usable connection was saved, check that the branch is unused, delete the branch in Neon and create it again with Save enabled.',
+      } });
+    }
+  }
+  const resource = await connectionResource(selected, input, context);
   const previous = input.previous;
   if (previous && (Object.entries(resource).some(([key, value]) => previous[key as keyof ConnectionResource] !== value)
     || previous.secretId !== input.id || JSON.stringify(previous.audience) !== JSON.stringify(input.audience))) {
@@ -303,8 +363,7 @@ async function captureCreated(body: RecordValue, projectId: string, branchId: st
   let rolePassword: { role: string; ref: string; resourceRevision: number } | undefined;
   let code: string | undefined;
   try {
-    const endpoints = list(body.endpoints ?? []).map(record).filter(endpoint => endpoint.branch_id === branchId && endpoint.type === 'read_write');
-    endpointId = endpoints.length === 1 ? text(endpoints[0]!.id) : undefined;
+    endpointId = soleWriteEndpoint(body.endpoints ?? [], branchId);
     const returned = list(body.connection_uris ?? []).map(record);
     const selected = returned.filter(item => {
       const parameters = record(item.connection_parameters);
@@ -380,10 +439,10 @@ function sameKnownNative(known: { providerProjectId?: string; branchId?: string 
   return (known.providerProjectId === undefined || known.providerProjectId === recovered.providerProjectId)
     && (known.branchId === undefined || known.branchId === recovered.branchId);
 }
+type BranchRecoveryUnknown = { status: 'outcome_unknown'; code: string; nextCursor?: string };
 function recoverBranch(input: Input & CreateBranchInput, context: Context): Promise<CreatedBranch | BranchRecoveryUnknown>;
 function recoverBranch(input: Input & CreateBranchInput, context: Context, checkAbsence: true):
   Promise<CreatedBranch | BranchRecoveryUnknown | { status: 'absent' }>;
-type BranchRecoveryUnknown = { status: 'outcome_unknown'; code: string; nextCursor?: string };
 async function recoverBranch(input: Input & CreateBranchInput, context: Context, checkAbsence = false) {
   const selected = input.parentBranchRef ?? selection(input);
   const query = new URLSearchParams({ search: input.name });
@@ -412,12 +471,12 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context,
     correlation: input.correlation };
 }
 // Admission parsed the union; its base branch structurally includes the save branch.
-function hasCreatedSaveIntent(input: CreateBranchInput): input is CreateBranchInput & CreatedSaveIntent {
+function hasCreatedSaveIntent(input: CreateBranchInput): input is CreateBranchInput & BranchSaveIntent {
   return 'id' in input;
 }
 type CreatedBranch = ReturnType<typeof configured> & { correlation: Correlation };
 
-async function prepareBranchConnections(created: CreatedBranch, body: RecordValue | undefined, input: CreatedSaveIntent, context: Context) {
+async function prepareBranchConnections(created: CreatedBranch, body: RecordValue | undefined, input: BranchSaveIntent, context: Context) {
   const { providerProjectId, branchId } = created;
   const path = `${projectPath(providerProjectId)}/branches/${segment(branchId)}`;
   if (body) {
@@ -440,11 +499,11 @@ async function prepareBranchConnections(created: CreatedBranch, body: RecordValu
   const endpoints = list(endpointBody.endpoints).map(record)
     .filter(endpoint => endpoint.branch_id === branchId && endpoint.type === 'read_write');
   if (endpoints.length !== 1) throw new PluginError({ code: 'provider_response_invalid' });
-  const resource = { providerProjectId, branchId, endpointId: text(endpoints[0]!.id), database: input.database, role: input.role };
-  const reset = await request(context, `${path}/roles/${segment(input.role)}/reset_password`, 'POST');
+  const resource = await connectionResource({ providerProjectId, branchId }, { ...input, endpointId: text(endpoints[0]!.id) }, context);
+  const reset = await request(context, `${path}/roles/${segment(resource.role)}/reset_password`, 'POST');
   const password = mutationResponse(() => {
     const role = record(reset.role);
-    if (role.branch_id !== branchId || role.name !== input.role) throw new PluginError({ code: 'deployment_conflict' });
+    if (role.branch_id !== branchId || role.name !== resource.role) throw new PluginError({ code: 'deployment_conflict' });
     return text(role.password);
   });
   await waitForBranchOperations(providerProjectId, branchId, mutationResponse(() => operations(reset)), context);
@@ -613,7 +672,7 @@ async function recoverProject(input: Input & { name: string; requestKey: string;
   context.signal.throwIfAborted();
   const matchesFound: { projectId: string; branch: RecordValue }[] = [];
   const expectedProjectEntries: ReadonlyArray<readonly [string, string]> = [
-    ['happier.environment', lifecycleEnvironmentId(input)],
+    [happierEnvironmentAnnotation, lifecycleEnvironmentId(input)],
     ['happier.operation', input.requestKey],
   ];
   for (let index = 0; index < candidates.length; index += 1) {
@@ -641,7 +700,7 @@ export async function provision(input: Input & CreatedSaveIntent & { name: strin
   try {
     const body = await request(context, '/projects', 'POST', { project: { name: input.name, org_id: account(input), region_id: input.regionId,
       branch: { database_name: input.database, role_name: input.role,
-        annotations: { 'happier.environment': lifecycleEnvironmentId(input), 'happier.operation': input.requestKey } } } });
+        annotations: { [happierEnvironmentAnnotation]: lifecycleEnvironmentId(input), 'happier.operation': input.requestKey } } } });
     const projectId = mutationResponse(() => projectIdentity(record(body.project), account(input)));
     known.providerProjectId = projectId;
     const branchId = mutationResponse(() => branchIdentity(record(body.branch), projectId));

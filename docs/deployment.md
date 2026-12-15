@@ -3218,7 +3218,18 @@ review for the exact bound trigger invocation. An explicit Require still asks
 for approval. Retrying publication does not redeploy, and a
 publication failure leaves the ready application's URL available in PR Overview.
 
-In development source, a managed preview data-create Action retains a minimal
+In development source, a managed preview template can record a database and
+role on its existing data selection through the Environment Update Action.
+The installed target's branch-list Action can read the exact linked parent
+and return database and role names without connection strings. The child's
+Save resolves a sole choice when the template omits it.
+A stored name that is missing on the child prevents connection binding and
+the app deployment. Supabase supplies database choices and takes the
+connection role from the selected pooler's configuration. The installed
+target supplies the Save id, purpose, and audience to the existing Action
+review and shared secret custody.
+
+The managed preview data-create Action retains a minimal
 paired-delete projection in its existing Workflow invocation output. Neon and
 Supabase branch create/delete Actions admit the normal Workflow agent surface
 through their declarations, retaining their existing approval policy. Ordinary
@@ -3578,17 +3589,27 @@ preparation needs no fabricated resource id; selected branch and connection
 operations prove the exact data link, revision, credential principal and native
 provider tuple without a runtime deployment receipt. Neon and Supabase contribute
 Account Actions on the Environment controller, with invocation-bound provider
-HTTP and Plan 42 secret custody. Project creation and preview branch mutations
+HTTP and Plan 42 secret custody. Preview admission compares the stored parent
+coordinates with the template's current data link. Neon saves a new preview
+branch's verified, reset connection pair in Create, before Bind or Deploy.
+Supabase checks its Management API branch status before reading preview
+poolers and saving a connection. Project creation and preview branch mutations
 never replay an ambiguous write: they re-observe or return an explicit unknown
 outcome for exact adoption. A Neon v2 schema-only branch may omit the native
 parent id even when ready. New schema-only creates atomically attach the exact
 source branch to their existing private correlation annotation. Recovery can
 use that annotation when the native parent is absent; an explicit conflicting
 parent still refuses adoption.
-When Create also saves the connection, Neon resets the new branch’s role password; saving a connection for an existing branch leaves its password unchanged.
+When Create also saves the connection, Neon resets the new branch’s role password. Ordinary Save leaves the password of a branch you made in Neon unchanged. For a branch Happier created, use the connection saved during Create. If Create left an unused branch without a usable connection, delete that branch in Neon and create it again with Save enabled.
 Connection saves return opaque references for pooled
 `DATABASE_URL` and migration-safe `DIRECT_URL`; Supabase uses its provider-returned
 session pooler for the latter. The normal Environment binding owner binds both.
+In development-source PR previews, the controller admits one automatic managed
+connection pair for the app. A second pair targets the same runtime variables,
+so preview admission reports `deployment_conflict` before creating a child or
+provider branch. Select one managed connection in the preview template and
+retry the preview. Data links that do not supply automatic connection bindings
+can still participate in the preview.
 The managed-data sheet reuses template Connect’s replacement review: each existing
 runtime variable whose value changes must be selected independently before Bind.
 A matching existing binding needs no replacement. Binding identities come from

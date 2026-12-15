@@ -38,7 +38,8 @@ export type { DeploymentArtifactContentReferenceV1 } from './deployment.js';
 export type { DeploymentArtifactReadFailureV1 } from './deployment.js';
 export type { DeploymentContentV1 } from './deployment.js';
 export type { DeploymentCorrelationV1 } from './deployment.js';
-export { DeploymentDataParentBranchRefV1ProtocolSchema } from '../deploymentTargets.js';
+export { DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewParentV1ProtocolSchema,
+    DeploymentTargetPreviewChoicesV1ProtocolSchema } from '../deploymentTargets.js';
 export type { DeploymentDeploySemanticInputV1 } from './deployment.js';
 export type { DeploymentEnvironmentHeaderV1 } from './deploymentHeaders.js';
 export type { DeploymentPreviewProvenanceV1 } from './deployment.js';

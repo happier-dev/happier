@@ -67,10 +67,17 @@ function normalizeTarget(entry: DeploymentTargetDeclarationV1): DeploymentTarget
     if (entry.definition.role === 'data' && entry.definition.dataV1?.database !== undefined) {
         roles.database = entry.definition.dataV1.database;
     }
-    if (entry.definition.role === 'data' && entry.definition.dataV1?.branches?.previewInput !== undefined) {
-        const branches = roles.branches ?? {};
-        Object.assign(branches, { previewInput: entry.definition.dataV1.branches.previewInput });
-        roles.branches = branches;
+    if (entry.definition.role === 'data') {
+        if (entry.definition.dataV1?.branches?.previewChoices) {
+            roles.branches = Object.assign(roles.branches ?? {}, { previewChoices: true });
+        }
+        if (entry.definition.dataV1?.connectionSecret?.previewSaveDuringBranchCreate) {
+            roles.connectionSecret = Object.assign(roles.connectionSecret ?? {}, { previewSaveDuringBranchCreate: true });
+        }
+        for (const group of ['branches', 'connectionSecret'] as const) {
+            const previewInput = entry.definition.dataV1?.[group]?.previewInput;
+            if (previewInput !== undefined) roles[group] = Object.assign(roles[group] ?? {}, { previewInput });
+        }
     }
     const normalizedRoles = entry.definition.role === 'runtime' ? { actions: roles }
         : entry.definition.dataV1 === undefined ? {} : { dataV1: roles };

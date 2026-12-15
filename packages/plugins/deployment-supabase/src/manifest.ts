@@ -60,8 +60,17 @@ export const plugin = definePlugin({
   deploymentTargets: { database: { role: 'data', title: 'Supabase', icon: 'server-outline', targetKind: 'supabase', targetSchema: empty, linkSchema: empty, nativeSelectorSchema,
     dataV1: { database: { engineId: 'postgresql', runtime: supabaseDatabaseRuntime }, projects: { list: 'projects-list-resource', listAction: 'projects-list', provisionOptions: 'provision-options-resource', provisionOptionsAction: 'provision-options', provision: 'projects-provision', link: 'projects-link', delete: 'projects-delete', observe: 'projects-observe' },
       branches: { list: 'branches-list-resource', listAction: 'branches-list', create: 'branches-create', delete: 'branches-delete',
+        previewChoices: true,
         previewInput: { name: { kind: 'input', name: 'preview', path: ['name'] },
-          gitBranch: { kind: 'input', name: 'preview', path: ['headRef'] }, withData: { kind: 'literal', value: false } } }, connectionSecret: { save: 'connections-save' } },
+          gitBranch: { kind: 'input', name: 'preview', path: ['headRef'] }, withData: { kind: 'literal', value: false } } },
+      connectionSecret: { save: 'connections-save', previewInput: {
+        id: { kind: 'literal', value: 'database' },
+        purpose: { kind: 'literal', value: 'data.connection' },
+        audience: { kind: 'input', name: 'preview', path: ['audience'] },
+        secrets: { kind: 'literal', value: {
+          DATABASE_URL: { label: 'Preview application database' }, DIRECT_URL: { label: 'Preview migration database' },
+        } },
+      } } },
   } },
 });
 

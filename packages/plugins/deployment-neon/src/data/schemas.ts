@@ -2,7 +2,8 @@ import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetPreparationBa
   type JsonValue, type DeploymentTargetPreparationBaseV1 } from '@happier-dev/plugin-sdk';
 import { defineProtocolArray as array, defineProtocolLiteral as literal, defineProtocolNumber as number,
   defineProtocolObject as object, defineProtocolString as string, defineProtocolUnion as union,
-  ScmHostingRepositoryIdentityV1ProtocolSchema, DeploymentDataParentBranchRefV1ProtocolSchema,
+  ScmHostingRepositoryIdentityV1ProtocolSchema, DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewParentV1ProtocolSchema,
+  DeploymentTargetPreviewChoicesV1ProtocolSchema,
   type ProtocolComposableSchema, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
 const closed = { policy: 'closed' } as const;
@@ -23,11 +24,13 @@ export const connectionResult = object({ ...resource, secretId: identifier, audi
 export type ConnectionResult = ReturnType<typeof connectionResult.parse>;
 export type ConnectionResource = Pick<ConnectionResult, 'providerProjectId' | 'branchId' | 'endpointId' | 'database' | 'role'>;
 const save = { id: literal('database'), purpose: literal('data.connection'), audience: audienceSchema,
-  labels: object({ DATABASE_URL: identifier, DIRECT_URL: identifier }, closed), database: identifier, role: identifier };
-const createdSave = { ...save, rolePasswordLabel: identifier };
-export type CreatedSaveIntent = SaveIntent & { rolePasswordLabel: string };
-export const connectionInput = object({ ...save, endpointId: identifier, previous: connectionResult.optional() }, closed);
-export type SaveIntent = Pick<ReturnType<typeof connectionInput.parse>, keyof typeof save>;
+  labels: object({ DATABASE_URL: identifier, DIRECT_URL: identifier }, closed) };
+const createdSave = { ...save, database: identifier, role: identifier, rolePasswordLabel: identifier };
+export type CreatedSaveIntent = SaveIntent & { database: string; role: string; rolePasswordLabel: string };
+export const connectionInput = object({ ...save, endpointId: identifier.optional(), database: identifier.optional(),
+  role: identifier.optional(), previous: connectionResult.optional() }, closed);
+export type ConnectionInput = ReturnType<typeof connectionInput.parse>;
+export type SaveIntent = Pick<ConnectionInput, keyof typeof save>;
 export const correlationSchema = object({ repository: ScmHostingRepositoryIdentityV1ProtocolSchema, pullRequestId: identifier }, closed);
 export type Correlation = ReturnType<typeof correlationSchema.parse>;
 const branch = object({ branchId: identifier, providerProjectId: identifier, name: identifier, status: identifier,
@@ -50,14 +53,18 @@ export const linkResult = object({ status: literal('configured'),
   engine: literal('postgres'), engineVersion: number({ integer: true }).optional(),
   providerConsole: object({ url: identifier, label: identifier }, closed), ready: flag }, closed);
 export const branchListInput = object({ cursor: identifier.optional(), search: identifier.optional(), branchId: identifier.optional(),
-  operationIds: array(identifier).optional() }, closed);
-export const branchListResult = object({ branches: array(branch), operations: array(operation), nextCursor: identifier.optional() }, closed);
+  operationIds: array(identifier).optional(), previewChoices: DeploymentTargetPreviewChoicesV1ProtocolSchema.optional() }, closed);
+export type BranchListInput = ReturnType<typeof branchListInput.parse>;
+export const branchListResult = object({ branches: array(branch), operations: array(operation), nextCursor: identifier.optional(),
+  previewParent: DeploymentDataPreviewParentV1ProtocolSchema.optional() }, closed);
 export const provisionInput = object({ ...createdSave, name: identifier, regionId: identifier, requestKey: identifier,
   recover: literal(true).optional(), cursor: identifier.optional() }, closed);
 const createBranch = { name: identifier, correlation: correlationSchema,
   initialization: union([literal('parent-schema'), literal('parent-data')]), recover: literal(true).optional(), cursor: identifier.optional(),
   parentBranchRef: DeploymentDataParentBranchRefV1ProtocolSchema.optional() };
-export const createBranchInput = union([object(createBranch, closed), object({ ...createBranch, ...createdSave }, closed)]);
+const branchSave = { ...save, database: identifier.optional(), role: identifier.optional() };
+export type BranchSaveIntent = SaveIntent & { database?: string; role?: string };
+export const createBranchInput = union([object(createBranch, closed), object({ ...createBranch, ...branchSave }, closed)]);
 export type CreateBranchInput = ReturnType<typeof createBranchInput.parse>;
 export const deleteBranchInput = object({ branchId: identifier, correlation: correlationSchema }, closed);
 export const deleteProjectInput = object({}, closed);

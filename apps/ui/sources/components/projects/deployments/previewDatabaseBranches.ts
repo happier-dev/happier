@@ -1,10 +1,10 @@
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
-import type { DeploymentTargetProviderIdentityV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { z } from 'zod/mini';
 import { DeploymentTargetDataInputV1Schema, DeploymentTargetRoleInputSchemasV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { DeploymentDataPreviewParentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 
 type LinkedTarget = DeploymentEnvironmentReadDetailV1['targetLinks'][number];
 export type PreviewBranchTarget = LinkedTarget & Readonly<{ actionId: string; title: string }>;
@@ -18,7 +18,8 @@ export function previewBranchTargets(declarations: readonly Readonly<{ manifest:
     const manifest = declarations.find(entry => entry.manifest.id === source.contribution.pluginId)?.manifest;
     const target = manifest?.contributes.deploymentTargets?.find(entry => entry.id === source.contribution.localId);
     const branches = target?.role === 'data' ? target.dataV1?.branches : undefined;
-    if (!branches?.listAction || !branches.create || !branches.delete) return [];
+    // The list Action answers the exact linked parent with its names (`previewChoices`); providers without it aren't offered.
+    if (!branches?.listAction || !branches.create || !branches.delete || branches.previewChoices !== true) return [];
     return [{ ...row, title: typeof target?.title === 'string' ? target.title : row.targetLink.targetKind,
       actionId: formatQualifiedPluginActionId({ pluginId: source.contribution.pluginId, localId: branches.listAction }) }];
   });
@@ -47,19 +48,37 @@ export function buildPreviewBranchReadInput(detail: DeploymentEnvironmentReadDet
   return { ...input.data, providerIdentity: input.data.providerIdentity };
 }
 
-type ManagedPreviewSelection = Extract<NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>['data'][number], { kind: 'managed' }>;
-export type PreviewBranchParent = Readonly<{ title: string; parentBranchRef: ManagedPreviewSelection['parentBranchRef'] }>;
+type PreviewDataRows = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>['data'];
+type ManagedPreviewSelection = Extract<PreviewDataRows[number], { kind: 'managed' }>;
+export type PreviewParent = z.infer<typeof DeploymentDataPreviewParentV1Schema>;
 
-/** Public data-target results use project ids (Neon) or project refs (Supabase); only the linked parent is selectable. */
-export function readPreviewBranchParents(value: unknown, identity: DeploymentTargetProviderIdentityV1): readonly PreviewBranchParent[] {
-  if (!isRecord(value) || !Array.isArray(value.branches)) return [];
-  return value.branches.flatMap((branch): PreviewBranchParent[] => {
-    if (!isRecord(branch) || typeof branch.branchId !== 'string' || typeof branch.name !== 'string') return [];
-    const projectId = typeof branch.providerProjectId === 'string' ? branch.providerProjectId : branch.projectRef;
-    const matches = typeof branch.providerProjectId === 'string'
-      ? projectId === identity.providerResourceId && branch.branchId === identity.providerEnvironment
-      : branch.parentProjectRef === identity.providerResourceId && branch.projectRef === identity.providerEnvironment;
-    return matches && typeof projectId === 'string'
-      ? [{ title: branch.name, parentBranchRef: { providerProjectId: projectId, branchId: branch.branchId, displayName: branch.name } }] : [];
-  });
+/** The provider's neutral answer for the exact linked parent (`previewChoices`): its title, databases and roles. */
+export function readPreviewParent(value: unknown): PreviewParent | null {
+  if (!isRecord(value)) return null;
+  const parsed = DeploymentDataPreviewParentV1Schema.safeParse(value.previewParent);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Keep a choice among several offered names. Provider Save resolves a sole database or role on the child. */
+function keepChoice(options: readonly string[] | undefined, previous: string | undefined): string | undefined {
+  return options && options.length > 1 && previous && options.includes(previous) ? previous : undefined;
+}
+
+export function previewDataRow(parent: PreviewParent, input: Readonly<{ targetLinkId: string;
+  ownership: ManagedPreviewSelection['ownership']; database?: string; role?: string }>): ManagedPreviewSelection {
+  const database = keepChoice(parent.databases, input.database);
+  const role = keepChoice(parent.roles, input.role);
+  return { kind: 'managed', dataTargetLinkId: input.targetLinkId, ownership: input.ownership,
+    ...(database ? { database } : {}), ...(role ? { role } : {}),
+    parentBranchRef: { ...parent.parentBranchRef, displayName: parent.title } };
+}
+
+/** One parent changes in place; the template's other data rows stay as they are. */
+export function placePreviewDataRow(data: PreviewDataRows, previous: ManagedPreviewSelection | undefined,
+  next: ManagedPreviewSelection): PreviewDataRows {
+  const index = previous ? data.indexOf(previous) : -1;
+  const rest = data.filter((row, at) => at !== index && !(row.kind === 'managed' && row.dataTargetLinkId === next.dataTargetLinkId));
+  if (index < 0) return [...rest, next];
+  const before = data.slice(0, index).filter(row => rest.includes(row)).length;
+  return [...rest.slice(0, before), next, ...rest.slice(before)];
 }

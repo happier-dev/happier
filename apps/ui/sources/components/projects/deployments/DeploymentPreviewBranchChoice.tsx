@@ -6,35 +6,53 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 import { deploymentControllerActionTarget, type createDeploymentActions } from './deploymentActions';
 import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
-import { buildPreviewBranchReadInput, previewBranchTargets, readPreviewBranchParents,
-  type PreviewBranchTarget, type PreviewBranchParent } from './previewDatabaseBranches';
+import { buildPreviewBranchReadInput, placePreviewDataRow, previewBranchTargets, previewDataRow, readPreviewParent,
+  type PreviewBranchTarget, type PreviewParent } from './previewDatabaseBranches';
 
 type Template = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>;
+type ManagedSelection = Extract<Template['data'][number], { kind: 'managed' }>;
+type NameChoice = Readonly<{ field: 'database' | 'role'; value: string }>;
 type Inspect = ReturnType<typeof createDeploymentActions>['inspectPlatformTarget'];
 type InspectionFailure = Omit<Extract<Awaited<ReturnType<Inspect>>, { ok: false }>, 'ok'>;
 type ReadState = Readonly<{ kind: 'loading' | 'empty'; targetLinkId: string }>
   | Readonly<{ kind: 'failed'; targetLinkId: string; failure: InspectionFailure }>
-  | Readonly<{ kind: 'ready'; targetLinkId: string; parent: PreviewBranchParent }>;
+  | Readonly<{ kind: 'ready'; targetLinkId: string; parent: PreviewParent; selection: ManagedSelection }>;
 
-/** Choosing a linked parent records intent only. PR creation owns the later branch mutation. */
+function sameParent(a: PreviewParent['parentBranchRef'], b: PreviewParent['parentBranchRef']): boolean {
+  return a.providerProjectId === b.providerProjectId && a.branchId === b.branchId;
+}
+
+function sameSelection(previous: ManagedSelection | undefined, next: ManagedSelection): boolean {
+  return previous !== undefined && previous.dataTargetLinkId === next.dataTargetLinkId
+    && previous.ownership === next.ownership && sameParent(previous.parentBranchRef, next.parentBranchRef)
+    && previous.database === next.database && previous.role === next.role;
+}
+
+/**
+ * Choosing a linked parent records intent only. PR creation owns the later branch mutation. The provider's neutral
+ * parent answer names its databases and roles; a choice among them is asked only when there are several.
+ */
 export function DeploymentPreviewBranchChoice(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
   lifetime: ServerAccountScopeLifetime;
   inspect: Inspect;
   saving: boolean;
   onSave: (data: Template['data']) => void;
+  onPendingChange?: (pending: boolean) => void;
   testID: string;
 }>) {
   const { state, retry } = useDeploymentTargetDeclarations(props.lifetime);
   const candidates = React.useMemo(() => state.status === 'ready'
     ? previewBranchTargets(state.declarations, props.detail) : [], [state, props.detail]);
   const [open, setOpen] = React.useState(false);
-  const selected = props.detail.content?.previewTemplate?.data.find(entry => entry.kind === 'managed');
-  const selectedLinkId = selected?.kind === 'managed' ? selected.dataTargetLinkId : null;
+  const data = props.detail.content?.previewTemplate?.data ?? [];
+  const selected = data.find((entry): entry is ManagedSelection => entry.kind === 'managed');
+  const selectedLinkId = selected?.dataTargetLinkId ?? null;
   // This chooser names each link by its Artifact title, which declarations do not carry.
   const wanted = React.useMemo(() => (open ? candidates : candidates.filter(row => row.targetLink.id === selectedLinkId))
     .map(row => ({ targetLink: row.targetLink })),
@@ -49,43 +67,49 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
   const [read, setRead] = React.useState<ReadState | null>(null);
   const flight = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => flight.current?.abort(), []);
-  const selectedId = read?.targetLinkId ?? (selected?.kind === 'managed' ? selected.dataTargetLinkId : null);
+  const selectedId = read?.targetLinkId ?? selectedLinkId;
+  // Read completion uses the current template, even if another setting changed while the provider answered.
+  const stageSelection = useEventCallback((targetLinkId: string, parent: PreviewParent,
+    previous: ManagedSelection | undefined = selected, choice?: NameChoice) => {
+    const sameLink = previous?.dataTargetLinkId === targetLinkId ? previous : undefined;
+    const same = sameLink && sameParent(sameLink.parentBranchRef, parent.parentBranchRef) ? sameLink : undefined;
+    const selection = previewDataRow(parent, { targetLinkId, ownership: sameLink?.ownership ?? 'happierManaged',
+      ...(same?.database ? { database: same.database } : {}), ...(same?.role ? { role: same.role } : {}),
+      ...(choice ? { [choice.field]: choice.value } : {}) });
+    setRead({ kind: 'ready', targetLinkId, parent, selection });
+    const complete = (parent.databases.length < 2 || selection.database !== undefined)
+      && ((parent.roles?.length ?? 0) < 2 || selection.role !== undefined);
+    props.onPendingChange?.(!complete);
+    if (complete && !sameSelection(selected, selection) && !(choice && sameSelection(previous, selection))) {
+      props.onSave(placePreviewDataRow(data, selected, selection));
+    }
+  });
   const readBranches = async (target: PreviewBranchTarget) => {
     flight.current?.abort();
     const controller = new AbortController();
     flight.current = controller;
     const targetLinkId = target.targetLink.id;
+    props.onPendingChange?.(true);
     const input = buildPreviewBranchReadInput(props.detail, target);
     if (!input) { setRead({ kind: 'failed', targetLinkId, failure: { code: 'credential_unavailable' } }); return; }
     setRead({ kind: 'loading', targetLinkId });
-    let cursor: string | undefined;
-    do {
-      let result: Awaited<ReturnType<typeof props.inspect>>;
-      try {
-        result = await props.inspect(target.actionId, { ...input, ...(cursor ? { cursor } : {}) }, {
-          signal: controller.signal,
-          externalActionTarget: deploymentControllerActionTarget(props.detail.environment.controllerMachineId),
-        });
-      } catch (error: unknown) {
-        if (controller.signal.aborted) return;
-        const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'unknown_error';
-        setRead({ kind: 'failed', targetLinkId, failure: { code } });
-        return;
-      }
+    let result: Awaited<ReturnType<typeof props.inspect>>;
+    try {
+      result = await props.inspect(target.actionId, { ...input, previewChoices: true }, {
+        signal: controller.signal,
+        externalActionTarget: deploymentControllerActionTarget(props.detail.environment.controllerMachineId),
+      });
+    } catch (error: unknown) {
       if (controller.signal.aborted) return;
-      if (!result.ok) { setRead({ kind: 'failed', targetLinkId, failure: result }); return; }
-      const parent = readPreviewBranchParents(result.value, input.providerIdentity)[0];
-      if (parent) {
-        setRead({ kind: 'ready', targetLinkId, parent });
-        const ownership = selected?.kind === 'managed' && selected.dataTargetLinkId === targetLinkId
-          ? selected.ownership
-          : 'happierManaged';
-        props.onSave([{ kind: 'managed', dataTargetLinkId: targetLinkId, ownership, parentBranchRef: parent.parentBranchRef }]);
-        return;
-      }
-      cursor = isRecord(result.value) && typeof result.value.nextCursor === 'string' ? result.value.nextCursor : undefined;
-    } while (cursor);
-    setRead({ kind: 'empty', targetLinkId });
+      const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'unknown_error';
+      setRead({ kind: 'failed', targetLinkId, failure: { code } });
+      return;
+    }
+    if (controller.signal.aborted) return;
+    if (!result.ok) { setRead({ kind: 'failed', targetLinkId, failure: result }); return; }
+    const parent = readPreviewParent(result.value);
+    if (!parent) { setRead({ kind: 'empty', targetLinkId }); return; }
+    stageSelection(targetLinkId, parent, read?.kind === 'ready' && read.targetLinkId === targetLinkId ? read.selection : undefined);
   };
   const target = targets.find(entry => entry.targetLink.id === selectedId);
   const failure: InspectionFailure | null = state.status === 'failed' ? { code: state.code }
@@ -104,9 +128,21 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
         subtitle: t('projects.deployments.settingsSections.previewsDataParentBody'), showSelectedSubtitle: false,
         detailFormatter: () => loading ? t('common.loading')
           : read?.kind === 'ready' ? `${target?.title ?? ''} · ${read.parent.title}`
-            : target && selected?.kind === 'managed' && selected.dataTargetLinkId === target.targetLink.id && selected.parentBranchRef.displayName
-              ? `${target.title} · ${selected.parentBranchRef.displayName}` : target?.title ?? null,
+            : target && selected && selected.dataTargetLinkId === target.targetLink.id && selected.parentBranchRef.displayName
+              ? [target.title, selected.parentBranchRef.displayName, selected.database].filter(Boolean).join(' · ') : target?.title ?? null,
         itemProps: { accessoryLayout: 'adaptive', disabled: props.saving || state.status !== 'ready' || loading } }} />
+    {read?.kind === 'ready' ? (['database', 'role'] as const).map(field => {
+      const options = field === 'database' ? read.parent.databases : read.parent.roles ?? [];
+      if (options.length < 2) return null;
+      return (
+        <PreviewNameChoice key={field} testID={`${props.testID}.${field}`} options={options} value={read.selection[field] ?? null}
+          title={t(field === 'database' ? 'projects.deployments.settingsSections.previewsDataDatabase'
+            : 'projects.deployments.settingsSections.previewsDataRole')}
+          subtitle={t(field === 'database' ? 'projects.deployments.settingsSections.previewsDataDatabaseBody'
+            : 'projects.deployments.settingsSections.previewsDataRoleBody')}
+          disabled={props.saving} onChoose={value => stageSelection(read.targetLinkId, read.parent, read.selection, { field, value })} />
+      );
+    }) : null}
     {failure ? (
       <SurfaceStateCard testID={`${props.testID}.failed`} size="line" kind="error"
         title={t('projects.deployments.platformLink.refused')}
@@ -121,4 +157,17 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
       <Item testID={`${props.testID}.empty`} title={t('projects.deployments.settingsSections.previewsDataUnavailable')} mode="info" />
     ) : null}
   </>;
+}
+
+/** A database or role on the linked parent, asked only when the provider names several. */
+function PreviewNameChoice(props: Readonly<{ testID: string; title: string; subtitle: string; options: readonly string[];
+  value: string | null; disabled: boolean; onChoose: (value: string) => void }>) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <DropdownMenu testID={props.testID} open={open} onOpenChange={setOpen}
+      items={props.options.map(name => ({ id: name, title: name }))} selectedId={props.value}
+      onSelect={id => { setOpen(false); props.onChoose(id); }}
+      itemTrigger={{ title: props.title, subtitle: props.subtitle, showSelectedSubtitle: false,
+        itemProps: { accessoryLayout: 'adaptive', disabled: props.disabled } }} />
+  );
 }

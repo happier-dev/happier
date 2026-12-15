@@ -267,6 +267,13 @@ template offers **Approve each commit**, you can admit fork previews one
 reviewed head commit at a time. Fork previews start without the parent
 Environment's data or secret bindings. For eligible non-fork previews, choose
 the data option your template offers, such as an empty database.
+The managed database in the template must match its linked parent. Neon
+resets the new branch's selected role password before saving its connection.
+If an interrupted Create leaves an unused Neon branch without a saved
+connection, delete the branch in Neon and create it again with **Save** enabled.
+Supabase waits for the preview branch to report that it is healthy before
+saving its connection. If either connection cannot be saved, the preview
+does not deploy.
 See [Saved Secret bindings](/plugins/services/secrets) for how integrations
 carry references into a later approved operation.
 

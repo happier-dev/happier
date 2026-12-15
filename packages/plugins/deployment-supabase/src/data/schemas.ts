@@ -1,7 +1,8 @@
 import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetPreparationBaseV1ProtocolSchema, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import type { DeploymentTargetPreparationBaseV1, JsonValue } from '@happier-dev/plugin-sdk';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
-  DeploymentDataParentBranchRefV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+  DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewParentV1ProtocolSchema,
+  DeploymentTargetPreviewChoicesV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginJsonSchema, ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 
 const string = defineProtocolString({ minLength: 1 });
@@ -24,7 +25,7 @@ export const operands = {
   'projects-link': defineProtocolObject({ projectRef: string }, closed),
   'projects-delete': defineProtocolObject({}, closed),
   'projects-observe': defineProtocolObject({}, closed),
-  'branches-list': defineProtocolObject({}, closed),
+  'branches-list': defineProtocolObject({ previewChoices: DeploymentTargetPreviewChoicesV1ProtocolSchema.optional() }, closed),
   'branches-create': defineProtocolObject({ name: string, gitBranch: string.optional(), withData: defineProtocolLiteral(false),
     parentBranchRef: DeploymentDataParentBranchRefV1ProtocolSchema.optional() }, closed),
   'branches-delete': defineProtocolObject({}, closed),
@@ -97,7 +98,8 @@ export function resultSchema(operation: Operation): PluginJsonSchema {
       subscription: literal('organization'), price: literal('unknown'), entitlementsObserved: b, desiredInstanceSize: s }, ['desiredInstanceSize']);
     case 'projects-provision': return { anyOf: [nativeResult, unknownProject, unavailable] };
     case 'projects-link': return nativeResult;
-    case 'branches-list': return resultObject({ branches: array(branchResult) });
+    case 'branches-list': return resultObject({ branches: array(branchResult),
+      previewParent: DeploymentDataPreviewParentV1ProtocolSchema.jsonSchema }, ['previewParent']);
     case 'branches-create': return { anyOf: [resultObject({ ...branchResult.properties, status: literal('provisioned'), providerStatus: s, ready: b,
       providerIdentity: identityResult, providerEnvironment: environmentResult }, ['gitBranch']), resultObject({ status: literal('outcome_unknown'), parentProjectRef: s, recovery: s, code: s, projectRef: s }, ['code', 'projectRef'])] };
     case 'branches-delete': return resultObject({ status: { type: 'string', enum: ['deleted', 'outcome_unknown'] }, branchProjectRef: s, code: s }, ['code']);

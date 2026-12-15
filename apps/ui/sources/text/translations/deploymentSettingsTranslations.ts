@@ -255,6 +255,10 @@ export type DeploymentSettingsTranslations = Readonly<{
   previewsDataNone: string;
   previewsDataParent: string;
   previewsDataParentBody: string;
+  previewsDataDatabase: string;
+  previewsDataDatabaseBody: string;
+  previewsDataRole: string;
+  previewsDataRoleBody: string;
   previewsDataOwnUnavailable: string;
   previewsDataBranchUnavailable: string;
   previewsForks: string;
@@ -424,6 +428,10 @@ export const deploymentSettingsTranslations = {
     previewsDataNone: 'None',
     previewsDataParent: "Branched from",
     previewsDataParentBody: "Each pull request gets a branch with no data copied, deleted when the pull request closes",
+    previewsDataDatabase: "Database",
+    previewsDataDatabaseBody: "Which database each preview branch connects to",
+    previewsDataRole: "Role",
+    previewsDataRoleBody: "The database role previews connect as",
     previewsDataOwnUnavailable: "Its own database is set up by an agent",
     previewsDataBranchUnavailable: "Branching needs a linked database that supports it",
     previewsForks: "Pull requests from forks don't get previews",

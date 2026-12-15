@@ -59,7 +59,7 @@ type PreviewTemplateRowsProps = Readonly<{
   /** The captured Home/Account the Project repository is read under; absent while it is not current. */
   lifetime: ServerAccountScopeLifetime | null;
   unresolvedData?: 'own' | 'branch';
-  onDataChoice?: (choice: PreviewData) => void;
+  onUnresolvedData?: (choice: 'own' | 'branch' | undefined) => void;
   requireRuntimeChoice?: boolean;
   onRuntimeChoice?: () => void;
   testID: string;
@@ -104,7 +104,8 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
   };
   const link = runtimeLinks.find((candidate) => candidate.id === template.runtimeTargetLinkId);
   const sharesProduction = template.runtimeTargetLinkId === (props.detail.environment.runtimeTargetLinkId ?? props.detail.runtimeTargetLink?.id);
-  const dataKind = props.unresolvedData ?? previewDataKind(template);
+  const savedDataKind = previewDataKind(template);
+  const dataKind = props.unresolvedData ?? savedDataKind;
   const save = (patch: Partial<PreviewTemplate>) => onSave?.({ ...template, ...patch });
   const enable = async () => {
     if (!props.prepareWatcher || !props.lifetime || watcherBusy) return;
@@ -226,11 +227,15 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
           value={choosingBranch ? 'branch' : dataKind}
           disabled={props.saving}
           onChange={(next) => {
-            props.onDataChoice?.(next);
             setChoosingBranch(next === 'branch');
-            if (next === 'own' && !seenData.own && !nativeSelection) { openNative(); return; }
+            if (next === 'own' && !seenData.own && !nativeSelection) {
+              props.onUnresolvedData?.('own');
+              openNative();
+              return;
+            }
             if (next === dataKind) return;
-            const data = next === 'none' ? [] : seenData[next];
+            const data = next === 'none' ? [] : next === savedDataKind ? template.data : seenData[next];
+            props.onUnresolvedData?.(next === 'none' || data ? undefined : next);
             if (data) save({ data });
           }}
         />
@@ -250,7 +255,8 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
       ) : null}
       {onSave && props.lifetime && props.inspect && (choosingBranch || dataKind === 'branch') ? (
         <DeploymentPreviewBranchChoice detail={props.detail} lifetime={props.lifetime} inspect={props.inspect}
-          saving={props.saving} onSave={(data) => save({ data })} testID={`${props.testID}.branch`} />
+          saving={props.saving} onSave={(data) => save({ data })}
+          onPendingChange={pending => props.onUnresolvedData?.(pending ? 'branch' : undefined)} testID={`${props.testID}.branch`} />
       ) : null}
       {onSave && props.prepareForkPolicy ? (
         <PreviewForkChoice environment={props.detail.environment} template={template} prepare={props.prepareForkPolicy}
@@ -403,6 +409,7 @@ function PreviewTurnOnRow(props: Readonly<{
   const watcherChoice = watcher && watcher.options.length !== 1
     ? <PreviewWatcherChoice watcher={watcher} lifetime={props.lifetime} value={watcherAccount}
       onChoose={setWatcherAccount} onConnected={start} testID={props.testID} /> : null;
+  const canSave = !props.saving && !requireRuntimeChoice && !unresolvedData && (!watcher || Boolean(watcherAccount));
   // The template rows below carry the one Runs on row for the draft.
   if (draft) return <>
     {watcherChoice}
@@ -412,18 +419,17 @@ function PreviewTurnOnRow(props: Readonly<{
         : 'projects.deployments.settingsSections.previewsDataBranch')}
       subtitle={sourceWord(defaults.sources.previewDatabase)} mode="info" /> : null}
     <PreviewTemplateRows {...props} detail={{ ...props.detail, content: { ...props.detail.content, previewTemplate: draft } }}
-      saving={props.saving} onSave={setDraft} prepareWatcher={null}
-      unresolvedData={draft.data.length === 0 ? unresolvedData : undefined}
-      onDataChoice={choice => setUnresolvedData(choice === 'none' ? undefined : choice)}
+      saving={props.saving} onSave={next => {
+        if (next.data !== draft.data) setUnresolvedData(undefined);
+        setDraft(next);
+      }} prepareWatcher={null}
+      unresolvedData={unresolvedData} onUnresolvedData={setUnresolvedData}
       requireRuntimeChoice={requireRuntimeChoice} onRuntimeChoice={() => setRequireRuntimeChoice(false)} />
     <Item title={t('projects.deployments.settingsSections.previewEditor.configure')} rightElement={<View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
       <SectionActionButton title={t('common.cancel')} onPress={() => { setDraft(null); setDefaults(null); setWatcher(null); }} />
       <SectionActionButton testID={`${props.testID}.setup.save`} title={t('common.save')}
-        disabled={props.saving || requireRuntimeChoice || Boolean(unresolvedData && draft.data.length === 0) || Boolean(watcher && !watcherAccount)}
-        onPress={() => {
-          if (!requireRuntimeChoice && !(unresolvedData && draft.data.length === 0) && (!watcher || watcherAccount))
-            props.onSave(draft, draft.enabled ? watcherAccount : undefined);
-        }} />
+        disabled={!canSave}
+        onPress={() => { if (canSave) props.onSave(draft, draft.enabled ? watcherAccount : undefined); }} />
     </View>} />
   </>;
   return (

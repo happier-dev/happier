@@ -408,6 +408,8 @@ export type DeploymentsActionInputById = {
                         branchId: string;
                         displayName?: string | undefined;
                     };
+                    database?: string | undefined;
+                    role?: string | undefined;
                 } | {
                     kind: 'template';
                     templateRef: ActionDtoShape_3fe64c47497afbd8;

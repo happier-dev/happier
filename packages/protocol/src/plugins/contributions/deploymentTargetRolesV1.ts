@@ -12,7 +12,7 @@ import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.
 import { ScmBranchSourceRefSchema } from '../../scm/remoteNormalization.js';
 import { ScmCommitOidSchema } from '../../scm/commitPublication.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
-import { defineProtocolJsonValue, defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
+import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
 import { ManagedServiceNativeLogCursorV1Schema, ManagedServiceNativeLogResultV1Schema } from '../../local/services/nativeLogsV1.js';
 import { MachineDeploymentServiceIdentityV1Schema } from '../../local/services/serviceIdentityV1.js';
 import { DeploymentDomainProviderResultV1Schema, DeploymentDomainProviderZoneV1Schema } from '../../deployments/deploymentDomainProviderResultV1.js';
@@ -232,9 +232,11 @@ export const DeploymentTargetDataInputV1Schema = lazyZodSchema(() => z.extend(De
 }));
 export type DeploymentTargetDataInputV1 = z.infer<typeof DeploymentTargetDataInputV1Schema>;
 export const DeploymentTargetDataInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetDataInputV1Schema);
+export const DeploymentTargetPreviewChoicesV1ProtocolSchema = defineProtocolLiteral(true);
 /** Only branch-list reads carry the provider's opaque continuation cursor. */
 export const DeploymentTargetBranchesListInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetDataInputV1Schema, {
     cursor: z.optional(id),
+    previewChoices: z.optional(asProtocolZod(DeploymentTargetPreviewChoicesV1ProtocolSchema)),
 }));
 export const DeploymentTargetBranchesListInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetBranchesListInputV1Schema);
 /** These are exact private-link operands supplied by the canonical bindings owner. */

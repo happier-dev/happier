@@ -63,6 +63,78 @@ async function host(respond: (request: HttpRequest) => unknown | Promise<unknown
 }
 
 describe('activated Supabase managed data target', () => {
+  it('reads real database names for the exact linked parent without offering role choice', async () => {
+    const h = await host(request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/v1/projects/parent-ref/branches') return [{ id: 'parent-uuid', name: 'Main', project_ref: 'parent-ref',
+        parent_project_ref: 'parent-ref', persistent: true }];
+      if (path === '/v1/projects/parent-ref/config/database/pooler') return [
+        { db_host: 'pool.example', db_port: 6543, db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'transaction' },
+        { db_host: 'pool.example', db_port: 5432, db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'session' },
+      ];
+      throw new Error('Expected only exact linked parent reads');
+    });
+    try {
+      expect(await h.kit.invokeAction('branches-list', { ...linked, previewChoices: true })).toMatchObject({ previewParent: {
+        parentBranchRef: { providerProjectId: 'parent-ref', branchId: 'parent-ref' }, title: 'Main', databases: ['postgres'],
+      } });
+      expect(h.saved).toEqual([]);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('refuses a saved database missing from the exact selected branch before secret custody', async () => {
+    const h = await host(request => {
+      expect(new URL(request.url).pathname).toBe('/v1/projects/parent-ref/config/database/pooler');
+      return [{ db_host: 'pool.example', db_port: 6543, db_user: 'postgres.parent-ref', db_name: 'other', pool_mode: 'transaction' }];
+    });
+    try {
+      await expect(h.kit.invokeAction('connections-save', { ...linked, id: 'database', purpose: 'data.connection',
+        audience: {}, database: 'selected', secrets: { DATABASE_URL: { label: 'App' }, DIRECT_URL: { label: 'Migrations' } } }))
+        .rejects.toMatchObject({ code: 'supabase_preview_database_unavailable' });
+      expect(h.saved).toEqual([]);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it.each(['ACTIVE_HEALTHY', 'INIT_FAILED', 'RESTORE_FAILED', 'PAUSE_FAILED', 'REMOVED'] as const)(
+    'settles a starting preview branch from the Supabase status %s before reading its poolers', async status => {
+      const branchRef = 'preview-ref';
+      const selected = { ...linked, providerIdentity: { ...linked.providerIdentity!, providerEnvironment: branchRef },
+        providerEnvironment: { kind: 'native', selection: { branchId: branchRef } } };
+      const { password: _password, ...save } = pair;
+      let observations = 0;
+      // Management API v1 Get branch config, read 2026-12-14. Supabase
+      // returns status beside the selected branch's own connection material.
+      const h = await host(request => {
+        const path = new URL(request.url).pathname;
+        if (path === `/v1/branches/${branchRef}`) {
+          observations++;
+          const observed = observations === 1 ? 'COMING_UP' : status;
+          return { ref: branchRef, status: observed, postgres_version: '17', postgres_engine: '17',
+            release_channel: 'ga', db_host: `db.${branchRef}.supabase.co`, db_port: 5432,
+            ...(observed === 'ACTIVE_HEALTHY' ? { db_pass: 'preview-branch-fixture' } : {}) };
+        }
+        expect(path).toBe(`/v1/projects/${branchRef}/config/database/pooler`);
+        if (observations < 2 || status !== 'ACTIVE_HEALTHY') return [];
+        return [
+          { db_host: 'pool.example', db_port: 6543, db_user: `postgres.${branchRef}`, db_name: 'postgres', pool_mode: 'transaction' },
+          { db_host: 'pool.example', db_port: 5432, db_user: `postgres.${branchRef}`, db_name: 'postgres', pool_mode: 'session' },
+        ];
+      });
+      try {
+        const saving = h.kit.invokeAction('connections-save', { ...selected, ...save, database: 'postgres' });
+        if (status === 'ACTIVE_HEALTHY') {
+          await expect(saving).resolves.toMatchObject({ status: 'complete' });
+          expect(h.saved.map(item => new URL(item.value).password)).toEqual(['preview-branch-fixture', 'preview-branch-fixture']);
+        } else {
+          await expect(saving).rejects.toMatchObject({ code: 'supabase_preview_branch_not_ready', details: { providerStatus: status } });
+          expect(h.saved).toEqual([]);
+          expect(h.requests.map(request => new URL(request.url).pathname)).toEqual([
+            `/v1/branches/${branchRef}`, `/v1/branches/${branchRef}`,
+          ]);
+        }
+      } finally { await h.kit.dispose(); }
+    });
+
   it('carries a missing account selection through project deletion', async () => {
     const refusal = new PluginError({ code: 'plugin_host_access_resource_not_selected',
       message: 'Choose a Connected Account for this purpose.' });
@@ -218,7 +290,7 @@ describe('activated Supabase managed data target', () => {
         .toEqual(expect.arrayContaining(['ui', 'agent', 'mcp']));
       expect(entry.manifest.contributes.deploymentTargets).toEqual([expect.objectContaining({ role: 'data', targetKind: 'supabase',
         dataV1: expect.objectContaining({ projects: expect.objectContaining({ provision: 'projects-provision', link: 'projects-link' }),
-          branches: expect.objectContaining({ create: 'branches-create', delete: 'branches-delete' }), connectionSecret: { save: 'connections-save' } }) })]);
+          branches: expect.objectContaining({ create: 'branches-create', delete: 'branches-delete' }), connectionSecret: expect.objectContaining({ save: 'connections-save', previewInput: expect.any(Object) }) }) })]);
       const target = entry.manifest.contributes.deploymentTargets?.[0];
       if (target?.role !== 'data') throw new Error('Missing Supabase data target');
       expect(target.dataV1).not.toHaveProperty('query');
@@ -426,14 +498,14 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('creates from the saved parent project ref independently of root link and branch UUID', async () => {
-    const parentBranchRef = { providerProjectId: 'saved-parent-project', branchId: 'saved-parent-uuid' };
+  it('creates from the linked branch project ref instead of the root project ref', async () => {
+    const parentBranchRef = { providerProjectId: 'root-project', branchId: 'saved-parent-project' };
     const h = await host(() => ({ id: 'created-uuid', name: 'Preview', project_ref: 'created-ref',
-      parent_project_ref: parentBranchRef.providerProjectId, persistent: false, preview_project_status: 'ACTIVE_HEALTHY' }));
+      parent_project_ref: parentBranchRef.branchId, persistent: false, preview_project_status: 'ACTIVE_HEALTHY' }));
     try {
       const result = await h.kit.invokeAction('branches-create', { ...linked,
-        providerEnvironment: { kind: 'native', selection: { branchId: 'current-parent-project' } },
-        providerIdentity: { ...linked.providerIdentity, providerResourceId: 'root-project', providerEnvironment: 'current-parent-project' },
+        providerEnvironment: { kind: 'native', selection: { branchId: 'saved-parent-project' } },
+        providerIdentity: { ...linked.providerIdentity, providerResourceId: 'root-project', providerEnvironment: 'saved-parent-project' },
         name: 'Preview', withData: false, parentBranchRef });
       expect(result).toMatchObject({ status: 'provisioned', projectRef: 'created-ref', parentProjectRef: 'saved-parent-project',
         providerIdentity: { providerResourceId: 'saved-parent-project', providerEnvironment: 'created-ref' } });

@@ -1,6 +1,15 @@
+import nacl from 'tweetnacl';
 import { resolve } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
+import * as identityStore from '@/daemon/identity/store';
+import { EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
+import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { PluginAccountStorageMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretResourceMaterialsResponseV1Schema, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -10,7 +19,9 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointSto
     sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
     openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 }
     from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema,
+    QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema,
+    sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -28,7 +39,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { DurableWorkflowCoordinatorStore } from './production';
-import { createWorkflowCoordinator } from './coordinator';
+import { createWorkflowCoordinator, workflowInvocationKey } from './coordinator';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { accountSettingsParse, ApprovalRequestV2Schema } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -49,6 +60,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { WorkflowActionInputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
 // Node's provider HTTP uses Undici; share the fixture boundary with portable fetch.
 vi.mock('undici', async importOriginal => ({
@@ -98,47 +110,56 @@ describe('Workflow preview data creation capture composition', () => {
             } finally { await mounted.dispose(); restoreHttp(); await app.close(); }
         });
 
-    it('executes saved managed data intent through the preview factory before holding deployment approval', async () => {
+    it.each([
+        { name: 'reports a missing Supabase connection and keeps the branch for Close', providerKind: 'supabase' },
+        { name: 'creates Neon with its own password and binds the saved connections before Deploy approval', providerKind: 'neon' },
+    ] as const)('$name', async ({ providerKind }) => {
+        const isNeon = providerKind === 'neon';
+        const plugin = isNeon ? neon : supabase;
+        const folder = `deployment-${providerKind}`;
         const accountId = 'account-A', runId = 'ca00a439-791a-4bde-b332-d310c218799e';
         const origin = 'https://preview-capture-home.test', machineId = 'host';
         const app = fastify();
         const authored = await registerAuthoredAccountActionRelease(app, accountId, { primary: {
-            manifest: supabase.manifest,
-            projectRoot: resolve(import.meta.dirname, '../../../../../packages/plugins/deployment-supabase'),
-            entryPath: resolve(import.meta.dirname, '../../../../../packages/plugins/deployment-supabase/src/index.ts'),
+            manifest: plugin.manifest,
+            projectRoot: resolve(import.meta.dirname, '../../../../../packages/plugins', folder),
+            entryPath: resolve(import.meta.dirname, '../../../../../packages/plugins', folder, 'src/index.ts'),
         } });
         const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const credentials = { token, encryption: null };
-        const action = { pluginId: supabase.manifest.id, localId: 'branches-create' };
+        const action = { pluginId: plugin.manifest.id, localId: 'branches-create' };
         const actionId = `${action.pluginId}/actions/${action.localId}`;
-        const declaration = supabase.manifest.contributes.actions?.find(candidate => candidate.id === action.localId);
-        const descriptor = supabase.manifest.contributes.connectedAccountDescriptors?.[0];
-        if (!declaration || !descriptor) throw new Error('Supabase declarations required');
-        const credentialRef = { service: { pluginId: supabase.manifest.id, localId: descriptor.id }, accountId: 'connected-A' };
+        const saveActionId = `${action.pluginId}/actions/connections-save`;
+        const descriptor = plugin.manifest.contributes.connectedAccountDescriptors?.[0];
+        if (!descriptor) throw new Error('Provider credentials declaration required');
+        const credentialRef = { service: { pluginId: plugin.manifest.id, localId: descriptor.id }, accountId: 'connected-A' };
+        const parentBranchId = isNeon ? 'parent-branch-A' : 'parent-project-A';
+        const parentProjectId = 'root-project-A';
         const provider = DeploymentTargetLinkProviderContentV1Schema.parse({ credentialPrincipal: { kind: 'account', accountId,
             purpose: { consumer: action, purpose: 'deploy-manage' }, target: { kind: 'account', account: credentialRef } },
-            providerIdentity: { providerAccountId: 'organization-A', providerResourceId: 'root-project-A', providerEnvironment: 'parent-project-A' },
-            providerEnvironment: { kind: 'native', selection: { branchId: 'parent-project-A' } } });
+            providerIdentity: { providerAccountId: 'organization-A', providerResourceId: 'root-project-A', providerEnvironment: parentBranchId },
+            providerEnvironment: { kind: 'native', selection: { branchId: parentBranchId } } });
         const repository = { kind: 'github' as const, deployment: 'https://forge.example/enterprise', repository: 'owner/app' };
         const event = { id: '17', number: 17, action: 'opened' as const, headSha: 'a'.repeat(40), headRef: 'feature/data', baseRef: 'main',
             baseRepository: repository, headRepository: repository, author: { id: 'contributor', login: 'contributor', kind: 'human' as const } };
         const baseline = createDeploymentEnvironmentDetailV1();
         const template = createDeploymentEnvironmentHeaderV1({ id: 'template-A', serverId: 'home', createdByAccountId: accountId, projectSourceId: 'repository-source',
             owner: { kind: 'account', accountId }, controllerMachineId: machineId, runtimeTargetLinkId: 'template-runtime',
-            contentArtifactId: 'template-content' });
+            buildMachineId: machineId, contentArtifactId: 'template-content' });
         const runtime = createDeploymentTargetLinkHeaderV1({ id: 'template-runtime', environmentId: template.id, createdByAccountId: accountId,
             machines: [machineId], members: [{ machineId, installationId: 'installation-host', state: 'active' }],
             contentArtifactId: 'template-runtime-content' });
         const data = createDeploymentTargetLinkHeaderV1({ id: 'template-data', environmentId: template.id, createdByAccountId: accountId,
-            role: 'data', targetKind: 'supabase', machines: [], members: [], contentArtifactId: 'template-data-content',
-            source: { kind: 'plugin', contribution: { pluginId: supabase.manifest.id, localId: 'database' } } });
-        // Supabase's selected parent project ref and branch UUID differ from the root linked project.
+            role: 'data', targetKind: providerKind, machines: [], members: [], contentArtifactId: 'template-data-content',
+            source: { kind: 'plugin', contribution: { pluginId: plugin.manifest.id, localId: 'database' } } });
+        // Supabase uses the selected child project's ref as its branch coordinate.
         const content = { ...baseline.content, definition: { kind: 'repository' as const, ref: 'main', compose: {
             path: 'compose.yaml', profiles: [], services: ['app'], primaryService: 'app' } },
             previewTemplate: { v: 1 as const, enabled: true, forkPreviews: 'off' as const, repository,
                 runtimeTargetLinkId: runtime.id, domain: null, bindingBlueprints: [], data: [{ kind: 'managed' as const,
-                    dataTargetLinkId: data.id, ownership: 'providerNative' as const,
-                    parentBranchRef: { providerProjectId: 'parent-project-A', branchId: 'parent-branch-A' } }] } };
+                    dataTargetLinkId: data.id, ownership: 'happierManaged' as const, database: 'saved-preview-db',
+                    ...(isNeon ? { role: 'preview_owner' } : {}),
+                    parentBranchRef: { providerProjectId: parentProjectId, branchId: parentBranchId } }] } };
         const seed = (id: string, kind: string, value: unknown) => authored.artifacts.seed(id,
             encodePlainArtifactStoredContent({ kind, title: 'Preview' }), encodePlainArtifactStoredContent({ body: JSON.stringify(value) }));
         seed(template.contentArtifactId, 'deployment-environment.v1', content);
@@ -182,6 +203,7 @@ describe('Workflow preview data creation capture composition', () => {
             if (!input.firstTargetLink || !input.previewDataTargetLinks?.length) throw new Error('Real host preview bootstrap required');
             const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment-A', serverId: 'home', createdByAccountId: accountId,
                 owner: { kind: 'account', accountId }, projectSourceId: input.projectSourceId, controllerMachineId: machineId, revision: 3,
+                buildMachineId: input.buildMachineId,
                 contentArtifactId: input.contentArtifactId, contentHeaderVersion: input.contentHeaderVersion,
                 contentBodyVersion: input.contentBodyVersion, runtimeTargetLinkId: 'preview-runtime', purpose: 'preview',
                 previewTemplateEnvironmentId: template.id, previewRepositoryId: 'repository-identity',
@@ -212,9 +234,104 @@ describe('Workflow preview data creation capture composition', () => {
             return { ok: true, environmentId: current.environment.id, revision: current.environment.revision,
                 targetLinkId: linked.id, targetLinkRevision: linked.revision };
         });
+        const savedResources = new Map<string, SavedSecretResourceMaterialV1>();
+        const bindingWrites: Array<ReturnType<typeof DeploymentBindingsSetStorageInputV1Schema.parse>> = [];
+        if (isNeon) {
+            const keys = await machineSecretGrantTestKeys(new Uint8Array(32).fill(17));
+            const installation = { machineId, installationId: 'installation-host', ...keys.wire };
+            vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+                installationId: installation.installationId, publicKey: installation.publicKey,
+                privateKey: Buffer.from(nacl.sign.keyPair.fromSeed(keys.seed).secretKey).toString('base64url'), createdAt: 1 });
+            const kvPath = `/v1/account/plugin-storage/${plugin.manifest.id}`;
+            let kv: ReturnType<typeof PluginAccountStorageMutationRequestV1Schema.parse>['content'] = null;
+            app.get(kvPath, async () => kv ? { status: 'present', revision: 1, content: kv } : { status: 'absent' });
+            app.post(kvPath, async request => {
+                const write = PluginAccountStorageMutationRequestV1Schema.parse(request.body);
+                expect(write.expectedRevision).toBe('absent');
+                expect(kv).toBeNull();
+                kv = write.content;
+                return { status: 'updated', revision: 1 };
+            });
+            app.post(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'], async request => {
+                const secret = SharedSavedSecretCreateInputV1Schema.parse(request.body);
+                const material = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+                    resourceId: secret.resourceId, encryptionMode: 'plain', storedContent: secret.storedContent, recipientEnvelope: null,
+                    entry: { ref: `happier:shared-secret:v1:${secret.resourceId}`, source: 'shared_resource', relationship: 'owner',
+                        ownerAccountId: accountId, name: secret.displayName, kind: secret.kind, revision: 1,
+                        materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                }] }).resources[0]!;
+                savedResources.set(secret.resourceId, material);
+                mutations.push('secret-save');
+                return { resourceId: secret.resourceId, revision: material.entry.revision };
+            });
+            app.get('/v1/account/saved-secrets/resources/materials', async () => ({ resources: [...savedResources.values()] }));
+            app.post<{ Params: { environmentId: string } }>('/v1/deployments/environments/:environmentId/secret-launch-admission', async request => {
+                EnvironmentSecretAdmissionRequestV1Schema.parse(request.body);
+                const current = environments.get(request.params.environmentId)!;
+                return { ok: true, grants: [], bindingPreparation: { runtimeInstallations: [installation],
+                    ...(current.environment.buildMachineId === installation.machineId ? { buildInstallation: installation } : {}) } };
+            });
+            app.post<{ Params: { environmentId: string } }>('/v1/deployments/environments/:environmentId/bindings', async request => {
+                const current = environments.get(request.params.environmentId)!;
+                const bindings = DeploymentBindingsSetStorageInputV1Schema.parse(request.body);
+                expect(bindings.expectedRevision).toBe(current.environment.revision);
+                bindingWrites.push(bindings);
+                current.environment = { ...current.environment, revision: current.environment.revision + 1,
+                    contentArtifactId: bindings.contentArtifactId, contentHeaderVersion: bindings.contentHeaderVersion,
+                    contentBodyVersion: bindings.contentBodyVersion };
+                mutations.push('bind');
+                return { ok: true, environmentId: current.environment.id, revision: current.environment.revision };
+            });
+        }
         const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: credentialRef, status: 'connected', authenticationModeId: 'token',
             revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationReady: true,
-            configurationRevision: null, kind: 'token', expiresAt: null, displayName: 'Original Supabase', scopes: [] });
+            configurationRevision: 'selected-config', kind: 'token', expiresAt: null, displayName: 'Original provider account', scopes: [] });
+        const features = { features: { connectedServices: { enabled: true } }, capabilities: {
+            serverIdentity: { serverIdentityId: 'home' }, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+        } };
+        app.get('/v1/features', async () => features);
+        app.get('/v1/features/authenticated', async () => features);
+        app.get('/v1/account/entity-rows/connected-accounts/purposes', async () => ({
+            status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
+        }));
+        app.get('/v4/connect/qualified/accounts', async () => ({ service: credentialRef.service, accounts: [profile] }));
+        let credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+            ref: credentialRef, authenticationModeId: profile.authenticationModeId, revisionSemantics: profile.revisionSemantics,
+            credentialRevision: profile.credentialRevision, configurationRevision: profile.configurationRevision, metadata: { scopes: [] },
+            content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+                payload: { v: 1, values: { token: 'original-A' } }, randomBytes: length => new Uint8Array(length) }),
+        });
+        const configuration = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
+            target: { kind: 'account', ref: credentialRef }, authenticationModeId: profile.authenticationModeId,
+            revisionSemantics: profile.revisionSemantics, credentialRevision: profile.credentialRevision,
+            configurationRevision: profile.configurationRevision,
+            configurationContent: sealQualifiedConnectedAccountContentEnvelope({ kind: 'configuration', accountMode: 'plain',
+                payload: { values: isNeon ? { organizationId: 'organization-A' }
+                    : { organizationSlug: 'organization-A', projectRef: parentBranchId }, secretRefs: {} },
+                randomBytes: length => new Uint8Array(length) }) });
+        app.get('/v4/connect/qualified/credential', async () => credential);
+        app.get('/v4/connect/qualified/configuration', async () => configuration);
+        app.patch('/v4/connect/qualified/credential/health', async request => {
+            const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(request.body);
+            expect(patch.ref).toEqual(credentialRef);
+            expect(patch.expectedCredentialRevision).toBe(credential.credentialRevision);
+            expect(patch.expectedConfigurationRevision).toBe(credential.configurationRevision);
+            credential = { ...credential, health: patch.health };
+            return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse({ success: true,
+                credentialRevision: credential.credentialRevision, configurationRevision: credential.configurationRevision });
+        });
+        let runStorage: ReturnType<typeof createWorkflowRunStorageTestkit> | undefined;
+        app.post<{ Body: { operation: 'get' | 'run-key.census' | 'invocations.get'; runId: string; invocationId?: string } }>(
+            WORKFLOW_RUN_STORAGE_HTTP_PATH, async request => {
+                expect(request.body.runId).toBe(runId);
+                expect(['get', 'run-key.census', 'invocations.get']).toContain(request.body.operation);
+                if (!runStorage) throw new Error('Workflow storage was not initialized');
+                return runStorage.execute(request.body);
+            });
+        app.addHook('onResponse', async (request, reply) => {
+            if (reply.statusCode === 404) homeErrors.push({ path: new URL(request.url, origin).pathname, message: 'route not found' });
+        });
         const purposeOwner = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: accountId,
             store: { read: async () => ({ v: 1, bindings: [] }), update: async () => { throw new Error('No preference writes'); },
                 subscribe: () => ({ dispose() {} }) }, selectTarget: async () => { throw new Error('No interactive selection'); },
@@ -225,9 +342,70 @@ describe('Workflow preview data creation capture composition', () => {
                 return { kind: 'httpHeaders', headers: { authorization: 'Bearer original-A' } }; },
             projectTargetAccounts: async () => [], assertTargetAccountMaterializable: async () => undefined });
         const providerRequests: { pathname: string; body: unknown; authorization: string | null }[] = [];
+        const neonBranch = { id: 'child-branch-A', project_id: parentProjectId, parent_id: parentBranchId,
+            name: 'pr-17', default: false, protected: false, current_state: 'ready' };
+        const neonParent = { id: parentBranchId, project_id: parentProjectId, name: 'main', default: true,
+            protected: true, current_state: 'ready' };
+        const neonProject = { id: parentProjectId, name: 'App', org_id: 'organization-A', region_id: 'aws-us-east-2' };
+        const neonEndpoint = { id: 'endpoint-child', branch_id: neonBranch.id, type: 'read_write' };
+        const neonRole = { name: 'preview_owner', branch_id: neonBranch.id };
+        const neonDatabase = { name: 'saved-preview-db', branch_id: neonBranch.id };
+        let neonAnnotation: unknown;
+        let neonReset = false;
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
             const parsed = new URL(String(url));
-            if (parsed.origin === origin) return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'home' } } });
+            if (parsed.origin === origin) return Response.json(features);
+            if (isNeon && parsed.hostname === 'console.neon.tech') {
+                const projectPath = `/api/v2/projects/${parentProjectId}`;
+                const branchPath = `${projectPath}/branches/${neonBranch.id}`;
+                if (init?.method === 'POST' && parsed.pathname === `${projectPath}/branches`) {
+                    const body = await new Response(init.body).json();
+                    expect(body.branch).toMatchObject({ name: 'pr-17', parent_id: parentBranchId, init_source: 'parent-schema' });
+                    neonAnnotation = body.annotation_value;
+                    mutations.push('branch');
+                    return Response.json({ branch: neonBranch, endpoints: [neonEndpoint], operations: [],
+                        roles: [{ ...neonRole, password: 'provider-parent-fixture' }], databases: [neonDatabase] }, { status: 201 });
+                }
+                if (init?.method === 'POST' && parsed.pathname === `${branchPath}/roles/${neonRole.name}/reset_password`) {
+                    neonReset = true;
+                    mutations.push('child-reset');
+                    return Response.json({ role: { ...neonRole, password: 'provider-child-fixture' }, operations: [] });
+                }
+                if (init?.method === 'GET') {
+                    if (parsed.pathname === '/api/v2/organizations/organization-A') return Response.json({ id: 'organization-A', name: 'QA' });
+                    if (parsed.pathname === '/api/v2/projects') return Response.json({ projects: [neonProject] });
+                    if (parsed.pathname === projectPath) return Response.json({ project: neonProject });
+                    if (parsed.pathname === `${projectPath}/branches`) return Response.json({ branches:
+                        parsed.searchParams.has('search') ? [] : [neonParent] });
+                    if (parsed.pathname === branchPath) return Response.json({ branch: neonBranch,
+                        annotation: { object: { type: 'console/branch', id: neonBranch.id }, value: neonAnnotation } });
+                    if (parsed.pathname === `${branchPath}/endpoints`) return Response.json({ endpoints: [neonEndpoint] });
+                    if (parsed.pathname === `${branchPath}/databases`) return Response.json({ databases: [neonDatabase] });
+                    if (parsed.pathname === `${branchPath}/roles`) return Response.json({ roles: [neonRole] });
+                    if (parsed.pathname === `${projectPath}/connection_uri`) {
+                        expect(parsed.searchParams.get('branch_id')).toBe(neonBranch.id);
+                        expect(parsed.searchParams.get('endpoint_id')).toBe(neonEndpoint.id);
+                        expect(parsed.searchParams.get('database_name')).toBe('saved-preview-db');
+                        expect(parsed.searchParams.get('role_name')).toBe(neonRole.name);
+                        mutations.push('connection-read');
+                        const password = neonReset ? 'provider-child-fixture' : 'provider-parent-fixture';
+                        return Response.json({ uri: `postgresql://${neonRole.name}:${password}@child.example/saved-preview-db` });
+                    }
+                }
+                throw new Error(`Unexpected Neon request ${parsed.pathname}`);
+            }
+            if (parsed.hostname === 'api.supabase.com' && init?.method === 'GET' && parsed.pathname === `/v1/projects/${parentBranchId}`) {
+                return Response.json({ id: parentBranchId, ref: parentBranchId, name: 'App', organization_slug: 'organization-A' });
+            }
+            if (parsed.hostname === 'api.supabase.com' && init?.method === 'GET' && parsed.pathname === '/v1/branches/child-project-A') {
+                return Response.json({ ref: 'child-project-A', status: 'ACTIVE_HEALTHY', postgres_version: '17', postgres_engine: '17',
+                    release_channel: 'ga', db_host: 'db.child-project-A.supabase.co', db_port: 5432, db_pass: 'provider-private-echo' });
+            }
+            if (parsed.hostname === 'api.supabase.com' && init?.method === 'GET'
+                && parsed.pathname === '/v1/projects/child-project-A/config/database/pooler') {
+                mutations.push('connection-read');
+                return Response.json([]);
+            }
             if (parsed.hostname !== 'api.supabase.com' || init?.method !== 'POST'
                 || parsed.pathname !== '/v1/projects/parent-project-A/branches') throw new Error(`Unexpected vendor request ${parsed.pathname}`);
             mutations.push('branch');
@@ -239,15 +417,16 @@ describe('Workflow preview data creation capture composition', () => {
         });
         await app.ready();
         const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: origin,
+            machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId },
+            snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true });
         const mounted = await createWorkflowDataPluginRuntimeFixture({ connectedAccounts: purposeOwner, actionFormConnectedAccounts: purposeOwner,
-            accountExecution: { credentials, serverUrl: origin, serverId: 'home', serverIdentityId: 'home', machineId, isCurrent: async () => true },
+            accountExecution: { credentials, serverUrl: origin, serverId: 'home', serverIdentityId: 'home', machineId, savedSecretOperationContext: operation, isCurrent: async () => true },
             resolveCurrentMachineId: () => machineId });
         const artifacts = createCredentialedAccountArtifactStore(credentials);
         const open = (id: string) => runWithServerHttpBaseUrl(origin, () => artifacts.read(id, { prepareRecipients: false, includeSharedAudience: false }));
         try {
-            const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: origin,
-                snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                    scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true });
             const native = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: origin, machineId,
                 savedSecretOperationContext: operation, resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
                 runtime: { async acquire() { throw new Error('Deployment holds before native preflight in this proof'); } } });
@@ -277,11 +456,32 @@ describe('Workflow preview data creation capture composition', () => {
                 }, requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }) }) });
             const sourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'preview-automation',
                 triggerId: 'preview-trigger', triggerRevision: 1, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
-            const composed = await resolveDeploymentPreviewWorkflowSourceForHost({
+            const composePreview = () => resolveDeploymentPreviewWorkflowSourceForHost({
                 templateRef: { serverId: 'home', environmentId: template.id }, event,
                 occurrenceKey: 'pull-request-17-head-a', executor, credentials, serverHttpBaseUrl: origin,
                 sourceEnrollment, readCurrentPullRequest: async ({ event }) => event,
                 contributes: mounted.registry.contributes });
+            const second = createDeploymentTargetLinkHeaderV1({ ...data, id: 'template-data-B', contentArtifactId: 'template-data-B-content' });
+            const secondParent = { providerProjectId: 'parent-project-B', branchId: 'parent-branch-B' };
+            seed(second.contentArtifactId, 'deployment-target-link.v1', { ...provider,
+                providerIdentity: { ...provider.providerIdentity, providerResourceId: secondParent.providerProjectId,
+                    providerEnvironment: secondParent.branchId },
+                providerEnvironment: { kind: 'native', selection: { branchId: secondParent.branchId } },
+            });
+            const firstChoice = content.previewTemplate.data[0]!;
+            const secondChoice = { ...firstChoice, dataTargetLinkId: second.id, parentBranchRef: secondParent };
+            environments.get(template.id)!.targetLinks.push(second);
+            for (const choices of [[firstChoice, secondChoice], [secondChoice, firstChoice]]) {
+                seed(template.contentArtifactId, 'deployment-environment.v1', { ...content,
+                    previewTemplate: { ...content.previewTemplate, data: choices } });
+                const conflicting = await composePreview();
+                expect(conflicting.kind === 'available' ? { kind: conflicting.kind } : conflicting)
+                    .toEqual({ kind: 'refused', reason: 'deployment_conflict' });
+                expect(mutations).toEqual([]);
+                expect(providerRequests).toEqual([]);
+            }
+            seed(template.contentArtifactId, 'deployment-environment.v1', content);
+            const composed = await composePreview();
             if (composed.kind !== 'available') throw new Error(composed.reason);
             const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
             const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: composed.definition,
@@ -289,14 +489,17 @@ describe('Workflow preview data creation capture composition', () => {
                     origin: { kind: 'direct', originSessionId: 'person-session', authenticatedStarterV1: {
                         requestRef: 'person-started-preview', requester: { serverId: 'home', accountId } } },
                     authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
-                effects: { resolveTargetAvailability: async () => true, readActionContract: async id => id === actionId
-                    ? freezeWorkflowActionContractV1({ ...declaration, outputSchema: declaration.resultSchema })
-                    : freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
+                effects: { resolveTargetAvailability: async () => true, readActionContract: async id => {
+                    const declaration = plugin.manifest.contributes.actions?.find(candidate => id === `${action.pluginId}/actions/${candidate.id}`);
+                    return declaration ? freezeWorkflowActionContractV1({ ...declaration, outputSchema: declaration.resultSchema })
+                        : freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id))));
+                } } });
             if (!materialized.ok) throw new Error(materialized.error.code);
             const accepted = materialized.snapshot;
             const stored = createWorkflowRunStorageTestkit({ runId, machineId, accountId, origin: { kind: 'direct' },
                 acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
                     binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted })) });
+            runStorage = stored;
             const rootRecordId = 'root';
             const checkpoint = { kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId, nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } };
             await stored.execute({ operation: 'initialize', runId, expectedRevision: 0,
@@ -314,7 +517,8 @@ describe('Workflow preview data creation capture composition', () => {
                 action: { executor, buildContext: async request => ({ ...buildWorkflowActionContext(request), runtimeAccountId: accountId,
                     serverId: 'home', serverIdentityId: 'home', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
                         approvalRequiredSurfaces: { 'deployments.deploy': ['agent'] }, approvalWaivedSurfaces: {
-                            'deployments.environments.create': ['agent'], 'deployments.targets.link': ['agent'], [actionId]: ['agent'] } }),
+                            'deployments.environments.create': ['agent'], 'deployments.targets.link': ['agent'],
+                            'deployments.bindings.set': ['agent'], [actionId]: ['agent'], [saveActionId]: ['agent'] } }),
                     machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
                         installationId: 'installation-host', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true }),
                     prepareResultCapture: async id => prepareWorkflowDataCreationResultCapture(id, mounted.registry.contributes),
@@ -327,10 +531,36 @@ describe('Workflow preview data creation capture composition', () => {
                 if (result.kind !== 'available') throw new Error('Retained progress unavailable');
                 return result.content;
             });
+            if (isNeon) {
+                expect([...savedResources.values()].map(material => JSON.stringify(material.storedContent).includes('provider-child-fixture')),
+                    'each persisted secret must contain the independently reset child password').toEqual([true, true]);
+                expect(outcome, JSON.stringify({ outcome, mutations, homeErrors,
+                    progress: progress.map(row => ({ blockId: row.invocationPath.blockId, reason: row.reason })) }))
+                    .toMatchObject({ state: 'paused', reason: 'approval_required' });
+                expect(approvalAction).toBe('deployments.deploy');
+                expect(mutations).toEqual(['create', 'branch', 'child-reset', 'connection-read', 'connection-read',
+                    'secret-save', 'secret-save', 'link', 'bind']);
+                expect(bindingWrites).toHaveLength(1);
+                expect(bindingWrites[0]?.grants).toHaveLength(2);
+                const childEnvironment = environments.get('environment-A')!.environment;
+                const read = readDeploymentEnvironmentArtifactV1(childEnvironment, await open(childEnvironment.contentArtifactId));
+                if (!read.ok) throw new Error('Bound Environment could not be opened');
+                const refs = read.content.bindings.flatMap(binding => binding.source.kind === 'secret' ? [binding.source.ref] : []);
+                expect(refs).toHaveLength(2);
+                expect(new Set(refs)).toEqual(new Set([...savedResources.values()].map(material => material.entry.ref)));
+                expect(JSON.stringify(progress).includes('provider-child-fixture')).toBe(false);
+                expect(JSON.stringify(progress).includes('provider-parent-fixture')).toBe(false);
+                return;
+            }
             expect(outcome, JSON.stringify({ outcome, mutations, homeErrors, progress: progress.map(row => ({ blockId: row.invocationPath.blockId,
-                reason: row.reason, execution: row.execution })) })).toMatchObject({ state: 'paused', reason: 'approval_required' });
-            expect(approvalAction).toBe('deployments.deploy');
-            expect(mutations).toEqual(['create', 'branch', 'link']);
+                reason: row.reason, step: row.execution?.kind })) })).toMatchObject({ state: 'interrupted', reason: 'supabase_preview_database_unavailable' });
+            expect(approvalAction).toBeUndefined();
+            expect(mutations).toEqual(['create', 'branch', 'link', 'connection-read']);
+            expect(await store.read(workflowInvocationKey({ runId, blockId: 'preview-data-save-0', scope: [], attempt: 0 }))).toMatchObject({
+                execution: { actionId: saveActionId }, reason: 'supabase_preview_database_unavailable',
+            });
+            expect(progress.find(row => row.invocationPath.blockId === 'preview-data-bind-0')?.execution).toBeUndefined();
+            expect(progress.find(row => row.invocationPath.blockId === 'preview-deploy')?.execution).toBeUndefined();
             expect(providerRequests).toEqual([{ pathname: '/v1/projects/parent-project-A/branches',
                 body: { branch_name: 'pr-17', git_branch: event.headRef, persistent: false, with_data: false }, authorization: 'Bearer original-A' }]);
             const captured = progress.find(row => row.invocationPath.blockId === 'preview-data-0')?.execution;
@@ -376,7 +606,14 @@ describe('Workflow preview data creation capture composition', () => {
                 } },
                 { actionId: 'deployments.teardown', input: {
                     environmentId: { kind: 'literal', value: child.environment.id },
-                    removeEnvironment: { kind: 'literal', value: true },
+                    reason: { kind: 'literal', value: 'previewClosed' },
+                } },
+                { actionId: 'deployments.environments.delete', input: {
+                    environmentId: { kind: 'literal', value: child.environment.id },
+                    teardownDeploymentIds: { kind: 'list', items: [
+                        { kind: 'result', producer: { blockId: 'data-close-0' }, path: ['deploymentId'] },
+                        { kind: 'result', producer: { blockId: 'runtime-close-1' }, path: ['deploymentId'] },
+                    ] },
                 } },
             ]);
         } finally { await mounted.dispose(); restoreHttp(); await app.close(); }

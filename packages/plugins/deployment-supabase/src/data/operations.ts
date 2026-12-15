@@ -1,4 +1,5 @@
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
+import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { isDeploymentCredentialRefusalV1 } from '@happier-dev/deployment-protocol/v1';
 import { projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -181,11 +182,36 @@ function poolers(value: unknown): Pooler[] {
     return { host: entry.db_host, port: entry.db_port, user: entry.db_user, database: entry.db_name, mode: entry.pool_mode };
   });
 }
+async function readPoolers(context: Context, branchRef: string): Promise<Pooler[]> {
+  return poolers(await request(context, `/v1/projects/${encode(branchRef)}/config/database/pooler`));
+}
+function poolerDatabases(available: readonly Pooler[]): string[] {
+  return [...new Set(available.map(value => value.database))];
+}
 function uri(endpoint: Pooler, password: string) {
   const url = new URL(`postgresql://${endpoint.host}:${endpoint.port}`);
   url.username = endpoint.user; url.password = password;
   url.pathname = `/${encode(endpoint.database)}`; url.searchParams.set('sslmode', 'require');
   return url.href;
+}
+// Management API v1 Get branch config reports the exact branch's startup status.
+async function waitForBranchConnectionConfig(branchRef: string, context: Context) {
+  const path = `/v1/branches/${encode(branchRef)}`;
+  for (;;) {
+    const config = await request(context, path);
+    if (!object(config) || config.ref !== branchRef) return failure('provider_response_invalid');
+    switch (config.status) {
+      case 'ACTIVE_HEALTHY': return config;
+      case 'COMING_UP': case 'RESTORING': case 'UPGRADING': case 'RESTARTING': case 'RESIZING': case 'PROMOTING':
+        // The existing Action signal owns cancellation and the execution deadline.
+        await sleepWithSignal(1_000, context.signal);
+        break;
+      case 'INIT_FAILED': case 'RESTORE_FAILED': case 'PAUSE_FAILED': case 'REMOVED': case 'INACTIVE':
+      case 'ACTIVE_UNHEALTHY': case 'UNKNOWN': case 'GOING_DOWN': case 'PAUSING':
+        throw new PluginError({ code: 'supabase_preview_branch_not_ready', details: { providerStatus: config.status } });
+      default: return failure('provider_response_invalid');
+    }
+  }
 }
 async function save(input: Scope & Operands<'connections-save'>, context: Context): Promise<JsonValue> {
   const selected = resource(input);
@@ -193,11 +219,16 @@ async function save(input: Scope & Operands<'connections-save'>, context: Contex
     || input.database !== undefined && input.previous.resource.database !== input.database)) return failure('deployment_conflict');
   if (input.previous?.connections.DATABASE_URL && input.previous.connections.DIRECT_URL) return { status: 'complete', resource: input.previous.resource,
     connections: input.previous.connections, incomplete: [], modes: input.previous.modes };
+  const config = !input.password && selected.branchRef !== selected.projectRef
+    ? await waitForBranchConnectionConfig(selected.branchRef, context) : undefined;
   const database = input.database ?? input.previous?.resource.database;
   // The database name comes from the selected provider pooler record. With no
   // user selection, only one unambiguous native database can be offered.
-  const available = poolers(await request(context, `/v1/projects/${encode(selected.branchRef)}/config/database/pooler`));
-  const databases = [...new Set(available.map(value => value.database))];
+  const available = await readPoolers(context, selected.branchRef);
+  const databases = poolerDatabases(available);
+  if (input.database !== undefined && !databases.includes(input.database)) {
+    return failure('supabase_preview_database_unavailable');
+  }
   const selectedDatabase = database ?? (databases.length === 1 ? databases[0] : undefined);
   if (!selectedDatabase) return { status: 'unavailable', code: 'connection_modes_unavailable', resource: selected, connections: { ...input.previous?.connections } };
   const target = { ...selected, database: selectedDatabase };
@@ -208,15 +239,10 @@ async function save(input: Scope & Operands<'connections-save'>, context: Contex
     const incomplete = (['DATABASE_URL', 'DIRECT_URL'] as const).filter(name => !connections[name]);
     return { status: incomplete.length ? 'partial' as const : 'complete' as const, resource: target, connections, incomplete, modes, ...(code ? { code } : {}) };
   };
-  if (connections.DATABASE_URL && connections.DIRECT_URL) return output();
   if (!context.services.secrets) return failure('secret_save_client_required');
   let password: string | undefined;
   if (input.password) password = await readPassword(input.password, context);
-  else if (target.branchRef !== target.projectRef) {
-    const config = await request(context, `/v1/branches/${encode(target.branchRef)}`);
-    if (!object(config) || config.ref !== target.branchRef) return failure('provider_response_invalid');
-    if (text(config.db_pass)) password = config.db_pass;
-  }
+  else if (text(config?.db_pass)) password = config.db_pass;
   if (!password) return { status: 'unavailable', code: 'database_password_required', resource: target, connections };
   const candidates = available.filter(value => value.database === target.database);
   const application = candidates.filter(value => value.mode === 'transaction');
@@ -348,12 +374,21 @@ export async function run<K extends Operation>(operation: K, value: JsonValue, c
       }
       return facts(observed);
     }
-    case 'branches-list': return { branches: await branches(input, context) };
+    case 'branches-list': {
+      const observed = await branches(input, context);
+      if (!(input as Scope & Operands<'branches-list'>).previewChoices) return { branches: observed };
+      const { projectRef, branchRef } = resource(input);
+      const parent = observed.find(candidate => candidate.projectRef === branchRef);
+      if (!parent) return failure('deployment_unavailable', 'deployment.supabase.branch.preview_parent');
+      const databases = poolerDatabases(await readPoolers(context, branchRef));
+      return { branches: [parent], previewParent: {
+        parentBranchRef: { providerProjectId: projectRef, branchId: branchRef }, title: parent.name, databases,
+      } };
+    }
     case 'branches-create': {
       const operand = input as Scope & Operands<'branches-create'>;
-      // Supabase creates from a project ref; the branch UUID is selection
-      // metadata and is not a CreateBranchBody operand in Management API v1.
-      const selected = { projectRef: operand.parentBranchRef?.providerProjectId ?? resource(input).projectRef };
+      // Supabase identifies the source database by its project ref, including child databases.
+      const selected = { projectRef: operand.parentBranchRef?.branchId ?? resource(input).projectRef };
       let response: unknown;
       try {
         response = await request(context, `/v1/projects/${encode(selected.projectRef)}/branches`, 'POST', {
