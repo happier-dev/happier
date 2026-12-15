@@ -139,6 +139,10 @@ export type AutomationEventAdoptedDefinitionSetInvalidateOptionsV1 = Readonly<{
 export type AutomationEventAdoptedDefinitionSetV1 = Readonly<{
   invalidate?(options?: AutomationEventAdoptedDefinitionSetInvalidateOptionsV1): void;
   refresh(signal?: AbortSignal): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1>;
+  readCheckpointedSourceAutomation?(
+    source: ExactSourceSelection,
+    signal: AbortSignal,
+  ): boolean | undefined;
   readPublicProjection(request?: Readonly<{
     definitions: readonly AutomationEventAdmitInputV1['definitions'][number][];
   }>):
@@ -294,9 +298,13 @@ function observationSourceKey(source: Readonly<{
     source.sourceInstanceId, source.sourceContractVersion]);
 }
 
+type ExactSourceSelection = Omit<NonNullable<AutomationEventSourcesListInputV1['source']>, 'sourceInstanceIds'> & Readonly<{
+  sourceInstanceIds?: readonly string[];
+}>;
+
 function selectSourceDefinitions(
   snapshot: AdoptedSnapshot,
-  source: NonNullable<AutomationEventSourcesListInputV1['source']>,
+  source: ExactSourceSelection,
 ): readonly AutomationEventAdoptedDefinitionV1[] {
   const sourceInstanceIds = normalizeAutomationEventSourcesListSourceInstanceIdsV1(source);
   if (sourceInstanceIds.length === 0) return [];
@@ -539,6 +547,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   resolveAccountEncryption(
     signal?: AbortSignal,
   ): Promise<AdmittedAutomationAccountEncryptionV1 | null>;
+  isObservedAccountContentCurrent?(witness: AutomationAccountCurrentnessWitnessV1): boolean;
   /**
    * Event admission uses the Account content identity fenced by the server.
    * Sending plaintext requires a fresh pre-send check in the host.
@@ -1113,13 +1122,16 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     }
   }
 
+  function readReconciledCatalog(): AdoptedSnapshot | null {
+    return catalogInvalidated || catalogRefreshFailed || adoptedSnapshotRefresh !== null ? null : adopted;
+  }
+
   async function reconcileCatalog(signal = createEmptySignal()): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1> {
     // Host reconciliation follows the definition invalidation feed. An
     // explicit refresh or delivery/retirement proof still reads the server.
     if (!isOccurrenceCurrent(signal)) return { kind: 'discarded', reason: 'notCurrent' };
-    if (!catalogInvalidated && !catalogRefreshFailed && adoptedSnapshotRefresh === null && adopted !== null) {
-      return { kind: 'unchanged', revision: adopted.revision };
-    }
+    const current = readReconciledCatalog();
+    if (current !== null) return { kind: 'unchanged', revision: current.revision };
     const result = await joinAdoptedSnapshotRefresh(signal);
     if (result.kind === 'discarded' || !catalogInvalidated) return result;
     // An invalidation delivered during the shared read still owns its scan.
@@ -1189,6 +1201,12 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     },
     refresh,
     reconcileCatalog,
+    readCheckpointedSourceAutomation(source, signal) {
+      const current = readReconciledCatalog();
+      if (params.transport.kind !== 'checkpointedPull' || current === null || !isOccurrenceCurrent(signal)
+          || !params.isObservedAccountContentCurrent?.(current.accountCurrentness)) return undefined;
+      return selectSourceDefinitions(current, source).length > 0;
+    },
     readPublicProjection(request) {
       const snapshot = adopted;
       if (
@@ -1229,7 +1247,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         && request.input.source !== undefined;
       if (exactPullSource && request.input.catalogRefresh === undefined
           && request.input.knownRevision === undefined
-          && (adopted === null || catalogInvalidated || adoptedSnapshotRefresh !== null || catalogRefreshFailed)) {
+          && readReconciledCatalog() === null) {
         // A one-shot observation has no prior catalog revision to confirm.
         // Join the host's refresh before deciding whether the source is armed.
         const refreshed = await reconcileCatalog(signal);

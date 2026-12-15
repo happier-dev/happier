@@ -1786,6 +1786,9 @@ describe('adopted definition set Account-currentness cost', () => {
         await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '7' });
         storedReads.mockClear();
         readCurrentness.mockClear();
+        const source = { eventRef: { pluginId: caller.pluginId, localId: 'repository-event' },
+          sourceContractVersion: 1, sourceInstanceIds: ['all-databases', 'one-database'] };
+        expect(owner.readCheckpointedSourceAutomation?.(source, signal)).toBe(false);
         const send = createAutomationEventActionExecutor({
           credentials: plainCredentials, resolveAccountId: async () => 'account-1',
           revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
@@ -1810,6 +1813,10 @@ describe('adopted definition set Account-currentness cost', () => {
         expect(execute.mock.calls.map(([actionId]) => actionId)).toEqual([
           'automation.event.sources.list', 'automation.event.sources.list',
         ]);
+        expect(storedReads).not.toHaveBeenCalled();
+        expect(readCurrentness).not.toHaveBeenCalled();
+        owner.invalidate();
+        expect(owner.readCheckpointedSourceAutomation?.(source, signal)).toBeUndefined();
         expect(storedReads).not.toHaveBeenCalled();
         expect(readCurrentness).not.toHaveBeenCalled();
       });

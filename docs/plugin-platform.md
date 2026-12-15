@@ -13994,6 +13994,14 @@ pull/check observations. Explicit source-list Actions remain authoritative;
 provider cycles use the observer's already adopted catalog until the producer
 invalidates definitions.
 
+In 0.3 development source, a grouped checkpointed observation inside an admitted
+local Action can consult the daemon's adopted catalog through the optional SDK
+Events service. The service uses the Action's Home and Account, the current
+plugin occurrence and the requested source IDs. A current catalog with no
+matches lets the observation settle without invoking the source-list Action.
+Armed sources, older hosts and unavailable catalogs use the same synchronous
+source-list and admission path under the original requester.
+
 Exact `SessionHandle.watch` observations also wake on AgentState revision changes
 (including permission-only updates). A failed retained read keeps its frontier
 and retries at the Session observation owner's recovery cadence; successful

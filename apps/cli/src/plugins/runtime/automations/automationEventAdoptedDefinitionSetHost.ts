@@ -13,7 +13,8 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialSnapshotV1, AutomationEventActionHttpCallerV1, AutomationEventDeclarationReleaseV1, AutomationEventStoredDefinitionProjectionV1, AutomationEventSourcesListInputV1, AutomationEventSourcesListTransportV1, PluginJsonSchemaValidator, PluginMachineMaterializationRefV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol';
 
-import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -401,6 +402,12 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
     onAdopted: params.onAdopted,
     revalidateCallerMaterialization: params.revalidateCallerMaterialization,
     resolveAccountEncryption,
+    isObservedAccountContentCurrent(witness) {
+      const observed = peekObservedAccountEncryptionCurrentness({
+        token: params.credentials.token, serverBaseUrl: resolveServerHttpBaseUrl(),
+      });
+      return observed !== null && sameAutomationAccountContentIdentityV1(observed, witness);
+    },
     writeInstallationEvidence: createAutomationTriggerInstallationEvidenceWriter(params.credentials),
     resolveAdmissionAccountEncryption: (mode, signal) =>
       resolveAccountEncryptionFrom((currentnessSignal) => resolveAdmissionAccountEncryptionCurrentness(mode, currentnessSignal))(signal),

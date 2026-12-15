@@ -63,6 +63,8 @@ export type PluginInvocationServicesSeed = Readonly<{
     hostEventAccountAudience?: import('./events').HostEventAccountAudience;
     /** Action admission result. Null means the Action has no attributed requester. */
     admittedRequesterAccountId?: string | null;
+    /** Local adopted-source lookup bound to the exact admitted Account and occurrence. */
+    readCheckpointedSourceAutomation?: import('@happier-dev/plugin-sdk/events').EventsService['readCheckpointedSourceAutomation'];
     /** Account custody retained by the Session admission; never an SDK operand. */
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     growthPlacementAccount?: import('./growthPlacement').GrowthPlacementAccount;

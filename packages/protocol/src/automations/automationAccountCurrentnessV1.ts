@@ -224,8 +224,8 @@ export function projectAutomationAccountCurrentnessWitnessV1(reading: Readonly<{
  * the transported change version does not revoke admitted work.
  */
 export function sameAutomationAccountContentIdentityV1(
-  left: AutomationAccountCurrentnessWitnessV1,
-  right: AutomationAccountCurrentnessWitnessV1,
+  left: Pick<AutomationAccountCurrentnessWitnessV1, 'mode' | 'contentKeyFingerprint'>,
+  right: Pick<AutomationAccountCurrentnessWitnessV1, 'mode' | 'contentKeyFingerprint'>,
 ): boolean {
   return left.mode === right.mode
     && left.contentKeyFingerprint === right.contentKeyFingerprint;

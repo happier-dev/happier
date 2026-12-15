@@ -32,6 +32,7 @@ export type { PluginEventHandler } from './activation.js';
 
 import type { JsonValue, PluginContributionRef, PluginJsonSchema } from './identity.js';
 import type { Disposable, PluginCancellationOptions } from './lifecycle.js';
+import type { PluginEventMultiSourceObservationV1 } from './eventAutomation.js';
 
 export const PluginEventAutomationSetupResultV1Schema: Readonly<{
     parse(value: unknown): PluginEventAutomationSetupResultV1;
@@ -107,6 +108,13 @@ export interface HostEvents {
 export interface EventsService {
     readonly plugin: PluginEvents;
     readonly host: HostEvents;
+    /**
+     * The daemon's current adopted checkpointed sources for this invocation.
+     * Undefined leaves the ordinary source-list Action responsible for resolving the catalog.
+     */
+    readCheckpointedSourceAutomation?(
+        source: Readonly<Pick<PluginEventMultiSourceObservationV1, 'eventRef' | 'sourceInstanceIds' | 'sourceContractVersion'>>,
+    ): boolean | undefined;
 }
 
 export type EventSubscriptionTarget = ProtocolEventSubscriptionTargetV1;

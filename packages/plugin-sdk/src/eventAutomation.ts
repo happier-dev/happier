@@ -607,6 +607,16 @@ export async function admitCheckpointedPluginEventObservationForSourcesV1(
     context: PluginInvocationContext,
     options?: Readonly<{ checkpointOnOccurrenceConflict?: true }>,
 ): Promise<PluginEventDispositionV1> {
+    const events = context.services.events;
+    if (events && 'readCheckpointedSourceAutomation' in events
+        && events.readCheckpointedSourceAutomation?.({
+            eventRef: input.eventRef,
+            sourceInstanceIds: input.sourceInstanceIds,
+            sourceContractVersion: input.sourceContractVersion,
+        }) === false) {
+        context.signal.throwIfAborted();
+        return { kind: 'checkpointSafe' };
+    }
     return admitPluginEventObservationForSourcesUnderScopeV1(input, context, { kind: 'checkpointedPull' }, undefined, options);
 }
 

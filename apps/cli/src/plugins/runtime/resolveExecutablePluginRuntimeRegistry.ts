@@ -229,7 +229,7 @@ import {
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { materializePluginSessionAttachment } from '@/session/attachments/materializePluginSessionAttachment';
 import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
-import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, hasInstalledRuntimeAccountCustody, readAdmittedActionRequesterAccountId, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { bindDaemonDesignRenderAction } from '@/daemon/browser/sidecar/designRenderRoute';
 import type { DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { createManagedProviderAuthorityError, type ManagedProviderRefusalPredicate } from '@/daemon/agentRuntime/managedProviderAuthorityError';
@@ -5312,7 +5312,21 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             && sameAccountSignIn((await readSessionCredentials())?.token ?? '', sessionCredentials.token);
                     },
                 } : undefined;
+            const readCheckpointedSourceAutomation: PluginInvocationServicesSeed['readCheckpointedSourceAutomation'] =
+                !accountExecution && sameHome && notificationAccountId && seed.admittedRequesterAccountId === notificationAccountId
+                && hasInstalledRuntimeAccountCustody(approval?.machineAdmission, authorization)
+                    ? source => {
+                        if (configuration.activeServerId !== sessionCredentialsServerId
+                            || source.eventRef.pluginId !== seed.plugin.id) return undefined;
+                        const materialization = seed.resolveCurrentPluginMaterializationRef?.();
+                        return materialization
+                            ? resolveAutomationEventAdoptedDefinitionSet(materialization, seed.occurrenceId, { kind: 'checkpointedPull' })
+                                ?.readCheckpointedSourceAutomation?.(source, seed.signal)
+                            : undefined;
+                    }
+                    : undefined;
             return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,
+                readCheckpointedSourceAutomation,
                 growthPlacementAccount: carriedGrowthAccount ?? accountGrowthPlacement ?? installedGrowthAccount,
                 localInference: localInference ? {
                     status: localInference.status,

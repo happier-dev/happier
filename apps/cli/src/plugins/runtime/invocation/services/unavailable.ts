@@ -536,6 +536,9 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
             return Object.freeze({
                 plugin: createPluginInvocationPluginEventsService({ seed, ...params.events }),
                 host: createPluginInvocationHostEventsService({ seed, ...params.events }),
+                ...(seed.readCheckpointedSourceAutomation
+                    ? { readCheckpointedSourceAutomation: seed.readCheckpointedSourceAutomation }
+                    : {}),
             });
         },
     },

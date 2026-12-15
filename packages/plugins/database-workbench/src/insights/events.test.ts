@@ -128,11 +128,24 @@ describe('native completed observation admission', () => {
             throw new Error(`Unexpected host Action ${actionId}`);
         } } as unknown as NonNullable<PluginTestServicesFixture['actions']>;
         const native = await createNativeFindingFixture();
-        const kit = await fixture(native, { actions }, held);
+        let armed = false;
+        const unavailable = (): never => { throw new Error('The fixture has no Event broker'); };
+        const events = {
+            plugin: { emit: unavailable, subscribe: unavailable },
+            host: { subscribe: unavailable },
+            readCheckpointedSourceAutomation: () => armed,
+        };
+        const kit = await fixture(native, { actions, events }, held);
+        const read = () => kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
+            { operation: 'stats.read', target: selected, ...(held ? { subscriptionId: 'fixture' } : {}),
+                request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } }, invocation);
         try {
-            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1),
-                { operation: 'stats.read', target: selected, ...(held ? { subscriptionId: 'fixture' } : {}),
-                    request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } }, invocation))
+            await expect(read()).resolves.toMatchObject({ ok: true, observation: { status: 'available', group: 'tables' } });
+            expect(selections, 'An unarmed read bypasses source-list Action admission').toEqual([]);
+            expect(admissions).toEqual([]);
+
+            armed = true;
+            expect(await read())
                 .toMatchObject({ ok: true, observation: { status: 'available', group: 'tables' } });
             const expectedSourceIds = definitions.filter(definition => definition.triggerId !== 'other-exact')
                 .map(definition => definition.sourceInstanceId);
@@ -142,7 +155,7 @@ describe('native completed observation admission', () => {
             expect(admissions[0]).toMatchObject({ definitions: [
                 { triggerId: 'exact' }, { triggerId: 'any' },
             ] });
-            expect(native.sqlReads()).toBe(1); // Emission consumes completed evidence; it performs no second SQL read.
+            expect(native.sqlReads()).toBe(2); // Emission consumes completed evidence; it performs no second SQL read.
             expect(JSON.stringify(admissions)).not.toContain('first');
             expect(JSON.stringify(admissions)).not.toContain('CREATE');
             expect(JSON.stringify(admissions)).not.toContain(managedTarget.database);
@@ -157,7 +170,7 @@ describe('native completed observation admission', () => {
                 .toMatchObject({ ok: true, observation: { status: 'unavailable' } });
             expect(selections).toHaveLength(1);
             expect(admissions).toHaveLength(1);
-            expect(native.sqlReads()).toBe(1);
+            expect(native.sqlReads()).toBe(2);
 
             expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1),
                 { target: selected, ...(held ? { subscriptionId: 'fixture' } : {}),
@@ -165,7 +178,7 @@ describe('native completed observation admission', () => {
                 .toMatchObject({ ok: true, findings: [], observation: { kind: 'tables', summary: { records: 0 } } });
             expect(admissions, 'An available empty page supplies no Event evidence').toHaveLength(1);
             expect(selections).toHaveLength(1);
-            expect(native.sqlReads()).toBe(2);
+            expect(native.sqlReads()).toBe(3);
         } finally { await kit.dispose(); await native.dispose(); }
     });
 });
