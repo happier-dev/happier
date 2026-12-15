@@ -46,6 +46,8 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  /** Scope already admitted by the Review round owner for this start only. */
+  preparedReviewScmScope?: import('@happier-dev/protocol').ReviewScmScopeV1;
   replay?: import('@happier-dev/protocol').ExecutionRunReplaySeedRequest;
   requesterExecutionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
   /** Settled requester identity for this attached native start. Never an Action input. */

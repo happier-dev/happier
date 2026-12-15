@@ -42,6 +42,7 @@ import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSp
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
 import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 } from '../reviews/reviewStart.js';
 import { ReviewSessionInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
+import type { ReviewNewRoundScopeV1 } from '../reviews/reviewNewRoundScopeV1.js';
 import type { AutomationRunCause } from '../automations/automationRunCause.js';
 import { isKeepGoingTriggerTargetV1 } from './triggers/triggerTargetV1.js';
 
@@ -101,7 +102,8 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   definitionValidation?: ReturnType<typeof validateWorkflowDefinition>;
   roleOverrides?: WorkflowRoleOverridesV1;
   /** Host-opened immutable source, never an authored/client-supplied snapshot. */
-  replay?: Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; agentOverride?: WorkflowReplayAgentOverrideV1 }>;
+  replay?: Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; agentOverride?: WorkflowReplayAgentOverrideV1;
+    reviewScope?: ReviewNewRoundScopeV1 }>;
   roleSelection?: Omit<WorkflowRoleSelectionContextV1, 'workflowRoles' | 'runOverrides'>;
   /** Host fact: this executor lacks access to Session content on its Machine. */
   sessionContentPlacement?: 'unavailable';
@@ -670,7 +672,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       throw error;
     }
   }
-  const frozenRoot = purpose === 'definition' ? structuredClone(root) : freezeWorkflowLoopLimitsV1(root, input.context.inputs);
+  const runtimeRoot = replay?.reviewScope === 'new_commits'
+    ? (await import('./builtins/reviewAndConverge.js')).bindReviewWorkflowPreparedScopeV1(root)
+    : root;
+  const frozenRoot = purpose === 'definition' ? structuredClone(root) : freezeWorkflowLoopLimitsV1(runtimeRoot, input.context.inputs);
   if (!frozenRoot) return invalidInput();
   const sourceRef = input.context.source.kind === 'saved' ? input.context.source.definitionId
     : input.context.source.kind === 'catalog' ? input.context.source.ref

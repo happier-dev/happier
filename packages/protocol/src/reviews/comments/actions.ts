@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ACTION_ID_FAMILIES_V1 } from '../../actions/actionIds.js';
 import { REVIEW_FINDING_SUMMARY_PLACEMENT_V1, type ReviewFindingSeverity } from '../reviewFindingClassification.js';
 import { presentReviewRoundQualityV1, type ReviewRoundQualityScoresV1 } from '../reviewQualityPresentationV1.js';
+import type { ScmRevisionRangeV1 } from '../../scm/comparison.js';
 
 import {
   ReviewCommentAttachEvidenceRequestV1Schema,
@@ -335,6 +336,7 @@ export type ReviewPublicationSummaryInputV1 = Readonly<{
   /** Application base expressly approved by the caller for disclosure in the forge summary. */
   shareableBaseUrl?: string;
   quality?: ReviewRoundQualityScoresV1 | null;
+  range?: ScmRevisionRangeV1;
 }>;
 
 export type ReviewPublicationSummaryPartsV1 = Readonly<{
@@ -349,7 +351,7 @@ export type ReviewPublicationSummaryPartsV1 = Readonly<{
 
 /** Formats the same verdict content for the mounted preview and forges. */
 export function buildReviewPublicationSummaryV1(input: ReviewPublicationSummaryInputV1): ReviewPublicationSummaryPartsV1 {
-  const { verdict, findings, walkthrough } = input;
+  const { verdict, findings, walkthrough, range } = input;
   const verdictLabel = { approve: 'Approve', requestChanges: 'Request changes', comment: 'Comment' }[verdict.kind];
   const blockers = findings.filter(finding => finding.severity === 'blocker');
   const shouldFix = findings.filter(finding => finding.severity !== 'blocker' && finding.severity !== 'nit');
@@ -358,11 +360,12 @@ export function buildReviewPublicationSummaryV1(input: ReviewPublicationSummaryI
     ? [`**${title}**`, ...entries.map(finding => `- ${publicationLink(publicationText(finding.title), finding.href)}`)].join('\n')
     : '';
   const quality = presentReviewRoundQualityV1(input.quality ?? null);
+  const qualityLabel = range ? 'Range quality' : 'Quality';
   // The aggregation names how several scores became one; with one scored reviewer there is nothing to aggregate.
   const qualityLine = quality ? [
     quality.reviewers.length > 1
-      ? `Quality: ${quality.displayScore}/5 (${quality.aggregation} of ${quality.reviewers.length}).`
-      : `Quality: ${quality.displayScore}/5.`,
+      ? `${qualityLabel}: ${quality.displayScore}/5 (${quality.aggregation} of ${quality.reviewers.length}).`
+      : `${qualityLabel}: ${quality.displayScore}/5.`,
     `Reviewer scores: ${quality.reviewers.map(({ displayName, score }) => displayName ? `${publicationText(displayName)} ${score}` : `${score}`).join(', ')}.`,
   ].join(' ') : '';
   const stops = walkthrough?.map(stop => {
@@ -382,6 +385,7 @@ export function buildReviewPublicationSummaryV1(input: ReviewPublicationSummaryI
     headingMarkdown: `**${verdictLabel} · ${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}**`,
     headRevision: input.headRevision,
     bodyMarkdown: [
+      range ? `Review range: ${range.baseOid}..${range.headOid}` : '',
       verdict.body.trim(),
       findingGroup('Blockers', blockers),
       findingGroup('Should fix', shouldFix),

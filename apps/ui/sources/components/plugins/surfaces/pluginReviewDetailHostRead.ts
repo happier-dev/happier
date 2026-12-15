@@ -1,6 +1,6 @@
 import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
-import { projectReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { projectReviewRoundQualityV1, readReviewRoundRangeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewPrRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewQualityPresentationV1';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -52,8 +52,9 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
         const roundOrdinal = requestedOrdinal ?? review.currentRoundOrdinal;
         const round = value.record?.rounds.find(candidate => candidate.ordinal === roundOrdinal);
         if (!round || (review.subjectKind !== 'pull_request' && (requestedOrdinal === undefined || !round.reviewedHead))) return undefined;
-        const roundRevision = round.reviewedHead ? { roundOrdinal, reviewedHead: round.reviewedHead } : undefined;
-        if (round.state !== 'completed' && round.state !== 'partial') return { roundRevision };
+        const range = readReviewRoundRangeV1(round);
+        const roundRevision = round.reviewedHead ? { roundOrdinal, reviewedHead: round.reviewedHead, range } : undefined;
+        if (round.state !== 'completed' && round.state !== 'partial') return { roundRevision, roundRange: range };
         try {
             const { settings, settingsScope } = getStorage().getState();
             const aggregation = areServerAccountScopesEqual(settingsScope, input.lifetime.scope)
@@ -73,11 +74,11 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
             const roundWalkthrough = walkthrough?.stops.length ? {
                 roundOrdinal, stops: walkthrough.stops.map(({ title, explanationMarkdown }) => ({ title, explanationMarkdown })),
             } : undefined;
-            return { roundRevision, roundQuality, roundWalkthrough };
+            return { roundRevision, roundRange: range, roundQuality, roundWalkthrough };
         } catch (error) {
             if (!input.lifetime.isCurrent() || signal?.aborted) throw error;
             // Locked or unavailable Review content leaves metadata and findings available.
-            return { roundRevision };
+            return { roundRevision, roundRange: range };
         }
     };
     const store = createPluginUiResourceStore({ accountLifetime: input.lifetime, client: {
@@ -87,7 +88,7 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
             const evidence = await readRoundEvidence(value, roundOrdinal, options?.signal);
             const roundRevisions = roundOrdinal === undefined ? undefined : value.record?.rounds.flatMap(round =>
                 round.ordinal >= roundOrdinal && round.reviewedHead
-                    ? [{ ordinal: round.ordinal, reviewedHead: round.reviewedHead }]
+                    ? [{ ordinal: round.ordinal, reviewedHead: round.reviewedHead, range: readReviewRoundRangeV1(round) }]
                     : []);
             const bytes = new TextEncoder().encode(JSON.stringify({ review: value.review, human: value.human, ...evidence, roundRevisions }));
             return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };

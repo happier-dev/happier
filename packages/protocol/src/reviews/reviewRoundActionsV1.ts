@@ -10,6 +10,8 @@ import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ExecutionRunStartResponseSchema, type ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { ExecutionRunActionResponseSchema } from '../execution/runs/index.js';
+import { ReviewNewRoundScopeV1Schema } from './reviewNewRoundScopeV1.js';
+export { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
 
 /** The first workflow stage consumes initial admission or prepares the next pass. */
 export const ReviewPrepareRoundInputV1Schema: z.ZodMiniObject<{
@@ -95,16 +97,19 @@ export function resolveReviewRunContinuityV1(
 /** A fresh native retry is always an explicit choice after unavailable continuation. */
 export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObject({
   fresh: z.optional(z.boolean()),
+  scope: z.optional(ReviewNewRoundScopeV1Schema),
   /** Fresh acknowledgement of the paid reviewers displayed for this launch. */
   costConsent: z.optional(z.boolean()),
 }));
 
 /** Person-only records and explicit native routing share the existing Workflow replay Action. */
 export const ReviewNewRoundInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ reviewId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ reviewId: z.string().check(z.minLength(1)), scope: z.optional(ReviewNewRoundScopeV1Schema) }),
   z.strictObject({ runId: z.string().check(z.minLength(1)), costConsent: z.optional(z.boolean()),
+    scope: z.optional(ReviewNewRoundScopeV1Schema),
     /** Retry only these admitted reviewers in a new round; earlier findings carry over by identity. */
-    reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))) }),
+    reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))) })
+    .check(z.refine(input => input.scope !== 'new_commits' || input.reviewerIds === undefined)),
   z.strictObject({ runId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)),
     ...ReviewNativeNewRoundInputV1Schema.shape }),
   z.strictObject({ runId: z.string().check(z.minLength(1)), target: z.strictObject({ kind: z.literal('detached') }),

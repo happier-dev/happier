@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -18,6 +19,7 @@ import type {
 } from '@/modal/types';
 import { t } from '@/text';
 import { ReviewCostConsentRows } from '../start/ReviewCostConsentRows';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /** A reviewer of the round being repeated, with what happens to it in the new round (from the round owner). */
 export type ReviewNewRoundReviewer = Readonly<{
@@ -31,9 +33,19 @@ export type ReviewNewRoundReviewer = Readonly<{
 }>;
 
 export type ReviewNewRoundStart = (costConsent: boolean) => Promise<
-  Readonly<{ ok: true } | { ok: false; message: string }>
+  Readonly<{ ok: true } | { ok: false; message: string } | { ok: false; returnedToOffer: true }>
 >;
 
+export function projectReviewNewRoundStart(result: { ok: true } | { ok: false; errorCode: string },
+  onRangeRefusal?: (refusal: ReviewNewRoundRefusalV1) => void): Awaited<ReturnType<ReviewNewRoundStart>> {
+  if (result.ok) return { ok: true };
+  const refusal = ReviewNewRoundRefusalV1Schema.safeParse(result.errorCode);
+  if (refusal.success && onRangeRefusal) {
+    onRangeRefusal(refusal.data);
+    return { ok: false, returnedToOffer: true };
+  }
+  return { ok: false, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
+}
 type ReviewNewRoundDialogProps = CustomModalInjectedProps &
   Readonly<{
     previousRound: number;
@@ -94,7 +106,7 @@ export function ReviewNewRoundDialog(
     const result = await onStart(costs.length > 0 && costsAccepted);
     setAcceptedCosts(new Set());
     setBusy(false);
-    if (result.ok) onClose();
+    if (result.ok || 'returnedToOffer' in result) onClose();
     else setFailure(result.message);
   }, [costs.length, costsAccepted, onClose, onStart]);
   const chrome = React.useMemo(

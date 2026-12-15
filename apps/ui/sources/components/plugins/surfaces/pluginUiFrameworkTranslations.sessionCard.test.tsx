@@ -12,6 +12,41 @@ import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSett
 import { resolvePluginUiFrameworkTranslations } from './pluginUiFrameworkTranslations';
 
 describe('hosted Session card read facts', () => {
+    it('delivers localized partial-round status and quality with the score and range intact', async () => {
+        const previous = getPreferredLanguage();
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('fr');
+        try {
+            const words = resolvePluginUiFrameworkTranslations();
+            const range = '0123456..abcdef0';
+            const status = words['happier.plugin-ui.review.status.range']?.replace('{range}', range);
+            const quality = words['happier.plugin-ui.review.glance.rangeQuality']?.replace('{score}', '4').replace('{range}', range);
+            expect(status).toContain(range);
+            expect(status).not.toBe(`New commits · ${range}`);
+            expect(quality).toContain(range);
+            expect(quality).toContain('4/5');
+            expect(quality).not.toBe(`Range quality 4/5 · ${range}`);
+        } finally { setPreferredLanguageFromSettings(previous); }
+    });
+
+    it('carries the canonical localized Review glance and its singular and plural counts to a plugin', async () => {
+        const previous = getPreferredLanguage();
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('fr');
+        try {
+            const words = resolvePluginUiFrameworkTranslations();
+            const expected = t('reviewWalkthrough.detail.glanceAllDecided');
+            expect(expected).not.toBe('Every finding is decided');
+            expect(words['happier.plugin-ui.review.glance.allDecided']).toBe(expected);
+            expect(words['happier.plugin-ui.review.glance.toDecide.one']).toBe(t('reviewWalkthrough.detail.glanceToDecide', { count: 1 }));
+            expect(words['happier.plugin-ui.review.glance.toDecide.other']?.replace('{count}', '3'))
+                .toBe(t('reviewWalkthrough.detail.glanceToDecide', { count: 3 }));
+            expect(words['happier.plugin-ui.review.glance.findingsCount.one']).toBe(t('reviewWalkthrough.detail.findingsCount', { count: 1 }));
+            expect(words['happier.plugin-ui.review.glance.findingsCount.other']?.replace('{count}', '7'))
+                .toBe(t('reviewWalkthrough.detail.findingsCount', { count: 7 }));
+        } finally { setPreferredLanguageFromSettings(previous); }
+    });
+
     it('carries the localized value change sentence (ValueChange) to a plugin', async () => {
         const previous = getPreferredLanguage();
         await preloadTranslations('fr');

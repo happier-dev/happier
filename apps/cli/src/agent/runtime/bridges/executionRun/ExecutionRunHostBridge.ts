@@ -347,7 +347,7 @@ function normalizeExecutionRunListLimit(value: unknown): number | null {
 }
 
 async function prepareExecutionRunManagerStartParams(
-  params: ExecutionRunManagerStartParams,
+  { preparedReviewScmScope, ...params }: ExecutionRunManagerStartParams,
   cwd: string,
   profileCatalog: ExecutionRunProfileContributionCatalog,
   engineRegistry?: ExecutionRunProfileCatalogResolution['engineRegistry'],
@@ -382,6 +382,7 @@ async function prepareExecutionRunManagerStartParams(
   }, () => profile.prepareStartParams?.({
     sessionId: params.sessionId,
     request: omitExecutionRunRoleCompositionContext(params) as unknown as ExecutionRunStartRequest,
+    ...(preparedReviewScmScope ? { preparedReviewScmScope } : {}),
     ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
     cwd,
     ...(offeredModel?.contextWindowTokens ? { contextWindowTokens: offeredModel.contextWindowTokens } : {}),

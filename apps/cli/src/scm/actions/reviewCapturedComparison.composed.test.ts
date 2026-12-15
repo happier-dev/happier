@@ -3,24 +3,34 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol';
-import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, projectNativeJsonValueForTransport, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
 import type { AgentExecutionRunEvent, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
+import { ScmLogListRequestSchema, ScmLogListResponseSchema, type ScmLogListRequest } from '@happier-dev/protocol/scm';
 import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewPreparedRoundV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { prepareReviewHumanRoundV1, prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { executeScmActionOperation } from './executeScmActionOperation';
 import { projectCapturedComparison } from '../comparisons/projectCapturedComparison';
-import { deleteCapturedScmComparison } from '../comparisons/captureScmComparison';
+import { captureScmComparison, deleteCapturedScmComparison, readCapturedScmComparison } from '../comparisons/captureScmComparison';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
+import { resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createGitBackend } from '../../../../../packages/plugins/scm-git/src/backend';
 import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
@@ -33,6 +43,7 @@ import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testin
 import { getGithubTriageEntry } from '../../../../../packages/plugins/scm-github/src/triage/operations.js';
 import { listGithubChangedFiles } from '../../../../../packages/plugins/scm-github/src/triage/detailOperations.js';
 import { encodeGithubTriageConfiguration } from '../../../../../packages/plugins/scm-github/src/triage/configuration.js';
+import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts.js';
 import { createStubGithubTransport, GITHUB_TEST_ACCOUNT } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support.js';
 import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSITORY_ID, GITHUB_PULL_REQUEST_RESPONSE, githubChangedFile } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses.js';
@@ -40,6 +51,234 @@ import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSIT
 const reviewer = { kind: 'engine' as const, engineId: 'codex' };
 
 describe('Review captured comparison transport', () => {
+  it('refuses an ordinary commit-range Review with an explicitly selected path outside the capture', async () =>
+    runWithScmAccountScope('review-range-validation', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-range-validation-' });
+      const cwd = fixture.rootPath;
+      let comparisonId: string | undefined;
+      try {
+        await writeFile(join(cwd, fixture.trackedPath), 'Changed in the ordinary range\n');
+        runScmExecutable(cwd, 'git', ['add', '--', fixture.trackedPath]);
+        runScmExecutable(cwd, 'git', ['commit', '-m', 'change one file']);
+        const headOid = runScmExecutable(cwd, 'git', ['rev-parse', 'HEAD']).trim();
+        const source = { kind: 'revisionRange' as const, baseOid: fixture.headCommit, headOid };
+        const captureComparison = async () => {
+          const { comparison } = await captureScmComparison({ cwd, source });
+          comparisonId = comparison.id;
+          return comparison;
+        };
+        const comparison = await captureComparison();
+        const reviewInput = ReviewStartInputSchema.parse({ cwd, source, selectedPaths: ['mistyped.txt'],
+          instructions: 'Review these commits.', reviewers: [reviewer] });
+        const reviewId = 'ordinary-range-with-invalid-path';
+        const reviewRecords = createInMemoryReviewRecordPortV1();
+        await expect(prepareReviewRoundV1({ reviewInput, comparison,
+          reviewStart: { reviewId, subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: reviewReviewerIdsForStartV1(reviewInput) },
+        }, { captureComparison, reviewRecords, startedAt: 1 })).rejects.toMatchObject({ rpcErrorCode: 'invalid_path' });
+        expect(await reviewRecords.read(reviewId)).toBeNull();
+      } finally {
+        if (comparisonId) await deleteCapturedScmComparison({ cwd, comparisonId });
+        await rm(cwd, { recursive: true, force: true });
+      }
+    })));
+
+  it('prepares successive partial rounds from the real captured PR and Git history', async () => runWithScmAccountScope('review-delta-capture', () => runWithRealGitScmRuntime(async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-delta-' });
+    const cwd = fixture.rootPath;
+    const sessionId = 'delta-session';
+    const reviewId = 'delta-review';
+    const target = { kind: 'machine', machineId: 'delta-machine' } as const;
+    const records = createInMemoryReviewRecordPortV1();
+    const captures = new Set<string>();
+    const git = (...args: string[]) => runScmExecutable(cwd, 'git', args).trim();
+    const baseOid = fixture.headCommit;
+    const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
+    const source = { kind: 'pullRequest', locator: { ...locator, sourceAction: {
+      action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles }, input: {},
+    } } } as const;
+    const commit = async (...paths: string[]) => {
+      const parent = git('rev-parse', 'HEAD');
+      for (const path of paths) await writeFile(join(cwd, path), `${path} after ${parent}\n`);
+      git('add', '--', ...paths);
+      git('commit', '-m', paths.join(', '));
+      return git('rev-parse', 'HEAD');
+    };
+    let liveHead = baseOid;
+    const capture = async (input: Parameters<typeof captureScmComparison>[0]) => {
+      const { comparison } = await captureScmComparison({ ...input, sessionId,
+        readPullRequestComparisonPage: async () => ({ kind: 'changedFiles', rows: ['first.txt', 'unchanged.txt'].map(path => ({
+          path, status: 'added' as const, diffAvailable: true, evidence: { state: 'available' as const, patch: `@@ -0,0 +1 @@\n+${path}\n` },
+        })), omittedRowCount: 0, projectionTruncated: false,
+          comparison: { locator, beforeOid: baseOid, baseOid, headOid: liveHead, totalFileCount: 2, enumeratedFileCount: 2,
+            freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
+        }),
+      });
+      captures.add(comparison.id);
+      return comparison;
+    };
+    try {
+      const a = liveHead = await commit('first.txt', 'unchanged.txt');
+      const initial = await capture({ cwd, source });
+      const reviewInput = ReviewStartInputSchema.parse({ sessionId, cwd, source, selectedPaths: ['first.txt', 'unchanged.txt'],
+        instructions: 'Review the PR.', reviewers: [reviewer] });
+      const reviewerIds = reviewReviewerIdsForStartV1(reviewInput);
+      const complete = (round: { reviewId: string; roundOrdinal: number }, finishedAt: number) => records.settle({
+        ...round, runs: [], outcome: 'completed', finishedAt, reviewerOutcomes: reviewerIds.map(key => ({
+          key, outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' },
+        })),
+      });
+      const deps = { reviewRecords: records, comparisonTarget: target,
+        captureComparison: async (input: import('@happier-dev/protocol/scm/diffSummary').ScmComparisonCaptureInput) => {
+          if (!input.comparisonId) return capture({ ...input, source: input.source! });
+          const retained = await readCapturedScmComparison({ cwd, sessionId, comparisonId: input.comparisonId });
+          if (!retained) throw new Error('Expected the retained comparison');
+          return retained.comparison;
+        },
+        readHistory: async (input: ScmLogListRequest) => ScmLogListResponseSchema.parse(await executeScmActionOperation({
+          actionId: 'scm.log.list', input, workingDirectory: cwd, registry: createScmBackendRegistry([createGitBackend()]),
+        })),
+      };
+      let prepared = await prepareReviewRoundV1({ reviewInput, comparison: initial,
+        reviewStart: { reviewId, subjectKind: 'comparison', sourceKind: 'direct', reviewerIds,
+          comparisonId: initial.id, comparisonCapture: { input: { cwd, source, comparisonId: initial.id }, target } },
+      }, { ...deps, startedAt: 1 });
+      expect(await complete(prepared.reviewRound, 2)).toMatchObject({ state: 'completed', reviewedHead: a });
+      const another = (scope: 'all_changes' | 'new_commits' = 'new_commits') => ({
+        reviewInput, reviewRound: prepared.reviewRound, comparisonCapture: { cwd, source }, previousRoundContext: { scope },
+      });
+      const personReview = await prepareReviewRoundV1({ reviewInput, comparison: initial,
+        reviewStart: { reviewId: 'person-review', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [],
+          initialState: 'completed', comparisonId: initial.id, comparisonCapture: { input: { cwd, source, comparisonId: initial.id }, target } },
+      }, { ...deps, startedAt: 1 });
+      const executor = createActionExecutor({ reviewRecords: () => records,
+        resolveApiTokenGrantSessionMachineId: async () => target.machineId,
+        scmActionExecute: async request => {
+          if (request.actionId === 'scm.log.list') return deps.readHistory(ScmLogListRequestSchema.parse(request.input));
+          expect(request.actionId).toBe('scm.diffSummary.capture');
+          const scoped = ScmComparisonCaptureInputSchema.parse(request.input);
+          const comparison = await deps.captureComparison(scoped);
+          return projectCapturedComparison({ comparison, metadata: { source: comparison.source, sourceKey: comparison.id } }, scoped.projection);
+        },
+      });
+      await expect(prepareReviewRoundV1(another(), { ...deps, startedAt: 3 })).rejects.toMatchObject({ rpcErrorCode: 'no_new_commits' });
+      const noBaseline = await prepareReviewRoundV1({ reviewInput: ReviewStartInputSchema.parse({ ...reviewInput, source: undefined, selectedPaths: undefined, scope: 'repository' }),
+        reviewStart: { reviewId: 'without-sealed-head', subjectKind: 'repository', sourceKind: 'direct', reviewerIds },
+      }, { ...deps, startedAt: 1 });
+      await complete(noBaseline.reviewRound, 2);
+      await expect(prepareReviewRoundV1({ ...another(), reviewRound: noBaseline.reviewRound },
+        { ...deps, startedAt: 3 })).rejects.toMatchObject({ rpcErrorCode: 'baseline_unavailable' });
+      expect((await records.read(noBaseline.reviewRound.reviewId))?.rounds).toHaveLength(1);
+      let previous = a;
+      for (const [index, path] of ['second.txt', 'third.txt'].entries()) {
+        liveHead = await commit('first.txt', path);
+        const latest = (await records.read(reviewId))!.rounds.at(-1)!;
+        const request = { reviewInput: ReviewStartInputSchema.parse({ ...reviewInput, comparisonId: latest.comparisonId, source: undefined }),
+          reviewRound: prepared.reviewRound,
+          comparisonCapture: latest.comparisonCapture?.input, previousRoundContext: { scope: 'new_commits' },
+        };
+        const timing = { ...deps, startedAt: 3 + index * 2, workflowRunId: `round-workflow-${index}` };
+        const workflow = await executor.execute('review.prepare_round', request, { surface: 'ui', authority: 'present_user',
+          actionCaller: { kind: 'workflowRun', runId: timing.workflowRunId }, externalActionTarget: target });
+        if (!workflow.ok) throw new Error(JSON.stringify(workflow));
+        prepared = ReviewPreparedRoundV1Schema.parse(workflow.result);
+        expect(prepared.scmReviewScope?.selectedPaths).toEqual(['first.txt']);
+        expect(prepared.comparison).toMatchObject({
+          source: { kind: 'revisionRange', baseOid: previous, headOid: liveHead },
+          inventory: { files: [{ path: 'first.txt' }, { path }] },
+        });
+        const nativeStart = await ReviewProfile.prepareStartParams!({ cwd, sessionId,
+          request: ExecutionRunStartRequestSchema.parse({ intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            instructions: reviewInput.instructions, permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            intentInput: { ...reviewInput, comparisonId: prepared.comparisonId, reviewRound: prepared.reviewRound },
+          }),
+          preparedReviewScmScope: prepared.scmReviewScope,
+        });
+        expect(nativeStart?.intentInput).toMatchObject({
+          selectedPaths: ['first.txt', 'unchanged.txt'],
+          scmReviewScope: { selectedPaths: ['first.txt'] },
+          comparison: { inventory: { files: [{ path: 'first.txt' }] } },
+        });
+        expect((await records.read(reviewId))?.rounds.at(-1)).toMatchObject({
+          ordinal: index + 2, reviewedHead: liveHead, comparisonCapture: { input: { source: prepared.comparison?.source } },
+        });
+        expect(records.readMetadata(reviewId)?.subjectKind).toBe('pull_request');
+        if (index === 0) {
+          const graph = buildReviewStepsWorkflowV1(reviewInput, request.reviewRound, initial, request.comparisonCapture);
+          const materialize = (replay?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['replay']) =>
+            materializeWorkflowAcceptedSnapshotV1({ definition: graph.definition, replay, admission: { kind: 'user' },
+              context: { inputs: graph.inputs, source: { kind: 'inline' }, machineId: target.machineId,
+                executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: target.machineId, directory: cwd, checkoutRootPath: cwd } },
+                authorization: { principal: { kind: 'host' } } },
+              effects: { resolveTargetAvailability: async () => true,
+                readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+            });
+          const initialRun = await materialize();
+          if (!initialRun.ok) throw new Error(JSON.stringify(initialRun));
+          const replayRun = await materialize({ snapshot: initialRun.snapshot, reviewScope: 'new_commits' });
+          if (!replayRun.ok) throw new Error(JSON.stringify(replayRun));
+          const reviewerInput = collectWorkflowLeavesV1(replayRun.snapshot.definition)
+            .find(leaf => leaf.kind === 'action' && leaf.actionId === 'review.start');
+          if (reviewerInput?.kind !== 'action') throw new Error('Expected the materialized native reviewer');
+          const selectedPaths = await resolveWorkflowActionFieldBinding(reviewerInput.input.selectedPaths!, {
+            inputs: graph.inputs,
+            resolveResult: async producer => {
+              expect(producer.blockId).toBe('prepare');
+              return StrictJsonValueSchema.parse(prepared);
+            },
+            resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); },
+          });
+          expect(selectedPaths).toEqual(['first.txt']);
+          expect(replayRun.snapshot.authoredDefinition).toEqual(initialRun.snapshot.authoredDefinition);
+          const direct = await executor.execute('review.new_round', { reviewId: personReview.reviewRound.reviewId, scope: 'new_commits' },
+            { surface: 'ui', authority: 'present_user', externalActionTarget: target, bypassApprovals: true });
+          expect(direct).toMatchObject({ ok: true, result: { comparisonId: prepared.comparisonId } });
+          expect((await records.read(personReview.reviewRound.reviewId))?.rounds.at(-1)).toMatchObject({ ordinal: 2, reviewedHead: liveHead });
+        }
+        const admittedHead = liveHead;
+        liveHead = a;
+        expect(await prepareReviewRoundV1(request, timing)).toMatchObject({
+          reviewRound: prepared.reviewRound, comparisonId: prepared.comparisonId,
+        });
+        liveHead = admittedHead;
+        await complete(prepared.reviewRound, 4 + index * 2);
+        previous = liveHead;
+      }
+      liveHead = a;
+      await expect(prepareReviewRoundV1(another(), { ...deps, startedAt: 7 })).rejects.toMatchObject({ rpcErrorCode: 'baseline_not_ancestor' });
+      expect((await records.read(reviewId))?.rounds).toHaveLength(3);
+      liveHead = previous;
+      const full = await prepareReviewRoundV1(another('all_changes'), { ...deps, startedAt: 7 });
+      expect(full.comparison).toMatchObject({ source: { kind: 'pullRequest' }, endpoints: { before: baseOid, after: previous } });
+      expect(full.scmReviewScope?.selectedPaths).toEqual(['first.txt', 'unchanged.txt']);
+
+      // Both choices already opened the same sealed person-only round before either writes.
+      const sealed = (await records.read(personReview.reviewRound.reviewId))!;
+      const firstChoice = prepareReviewHumanRoundV1(sealed, { ...deps, scope: 'new_commits', startedAt: 8 });
+      const secondChoice = prepareReviewHumanRoundV1(sealed, { ...deps, scope: 'new_commits', startedAt: 9,
+        captureComparison: async input => { await firstChoice; return deps.captureComparison(input); },
+      });
+      const repeated = await Promise.all([firstChoice, secondChoice]);
+      expect(repeated.map(result => result.reviewRound.roundOrdinal).sort()).toEqual([3, 4]);
+      expect((await records.read(sealed.reviewId))?.rounds.slice(-2).map(round => round.comparisonCapture?.input.source)).toEqual([
+        { kind: 'revisionRange', baseOid: sealed.rounds[1].reviewedHead, headOid: previous },
+        { kind: 'revisionRange', baseOid: sealed.rounds[1].reviewedHead, headOid: previous },
+      ]);
+
+      await complete(full.reviewRound, 10);
+      liveHead = await commit('outside-only.txt');
+      await expect(prepareReviewRoundV1(another(), { ...deps, startedAt: 11 }))
+        .rejects.toMatchObject({ rpcErrorCode: 'no_new_commits' });
+      expect((await records.read(reviewId))?.rounds).toHaveLength(4);
+      liveHead = await commit('unchanged.txt');
+      const later = await prepareReviewRoundV1(another(), { ...deps, startedAt: 12 });
+      expect(later.scmReviewScope?.selectedPaths).toEqual(['unchanged.txt']);
+    } finally {
+      for (const comparisonId of captures) await deleteCapturedScmComparison({ cwd, sessionId, comparisonId });
+      await rm(cwd, { recursive: true, force: true });
+    }
+  })));
+
   it('retains an admitted Session capture when its Review executes detached', async () => runWithScmAccountScope('review-detached-capture', () => runWithRealGitScmRuntime(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-detached-capture-' });
     const records = createInMemoryReviewRecordPortV1();

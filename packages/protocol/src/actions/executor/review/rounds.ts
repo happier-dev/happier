@@ -2,6 +2,7 @@ import { ReviewPrepareRoundInputV1Schema, ReviewNewRoundInputV1Schema } from '..
 import { prepareReviewRoundV1, prepareReviewHumanRoundV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { ScmComparisonCaptureOutputSchema, type ScmComparisonCaptureInput } from '../../../scm/diffSummary.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
+import { ScmLogListResponseSchema, type ScmLogListRequest, type ScmLogListResponse } from '../../../scm/index.js';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { resolveSessionIdFromInput } from '../sessionScope.js';
@@ -102,20 +103,30 @@ export async function captureReviewComparisonV1(inv: Pick<RoundActionInvocation,
   return comparison;
 }
 
+async function readRoundHistory(inv: RoundActionInvocation, input: ScmLogListRequest,
+  context = inv.ctx): Promise<ScmLogListResponse> {
+  const response = await inv.executeHostChild('scm.log.list', input, context);
+  if (!response.ok) throw createActionExecuteFailureError(response);
+  return ScmLogListResponseSchema.parse(response.result);
+}
+
 export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Promise<ActionExecuteResult | null> {
   if (inv.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1) {
     const input = ReviewPrepareRoundInputV1Schema.parse(inv.data);
     const records = inv.deps.reviewRecords?.(inv.ctx);
     if (!records) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
+    const comparisonTarget = input.previousRoundContext && input.reviewInput.scope !== 'repository'
+      ? await resolveReviewComparisonTargetV1(inv.deps, inv.ctx,
+        resolveSessionIdFromInput(input.reviewInput, inv.ctx), inv.actionId, inv.executeHostChild)
+      : undefined;
+    const historyContext = comparisonTarget ? { ...inv.ctx, externalActionTarget: comparisonTarget } : inv.ctx;
     return { ok: true, result: await prepareReviewRoundV1(input, {
       reviewRecords: records, cwd: inv.ctx.agentStartContext?.baseline.directory,
       workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
-      comparisonTarget: input.previousRoundContext && input.reviewInput.scope !== 'repository'
-        ? await resolveReviewComparisonTargetV1(inv.deps, inv.ctx,
-          resolveSessionIdFromInput(input.reviewInput, inv.ctx), inv.actionId, inv.executeHostChild)
-        : undefined,
+      comparisonTarget,
       startedAt: Date.now(), signal: inv.ctx.signal,
       captureComparison: request => captureReviewComparisonV1(inv, request),
+      readHistory: request => readRoundHistory(inv, request, historyContext),
     }) };
   }
   if (inv.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
@@ -126,10 +137,11 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const review = await records.read(input.reviewId, inv.ctx.signal);
       if (!review) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       return { ok: true, result: await prepareReviewHumanRoundV1(review, {
-        reviewRecords: records, startedAt: Date.now(), signal: inv.ctx.signal,
+        reviewRecords: records, startedAt: Date.now(), signal: inv.ctx.signal, scope: input.scope,
         workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
         captureComparison: (request, target) => captureReviewComparisonV1(inv, request,
           { ...inv.ctx, externalActionTarget: target }),
+        readHistory: (request, target) => readRoundHistory(inv, request, { ...inv.ctx, externalActionTarget: target }),
       }) };
     }
     if ('sessionId' in input || 'target' in input) {
@@ -140,7 +152,8 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
         ? inv.ctx.externalActionTarget.machineId : inv.ctx.executionRunTargetMachineId } : inv.ctx;
       const response = await inv.executeHostChild('execution.run.action', { sessionId, runId: input.runId,
         actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { ...(input.fresh === undefined ? {} : { fresh: input.fresh }),
-          ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }) } }, context);
+          ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
+          ...(input.scope === undefined ? {} : { scope: input.scope }) } }, context);
       if (!response.ok) return response;
       const result = readReviewRunActionPayload(response.result);
       return readActionFailureEnvelope(result) ?? { ok: true, result };
@@ -150,6 +163,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       // Replay admission opens the accepted program and inputs once at their owner.
       source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: input.runId, intent: 'another_round',
         ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
+        ...(input.scope === undefined ? {} : { scope: input.scope }),
         ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}) } },
     };
     return await invokeHostReviewedChildV1({

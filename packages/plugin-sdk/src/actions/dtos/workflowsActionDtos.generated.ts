@@ -274,6 +274,7 @@ export type WorkflowsActionInputById = {
                 sourceAttemptId?: string | undefined;
                 targetRevision?: ActionDtoShape_fd53b42ff78cf321;
                 costConsent?: boolean | undefined;
+                scope?: 'all_changes' | 'new_commits' | undefined;
                 reviewerIds?: string[] | undefined;
                 agentOverride?: undefined | {
                     sourceKey: string;

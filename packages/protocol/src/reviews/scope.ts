@@ -124,15 +124,20 @@ export function readReviewSelectedPathsV1(record: Readonly<Record<string, unknow
   return [...selected];
 }
 
-export function resolveCapturedReviewScmScopeV1(comparison: ScmComparison, record: Readonly<Record<string, unknown>>): ReviewScmScopeV1 {
+export function resolveCapturedReviewScmScopeV1(
+  comparison: ScmComparison,
+  record: Readonly<Record<string, unknown>>,
+  pathSelection: 'explicit' | 'stored_filter' = 'explicit',
+): ReviewScmScopeV1 {
   const pathStyle = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(comparison.repository.rootPath) ? 'win32' : 'posix';
   const requestedPaths = readReviewSelectedPathsV1(record, pathStyle);
   if (!requestedPaths) return unsupportedReviewScmScopeV1({ code: 'invalid_path', message: 'Selected review paths must be repository-relative paths.' });
   const filesByPath = new Map(comparison.inventory.files.map(file => [file.path, file]));
-  if (requestedPaths.some(path => !filesByPath.has(path))) {
+  const inComparison = requestedPaths.filter(path => filesByPath.has(path));
+  if (pathSelection === 'explicit' && inComparison.length !== requestedPaths.length) {
     return unsupportedReviewScmScopeV1({ code: 'invalid_path', message: 'A selected review path is outside the captured comparison.' });
   }
-  const selectedPaths = [...new Set(requestedPaths.length ? requestedPaths : filesByPath.keys())];
+  const selectedPaths = requestedPaths.length ? inComparison : [...filesByPath.keys()];
   const workingTree = comparison.source.kind === 'workingTree';
   const committed = !workingTree || comparison.source.area === 'included';
   const uncommitted = workingTree && comparison.source.area !== 'included';

@@ -8,6 +8,8 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 
 import type { ReviewRoundQualityUnavailableReasonV1, ReviewRoundQualityV1, ReviewRoundReviewerQualityV1, ReviewRoundStateV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { presentReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewQualityPresentationV1';
+import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm';
+import { formatHappierReviewRange } from '@happier-dev/plugin-ui/components';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -112,6 +114,7 @@ export type ReviewDetailViewProps = Readonly<{
   detailPending?: boolean;
   /** The round's reviewer score as the Host aggregated it (lowest or median, the person's setting); `null` when none was recorded. */
   quality?: ReviewRoundQualityV1 | null;
+  qualityRange?: ScmRevisionRangeV1;
   qualityUnavailableReason?: ReviewRoundQualityUnavailableReasonV1 | null;
   qualityReviewers?: readonly ReviewRoundReviewerQualityV1[];
   qualityReviewerCount?: number;
@@ -185,7 +188,8 @@ export function ReviewDetailView(
           <View style={styles.lead}>
             {props.glance || props.detailPending || showsQuality ? <View style={styles.leadInset}>
               {props.detailPending ? <ReviewGlancePending /> : props.glance ? <ReviewGlanceLine glance={props.glance} /> : null}
-              {showsQuality ? <ReviewQualityLines quality={props.quality ?? null} reviewers={qualityReviewers} total={props.qualityReviewerCount} action={props.qualityAction} /> : null}
+              {showsQuality ? <ReviewQualityLines quality={props.quality ?? null} range={props.qualityRange}
+                reviewers={qualityReviewers} total={props.qualityReviewerCount} action={props.qualityAction} /> : null}
             </View> : null}
             {props.notice ?? null}
           </View>
@@ -308,9 +312,10 @@ function ReviewGlancePending() {
  */
 const NO_QUALITY_REVIEWERS: readonly ReviewRoundReviewerQualityV1[] = Object.freeze([]);
 
-function ReviewQualityLines(props: Readonly<{
+export function ReviewQualityLines(props: Readonly<{
   /** The settled aggregate; `null` for a partial round, which shows no number (lab scene 7 "No score"). */
   quality: ReviewRoundQualityV1 | null;
+  range?: ScmRevisionRangeV1;
   /** Every reviewer's own score and reason, kept even when the round has no aggregate. */
   reviewers: readonly ReviewRoundReviewerQualityV1[];
   total?: number;
@@ -318,6 +323,7 @@ function ReviewQualityLines(props: Readonly<{
 }>) {
   const { quality, reviewers } = props;
   const presentation = quality ? presentReviewRoundQualityV1(quality) : null;
+  const range = props.range ? formatHappierReviewRange(props.range.baseOid, props.range.headOid) : null;
   const [expanded, setExpanded] = React.useState(false);
   const count = reviewers.length;
   // Individual scores remain useful when coverage does not permit an overall score. When only some of the round's
@@ -334,7 +340,7 @@ function ReviewQualityLines(props: Readonly<{
         <Text variant="meta" style={styles.participantQuiet}>
           <Text testID="review-detail:quality-score">{presentation
             ? t('reviewWalkthrough.detail.quality', { score: presentation.displayScore })
-            : t('reviewWalkthrough.detail.qualityNoScore')}</Text>
+            : t('reviewWalkthrough.detail.qualityNoScore')}{range ? ` · ${range}` : null}</Text>
           {basis ? <>{' · '}<Text testID="review-detail:quality-basis">{basis}</Text></> : null}
           {props.action || disclosure ? ' · ' : null}
         </Text>
@@ -473,6 +479,7 @@ export function ReviewDetailState(
   props: Readonly<{
     kind: 'loading' | 'failed' | 'missing';
     onRetry?: () => void;
+    onBackToArtifacts?: () => void;
     reason?: string;
   }>,
 ): React.ReactElement {
@@ -506,7 +513,9 @@ export function ReviewDetailState(
       action={
         props.kind === 'failed' && props.onRetry
           ? { label: t('common.retry'), onPress: props.onRetry }
-          : undefined
+          : props.onBackToArtifacts
+            ? { label: t('artifacts.backToArtifacts'), onPress: props.onBackToArtifacts }
+            : undefined
       }
       replacesContent
     />

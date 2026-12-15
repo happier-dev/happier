@@ -183,7 +183,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       }
       if (!args.reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
-      try { preparedReview = await args.reviewComments.prepareNewRound(run, args.reviewRoundCapture); }
+      try { preparedReview = await args.reviewComments.prepareNewRound(run, args.reviewRoundCapture, newRound.data.scope); }
       catch (error) {
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
@@ -201,6 +201,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         const started = await args.startRun({ ...retainedStart, ...retainedStartContext,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
           instructions: run.instructions,
+          ...(newRound.data.scope === 'new_commits' && prepared.scmReviewScope
+            ? { preparedReviewScmScope: prepared.scmReviewScope } : {}),
           intentInput: { ...roundInput,
             ...prepared, previousRoundContext, reviewRoundSettlement: 'execution',
             ...(continuity.savedWork ? { reviewRetryFromRunId: run.runId } : {}) },

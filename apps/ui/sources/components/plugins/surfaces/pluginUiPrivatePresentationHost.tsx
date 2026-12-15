@@ -88,6 +88,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { CORE_COLLECTION_ADD_MENU_HOST } from '@/components/ui/lists/collection/CollectionAddMenu';
 import { t } from '@/text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 import { SetupBlockGrid } from '@/components/ui/setupBlocks/SetupBlockGrid';
@@ -188,6 +189,10 @@ const LazyDeploymentInsights = retryableLazy(async () => ({
 // The finding host mounts PluginSurfaceHost, which supplies this presentation host.
 const LazyReviewFindingPluginContent = retryableLazy(async () => ({
     default: (await import('@/components/reviews/plugins/ReviewPluginContent')).ReviewFindingPluginContent,
+}));
+
+const LazyReviewDetailHost = retryableLazy(async () => ({
+    default: (await import('@/components/reviews/detail/ReviewDetailHost')).ReviewDetailHost,
 }));
 
 // Heavy workflow/trigger, picker, and service-start presenters stay off cold-boot entry until rendered.
@@ -1054,6 +1059,14 @@ export function createPluginUiPrivatePresentationHost(
             renderReviewFindingExtensions(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewFindingExtensions']>>[0]) {
                 return <React.Suspense fallback={null}>
                     <LazyReviewFindingPluginContent {...input} serverId={markdownWorkspace.serverId} />
+                </React.Suspense>;
+            },
+            // The Review page's own findings (decisions, questions, paging), embedded in the plugin's page (FINALISE B3).
+            renderReviewRoundFindings(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewRoundFindings']>>[0]) {
+                return <React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
+                    <LazyReviewDetailHost reviewId={input.reviewId} serverId={markdownWorkspace.serverId} presentation="embedded"
+                        renderNewRoundOffer={input.renderNewRoundOffer}
+                        {...(input.roundOrdinal === undefined ? {} : { roundOrdinal: input.roundOrdinal })} />
                 </React.Suspense>;
             },
         } : {}),

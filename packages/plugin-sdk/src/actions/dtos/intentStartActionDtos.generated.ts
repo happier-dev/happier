@@ -84,14 +84,17 @@ export type IntentStartActionInputById = {
     };
     readonly "review.new_round": {
         reviewId: string;
+        scope?: 'all_changes' | 'new_commits' | undefined;
     } | {
         runId: string;
         costConsent?: boolean | undefined;
+        scope?: 'all_changes' | 'new_commits' | undefined;
         reviewerIds?: string[] | undefined;
     } | {
         runId: string;
         sessionId: string;
         fresh?: boolean | undefined;
+        scope?: 'all_changes' | 'new_commits' | undefined;
         costConsent?: boolean | undefined;
     } | {
         runId: string;
@@ -99,6 +102,7 @@ export type IntentStartActionInputById = {
             kind: 'detached';
         };
         fresh?: boolean | undefined;
+        scope?: 'all_changes' | 'new_commits' | undefined;
         costConsent?: boolean | undefined;
     };
     readonly "review.start": ActionDtoShape_25be05fa7d903ca8;

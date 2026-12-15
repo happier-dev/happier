@@ -24,6 +24,17 @@ import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema
 import Ajv from 'ajv';
 
 describe('review comment operation contracts', () => {
+  it('states the exact range of a new-commits review even when no reviewer supplied a score', () => {
+    const range = { kind: 'revisionRange' as const, baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) };
+    const input = { verdict: { kind: 'comment' as const, body: 'Checked the latest changes.' },
+      headRevision: range.headOid, findings: [], range };
+    const summary = buildReviewPublicationSummaryV1(input);
+    expect(serializeReviewPublicationSummaryForForgeV1(summary)).toContain(`Review range: ${range.baseOid}..${range.headOid}`);
+    const scored = buildReviewPublicationSummaryV1({ ...input,
+      quality: { aggregation: 'lowest', score: 2, reviewers: [{ displayName: 'Codex', score: 2 }] } });
+    expect(scored.bodyMarkdown).toContain('Range quality: 2/5');
+  });
+
   it('omits private review destinations unless publication supplies a shareable application base', () => {
     const input = {
       verdict: { kind: 'requestChanges' as const, body: 'Please fix the finding.' },

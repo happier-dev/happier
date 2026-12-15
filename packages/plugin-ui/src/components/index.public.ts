@@ -1748,6 +1748,7 @@ export {
   type HappierReviewFindingDecision,
 } from './ReviewFinding.js';
 export { HappierReviewSummaryHost, type HappierReviewSummaryHostProps, type HappierReviewSummaryHandle, type HappierReviewFindingWindow } from './ReviewSummaryHost.js';
+export { formatHappierReviewRange } from './ReviewNewCommits.js';
 export { ReviewPublicationSummaryPreview } from './ReviewPublicationSummaryPreview.js';
 export {
   ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationBlockedReason, reviewPublicationFindingTitle, reviewPublicationPublish, useReviewPublicationSelection,

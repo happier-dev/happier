@@ -230,23 +230,40 @@ describe('mounted native and hosted host reads', () => {
         const originalSource = { kind: 'pullRequest', locator: {
             providerId: 'github', repository: 'owner/repo', number: 17, headOid: 'd'.repeat(40),
         } } as const;
+        const target = { kind: 'machine', machineId } as const;
+        const originalComparisonId = 'd'.repeat(64);
         const comparison: ScmComparison = { id: comparisonId, source, repository: { rootPath: cwd },
             endpoints: { before: source.baseOid, after: source.headOid },
-            inventory: { state: 'complete', files: [], reasons: [] } };
+            inventory: { state: 'complete', files: [{ path: 'scheduler.ts', changeKind: 'modified',
+                binary: false, generated: false, lockfile: false, occurrences: [],
+                evidence: { state: 'unavailable', reason: 'Diff not needed for round evidence' } }], reasons: [] } };
         const reviewInput = ReviewStartInputSchema.parse({ instructions: 'Review the comparison.', reviewers: [
             { kind: 'engine', engineId: 'codex' },
             { kind: 'engine', engineId: 'codex' },
         ] });
         const { reviewRound: first } = await prepareReviewRoundV1({ reviewInput,
-            comparison: { ...comparison, source: originalSource, endpoints: { after: originalSource.locator.headOid } },
-            reviewStart: { reviewId, subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [] },
+            comparison: { ...comparison, id: originalComparisonId, source: originalSource, endpoints: { after: originalSource.locator.headOid } },
+            reviewStart: { reviewId, subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [], comparisonId: originalComparisonId,
+                comparisonCapture: { input: { cwd, source: originalSource, comparisonId: originalComparisonId }, target } },
         }, { reviewRecords: records, startedAt: 1, captureComparison: async () => comparison });
         const subjectKind = records.readMetadata(reviewId)!.subjectKind;
         await records.settle({ ...first, outcome: 'completed', finishedAt: 2, runs: [] });
         const { reviewRound: second } = await prepareReviewRoundV1({ reviewInput, reviewRound: first,
-            comparisonCapture: { cwd, source }, previousRoundContext: {},
-        }, { reviewRecords: records, startedAt: 3, comparisonTarget: { kind: 'machine', machineId },
-            captureComparison: async () => comparison });
+            comparisonCapture: { cwd, source: originalSource }, previousRoundContext: { scope: 'new_commits' },
+        }, { reviewRecords: records, startedAt: 3, comparisonTarget: target,
+            captureComparison: async request => {
+                if (request.source.kind === 'revisionRange') {
+                    expect(request.source).toEqual(source);
+                    return comparison;
+                }
+                expect(request.source).toEqual({ kind: 'pullRequest', locator: { providerId: 'github', repository: 'owner/repo', number: 17 } });
+                return { ...comparison, source: { ...originalSource, locator: { ...originalSource.locator, headOid: source.headOid } },
+                    freshness: 'current' };
+            },
+            readHistory: async request => {
+                expect(request.revisionRange).toEqual(source);
+                return { success: true, revisionRange: { ...source, historyComplete: true, graphRelation: 'forward' } };
+            } });
         const resource = { hostRead: 'review.get', input: { reviewId, roundOrdinal: second.roundOrdinal } } satisfies PluginUiHostReadReferenceV1;
         const admittedRound = (await records.read(reviewId))!.rounds[1]!;
         await records.settle({ ...second, outcome: 'completed', finishedAt: 4, runs: [],
@@ -299,6 +316,7 @@ describe('mounted native and hosted host reads', () => {
             if (status === 'current') {
                 await expect.poll(() => evidence).toMatchObject({ status, roundOrdinal: second.roundOrdinal,
                     reviewedHead: observedHead, quality: { roundOrdinal: second.roundOrdinal, score: 2 },
+                    range: { baseOid: source.baseOid, headOid: source.headOid },
                     walkthrough: [{ title: stop.title }] });
             } else {
                 await expect.poll(() => evidence).toMatchObject({ status, roundOrdinal: first.roundOrdinal,

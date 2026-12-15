@@ -426,7 +426,7 @@ function BitbucketReviewPublicationControls({
   const [summary, setSummary] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const revision = input.observation.snapshot.reviewRevision;
-  const { quality, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
     input.admittedReview?.reviewId, input.admittedReview?.roundOrdinal, revision?.headSha,
   );
   const verdictOptions = React.useMemo(() => [
@@ -529,6 +529,7 @@ function BitbucketReviewPublicationControls({
                   findings: selectedFindings,
                   reviewId: input.admittedReview?.reviewId,
                   quality,
+                  range,
                   walkthrough: includeWalkthrough ? walkthrough : undefined,
                 })) },
               };

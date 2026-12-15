@@ -3,11 +3,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { ReviewNewRoundDialog } from './ReviewNewRoundDialog';
+import { projectReviewNewRoundWorkflowResult } from './useReviewNewRound';
+import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const onClose = () => {};
+
+it('returns the typed prepare refusal after Workflow admission', () => {
+  const index = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+  const prepare = WorkflowInvocationDetailV1Schema.parse({ index, parentRevision: 1, progress: {
+    kind: 'happier.workflow-progress.v1', blockKind: 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
+    invocationPath: { blockId: 'prepare', scope: [] }, reason: { code: 'baseline_not_ancestor' },
+  } });
+  expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: 'baseline_not_ancestor' });
+  expect(projectReviewNewRoundWorkflowResult([])).toBeNull();
+});
 
 function Harness(props: Readonly<{ paid?: boolean; onStart: (accepted: boolean) => Promise<{ ok: true } | { ok: false; message: string }> }>) {
   const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);

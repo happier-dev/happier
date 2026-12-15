@@ -2,8 +2,9 @@ import * as React from 'react';
 import { ReviewEngineInventorySchema, type ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { resolveReviewRunContinuityV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { resolveReviewRunContinuityV1, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { prepareWorkflowRunStartV1, type WorkflowReviewNewRoundReviewerV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -23,12 +24,16 @@ import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/s
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 
-import { ReviewNewRoundDialog, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
+import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
 const NO_PREVIEW_ROWS: readonly WorkflowReviewNewRoundReviewerV1[] = Object.freeze([]);
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 type Execution = ReturnType<typeof useMountedActionExecution>;
+type RoundScopeChoice = Readonly<{
+    scope?: ReviewNewRoundScopeV1;
+    onRangeRefusal?: (refusal: ReviewNewRoundRefusalV1) => void;
+}>;
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 type WorkflowPreview = Readonly<{ kind: 'loading' } | { kind: 'failed'; message: string }
     | { kind: 'ready'; machineId: string; reviewers: readonly WorkflowReviewNewRoundReviewerV1[]; inventory: ReviewEngineInventory }>;
@@ -56,8 +61,9 @@ function costForReviewer(inventory: ReviewEngineInventory, reviewer: ReviewRevie
 }
 
 /** The accepted Workflow owns the repeat roster and a single replay, including every executable leaf. */
-export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & Readonly<{
+export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & RoundScopeChoice & Readonly<{
     previousRound: number; runId: string; lifetime: ServerAccountScopeLifetime; execute: Execution['execute'];
+    onRangeWorkflowStarted?: (runId: string) => void;
     /** Retry only these reviewers of the round (they did not finish); absent repeats the whole roster. */
     retried?: readonly ReviewRetriedReviewer[];
     /** The retried reviewers are the round's whole roster. */
@@ -128,18 +134,23 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
         onStart={async costConsent => {
             if (preview.kind !== 'ready') return { ok: false, message: t('common.unavailable') };
             const result = await props.execute('review.new_round', { runId: props.runId,
+                ...(props.scope === undefined ? {} : { scope: props.scope }),
                 ...(retried ? { reviewerIds: [...retried] } : {}), ...(costConsent ? { costConsent: true } : {}) }, {
                 externalActionTarget: { kind: 'machine', machineId: preview.machineId } });
             if (!result.ok && retried && result.errorCode === 'review_reviewer_retry_unavailable') {
                 setRetryRefused(true);
                 return { ok: false, message: t('reviewWalkthrough.detail.retryReviewerUnavailable') };
             }
-            return result.ok ? { ok: true } : { ok: false, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
+            if (result.ok && props.onRangeWorkflowStarted && props.lifetime.isCurrent()) {
+                const started = parseWorkflowRunStartActionResultReferenceV1(result);
+                if (started) props.onRangeWorkflowStarted(started.runId);
+            }
+            return projectReviewNewRoundStart(result, props.onRangeRefusal);
         }} />;
 }
 
 /** The sealed native reference demands only its own header, and only while confirmation is open. */
-export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Readonly<{
+export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & RoundScopeChoice & Readonly<{
     previousRound: number; reference: NativeRef; lifetime: ServerAccountScopeLifetime;
     execute: Execution['execute']; people: readonly ReviewNewRoundReviewer[];
 }>) {
@@ -184,6 +195,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rea
         ...(nativeSelection && costs.inventory ? { costConsent: costForReviewer(costs.inventory, nativeSelection) } : {}) } : null;
     const onStart: ReviewNewRoundStart = async costConsent => {
         const result = await props.execute('review.new_round', { runId: props.reference.runId,
+            ...(props.scope === undefined ? {} : { scope: props.scope }),
             ...(props.reference.sessionId ? { sessionId: props.reference.sessionId } : { target: { kind: 'detached' } }),
             ...(fresh ? { fresh: true } : {}), ...(costConsent ? { costConsent: true } : {}) }, props.reference.sessionId ? undefined : {
             executionRunTargetMachineId: props.reference.machineId });
@@ -191,7 +203,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rea
             || result.errorCode === 'review_follow_up_ended' || result.errorCode === 'review_follow_up_not_resumable')) {
             setContinuationFailure(resolveActionExecutionErrorMessage(result, t('common.unavailable')));
         }
-        return result.ok ? { ok: true } : { ok: false, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
+        return projectReviewNewRoundStart(result, props.onRangeRefusal);
     };
     const failed = snapshot?.failed || snapshot?.unavailable;
     return <ReviewNewRoundDialog {...props} reviewers={reviewer ? [reviewer, ...props.people] : props.people}

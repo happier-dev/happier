@@ -6,6 +6,7 @@ import {
 } from 'react';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 import type { ReviewPrRoundQualityV1, ReviewPublicationWalkthroughStopV1 } from '@happier-dev/plugin-sdk/reviews';
+import type { ScmRevisionRangeV1 } from '@happier-dev/plugin-sdk/scm';
 
 import { usePluginHostApiResourceActive, usePluginHostApiResourceStore } from './context.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
@@ -231,10 +232,10 @@ export function useLivePluginResourceProjection<T, Selected>(
 
 type ReviewPublicationEvidence =
   | Readonly<{ status: 'current'; roundOrdinal: number; reviewedHead: string; blockedReason?: undefined;
-      quality?: ReviewPrRoundQualityV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }>
-  | Readonly<{ status: 'moved'; roundOrdinal: number; reviewedHead: string; blockedReason: 'reviewMoved'; quality?: undefined; walkthrough?: undefined }>
+      quality?: ReviewPrRoundQualityV1; range?: ScmRevisionRangeV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }>
+  | Readonly<{ status: 'moved'; roundOrdinal: number; reviewedHead: string; blockedReason: 'reviewMoved'; quality?: undefined; range?: undefined; walkthrough?: undefined }>
   | Readonly<{ status: 'unknown'; roundOrdinal: number | undefined; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown';
-      quality?: undefined; walkthrough?: undefined }>;
+      quality?: undefined; range?: undefined; walkthrough?: undefined }>;
 
 function useReviewDetailEvidence(reviewId: string | undefined, roundOrdinal: number | undefined) {
   return useLivePluginResourceProjection(
@@ -253,15 +254,19 @@ export function useHappierReviewPublicationEvidence(
 ): ReviewPublicationEvidence {
   const detail = useReviewDetailEvidence(reviewId, roundOrdinal);
   const boundHead = detail?.roundRevision?.reviewedHead;
+  const boundRevision = detail?.roundRevision;
   const roundRevisions = detail?.roundRevisions;
-  const matchingOrdinal = useMemo(() => {
+  const match = useMemo(() => {
     if (!observedHead) return undefined;
-    let newest = boundHead === observedHead ? roundOrdinal : undefined;
-    for (const { ordinal, reviewedHead } of roundRevisions ?? []) {
-      if (reviewedHead === observedHead && (newest === undefined || ordinal > newest)) newest = ordinal;
+    let newest = boundRevision?.reviewedHead === observedHead
+      ? { ordinal: boundRevision.roundOrdinal, range: boundRevision.range } : undefined;
+    for (const round of roundRevisions ?? []) {
+      if (round.reviewedHead === observedHead && (newest === undefined || round.ordinal > newest.ordinal)) newest = { ordinal: round.ordinal, range: round.range };
     }
     return newest;
-  }, [boundHead, observedHead, roundOrdinal, roundRevisions]);
+  }, [boundRevision, observedHead, roundRevisions]);
+  const matchingOrdinal = match?.ordinal;
+  const range = match?.range;
   const newerOrdinal = matchingOrdinal !== roundOrdinal ? matchingOrdinal : undefined;
   // The head list uses the open Review body. Only the matching newer round needs its exact score and saved walkthrough.
   const newerDetail = useReviewDetailEvidence(reviewId, newerOrdinal);
@@ -270,10 +275,10 @@ export function useHappierReviewPublicationEvidence(
     if (reviewId === undefined || roundOrdinal === undefined) return { status: 'unknown', roundOrdinal };
     if (!observedHead) return { status: 'unknown', roundOrdinal, reviewedHead: boundHead };
     if (matchingOrdinal !== undefined) return { status: 'current', roundOrdinal: matchingOrdinal, reviewedHead: observedHead,
-      quality: evidence?.roundQuality, walkthrough: evidence?.roundWalkthrough?.stops };
+      range, quality: evidence?.roundQuality, walkthrough: evidence?.roundWalkthrough?.stops };
     if (boundHead) return { status: 'moved', roundOrdinal, reviewedHead: boundHead, blockedReason: 'reviewMoved' };
     return { status: 'unknown', roundOrdinal, blockedReason: 'reviewHeadUnknown' };
-  }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, boundHead, evidence?.roundQuality, evidence?.roundWalkthrough]);
+  }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, boundHead, range, evidence?.roundQuality, evidence?.roundWalkthrough]);
 }
 
 /** Read/refresh the current Resource snapshot without opening a watch. */

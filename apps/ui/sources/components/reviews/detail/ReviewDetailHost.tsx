@@ -7,16 +7,19 @@ import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   openReviewArtifactV1,
+  readReviewRoundRangeV1,
   describeReviewRoundQualityV1,
   REVIEW_ARTIFACT_KIND_V1,
   type ReviewArtifactV1,
 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ReviewHumanActionStateV1, ReviewVerdictKindV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -102,6 +105,7 @@ import type { PluginReviewPageSelection } from '@/components/plugins/pages/plugi
 import {
   ReviewDetailState,
   ReviewDetailView,
+  ReviewQualityLines,
   type ReviewDetailParticipant,
   type ReviewDetailRound,
   type ReviewDetailRoundGroup,
@@ -385,6 +389,7 @@ export function projectPeople(input: Readonly<{
  */
 type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?: string }
   | { reviewId: string; artifact?: DecryptedArtifact | null }) & {
+  serverId?: string;
   openedContent?: OpenedArtifactViewContent;
   addressedScope?: ServerAccountScope;
   bodyState?: 'ready' | 'loading' | 'missing' | 'failed';
@@ -392,16 +397,39 @@ type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?:
   pluginPageSelection?: PluginReviewPageSelection | null;
   focusThreadId?: string;
   onDeleted?: () => void;
+  /**
+   * `embedded`: the Review is a section of another page (a pull request, FINALISE B3). It draws the round's quality
+   * line and findings with the page's own rows, decisions, questions and paging, without the page's header and tabs.
+   */
+  presentation?: 'page' | 'embedded';
+  /** The round to open on (a pull request's bound round); otherwise the last. */
+  roundOrdinal?: number;
+  renderNewRoundOffer?: (offer: Readonly<{ reviewedHead?: string; refusal?: ReviewNewRoundRefusalV1 | null; pending?: boolean;
+    onReview: (scope: ReviewNewRoundScopeV1) => void }>) => React.ReactNode;
 }>;
 
 export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactElement {
+  const router = useRouter();
   const reviewId = props.artifact?.id ?? props.reviewId ?? '';
   const artifactScope = useActiveServerAccountScope(props.artifact?.sourceServerId ?? null);
+  const { binding: addressed, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
+  const scope = props.serverId === undefined
+    ? props.addressedScope ?? (props.artifact ? artifactScope : undefined)
+    : addressed?.scope ?? null;
   const needsRecord = typeof props.artifact?.body !== 'string';
-  const detail = useReviewDetail(reviewId, { scope: props.addressedScope ?? (props.artifact ? artifactScope : undefined),
+  const detail = useReviewDetail(reviewId, { scope,
     includeRecord: needsRecord, openedContent: props.openedContent });
   const artifact = needsRecord ? detail.data?.artifact ?? props.artifact : props.artifact;
+  // A link can name a Home this device doesn't know, is signed out of or can't read: that Home settles, never loads.
+  if (props.serverId !== undefined && resolution.kind !== 'bound' && resolution.kind !== 'resolving') {
+    return <UnboundSessionHomeScopeCard resolution={resolution} serverId={props.serverId} testIDPrefix="review-detail" />;
+  }
   if (!artifact) {
+    // Not found and not shared read alike, as on the Artifact page.
+    if (detail.error?.code === 'review_not_found') {
+      return <ReviewDetailState kind="missing" reason={t('artifacts.notFoundReason')}
+        onBackToArtifacts={props.presentation === 'embedded' ? undefined : () => router.push('/artifacts' as never)} />;
+    }
     const failure = detail.error ?? detail.data?.recordFailure;
     return failure ? <ReviewReadFailure testID="review-detail:failed" failure={failure} onRetry={detail.refresh} />
       : <ReviewDetailState kind={detail.data ? 'missing' : 'loading'} />;
@@ -446,7 +474,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const personPending = Boolean(scope) && !detail.data && (detail.status === 'idle' || detail.status === 'loading');
   const lastOrdinal = record?.rounds.at(-1)?.ordinal ?? 1;
   const [selected, setSelected] = React.useState<number | null>(null);
-  const selectedRound = selected ?? lastOrdinal;
+  const selectedRound = selected ?? props.roundOrdinal ?? lastOrdinal;
+  const embedded = props.presentation === 'embedded';
   const [tab, setTab] = React.useState<ReviewDetailTabId>('findings');
   const [openFinding, setOpenFinding] = React.useState<string | null>(props.focusThreadId ?? null);
   const [changesView, setChangesView] = React.useState<'files' | 'walkthrough'>('files');
@@ -496,7 +525,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
-  const audience = useArtifactAudience(audienceResource, props.addressedScope?.serverId ?? artifact.sourceServerId);
+  const audience = useArtifactAudience(embedded ? null : audienceResource, props.addressedScope?.serverId ?? artifact.sourceServerId);
   const lastRoundPeople = React.useMemo(
     () => human ? projectPeople({ human, round: lastOrdinal, names, viewerAccountId: scope?.accountId ?? null }) : null,
     [human, lastOrdinal, names, scope?.accountId],
@@ -520,6 +549,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
   const findingRound = React.useMemo(() => round && record ? { round: { reviewId: record.reviewId,
     roundOrdinal: round.ordinal, reviewerIds: round.reviewerIds, state: round.state,
+    comparisonCapture: round.comparisonCapture,
     ...(round.reviewerDisplayNames ? { reviewerDisplayNames: round.reviewerDisplayNames } : {}) }, comments: comments.comments,
     roster } : undefined,
   [comments.comments, record, roster, round]);
@@ -530,7 +560,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // The reviewers' overview paragraphs lead the Findings tab; the findings open one section gap below them, or at the
   // panel's own gap under the tabs when there is none (one decision for both the overviews and the gap).
   const overviewMembers = questionRuns.members.filter(member => member.overviewMarkdown.trim() !== '');
-  const findingsFollowOverview = overviewMembers.length > 0;
+  // An embedded Review leaves the reviewers' prose to the Review page; its findings lead.
+  const findingsFollowOverview = !embedded && overviewMembers.length > 0;
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
     const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster);
@@ -707,8 +738,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   );
 
   const listSelection = React.useMemo(
-    () => canEdit ? { store: selectionStore, pending: comments.pending } : undefined,
-    [canEdit, comments.pending, selectionStore],
+    () => canEdit && !embedded ? { store: selectionStore, pending: comments.pending } : undefined,
+    [canEdit, comments.pending, embedded, selectionStore],
   );
   const reviewId = record?.reviewId ?? artifact.id;
   const serverIdForRow = scope?.serverId ?? null;
@@ -747,7 +778,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const implementAction = canEdit && findings.implement.count > 0 ? {
     title: t('runPage.review.implementFixes', { count: findings.implement.count }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy, onPress: implementFindings } : null;
-  const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), onPress: newRound.open } : null;
+  const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), onPress: () => { void newRound.open(); } } : null;
   // Which primary follows from the findings, so while they load there is none: never New round first and then a swap,
   // and no grey placeholder held for one either (U8 R5 B6). The Runs tab doesn't read findings; it decides from what it has.
   const findingsKnown = !scope || activeTab === 'runs' || comments.status === 'loaded' || comments.status === 'failed';
@@ -810,6 +841,98 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </View>
     );
   }
+  // The findings, as the page's Findings tab and an embedded Review both draw them.
+  const findingsBody = (
+      <>
+        {findingsFollowOverview ? overviewMembers.map(member => <ItemGroup key={member.runId}
+          title={member.reviewerLabel} surface="none">
+          {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
+          <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
+        </ItemGroup>) : null}
+        {/* A reviewer's question leads (lab detail-findings): answering it can change every finding under it. */}
+        {findings.questions.length > 0 ? <ItemGroup testID="review-detail:questions" surface="none"
+          title={t('session.reviewFindings.questionsTitle')}>
+          <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
+            canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
+        </ItemGroup> : null}
+        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview || findings.questions.length > 0} />
+          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview || findings.questions.length > 0} hasMore={comments.cursor != null}
+              selection={listSelection}
+              renderRow={renderFindingRow} />
+            // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
+            // A running round that found nothing yet says so too (U8 R6 RN2).
+            : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor
+              ? <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
+                  title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} /> : null}
+        {findings.unavailableFindings.map(comment => {
+          // A finding this page can't draw names its place and why, and offers what can still be done: read it again when
+          // its words couldn't be read, or see the code it points at when it was saved without its details.
+          const testID = `review-detail:unavailable-finding:${comment.id}`;
+          const redacted = Boolean(comment.flags.redacted || comment.tombstone);
+          const words = redacted ? undefined : resolveReviewCommentBodyPromptDefault(comment.body);
+          const location = formatReviewCommentAnchor(comment);
+          const title = redacted ? t('reviewWalkthrough.detail.findingRedacted')
+            : words === undefined ? t('reviewWalkthrough.detail.findingUnreadable')
+              : location ? t('reviewWalkthrough.detail.findingNoDetailsAt', { location }) : t('reviewWalkthrough.detail.findingNoDetails');
+          const action = redacted ? undefined
+            : words === undefined ? { label: t('common.retry'), testID: `${testID}:action`, onPress: () => void comments.refresh() }
+              : location && scope ? { label: t('reviewWalkthrough.detail.showInChanges'), testID: `${testID}:action`,
+                onPress: () => { void viewCommands.invoke('review.detail.tab', { tab: 'changes' }); } } : undefined;
+          return <SurfaceStateCard key={comment.id} testID={testID} kind="warning" size="line" title={title}
+            {...(words ? { reason: words } : {})} {...(action ? { action } : {})} />;
+        })}
+        {comments.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
+          action={{ label: t('common.retry'), onPress: () => void comments.refresh() }} /> : null}
+        {comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
+          label={t(comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')} onPress={() => void comments.loadMore()} /> : null}
+        {!embedded && canEdit && selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
+        {questionRuns.state.kind === 'loading' && questionRuns.members.length === 0
+          ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
+        {questionRuns.state.kind === 'unavailable' ? <SurfaceStateCard testID="review-detail:questions-unavailable"
+          kind={questionRuns.state.reason === 'read_failed' ? 'error' : 'unavailable'} size="line"
+          title={questionRuns.state.reason === 'temporarily_unavailable' ? t('session.reviewFindings.questionsMachineUnavailable')
+            : questionRuns.state.reason === 'run_missing' ? t('session.reviewFindings.questionsRunMissing')
+              : t('surfaceState.couldNotOpen', { name: t('session.reviewFindings.questionsTitle') })}
+          action={{ label: t(questionRuns.state.reason === 'run_missing' ? 'surfaceState.checkAgain' : 'common.retry'),
+            onPress: questionRuns.retry }} /> : null}
+        {/* What the reviewers took as given, after the findings that rest on it (lab detail-findings). */}
+        {findings.assumptions.length > 0 ? <ItemGroup testID="review-detail:assumptions" surface="none"
+          title={t('session.reviewFindings.assumptionsTitle')}
+          description={t('reviewWalkthrough.detail.assumptionsDescription')}>
+          {findings.assumptions.map(({ member, assumption }) => <Text key={`${member.runId}:${assumption.id}`} selectable variant="body"
+            testID={`review-detail:assumption:${assumption.id}`} style={styles.assumption}>
+            {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ${assumption.text}` : assumption.text}
+          </Text>)}
+        </ItemGroup> : null}
+        {canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
+          sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}
+          draftRunId={findings.dockMembers[0]?.runId ?? null} members={findings.dockMembers}
+          recipient={findings.dockRecipient} followUp={findings.followUp} onSend={findings.askReviewers} /> : null}
+        {findingsErrorNotice}
+        {findings.approval.approvalPending && findings.approval.approvalId && scope ? <ActionApprovalPendingNotice
+          testID="review-detail:approval" message={t('approvals.title')}
+          onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
+      </>
+  );
+  if (embedded) {
+    // A section of another page (FINALISE B3): that page owns the heading; the round's quality line and findings follow.
+    return <View testID="review-detail:embedded">
+      {homeNotice}
+      {newRound.rangeWorkflowResult}
+      {newRound.available && props.renderNewRoundOffer ? props.renderNewRoundOffer({
+        reviewedHead: newRound.baselineHead, refusal: newRound.rangeRefusal, pending: newRound.rangePending,
+        onReview: scope => { void newRound.open(scope); },
+      }) : null}
+      {scope && newRound.approval.approvalPending && newRound.approval.approvalId ? <ActionApprovalPendingNotice
+        testID="review-detail:new-round-approval" message={t('approvals.title')}
+        onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
+      {roundQuality.quality || roundQuality.unavailableReason === 'partial' ? <ReviewQualityLines quality={roundQuality.quality ?? null}
+        range={round ? readReviewRoundRangeV1(round) : undefined}
+        reviewers={qualityReviewers} total={round?.reviewerIds.length ?? 0} /> : null}
+      {canEdit && scope && openFinding != null ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
+      {findingsBody}
+    </View>;
+  }
   // Select mode's one bottom bar (lab `detail-bulk`): the decision verbs for the selected findings, pinned over the
   // page's bottom; applying the decided fixes stays the header's primary, and the rare actions wait under "…".
   const bulkBar = canEdit ? <ReviewFindingBulkBar store={selectionStore} pending={comments.pending}
@@ -820,7 +943,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementFindings }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
-        title: newRoundAction.title, onSelect: newRound.open }] : []),
+        title: newRoundAction.title, onSelect: newRoundAction.onPress }] : []),
         ...(canEditPeople ? [{ id: 'edit-reviewers', testID: 'review-detail:edit-reviewers', title: t('reviewWalkthrough.detail.people'),
           disabled: !humanActions.ready, onSelect: () => setPeopleOpen(true) }] : []),
         { id: 'copy-fix-prompt', testID: 'review-detail:copy-fix-prompt', title: t('reviewWalkthrough.detail.copyFixPrompt'),
@@ -869,6 +992,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       detailPending={personPending}
       glance={glance!}
       quality={roundQuality.quality}
+      qualityRange={round ? readReviewRoundRangeV1(round) : undefined}
       qualityUnavailableReason={roundQuality.unavailableReason}
       qualityReviewers={qualityReviewers}
       rounds={rounds}
@@ -906,76 +1030,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       activeTab={activeTab}
       onSelectTab={tab => { void viewCommands.invoke('review.detail.tab', { tab }); }}
     >
-      {activeTab === 'findings' ? <>
-        {overviewMembers.map(member => <ItemGroup key={member.runId}
-          title={member.reviewerLabel} surface="none">
-          {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
-          <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
-        </ItemGroup>)}
-        {/* A reviewer's question leads (lab detail-findings): answering it can change every finding under it. */}
-        {findings.questions.length > 0 ? <ItemGroup testID="review-detail:questions" surface="none"
-          title={t('session.reviewFindings.questionsTitle')}>
-          <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
-            canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
-        </ItemGroup> : null}
-        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview || findings.questions.length > 0} />
-          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview || findings.questions.length > 0} hasMore={comments.cursor != null}
-              selection={listSelection}
-              renderRow={renderFindingRow} />
-            // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
-            // A running round that found nothing yet says so too (U8 R6 RN2).
-            : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor
-              ? <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
-                  title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} /> : null}
-        {findings.unavailableFindings.map(comment => {
-          // A finding this page can't draw names its place and why, and offers what can still be done: read it again when
-          // its words couldn't be read, or see the code it points at when it was saved without its details.
-          const testID = `review-detail:unavailable-finding:${comment.id}`;
-          const redacted = Boolean(comment.flags.redacted || comment.tombstone);
-          const words = redacted ? undefined : resolveReviewCommentBodyPromptDefault(comment.body);
-          const location = formatReviewCommentAnchor(comment);
-          const title = redacted ? t('reviewWalkthrough.detail.findingRedacted')
-            : words === undefined ? t('reviewWalkthrough.detail.findingUnreadable')
-              : location ? t('reviewWalkthrough.detail.findingNoDetailsAt', { location }) : t('reviewWalkthrough.detail.findingNoDetails');
-          const action = redacted ? undefined
-            : words === undefined ? { label: t('common.retry'), testID: `${testID}:action`, onPress: () => void comments.refresh() }
-              : location && scope ? { label: t('reviewWalkthrough.detail.showInChanges'), testID: `${testID}:action`,
-                onPress: () => { void viewCommands.invoke('review.detail.tab', { tab: 'changes' }); } } : undefined;
-          return <SurfaceStateCard key={comment.id} testID={testID} kind="warning" size="line" title={title}
-            {...(words ? { reason: words } : {})} {...(action ? { action } : {})} />;
-        })}
-        {comments.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
-          action={{ label: t('common.retry'), onPress: () => void comments.refresh() }} /> : null}
-        {comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
-          label={t(comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')} onPress={() => void comments.loadMore()} /> : null}
-        {canEdit && selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
-        {questionRuns.state.kind === 'loading' && questionRuns.members.length === 0
-          ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
-        {questionRuns.state.kind === 'unavailable' ? <SurfaceStateCard testID="review-detail:questions-unavailable"
-          kind={questionRuns.state.reason === 'read_failed' ? 'error' : 'unavailable'} size="line"
-          title={questionRuns.state.reason === 'temporarily_unavailable' ? t('session.reviewFindings.questionsMachineUnavailable')
-            : questionRuns.state.reason === 'run_missing' ? t('session.reviewFindings.questionsRunMissing')
-              : t('surfaceState.couldNotOpen', { name: t('session.reviewFindings.questionsTitle') })}
-          action={{ label: t(questionRuns.state.reason === 'run_missing' ? 'surfaceState.checkAgain' : 'common.retry'),
-            onPress: questionRuns.retry }} /> : null}
-        {/* What the reviewers took as given, after the findings that rest on it (lab detail-findings). */}
-        {findings.assumptions.length > 0 ? <ItemGroup testID="review-detail:assumptions" surface="none"
-          title={t('session.reviewFindings.assumptionsTitle')}
-          description={t('reviewWalkthrough.detail.assumptionsDescription')}>
-          {findings.assumptions.map(({ member, assumption }) => <Text key={`${member.runId}:${assumption.id}`} selectable variant="body"
-            testID={`review-detail:assumption:${assumption.id}`} style={styles.assumption}>
-            {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ${assumption.text}` : assumption.text}
-          </Text>)}
-        </ItemGroup> : null}
-        {canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
-          sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}
-          draftRunId={findings.dockMembers[0]?.runId ?? null} members={findings.dockMembers}
-          recipient={findings.dockRecipient} followUp={findings.followUp} onSend={findings.askReviewers} /> : null}
-        {findingsErrorNotice}
-        {findings.approval.approvalPending && findings.approval.approvalId && scope ? <ActionApprovalPendingNotice
-          testID="review-detail:approval" message={t('approvals.title')}
-          onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
-      </> : null}
+      {activeTab === 'findings' ? findingsBody : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}
         workflowRunId={detail.data?.review.workflowRunId ?? null}

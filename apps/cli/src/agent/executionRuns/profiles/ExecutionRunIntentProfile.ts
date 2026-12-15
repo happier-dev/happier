@@ -141,6 +141,8 @@ export type ExecutionRunProfileInvalidOutputRepairPromptParams = Readonly<{
 }>;
 
 export type ExecutionRunProfilePrepareStartParams = Readonly<{
+  /** Host-admitted round scope, separate from the caller-authored Review input. */
+  preparedReviewScmScope?: ReviewScmScopeV1;
   /** Host-loaded evidence from this admission, never caller-authored intent input. */
   capturedScmComparison?: CapturedScmComparison;
   /** Requester settings captured by the host for named task admission. */

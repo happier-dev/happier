@@ -24,6 +24,12 @@ describe('semantic finding identity', () => {
       appearances: [{ roundOrdinal: 1, runId: 'first', reviewerId: 'reviewer' }] };
     const current = { roundOrdinal: 2, runId: 'second', reviewerId: 'reviewer' };
     expect(projectReviewFindingRoundStatusV1(finding, round)).toBe('looks_addressed');
+    const partial = { ...round, comparisonCapture: {
+      target: { kind: 'machine' as const, machineId: 'machine' },
+      input: { cwd: '/repo', source: { kind: 'revisionRange' as const, baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } },
+    } };
+    expect(projectReviewFindingRoundStatusV1(finding, partial)).toBe('not_rechecked');
+    expect(projectReviewFindingRoundStatusV1({ ...finding, appearances: [...finding.appearances, current] }, partial)).toBe('still_there');
     expect(projectReviewFindingRoundStatusV1({ ...finding, appearances: [...finding.appearances, current] }, round)).toBe('still_there');
     expect(projectReviewFindingRoundStatusV1({ ...finding, appearances: [current] }, round)).toBe('new');
     for (const state of ['running', 'partial', 'failed', 'cancelled'] as const) {

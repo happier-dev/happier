@@ -96,6 +96,8 @@ export type HappierReviewSummaryProps = Readonly<{
   /** The first findings, in the findings owner's order; the rest are counted in `more`. */
   rows: readonly HappierReviewSummaryRow[];
   onOpenRow?: (rowId: string) => void;
+  /** The host's own findings section, drawn in place of `rows` (the Review page's rows, FINALISE B3). */
+  findings?: ReactNode;
   /** The host's own "N more · Show" link. */
   more?: ReactNode;
   /** Who reviewed: the reviewers' own marks, then their names. */
@@ -234,6 +236,7 @@ export const HappierReviewSummary = memo(function HappierReviewSummary(
         ) : null}
         {props.status ? (
           <Text
+            testID="review-summary:status"
             role="cardMeta"
             numberOfLines={1}
             style={[styles.status, { color: statusColor ?? undefined }]}
@@ -247,7 +250,9 @@ export const HappierReviewSummary = memo(function HappierReviewSummary(
         theme={props.theme}
         host={props.host}
       />
-      {props.rows.length > 0 ? (
+      {props.findings ? (
+        <View style={[styles.rows, { borderTopColor: theme.colors.border }]}>{props.findings}</View>
+      ) : props.rows.length > 0 ? (
         <View style={[styles.rows, { borderTopColor: theme.colors.border }]}>
           {props.rows.map((row) => {
             // The severity word stays ink (colour means state, DESIGN): the row's facts, not a red sign.

@@ -5,6 +5,7 @@ import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceI
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ReviewNewRoundScopeV1Schema } from '../reviews/reviewNewRoundScopeV1.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
 import { SessionManagedCreationV1Schema } from '../sessions/creation/sessionCreationCorrespondenceV1.js';
 import { SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
@@ -178,6 +179,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
       sourceAttemptId: z.optional(WorkflowInvocationRecordIdSchema),
       targetRevision: z.optional(WorkflowArtifactRevisionV1Schema),
       costConsent: z.optional(z.boolean()),
+      scope: z.optional(ReviewNewRoundScopeV1Schema),
       /** Another round of a Review that retries only these reviewers. */
       reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
       agentOverride: zMini.optional(WorkflowReplayAgentOverrideV1Schema) })),
@@ -191,7 +193,7 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     if (replay?.intent === 'from_occurrence') {
       if (!replay.fromOccurrencePath || replay.fromOccurrencePath.blockId === '$root' || !replay.sourceAttemptId
         || !source.sourceArtifactId || source.visibleTeamId !== undefined || source.testStep
-        || replay.costConsent !== undefined || replay.reviewerIds !== undefined || replay.agentOverride !== undefined) {
+        || replay.costConsent !== undefined || replay.scope !== undefined || replay.reviewerIds !== undefined || replay.agentOverride !== undefined) {
         context.addIssue({ code: 'custom', path: ['replay'], message: 'A partial replay needs a Workflow and exact source occurrence and attempt' });
       }
     } else if (replay && (source.sourceArtifactId !== undefined || source.visibleTeamId !== undefined
@@ -204,6 +206,9 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     }
     if (source.replay?.reviewerIds !== undefined && source.replay.intent !== 'another_round') {
       context.addIssue({ code: 'custom', path: ['replay', 'reviewerIds'], message: 'Retrying reviewers starts another round' });
+    }
+    if (replay?.scope !== undefined && replay.intent !== 'another_round') {
+      context.addIssue({ code: 'custom', path: ['replay', 'scope'], message: 'A Review scope requires another round' });
     }
     if (source.replay?.intent === 'another_round' && source.replay.agentOverride !== undefined) {
       context.addIssue({ code: 'custom', path: ['replay', 'agentOverride'], message: 'Another round retains every accepted participant' });

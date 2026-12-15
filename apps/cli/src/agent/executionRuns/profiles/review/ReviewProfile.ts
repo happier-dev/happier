@@ -51,7 +51,8 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
   emitFinalSidechainMessageWhenStreamed: true,
   buildNativeOutputSchema: ({ intentInput }) => readReviewNarration(intentInput)
     ? undefined : buildNativeReviewOutputSchema(intentInput),
-  prepareStartParams: async ({ request, cwd, sessionId, contextWindowTokens, resolveReviewScmScope: resolveScope = resolveReviewScmScope }) => {
+  prepareStartParams: async ({ request, cwd, sessionId, contextWindowTokens, preparedReviewScmScope,
+    resolveReviewScmScope: resolveScope = resolveReviewScmScope }) => {
     const existing = readIntentInputRecord(request.intentInput);
     if (readSavedReviewDocument(existing) !== undefined) return { intentInput: existing };
     delete existing.scmContextWindowTokens;
@@ -65,7 +66,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     // The comparison identity is the sole caller selector; reread its machine evidence.
     let captured = typeof existing.comparisonId === 'string'
       ? await readCapturedScmComparison({ cwd, comparisonId: existing.comparisonId, ...(sessionId ? { sessionId } : {}) }) : null;
-    const scmReviewScope = await resolveScope({ cwd,
+    const scmReviewScope = preparedReviewScmScope ?? await resolveScope({ cwd,
       intentInput: { ...existing, ...(captured ? { comparison: captured.comparison } : {}) } });
     if (!captured && scmReviewScope.comparison) {
       captured = await readCapturedScmComparison({ cwd, comparisonId: scmReviewScope.comparison.id, ...(sessionId ? { sessionId } : {}) });

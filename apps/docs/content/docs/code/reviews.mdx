@@ -154,6 +154,17 @@ your draft stays open. Run a new round for the current commit to publish its
 verdict from the same Review. GitHub and GitLab keep the prior review history
 available from the pull request.
 
+In development, choose **Review new commits** to review the changes between
+the previous round’s captured head and the verified head when the new round
+starts. The round keeps the Review’s original path filter. When the new
+commits change only excluded files, Happier leaves the Review as it is.
+Choose **Review all changes** to run a full round. If Happier can’t
+verify the earlier commit or the branch was rewritten, choose **Review all
+changes**. Each new round requests fresh verdicts from the Review’s roster.
+Findings outside a partial round are marked **Not rechecked in this round**,
+and the score and published summary identify the commit range. The built-in
+pull-request push Workflow starts full rounds.
+
 In the development Publish sheet for GitHub, GitLab, Azure DevOps, and
 Bitbucket, an agent can load the next page of proposed comments while the sheet
 offers more. Read the sheet's commands with `ui.current_context.read` and pass
@@ -164,8 +175,9 @@ Plugin authors can import `buildReviewPublicationSummaryV1` from
 and the approved findings, including their canonical comment IDs as
 `happierCommentId`. On a pull request linked to a Happier Review, use
 `useHappierReviewPublicationEvidence` with the admitted Review ID, round ordinal,
-and observed head. Its `current` result provides the round’s `quality` and
-`walkthrough` for the preview and publication. Pass `shareableBaseUrl` only when the application
+and observed head. Its `current` result provides the round’s `quality`,
+`walkthrough`, and any `range`. Pass the range to the summary formatter.
+Pass `shareableBaseUrl` only when the application
 base URL can be shared with the forge audience. Use `ReviewPublicationSummaryPreview` from
 `@happier-dev/plugin-ui` to show the parts and
 `serializeReviewPublicationSummaryForForgeV1` for the approved forge write.

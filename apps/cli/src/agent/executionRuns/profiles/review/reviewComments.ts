@@ -3,7 +3,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ScmComparisonSourceSchema, type ScmComparison } from '@happier-dev/protocol/scm/comparison';
+import { ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
 import { projectReviewQuestionSummaryV1, ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { createReviewFindingIdentityV1, createReviewFindingMessageHashV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
@@ -24,6 +26,7 @@ import { createReviewCommentSnapshotResolver, resolveDeferredHostedPatchSide } f
 import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { runWithScmExecutionRunAccountScope } from '@/agent/runtime/bridges/executionRun/profileStart';
 import { readSavedReviewDocument } from './savedReviewDocument';
 
@@ -75,7 +78,7 @@ export function createReviewRunCommentService(deps: Readonly<{
   cwd: string;
   scope: ReviewCommentScopeV1;
   execute: ReviewCommentActionExecutor;
-  reviewRecords?: Pick<ReviewRecordPortV1, 'start' | 'settle'>;
+  reviewRecords?: Pick<ReviewRecordPortV1, 'start' | 'settle'> & Partial<Pick<ReviewRecordPortV1, 'read'>>;
   /** Host-bound live Session Agent; absence never falls back to Account user authority. */
   resolveTriageActor?: () => Extract<ReviewCommentPrincipalHeaderV1['actor'], { kind: 'agent' }> | null;
 }>) {
@@ -89,7 +92,7 @@ export function createReviewRunCommentService(deps: Readonly<{
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
       readPullRequestComparisonPage: ReadPullRequestComparisonPage;
       signal?: AbortSignal;
-    }>) {
+    }>, scope?: ReviewNewRoundScopeV1) {
       requireInstalledCustody(run);
       if (!deps.reviewRecords) throw Object.assign(new Error('Review records are unavailable'), { code: 'review_record_unavailable' });
       const reviewRecords = deps.reviewRecords;
@@ -104,13 +107,16 @@ export function createReviewRunCommentService(deps: Readonly<{
           ...(captured ? { comparison: captured.comparison } : {}),
           ...(source.success ? { comparisonCapture: { cwd, source: source.data,
             ...(run.sessionId ? { sessionId: run.sessionId } : {}) } } : {}),
-          previousRoundContext: {},
+          previousRoundContext: { ...(scope === undefined ? {} : { scope }) },
         }, { reviewRecords, cwd, sourceKind: 'direct', startedAt: Date.now(), signal: captureOptions?.signal,
           ...(deps.scope.workspace ? { comparisonTarget: { kind: 'machine', machineId: deps.scope.workspace.machineId } } : {}),
           captureComparison: async input => (await captureScmComparison({ ...input,
             source: input.source!, // Round preparation always supplies the original selector for fresh capture.
             ...captureOptions,
             ...(run.sessionId ? { sessionId: run.sessionId } : {}) })).comparison,
+          readHistory: async input => ScmLogListResponseSchema.parse(await executeScmActionOperation({
+            actionId: 'scm.log.list', input, workingDirectory: cwd, signal: captureOptions?.signal,
+          })),
         });
         return { ...prepared, reviewInput };
       };

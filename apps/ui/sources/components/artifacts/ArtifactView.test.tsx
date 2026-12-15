@@ -483,6 +483,7 @@ describe('Artifact composed view reads', () => {
             await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.newRound'));
             await act(async () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction.onPress());
+            await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalled());
             const dialog = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
             if (!dialog) throw new Error('Expected New round confirmation');
             const chrome = { current: null as import('@/modal/types').CustomModalChromeCardConfig | null };

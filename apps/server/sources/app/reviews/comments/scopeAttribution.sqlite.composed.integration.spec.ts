@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
+import { ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
+import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewCommentGetResponseV1Schema, ReviewCommentTransitionResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
@@ -33,6 +36,15 @@ import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountAr
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createAccountServerActionDeps } from '../../../../../cli/src/api/accountServerActionDeps';
 import type { ExecutionRunState } from '../../../../../cli/src/agent/runtime/bridges/executionRun/executionRunTypes';
+import { captureScmComparison, deleteCapturedScmComparison } from '../../../../../cli/src/scm/comparisons/captureScmComparison';
+import { runWithScmAccountScope } from '../../../../../cli/src/scm/accountScope';
+import { executeScmActionOperation } from '../../../../../cli/src/scm/actions/executeScmActionOperation';
+import { createScmBackendRegistry } from '../../../../../cli/src/scm/registry';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '../../../../../cli/src/testkit/scm/scmBackendContractFixtures';
+import { createGitBackend } from '../../../../../../packages/plugins/scm-git/src/backend';
+import { runWithRealGitScmRuntime } from '../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from '../../../../../../packages/plugins/scm-github/src/triage/contribution';
+import { GITHUB_PLUGIN_ID } from '../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '../../../../../ui/sources/components/sessions/files/views/sessionFilesViewTestkit';
 import { standardCleanup } from '../../../../../ui/sources/dev/testkit';
 import type { DecryptedArtifact } from '../../../../../ui/sources/sync/domains/artifacts/artifactTypes';
@@ -114,6 +126,70 @@ export function renderSurface(context) { return React.createElement(FindingEvide
 }
 const reviewEvidencePackage = await prepareReviewEvidenceAppPackage();
 await prepareSessionFilesViewTestkit();
+// Load the composed Review surfaces before timing the mounted journey.
+const { AppShellPluginUiProjectionProvider } = await import('../../../../../ui/sources/components/appShell/plugins/AppShellPluginUiProjection');
+const { GithubHappierReviewSummary } = await import('../../../../../../packages/plugins/scm-github/src/ui/detail/happierReviewSummary');
+const { ReviewDetail, readReviewDetailInput } = await import('../../../../../../packages/plugins/triage/src/reviews/detail');
+const { createBoundPluginSurfaceController } = await import('../../../../../ui/sources/components/plugins/surfaces/boundPluginSurfaceController');
+const { createPluginUiPrivatePresentationHost } = await import('../../../../../ui/sources/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const { createCanonicalPluginReactNativeHostApiAdapter } = await import('../../../../../ui/sources/components/plugins/reactNative/hostApi');
+const { ArtifactView } = await import('../../../../../ui/sources/components/artifacts/ArtifactView');
+const { ReviewActivityFeed } = await import('../../../../../ui/sources/components/reviews/detail/ReviewActivityFeed');
+await import('../../../../../ui/sources/components/reviews/finding/ReviewFindingBody');
+const { ReviewDetailHost } = await import('../../../../../ui/sources/components/reviews/detail/ReviewDetailHost');
+const { PluginAvailabilityActionHttpPathsV1 } = await import('@happier-dev/protocol/plugins/availability');
+const { PluginUiProviderInternal } = await import('../../../../../../packages/plugin-ui/src/components/PluginUiProvider');
+const { createTriageSourceV1Fixture } = await import('@happier-dev/triage-protocol/testing/v1');
+const { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/scm-github/src/triage/contribution');
+const { createPluginSurfaceContextFixture } = await import('../../../../../ui/sources/dev/testkit/fixtures/pluginSurfaceContextFixture');
+const { captureActiveServerAccountScopeLifetime } = await import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
+const { readPluginAccountAvailability } = await import('../../../../../ui/sources/sync/domains/plugins/availability/projection');
+const { getSyncSingleton } = await import('../../../../../ui/sources/sync/runtime/getSyncSingleton');
+const { createHomeHubArtifactHttpBoundary } = await import('../../../../../ui/sources/dev/testkit/harness/homeHubArtifactHttpBoundary');
+const { registerPluginAvailabilityRoutes } = await import('../../plugins/availability/routes');
+const { resetReviewRunCommentsForTests } = await import('../../../../../ui/sources/sync/domains/reviews/comments/reviewRunComments');
+const { PullRequestReviewPublicationWrite } = await import('../../../../../../packages/plugins/scm-github/src/ui/detail/reviewPublicationControls');
+const { Form, Tabs } = await import('@happier-dev/plugin-ui');
+const { t } = await import('../../../../../ui/sources/text');
+
+async function mountReviewHome({ origin, token, accountId }: { origin: string; token: string; accountId: string }) {
+    const serverIdentityId = await getOrCreateServerIdentityId();
+    const homeBoundary = createHomeHubArtifactHttpBoundary(accountId);
+    const mounted = await createSessionFilesViewFixture({ serverUrl: origin, accountId, credentials: { token },
+        featureOverrides: { features: { plugins: { enabled: true, ui: { enabled: true,
+            hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } } },
+        serverIdentityId, machine: null, request: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path.startsWith('/v1/reviews/') || path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/encryption')
+            || Object.values(PluginAvailabilityActionHttpPathsV1).some(candidate => candidate === path))
+            return fetch(url, init);
+        return homeBoundary.request(url, init);
+    } });
+    await getSyncSingleton().refreshPluginAccountAvailability();
+    return { ...mounted, render: (element: React.ReactElement) => mounted.render(
+        React.createElement(AppShellPluginUiProjectionProvider, null, element)) };
+}
+
+async function openReviewPluginEntry(pluginId: string, contributionId: string, surfaceId: string) {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Missing mounted Account');
+    const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution(pluginId);
+    if (selected.kind !== 'available') throw new Error(`Review entry plugin is unavailable: ${selected.code}`);
+    const controller = createBoundPluginSurfaceController({ facts: { pluginId, contributionId,
+        surfaceId, occurrenceId: selected.custodyId, placement: 'browserSurface', platform: 'web',
+        accountExecutionOrigin: { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
+        serverId: lifetime.scope.serverId, accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: false } });
+    const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain',
+        mount: { kind: 'destination', destination: { pluginId, localId: contributionId }, container: 'appPage' }, target: { kind: 'app' } });
+    const native = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
+        handleRequest: controller.hostApi.handleRequest, installedMethods: controller.installedMethods });
+    const unwatch = controller.subscribeResourceInvalidations(event => native.publishResourceSubscriptionEvent(event));
+    return { native, surface, version: selected.manifest.version,
+        presentationHost: createPluginUiPrivatePresentationHost(undefined, { pluginId,
+            markdownWorkspace: { target: surface.target, serverId: lifetime.scope.serverId } }),
+        dispose: () => { unwatch(); native.dispose(); controller.dispose(); } };
+}
+
 let harness: LightSqliteHarness;
 beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-review-attribution-', initAuth: true, initEncrypt: true }); }, 120_000);
 afterAll(async () => {
@@ -201,7 +277,6 @@ it('retains captured scope through persisted comments and detail without treatin
                 ownerAccountId: account.id, access: 'owner', storageMode: 'plain',
                 headerVersion: row.revision.headerVersion, bodyVersion: row.revision.bodyVersion,
                 seq: 1, createdAt: 1, updatedAt: 1 };
-            const { ReviewDetailHost } = await import('../../../../../ui/sources/components/reviews/detail/ReviewDetailHost');
             const { t } = await import('../../../../../ui/sources/text');
             const { readReviewRunComments } = await import('../../../../../ui/sources/sync/domains/reviews/comments/reviewRunComments');
             const { getActiveServerAccountScope } = await import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
@@ -230,6 +305,189 @@ it('retains captured scope through persisted comments and detail without treatin
             } finally { await screen.unmount(); standardCleanup(); await fixture.dispose(); }
         });
     }, { authentication: 'real' });
+});
+
+it('reopens the Review and GitHub preview with B5 finding history and range quality', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+    const machineId = randomUUID(), installationId = randomUUID(), keyPair = tweetnacl.sign.keyPair();
+    await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
+    const { rootPath: cwd, headCommit: baseOid } = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-partial-findings-' });
+    const captures = new Set<string>();
+    const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
+    const source = { kind: 'pullRequest', locator: { ...locator, sourceAction: {
+        action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles }, input: {},
+    } } } as const;
+    const commit = async (path: string, content = 'const content = true;\n') => {
+        await writeFile(join(cwd, path), content);
+        runScmExecutable(cwd, 'git', ['add', '--', path]);
+        runScmExecutable(cwd, 'git', ['commit', '-m', path]);
+        return runScmExecutable(cwd, 'git', ['rev-parse', 'HEAD']).trim();
+    };
+    await runWithScmAccountScope(account.id, () => runWithRealGitScmRuntime(async () => {
+        try {
+            await commit('first.ts');
+            const headA = await commit('second.ts');
+            let headOid = headA;
+            const captureComparison = async (input: Parameters<typeof captureScmComparison>[0]) => {
+                const { comparison } = await captureScmComparison({ ...input,
+                    readPullRequestComparisonPage: async () => {
+                        // Only the forge transport is substituted. Report the actual Git changes the forge would see.
+                        const paths = runScmExecutable(cwd, 'git', ['diff', '--name-only', baseOid, headOid]).trim().split('\n');
+                        const rows = paths.map(path => {
+                            const diff = runScmExecutable(cwd, 'git', ['diff', '--no-color', baseOid, headOid, '--', path]);
+                            return { path, status: 'added' as const, diffAvailable: true,
+                                evidence: { state: 'available' as const, patch: diff.slice(diff.indexOf('@@')) } };
+                        });
+                        return { kind: 'changedFiles', rows, omittedRowCount: 0, projectionTruncated: false,
+                            comparison: { locator, beforeOid: baseOid, baseOid, headOid, totalFileCount: rows.length, enumeratedFileCount: rows.length,
+                                freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] } };
+                    },
+                });
+                captures.add(comparison.id);
+                return comparison;
+            };
+            await withAuthenticatedTestApp(app => {
+                registerReviewCommentRoutes(app); registerReviewReadRoutes(app); artifactsRoutes(app); registerAccountEncryptionRoutes(app);
+                registerPluginAvailabilityRoutes(app);
+            }, async app => {
+                const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+                await runWithServerHttpBaseUrl(origin, async () => {
+                    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore({ token, encryption: null })));
+                    const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token, encryption: null },
+                        resolvePrincipalSigningContext: async () => ({ machineId, installationId, privateKeyBase64Url: Buffer.from(keyPair.secretKey).toString('base64url') }) });
+                    const comments = createReviewRunCommentService({ cwd, scope: { workspace: { machineId, path: cwd } }, execute, reviewRecords: records });
+                    const comparison = await captureComparison({ cwd, source });
+                    const target = { kind: 'machine', machineId } as const;
+                    const reviewInput = ReviewStartInputSchema.parse({ cwd, source, instructions: 'Review the PR.', reviewers: [{ kind: 'engine', engineId: 'codex' }] });
+                    const reviewId = randomUUID(), reviewerId = 'step-1-reviewer-1';
+                    const preparation = { reviewRecords: records, comparisonTarget: target, captureComparison,
+                        readHistory: async (input: import('@happier-dev/protocol/scm').ScmLogListRequest) => ScmLogListResponseSchema.parse(await executeScmActionOperation({
+                            actionId: 'scm.log.list', input, workingDirectory: cwd, registry: createScmBackendRegistry([createGitBackend()]),
+                        })), startedAt: Date.now() };
+                    const first = await prepareReviewRoundV1({ reviewInput, comparison, reviewStart: { reviewId, subjectKind: 'comparison', sourceKind: 'direct',
+                        reviewerIds: [reviewerId], comparisonId: comparison.id, comparisonCapture: { input: { cwd, source, comparisonId: comparison.id }, target } } }, preparation);
+                    const finding = { id: 'existing', title: 'The current value is unsafe', severity: 'high', category: 'security', summary: 'Fall back to a safe value.', filePath: 'first.ts', startLine: 1 };
+                    const recurring = { ...finding, id: 'recurring', title: 'The retry can still be skipped',
+                        summary: 'Retain the retry when the connection drops.', filePath: 'second.ts' };
+                    const materialize = async (binding: typeof first.reviewRound, findings: Array<typeof finding>, score: number) => {
+                        const runId = randomUUID();
+                        const run: ExecutionRunState = { runId, callId: runId, sidechainId: runId, sessionId: null, depth: 0,
+                            intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Review the PR.',
+                            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: Date.now(),
+                            intentInput: { reviewRound: binding, reviewReviewerId: reviewerId, reviewRoundSettlement: 'execution' } };
+                        const normalized = normalizeStrictJsonReviewOutput({ ...run, finishedAtMs: Date.now(), rawText: JSON.stringify({
+                            summary: 'Reviewed.', reviewOutcome: 'complete', findings,
+                            quality: { score, rationale: 'The behavior and test coverage were assessed.' },
+                        }) });
+                        const result = await materializeReviewFindings({ run, toolResult: { output: normalized.toolResultOutput },
+                            structuredMeta: normalized.structuredMeta, expectFindings: true, reviewComments: comments });
+                        expect(result.materialization).toMatchObject({ status: 'materialized', failures: [] });
+                        await comments.settleRound({ ...run, status: 'succeeded', finishedAtMs: Date.now(), structuredMeta: result.structuredMeta });
+                        return result.materialization!.comments;
+                    };
+                    const initial = await materialize(first.reviewRound, [finding, recurring], 4);
+                    const original = initial.find(({ findingId }) => findingId === finding.id)!.comment;
+                    const firstRecurring = initial.find(({ findingId }) => findingId === recurring.id)!.comment;
+                    const decided = ReviewCommentTransitionResponseV1Schema.parse(await execute('reviews.comments.transition',
+                        buildReviewTriageTransitionRequestV1({ comment: original, decision: 'reject', clientMutationId: randomUUID() }))).comment;
+                    const headB = await commit('second.ts', 'const content = true;\nexport { content };\n');
+                    headOid = headB;
+                    const partial = await prepareReviewRoundV1({ reviewInput, reviewRound: first.reviewRound, comparisonCapture: { cwd, source },
+                        previousRoundContext: { scope: 'new_commits' } }, { ...preparation, startedAt: Date.now() });
+                    expect(partial.scmReviewScope?.selectedPaths).toEqual(['second.ts']);
+                    const [repeated] = await materialize(partial.reviewRound, [recurring], 2);
+                    expect(repeated?.comment.id).toBe(firstRecurring.id);
+
+                    const reopen = async ({ head, ordinal, range }: {
+                        head: string; ordinal: number; range?: { from: string; to: string };
+                    }) => {
+                        const fixture = await mountReviewHome({ origin, token, accountId: account.id });
+                        try {
+                            const page = await fixture.render(React.createElement(ReviewDetailHost, {
+                                reviewId, serverId: fixture.scope.serverId, focusThreadId: original.id,
+                            }));
+                            const facts = (id: string) => page.findAllHostsByTestId(`review-finding-fact:${id}`)
+                                .flatMap(node => node.findAll(child => typeof child.type === 'string').flatMap(child => child.children))
+                                .filter((child): child is string => typeof child === 'string');
+                            try {
+                                const notFound = t('reviewWalkthrough.detail.notFoundInRound', { round: ordinal });
+                                const notRechecked = t('reviewWalkthrough.detail.notRecheckedInRound', { round: ordinal });
+                                await vi.waitFor(() => {
+                                    expect(facts(original.id)).toContain(range ? notRechecked : notFound);
+                                    expect(facts(firstRecurring.id)).toContain(t('reviewWalkthrough.detail.stillThere'));
+                                    const dismissal = page.findHostByTestId(`review-finding-triage:${original.id}:reject`);
+                                    expect(dismissal?.props.accessibilityState?.checked).toBe(true);
+                                    expect(page.getTextContent()).toContain('by you,');
+                                });
+                                expect(facts(original.id)).not.toContain(range ? notFound : notRechecked);
+                            } finally { await page.unmount(); }
+
+                            const entry = await openReviewPluginEntry(GITHUB_PLUGIN_ID, GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, 'delta-preview');
+                            try {
+                                const observed = createTriageSourceV1Fixture().detailInput;
+                                const input = {
+                                    ...observed,
+                                    admittedReview: first.reviewRound,
+                                    observation: { ...observed.observation, snapshot: { ...observed.observation.snapshot,
+                                        reviewRevision: { baseSha: baseOid, headSha: head, nativeRevision: head } } },
+                                };
+                                function ForgePublication() {
+                                    const [open, setOpen] = React.useState(false);
+                                    return React.createElement(PullRequestReviewPublicationWrite, {
+                                        input, open, onOpenChange: setOpen, WriteControl: () => null, onObserved() {},
+                                        capabilities: { kind: 'loading' }, publicationProposals: { status: 'ready', proposals: [] },
+                                    });
+                                }
+                                const preview = await fixture.render(React.createElement(PluginUiProviderInternal, {
+                                    hostApi: entry.native.api, context: entry.surface, presentationHost: entry.presentationHost,
+                                }, React.createElement(Tabs, {
+                                    value: 'reviews', onValueChange: () => {}, ariaLabel: 'Pull request',
+                                }, React.createElement(Tabs.Item, {
+                                    value: 'reviews', title: 'Reviews',
+                                }, React.createElement(ForgePublication)))));
+                                try {
+                                    await preview.pressByTestIdAsync('github-review-publication-entry');
+                                    const { act } = await import('react-test-renderer');
+                                    await act(async () => { preview.findByType(Form.TextField).props.onChange('My verdict for GitHub.'); });
+                                    await vi.waitFor(() => {
+                                        expect(preview.findHostByTestId('github-review-publication-preview')).not.toBeNull();
+                                        expect(preview.getTextContent()).toContain(range ? 'Range quality: 2/5.' : 'Quality: 5/5.');
+                                    });
+                                    if (range) {
+                                        expect(preview.getTextContent()).toContain(`Review range: ${range.from}..${range.to}`);
+                                        expect(preview.getTextContent()).not.toMatch(/\bQuality: 2\/5/);
+                                    } else {
+                                        expect(preview.getTextContent()).not.toContain('Review range:');
+                                    }
+                                    expect(preview.getTextContent()).not.toContain('Quality: 4/5.');
+                                } finally { await preview.unmount(); }
+                            } finally { entry.dispose(); }
+                        } finally {
+                            await fixture.dispose();
+                            standardCleanup();
+                            resetReviewRunCommentsForTests();
+                        }
+                        const retained = ReviewCommentGetResponseV1Schema.parse(
+                            await execute('reviews.comments.get', { reviewId, commentId: original.id }),
+                        ).comment;
+                        expect(retained).toEqual(decided);
+                    };
+                    await reopen({ head: headB, ordinal: 2, range: { from: headA, to: headB } });
+
+                    const headC = await commit('third.ts');
+                    headOid = headC;
+                    const full = await prepareReviewRoundV1({ reviewInput, reviewRound: partial.reviewRound,
+                        comparisonCapture: { cwd, source }, previousRoundContext: {} }, { ...preparation, startedAt: Date.now() });
+                    await materialize(full.reviewRound, [recurring], 5);
+                    await reopen({ head: headC, ordinal: 3 });
+                });
+            }, { authentication: 'real' });
+        } finally {
+            for (const comparisonId of captures) await deleteCapturedScmComparison({ cwd, comparisonId });
+            await rm(cwd, { force: true, recursive: true });
+        }
+    }));
 });
 
 it('preserves the actual human dismissal and revision through native Stop and a fresh retry', async () => {
@@ -467,10 +725,7 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
     const { act } = await import('react-test-renderer');
     const { Asset } = await import('expo-asset');
     const { File } = await import('expo-file-system');
-    const { AppShellPluginUiProjectionProvider } = await import('../../../../../ui/sources/components/appShell/plugins/AppShellPluginUiProjection');
     const { waitForTestEvent } = await import('../../../../../ui/sources/dev/testkit');
-    const { registerPluginAvailabilityRoutes } = await import('../../plugins/availability/routes');
-    const { PluginAvailabilityActionHttpPathsV1 } = await import('@happier-dev/protocol/plugins/availability');
     const { setActivePluginAccountAvailabilityIntent } = await import('../../../../../ui/sources/sync/api/plugins/availability/setActivePluginAccountAvailabilityIntent');
     const { installBundledPluginUiArtifactsForTests } = await import('../../../../../ui/sources/dev/testkit/mocks/bundledPluginUiAssets');
     const { namespace, evidence, packaged } = reviewEvidencePackage;
@@ -488,24 +743,8 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
     });
     let extensionEnabled = true;
     const { materializeReviewFindings: publishFindings } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/materializeReviewFindings');
-    const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
     const { Button } = await import('@happier-dev/plugin-ui/components');
-    const { createTriageSourceV1Fixture } = await import('@happier-dev/triage-protocol/testing/v1');
     const { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1 } = await import('@happier-dev/triage-protocol/v1');
-    const { GithubHappierReviewSummary } = await import('../../../../../../packages/plugins/scm-github/src/ui/detail/happierReviewSummary');
-    const { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/scm-github/src/triage/contribution');
-    const { ReviewDetail, readReviewDetailInput } = await import('../../../../../../packages/plugins/triage/src/reviews/detail');
-    const { createBoundPluginSurfaceController } = await import('../../../../../ui/sources/components/plugins/surfaces/boundPluginSurfaceController');
-    const { createPluginUiPrivatePresentationHost } = await import('../../../../../ui/sources/components/plugins/surfaces/pluginUiPrivatePresentationHost');
-    const { createCanonicalPluginReactNativeHostApiAdapter } = await import('../../../../../ui/sources/components/plugins/reactNative/hostApi');
-    const { createPluginSurfaceContextFixture } = await import('../../../../../ui/sources/dev/testkit/fixtures/pluginSurfaceContextFixture');
-    const { captureActiveServerAccountScopeLifetime } = await import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
-    const { readPluginAccountAvailability } = await import('../../../../../ui/sources/sync/domains/plugins/availability/projection');
-    const { getSyncSingleton } = await import('../../../../../ui/sources/sync/runtime/getSyncSingleton');
-    const { createHomeHubArtifactHttpBoundary } = await import('../../../../../ui/sources/dev/testkit/harness/homeHubArtifactHttpBoundary');
-    const { resetReviewRunCommentsForTests } = await import('../../../../../ui/sources/sync/domains/reviews/comments/reviewRunComments');
-    const { ArtifactView } = await import('../../../../../ui/sources/components/artifacts/ArtifactView');
-    const { ReviewActivityFeed } = await import('../../../../../ui/sources/components/reviews/detail/ReviewActivityFeed');
     const { router } = await import('expo-router');
     const account = await db.account.upsert({ where: { id: 'alice' }, update: {}, create: { id: 'alice', encryptionMode: 'plain' } });
     const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
@@ -572,23 +811,7 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
             expect(await db.reviewComment.count({ where: { reviewId } })).toBe(1);
             expect(await db.reviewCommentAppearance.count({ where: { reviewId, commentId: initial.id } })).toBe(3);
 
-            const serverIdentityId = await getOrCreateServerIdentityId();
-            const openFixture = async () => {
-                const homeBoundary = createHomeHubArtifactHttpBoundary(account.id);
-                const mounted = await createSessionFilesViewFixture({ serverUrl: origin, credentials: { token },
-                    featureOverrides: { features: { plugins: { enabled: true, ui: { enabled: true,
-                        hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } } },
-                    serverIdentityId, machine: null, request: async (url, init) => {
-                    const path = new URL(String(url)).pathname;
-                    if (path.startsWith('/v1/reviews/') || path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/encryption')
-                        || Object.values(PluginAvailabilityActionHttpPathsV1).some(candidate => candidate === path))
-                        return fetch(url, init);
-                    return homeBoundary.request(url, init);
-                } });
-                await getSyncSingleton().refreshPluginAccountAvailability();
-                return { ...mounted, render: (element: React.ReactElement) => mounted.render(
-                    React.createElement(AppShellPluginUiProjectionProvider, null, element)) };
-            };
+            const openFixture = () => mountReviewHome({ origin, token, accountId: account.id });
             const readArtifact = async (sourceServerId: string): Promise<DecryptedArtifact> => {
                 const row = await artifacts.read(reviewId);
                 if (!row || typeof row.body !== 'string') throw new Error('Persisted Review unavailable');
@@ -598,37 +821,27 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
                     bodyVersion: row.revision.bodyVersion, seq: 1, createdAt: 1, updatedAt: 1 };
             };
             let fixture = await openFixture();
-            const openEmbedded = async (placement: 'PR' | 'Inbox') => {
-                const lifetime = captureActiveServerAccountScopeLifetime();
-                if (!lifetime) throw new Error('Missing mounted Account');
-                const pluginId = placement === 'PR' ? 'happier.scm.forge.github' : REVIEW_TRIAGE_SOURCE_V1.pluginId;
+            const openEmbedded = async (placement: 'PR' | 'Inbox', decision?: 'reject') => {
+                const pluginId = placement === 'PR' ? GITHUB_PLUGIN_ID : REVIEW_TRIAGE_SOURCE_V1.pluginId;
                 const contributionId = placement === 'PR' ? GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 : REVIEW_TRIAGE_SOURCE_V1.localId;
-                const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution(pluginId);
-                if (selected.kind !== 'available') throw new Error(`Review entry plugin is unavailable: ${selected.code}`);
-                const controller = createBoundPluginSurfaceController({ facts: { pluginId, contributionId,
-                    surfaceId: `entry-${placement}`, occurrenceId: selected.custodyId, placement: 'browserSurface', platform: 'web',
-                    accountExecutionOrigin: { ...lifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
-                    serverId: lifetime.scope.serverId, accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: false } });
-                const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain',
-                    mount: { kind: 'destination', destination: { pluginId, localId: contributionId }, container: 'appPage' }, target: { kind: 'app' } });
-                const native = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
-                    handleRequest: controller.hostApi.handleRequest, installedMethods: controller.installedMethods });
-                const unwatch = controller.subscribeResourceInvalidations(event => native.publishResourceSubscriptionEvent(event));
+                const { native, surface, presentationHost, version, dispose } = await openReviewPluginEntry(pluginId, contributionId, `entry-${placement}`);
                 const triage = createTriageSourceV1Fixture().detailInput;
                 const input = readReviewDetailInput({ ...triage, observation: { ...triage.observation,
                     entryRef: { ...triage.observation.entryRef, source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1(reviewId) } } });
-                const context = { plugin: { id: pluginId, version: selected.manifest.version }, surface, hostApi: native.api, signal: new AbortController().signal };
-                const screen = await fixture.render(React.createElement(PluginUiProvider, { hostApi: native.api, context: surface,
-                    presentationHost: createPluginUiPrivatePresentationHost(undefined, { pluginId,
-                        markdownWorkspace: { target: surface.target, serverId: lifetime.scope.serverId } }) },
+                const context = { plugin: { id: pluginId, version }, surface, hostApi: native.api, signal: new AbortController().signal };
+                const screen = await fixture.render(React.createElement(PluginUiProviderInternal, { hostApi: native.api, context: surface,
+                    presentationHost },
                     placement === 'PR' ? React.createElement(GithubHappierReviewSummary, { admittedReview: second })
                         : React.createElement(ReviewDetail, { context, input })));
                 try {
-                    await vi.waitFor(() => expect(screen.findHostByTestId(`review-summary:row:${initial.id}`), screen.getTextContent()).not.toBeNull());
-                    await screen.pressByTestIdAsync(`review-summary:row:${initial.id}`);
-                    expect(screen.findHostByTestId(`review-finding:${initial.id}`)).not.toBeNull();
+                    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:embedded'), placement).not.toBeNull());
+                    await vi.waitFor(() => expect(screen.findHostByTestId(`review-finding:${initial.id}`), `${placement}: ${screen.getTextContent()}`).not.toBeNull());
+                    await screen.pressByTestIdAsync(`review-finding-toggle:${initial.id}`);
                     if (extensionEnabled) {
-                        await vi.waitFor(() => expect(screen.getTextContent()).toContain(evidence));
+                        await vi.waitFor(() => {
+                            expect(screen.getTextContent()).toContain(evidence);
+                            expect(screen.findHostByTestId('plugin-evidence:inspect'), placement).not.toBeNull();
+                        });
                         await screen.pressByTestIdAsync('plugin-evidence:inspect');
                         await vi.waitFor(() => expect(screen.findHostByTestId('plugin-evidence:read')).not.toBeNull());
                         expect(screen.getTextContent()).toContain(initial.id);
@@ -636,14 +849,20 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
                         expect(screen.getTextContent()).toContain(initialFinding.title);
                         expect(screen.findHostByTestId('plugin-evidence:inspect')).toBeNull();
                     }
+                    if (decision) {
+                        await screen.pressByTestIdAsync(`review-finding-triage:${initial.id}:${decision}`);
+                        await vi.waitFor(async () => expect(await db.reviewComment.findUnique({ where: { id: initial.id } }))
+                            .toMatchObject({ state: 'dismissed', reviewTriageStatus: decision }));
+                    }
                     const open = screen.findAllByType(Button).find(button => button.props.title === 'Open review');
                     if (!open) throw new Error('The entry has no Open review control');
+                    vi.mocked(router.push).mockClear();
                     await act(async () => { await open.props.onPress(); });
                     const route = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), origin);
                     expect(decodeURIComponent(route.pathname)).toBe(`/artifacts/${reviewId}`);
                     expect(route.searchParams.get('serverId')).toBe(fixture.scope.serverId);
                     return screen.getTextContent();
-                } finally { await screen.unmount(); unwatch(); native.dispose(); controller.dispose(); }
+                } finally { await screen.unmount(); dispose(); }
             };
             try {
                 const artifact = await readArtifact(fixture.scope.serverId);
@@ -655,9 +874,6 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
                     await screen.pressByTestIdAsync('plugin-evidence:inspect');
                     await vi.waitFor(() => expect(screen.findHostByTestId('plugin-evidence:read')).not.toBeNull());
                     expect(screen.getTextContent()).toContain(initial.id);
-                    await screen.pressByTestIdAsync(`review-finding-triage:${initial.id}:reject`);
-                    await vi.waitFor(async () => expect(await db.reviewComment.findUnique({ where: { id: initial.id } }))
-                        .toMatchObject({ state: 'dismissed', reviewTriageStatus: 'reject' }));
                 } finally { await screen.unmount(); }
                 const page = await fixture.render(React.createElement(ArtifactView, { artifactId: reviewId, artifact,
                     presentation: 'page', pluginPageSelection: { pluginId: namespace, localId: 'review-evidence', subPath: '', view: null } }));
@@ -665,7 +881,7 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
                     await vi.waitFor(() => expect(page.findHostByTestId('plugin-evidence:page'), page.getTextContent()).not.toBeNull());
                     expect(page.getTextContent()).toContain(reviewId);
                 } finally { await page.unmount(); }
-                await openEmbedded('PR');
+                await openEmbedded('PR', 'reject');
                 const saved = await db.reviewComment.findUniqueOrThrow({ where: { id: initial.id } });
                 const transitions = JSON.parse(saved.transitionsJson);
                 expect(transitions.filter((event: { reviewTriageStatus?: string }) => event.reviewTriageStatus === 'reject'))
@@ -675,10 +891,10 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
                 await fixture.dispose(); standardCleanup(); resetReviewRunCommentsForTests();
                 fixture = await openFixture();
                 const inboxText = await openEmbedded('Inbox');
-                expect(inboxText).toContain(account.id);
+                expect(inboxText).toContain('by you,');
                 expect(inboxText).toContain('Ignored');
                 const prText = await openEmbedded('PR');
-                expect(prText).toContain(account.id);
+                expect(prText).toContain('by you,');
                 expect(prText).toContain('Ignored');
                 const reopened = await fixture.render(React.createElement(ArtifactView, { artifactId: reviewId,
                     artifact: await readArtifact(fixture.scope.serverId), presentation: 'page', focusThreadId: initial.id }));

@@ -58,6 +58,7 @@ import type { BotFaceProps } from '../components/BotFace.js';
 import type { PlanChecklistCardProps } from '../components/PlanChecklistCard.js';
 import type { PageAsideColumnsProps, PagePinnedBarProps, KeyboardStickyFooterProps } from '../components/PageLayout.js';
 import type { MenuProps } from '../components/Overlay.js';
+import type { HappierReviewNewCommitsProps } from '../components/ReviewNewCommits.js';
 
 /** Submenu trees project through the host's existing menu navigation and phone-sheet owner. */
 export type PluginUiMenuPresentation = Pick<MenuProps, 'items' | 'groups' | 'radioGroups' | 'showGroupLabels' | 'search' | 'onSelect'> & Readonly<{
@@ -576,6 +577,13 @@ export type PluginUiPresentationHost = Readonly<{
   renderExecutableParticipantPicker?(input: ExecutableParticipantPickerProps): ReactNode;
   /** Shared Review runner rows; admission and the selected model/account controls stay with their owners. */
   renderReviewRunnerPicker?(input: ReviewRunnerPickerProps): ReactNode;
+  /**
+   * An admitted Review's findings through the host's one Review findings owner (the Review page's rows, decisions,
+   * questions and paging), pinned to a round when given. Absent where the host cannot read Reviews: the caller keeps
+   * its read-only summary rows.
+   */
+  renderReviewRoundFindings?(input: Readonly<{ reviewId: string; roundOrdinal?: number;
+    renderNewRoundOffer?: (offer: Pick<HappierReviewNewCommitsProps, 'reviewedHead' | 'refusal' | 'pending' | 'onReview'>) => ReactNode }>): ReactNode;
   renderReviewFindingExtensions?(input: Readonly<{
     reviewId: string;
     commentId: string;

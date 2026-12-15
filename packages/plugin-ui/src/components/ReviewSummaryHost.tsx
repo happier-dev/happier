@@ -16,6 +16,7 @@ import { HappierPageSheet } from '../presentation/layout/PageSection.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { resolveHappierWorkTheme } from '../presentation/work/workTheme.js';
 import { HappierReviewFinding, HappierReviewFindingBody, formatHappierReviewFindingLocation } from './ReviewFinding.js';
+import { formatHappierReviewRange, HappierReviewNewCommits } from './ReviewNewCommits.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { Stack } from './Layout.js';
 import { Button } from './Button.js';
@@ -71,7 +72,11 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
     input: { reviewId, ...(roundOrdinal === undefined ? {} : { roundOrdinal }) } }, reviewDetailProjection, select);
   const publication = useHappierReviewPublicationEvidence(reviewId, roundOrdinal, pullRequest?.observedHead);
   const reviewedAt = publication.reviewedHead;
-  const findingResource = useLivePluginResourceProjection({ hostRead: 'reviews.comments.list', input: { reviewId } }, findingsProjection, select);
+  // Where the host draws the Review page's own findings (decide, answer, page: FINALISE B3), that owner reads them; the
+  // summary keeps only its verdict and skips its own read-only rows and their read.
+  const hostDrawsFindings = presentationHost?.renderReviewRoundFindings !== undefined;
+  const findingResource = useLivePluginResourceProjection({ hostRead: 'reviews.comments.list', input: { reviewId } }, findingsProjection, select,
+    { enabled: !hostDrawsFindings });
   const detail = detailResource.value;
   const window = findingResource.value.value;
   const [opened, setOpened] = React.useState<string | null>(null);
@@ -92,18 +97,26 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
     findingsCount: count => text(`happier.plugin-ui.review.glance.findingsCount.${count === 1 ? 'one' : 'other'}`,
       count === 1 ? '1 finding' : '{count} findings', { count }),
   });
-  const roundSentence = roundOrdinal === undefined || !detail.value ? undefined
-    : publication.status === 'moved' ? text('happier.plugin-ui.review.glance.moved', 'Moved on')
-      : publication.status === 'unknown' ? text('happier.plugin-ui.review.glance.headUnknown', 'Reviewed commit could not be verified')
+  // The verdict stays the Review's own (lab pr-moved: "3 pending · 1 blocker"); whether it still describes the pull
+  // request is the head's quiet word on the right, from the one current/moved/unknown decision (PRHEAD).
+  const range = roundOrdinal === undefined ? detail.value?.roundRange : publication.range;
+  const displayedRange = range ? formatHappierReviewRange(range.baseOid, range.headOid) : null;
+  const roundStatus = roundOrdinal === undefined || !detail.value ? null
+    : publication.status === 'moved' ? text('happier.plugin-ui.review.status.moved', 'For an older commit')
+      : publication.status === 'unknown' ? text('happier.plugin-ui.review.status.headUnknown', 'Reviewed commit unknown')
         : publication.roundOrdinal !== detail.value.review.currentRoundOrdinal
           ? text('happier.plugin-ui.review.glance.round', 'Review round {round}', { round: publication.roundOrdinal })
-          : undefined;
-  const glance = roundSentence === undefined ? reviewGlance : { sentence: roundSentence, tone: 'quiet' as const, facts: [] };
+          : displayedRange && text('happier.plugin-ui.review.status.range', 'New commits · {range}', { range: displayedRange });
+  const glance = reviewGlance;
   const quality = presentReviewRoundQualityV1(roundOrdinal === undefined
     ? (detail.freshness === 'fresh' ? detail.value?.roundQuality ?? null : null)
     : publication.quality ?? null);
-  const qualityGlance = glance && quality ? { ...glance, facts: [...glance.facts,
-    text('happier.plugin-ui.review.glance.quality', 'Quality {score}/5', { score: quality.displayScore }),
+  // One quality line per card: where the host draws the findings, its quality line (with each reviewer's reason, for
+  // the decider's round) is the card's; the glance then carries no quality facts.
+  const qualityGlance = glance && quality && !hostDrawsFindings ? { ...glance, facts: [...glance.facts,
+    displayedRange
+      ? text('happier.plugin-ui.review.glance.rangeQuality', 'Range quality {score}/5 · {range}', { score: quality.displayScore, range: displayedRange })
+      : text('happier.plugin-ui.review.glance.quality', 'Quality {score}/5', { score: quality.displayScore }),
     text('happier.plugin-ui.review.glance.reviewerScores', 'Reviewer scores: {scores}',
       { scores: quality.reviewers.map(({ displayName, score }) => displayName ? `${displayName} ${score}` : `${score}`).join(', ') }),
   ] } : glance;
@@ -128,6 +141,17 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const findingsFailed = Boolean(findingResource.value.error || window?.status === 'failed');
   const failed = (Boolean(detail.error) && qualityGlance === null) || (findingsFailed && !window?.rows.length);
   const row = window?.rows.find(value => value.rowId === opened);
+  const findingsOrdinal = publication.status === 'current' ? publication.roundOrdinal : roundOrdinal;
+  const observedHead = pullRequest?.observedHead;
+  const showNewRoundOffer = detail.freshness === 'fresh' && publication.status !== 'current';
+  // Stable across the card's own renders, so the summary's memo holds while nothing the findings depend on changed.
+  const hostFindings = React.useMemo(() => presentationHost?.renderReviewRoundFindings?.({ reviewId,
+    ...(findingsOrdinal === undefined ? {} : { roundOrdinal: findingsOrdinal }),
+    ...(observedHead && showNewRoundOffer ? { renderNewRoundOffer: offer => (
+      <HappierReviewNewCommits key={`${reviewId}:${observedHead}`} {...offer} observedHead={observedHead} />
+    ) } : {}),
+  }),
+    [presentationHost, reviewId, findingsOrdinal, showNewRoundOffer, observedHead]);
   const decision = row ? readReviewFindingDecisionV1(row.comment.reviewTriageStatus, row.comment.state, window?.pending[row.rowId]) : null;
   return <HappierPageSheet colors={palette} rowDividers={false}>
     <Stack gap="small" style={{ paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
@@ -136,19 +160,20 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
         <HappierReviewSummary heading={text('happier.plugin-ui.review.heading', 'Review')} subject={null}
           revision={reviewedAt ? { label: text('happier.plugin-ui.review.at', 'at'),
             value: /^[0-9a-f]{40,64}$/i.test(reviewedAt) ? reviewedAt.slice(0, 7) : reviewedAt } : null}
-          glance={qualityGlance} rows={(window?.rows ?? []).map(value => {
+          status={roundStatus === null ? null : { label: roundStatus, tone: 'quiet' }}
+          glance={qualityGlance} findings={hostFindings} rows={hostFindings ? [] : (window?.rows ?? []).map(value => {
             // Where it is, as the Review page's rows say it. The author here is only an id, never shown as a name.
             const location = formatHappierReviewFindingLocation(value.finding);
             return { rowId: value.rowId, severity: value.finding.severity, severityLabel: severityWord(value.finding.severity),
               ...(location === null ? {} : { location }), title: value.finding.title, reviewer: null, accessibilityLabel: value.finding.title };
           })}
           onOpenRow={id => setOpened(current => current === id ? null : id)} reviewers=""
-          more={window?.cursor ? <Button title={text('happier.plugin-ui.review.more', 'More findings · Open review')}
+          more={!hostFindings && window?.cursor ? <Button title={text('happier.plugin-ui.review.more', 'More findings · Open review')}
             variant="plain" size="small" onPress={openReview} /> : undefined}
           actions={<Button title={text('happier.plugin-ui.review.open', 'Open review')} size="small" onPress={openReview}
             // The Review owner's needsYou: a requested verdict or a finding still to decide (Triage's header reads the same).
             variant={leadsPage === true && detail.value?.human.needsYou.needsYou === true ? 'primary' : 'secondary'} />} />
-        {row && decision ? <HappierReviewFinding rowId={row.rowId} finding={row.finding}
+        {!hostFindings && row && decision ? <HappierReviewFinding rowId={row.rowId} finding={row.finding}
           accessibilityLabel={row.finding.title}
           severityLabel={severityWord(row.finding.severity)} location={formatHappierReviewFindingLocation(row.finding)}
           decision={{ value: decision, label: decisionWord(decision) }} decisionEditable={false}
@@ -174,7 +199,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
                   {typeof comment.body === 'string' ? <Markdown value={comment.body} /> : null}</Stack>)}
             </Stack>} />
         </HappierReviewFinding> : null}
-        {findingResource.value.pending === 'initial' ? <LoadingState /> : null}
+        {!hostDrawsFindings && findingResource.value.pending === 'initial' ? <LoadingState /> : null}
         {detail.error || findingsFailed || window?.unavailableFindings.length ? <ErrorState title={unavailable} onRetry={retry} /> : null}
       </>}
     </Stack>

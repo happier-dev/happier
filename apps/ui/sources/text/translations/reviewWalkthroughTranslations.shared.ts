@@ -175,6 +175,7 @@ export type ReviewWalkthroughTranslations = {
         newInRound: (params: Readonly<{ round: number }>) => string;
         stillThere: string;
         notFoundInRound: (params: Readonly<{ round: number }>) => string;
+        notRecheckedInRound: (params: Readonly<{ round: number }>) => string;
         preExisting: string;
         historyNewSincePrevious: string;
         historyOpenElsewhere: (params: Count) => string;
@@ -276,6 +277,16 @@ export type ReviewWalkthroughTranslations = {
         reasonNoResult: string;
         suggestedFix: string;
         revisionAt: string;
+        headMoved: string;
+        headUnknown: string;
+        newCommitsRange: (params: Readonly<{ range: string }>) => string;
+        rangeQuality: (params: Readonly<{ score: string; range: string }>) => string;
+        newCommitsSince: (params: Readonly<{ range: string }>) => string;
+        reviewNewCommits: string;
+        reviewAllChanges: string;
+        newCommitsNone: (params: Readonly<{ from: string }>) => string;
+        newCommitsBaselineUnavailable: string;
+        newCommitsRewritten: (params: Readonly<{ from: string }>) => string;
         runningSince: (params: Readonly<{ time: string }>) => string;
         findingsNoneYet: string;
         checkingReviewer: string;
@@ -500,6 +511,7 @@ export const en: ReviewWalkthroughTranslations = {
         newInRound: ({ round }) => `New in round ${round}`,
         stillThere: 'Still there',
         notFoundInRound: ({ round }) => `Not found in round ${round}`,
+        notRecheckedInRound: ({ round }) => `Not rechecked in round ${round}`,
         preExisting: 'Was there before these changes',
         historyNewSincePrevious: 'New since the last run',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Open in 1 other review' : `Open in ${count} other reviews`,
@@ -600,6 +612,16 @@ export const en: ReviewWalkthroughTranslations = {
         reasonNoResult: 'Its result couldn’t be read',
         suggestedFix: 'Suggested fix',
         revisionAt: 'at',
+        headMoved: 'For an older commit',
+        headUnknown: 'Reviewed commit unknown',
+        newCommitsRange: ({ range }) => `New commits · ${range}`,
+        rangeQuality: ({ score, range }) => `Range quality ${score}/5 · ${range}`,
+        newCommitsSince: ({ range }) => `New commits since this review · ${range}`,
+        reviewNewCommits: 'Review new commits',
+        reviewAllChanges: 'Review all changes',
+        newCommitsNone: ({ from }) => `No new commits since ${from}`,
+        newCommitsBaselineUnavailable: 'The reviewed commit isn’t known, so only a full review can run',
+        newCommitsRewritten: ({ from }) => `The branch was rewritten since ${from}, so only a full review can run`,
         runningSince: ({ time }) => `Running since ${time}`,
         findingsNoneYet: 'Nothing found yet',
         checkingReviewer: 'Checking…',

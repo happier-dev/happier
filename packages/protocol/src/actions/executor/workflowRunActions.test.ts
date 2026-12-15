@@ -2016,6 +2016,17 @@ describe('shared Account workflow run owner', () => {
       expect(next).toMatchObject({ kind: 'available', content: { origin: { authenticatedStarterV1: {
         requestRef: 'person-new-round', requester: { serverId: 'home', accountId: 'account-1' },
       } }, inputs: { previousRoundContext: { reviewerIds: ['step-1-reviewer-1'] } } } });
+      await expect(executor.execute('review.new_round', {
+        runId: priorRunId, scope: 'new_commits', reviewerIds: ['step-1-reviewer-1'],
+      }, roundContext)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      const delta = await executor.execute('review.new_round', { runId: priorRunId, scope: 'new_commits' }, roundContext);
+      expect(delta, JSON.stringify(delta)).toMatchObject({ ok: true });
+      const deltaContext = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: childRunId } });
+      expect(deltaContext).toMatchObject({ kind: 'available', content: { inputs: {
+        previousRoundContext: { scope: 'new_commits', runId: priorRunId },
+      } } });
     } else {
       expect(origin).not.toHaveProperty('authenticatedStarterV1');
       expect(confirmation).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });

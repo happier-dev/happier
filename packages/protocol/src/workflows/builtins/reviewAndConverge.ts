@@ -11,6 +11,8 @@ import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
 import { REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 } from '../../reviews/reviewFindingsApplyInputV1.js';
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
 import { document, input, literal, result } from './definitionParts.js';
 
 let terminalSchema: ReturnType<typeof PluginJsonSchemaV2Schema.parse> | undefined;
@@ -34,6 +36,26 @@ export function supportsReviewReviewerRetryV1(definition: WorkflowDefinitionV1, 
     }
   }
   return reviewerIds.every(id => retryable.has(id));
+}
+
+/** Native reviewer leaves use the paths admitted by the same step that supplies their capture. */
+export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+  const prepare = definition.blocks[0];
+  if (prepare?.kind !== 'action' || prepare.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) return definition;
+  const keep = <T>(value: T): T => value;
+  const bind = (block: WorkflowBlock): WorkflowBlock => {
+    if (block.kind === 'action' && block.actionId === REVIEW_START_ACTION_ID_V1) {
+      const { comparisonId, selectedFiles: _oldFiles, ...input } = block.input;
+      if (comparisonId?.kind === 'result' && comparisonId.producer.blockId === prepare.id
+        && comparisonId.path?.length === 1 && comparisonId.path[0] === 'comparisonId') {
+        return { ...block, input: { ...input, comparisonId,
+          selectedPaths: { ...comparisonId, path: ['scmReviewScope', 'selectedPaths'] },
+        } };
+      }
+    }
+    return rewriteWorkflowBlockReferences(block, { reference: keep, producer: keep, inputName: keep, child: bind });
+  };
+  return { ...definition, blocks: definition.blocks.map(bind) };
 }
 
 /** One admitted pass; the Review record and aggregate owners decide coverage and attention. */

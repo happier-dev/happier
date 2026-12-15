@@ -46,12 +46,13 @@ const review: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId
   runs: [{ kind: 'execution', machineId: 'selected-machine', runId: 'retained-run' }],
 }] };
 const people: readonly never[] = [];
-function Harness({ scope, record = review, reviewers = people }: Readonly<{
-  scope: ServerAccountScope; record?: ReviewArtifactV1; reviewers?: readonly ReviewNewRoundReviewer[];
+function Harness({ scope, record = review, reviewers = people, newCommits }: Readonly<{
+  scope: ServerAccountScope; record?: ReviewArtifactV1; reviewers?: readonly ReviewNewRoundReviewer[]; newCommits?: boolean;
 }>) {
   const round = useReviewNewRound({ scope, record, canEdit: true, people: reviewers });
   return <ModalProvider><Pressable testID="open-new-round" accessibilityRole="button"
-    accessibilityState={{ disabled: !round.available }} disabled={!round.available} onPress={round.open}>
+    accessibilityState={{ disabled: !round.available }} disabled={!round.available}
+    onPress={() => round.open(...(newCommits ? ['new_commits'] as const : []))}>
     <Text>New round</Text></Pressable></ModalProvider>;
 }
 
@@ -124,7 +125,7 @@ it.each([false, true])('opens the actual native New round with exact inventory a
         reviewRound: { reviewId: review.reviewId, roundOrdinal: 2 } } };
     },
   });
-  const screen = await renderScreen(<Harness scope={scope} />);
+  const screen = await renderScreen(<Harness scope={scope} newCommits={paid} />);
   await vi.waitFor(() => expect(screen.findHostByTestId('open-new-round')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('open-new-round');
   await vi.waitFor(() => expect(headerReads).toBeGreaterThan(0));
@@ -147,7 +148,8 @@ it.each([false, true])('opens the actual native New round with exact inventory a
   await screen.pressByTestIdAsync('review-new-round:start');
   await vi.waitFor(() => expect(launches, screen.getTextContent()).toHaveLength(1));
   expect(launches[0]).toMatchObject({ runId: 'retained-run', target: { kind: 'detached' },
-    ...(paid ? { costConsent: true } : {}) });
+    ...(paid ? { costConsent: true, scope: 'new_commits' } : {}) });
+  if (!paid) expect(launches[0]).not.toHaveProperty('scope');
   if (paid) {
     await screen.pressByTestIdAsync('open-new-round');
     await vi.waitFor(() => expect(screen.findByTestId('review-start-cost-consent')).not.toBeNull());

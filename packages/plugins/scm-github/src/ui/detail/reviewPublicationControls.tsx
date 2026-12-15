@@ -207,7 +207,7 @@ export function PullRequestReviewPublicationWrite({
   const [verdictBody, setVerdictBody] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const revision = input.observation.snapshot.reviewRevision;
-  const { quality, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
     open ? input.admittedReview?.reviewId : undefined,
     open ? input.admittedReview?.roundOrdinal : undefined,
     revision?.headSha,
@@ -259,9 +259,10 @@ export function PullRequestReviewPublicationWrite({
       findings: selectedFindings,
       reviewId: input.admittedReview?.reviewId,
       quality,
+      range,
       walkthrough: includeWalkthrough ? walkthrough : undefined,
     });
-  }, [authoredBody, blockedReason, includeWalkthrough, input.admittedReview?.reviewId, open, proposalRead, quality, revision, selectedFindings, verdict, walkthrough]);
+  }, [authoredBody, blockedReason, includeWalkthrough, input.admittedReview?.reviewId, open, proposalRead, quality, range, revision, selectedFindings, verdict, walkthrough]);
   const routeValid = React.useMemo(
     () => (open && proposalRead === 'ready' && revision !== undefined ? buildGithubPullRequestTargetInputV1(input) !== null : false),
     [input, open, proposalRead, revision],

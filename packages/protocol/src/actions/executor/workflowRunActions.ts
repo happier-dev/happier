@@ -1364,6 +1364,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       args.actionId, input)?.parent.actionId !== args.actionId) throw workflowError('run_access_denied');
     const rawSource = input.source;
     const replayRequest = rawSource.kind === 'inline' ? rawSource.replay : undefined;
+    if (replayRequest?.scope === 'new_commits'
+      && readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1) {
+      throw workflowError('invalid_input');
+    }
     const occurrenceReplay = replayRequest?.intent === 'from_occurrence' ? replayRequest : undefined;
     const testStep = rawSource.kind === 'inline' ? rawSource.testStep : undefined;
     const fromOccurrencePath = occurrenceReplay?.fromOccurrencePath ?? testStep?.fromOccurrencePath;
@@ -1414,6 +1418,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       startInputs = { ...previousInputs,
         [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: StrictJsonValueSchema.parse({ runId: replayRequest.runId,
           state: replaySource.snapshot.run.state, outcomes, costConsent: replayRequest.costConsent === true,
+          ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
           ...(replayRequest.reviewerIds ? { reviewerIds: replayRequest.reviewerIds } : {}) }) };
     }
     if (replaySource) {
@@ -2007,7 +2012,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         definition, definitionValidation, ...materialization,
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides: input.roleOverrides,
-        ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot,
+        ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
         admission: args.context.surface === 'agent' ? { kind: 'agent',
         admitRun: async ({ permissionCeiling }) => admitActionAgentStartV1(args.context, {

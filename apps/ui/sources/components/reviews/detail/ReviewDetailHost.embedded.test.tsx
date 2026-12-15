@@ -1,0 +1,201 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+import { standardCleanup } from '@/dev/testkit';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import {
+  createSessionFilesViewFixture,
+  installSessionFilesViewBoundaries,
+  prepareSessionFilesViewTestkit,
+} from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import {
+  buildReviewCommentFixture,
+  storePlainReviewCommentFixture,
+} from '@/dev/testkit/fixtures/reviewComments';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+
+installSessionFilesViewBoundaries({ platformOS: 'web' });
+await prepareSessionFilesViewTestkit();
+const [
+  { PluginUiPresentationHostProviderInternal },
+  { createPluginUiPrivatePresentationHost },
+  { ReviewDetailHost },
+  { ReviewDetailView },
+  { ReviewFindingRow },
+] = await Promise.all([
+  import('../../../../../../packages/plugin-ui/src/presentationHost/context'),
+  import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost'),
+  import('./ReviewDetailHost'),
+  import('./ReviewDetailView'),
+  import('@/components/sessions/reviews/findings/ReviewFindingRow'),
+]);
+let fixture:
+  | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
+  | undefined;
+afterEach(async () => {
+  standardCleanup();
+  await fixture?.dispose();
+  vi.unstubAllGlobals();
+  fixture = undefined;
+});
+
+// FINALISE B3: a pull request's embedded Review decides, answers and pages through the Review page's own finding
+// composition, opened on the round the pull request is bound to. It mounts through the plugin presentation host's real
+// seam (a Review id and the host's Home, no Artifact in hand), so the record comes from the Review detail read over the
+// Home HTTP and Artifact boundary fixtures, as the Home serves them.
+it("embeds the bound round's findings with the Review page's decisions, paging and each reviewer's reason", async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(pointer: fine)' || query === '(hover: hover)',
+    addEventListener() {}, removeEventListener() {},
+  }));
+  const reviewId = 'embedded-pr-review';
+  const first = buildReviewCommentFixture({
+    id: 'round-1-finding',
+    threadId: 'round-1-finding',
+    reviewId,
+    accountId: 'alice',
+    state: 'open',
+    roundOrdinal: 1,
+    findingIdentity: '6'.repeat(64),
+    finding: {
+      id: 'round-1',
+      title: 'Timer survives a manual reconnect',
+      summary: 'Delay carries over',
+      severity: 'high',
+      category: 'correctness',
+    },
+  });
+  const second = buildReviewCommentFixture({
+    id: 'round-2-finding',
+    threadId: 'round-2-finding',
+    reviewId,
+    accountId: 'alice',
+    state: 'open',
+    roundOrdinal: 2,
+    findingIdentity: '7'.repeat(64),
+    finding: {
+      id: 'round-2',
+      title: 'Later round finding',
+      summary: 'Only in round 2',
+      severity: 'low',
+      category: 'correctness',
+    },
+  });
+  const requests: string[] = [];
+  let storedRow: ReturnType<typeof createPlainArtifactHttpFixture> | undefined;
+  // The Home's `review.get` response (ReviewGetResponseV1), bundling the record Artifact when the reader asks for it.
+  const reviewGet = {
+    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'pull_request', sourceKind: 'direct',
+      state: 'completed', currentRoundOrdinal: 2, startedAt: 1, finishedAt: 3, createdAt: 1, updatedAt: 3,
+      counts: { total: 2, needsDecision: 2 } },
+    human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [],
+      needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: true,
+        requestedVerdict: false, pendingDecisions: true, canSubmitVerdict: false } },
+  };
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://embedded-pr-review.test',
+    request: async (url, init) => {
+      const parsed = new URL(String(url));
+      requests.push(`${parsed.pathname} ${typeof init?.body === 'string' ? init.body : ''}`);
+      if (parsed.pathname === '/v1/reviews/get')
+        return Response.json(parsed.searchParams.get('includeContentArtifact') === 'true' && storedRow
+          ? { ...reviewGet, contentArtifact: projectArtifactBoundaryReadRow(storedRow) } : reviewGet);
+      if (parsed.pathname === '/v1/reviews/comments')
+        // One more page waits behind the first, so the page's own paging control shows.
+        return Response.json(parsed.searchParams.get('cursor')
+          ? { items: [], cursor: null }
+          : { items: [first, second].map(storePlainReviewCommentFixture), cursor: 'next-comments' });
+      return Response.json({}, { status: 404 });
+    },
+  });
+  const round = (ordinal: number) => ({
+    ordinal,
+    state: 'completed',
+    startedAt: ordinal,
+    finishedAt: ordinal + 1,
+    reviewerIds: ['step-1-reviewer-1'],
+    runs: [],
+    reviewerQuality: [
+      {
+        reviewerId: 'step-1-reviewer-1',
+        displayName: 'Codex',
+        score: 3,
+        rationale: `Round ${ordinal} reason.`,
+      },
+    ],
+  });
+  const artifact: DecryptedArtifact = {
+    id: reviewId,
+    sourceServerId: fixture.scope.serverId,
+    title: 'Retry reconnect',
+    isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Retry reconnect' },
+    body: JSON.stringify({ v: 1, rounds: [round(1), round(2)] }),
+    ownerAccountId: 'alice',
+    access: 'owner',
+    storageMode: 'plain',
+    headerVersion: 1,
+    bodyVersion: 1,
+    seq: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  storedRow = createPlainArtifactHttpFixture(artifact, 'alice');
+  fixture.artifacts.replaceStoredRow(storedRow);
+  const host = createPluginUiPrivatePresentationHost(undefined, { markdownWorkspace: {
+    target: { kind: 'session', sessionId: 'pull-request-page' }, serverId: fixture.scope.serverId } });
+  const screen = await fixture.render(
+    <PluginUiPresentationHostProviderInternal host={host}>
+      {host.renderReviewRoundFindings!({ reviewId, roundOrdinal: 1 })}
+    </PluginUiPresentationHostProviderInternal>,
+  );
+  const textOf = (testID: string) => screen.findByTestId(testID)?.findAll((node) => typeof node.type === 'string')
+    .flatMap((node) => node.children).filter((child): child is string => typeof child === 'string').join('') ?? '';
+  try {
+    // The Review's findings, as its page lists them; the bound round decides their round words.
+    await vi.waitFor(() =>
+      expect(
+        screen.findAllByType(ReviewFindingRow).map((row) => row.props.rowId),
+      ).toEqual([first.id, second.id]),
+    { timeout: 10_000 });
+    const row = () => screen.findAllByType(ReviewFindingRow).find((item) => item.props.rowId === first.id)!;
+    // The page's own decision control and expansion, not a read-only copy.
+    expect(row().props.decisionEditable).toBe(true);
+    expect(screen.findHostByTestId('review-findings:select-mode'), 'embedded Review should offer per-row decisions without bulk Select').toBeNull();
+    await act(async () => { row().props.onToggleExpanded(first.id); });
+    await vi.waitFor(() => expect(row().props.expanded).toBe(true));
+    // No page chrome: the pull request owns the heading.
+    expect(screen.findAllByType(ReviewDetailView)).toHaveLength(0);
+    expect(
+      screen.findHostByTestId('review-findings-load-more-comments'),
+    ).not.toBeNull();
+    // Each reviewer's reason for the bound round, behind the Review page's own disclosure.
+    await screen.pressByTestIdAsync('review-detail:quality-each');
+    await vi.waitFor(() =>
+      expect(
+        screen.findHostByTestId(
+          'review-detail:quality-reviewer:step-1-reviewer-1',
+        ),
+      ).not.toBeNull(),
+    { timeout: 10_000 });
+    // The bound round's reason, not the last round's.
+    expect(textOf('review-detail:quality-reviewer:step-1-reviewer-1')).toContain('Round 1 reason.');
+    // The PR page shows no audience or People, so the embedded Review reads neither.
+    const pageOnlyReads = () => requests.filter((request) => request.includes('/access/grants')
+      || request.includes('/v1/session-access/principals'));
+    expect(pageOnlyReads()).toEqual([]);
+  } finally {
+    await screen.unmount();
+  }
+  // Control: the Review page itself makes the audience read this probe looks for, so the zero above is a real zero.
+  const page = await fixture.render(<ReviewDetailHost reviewId={reviewId} serverId={fixture.scope.serverId} />);
+  try {
+    await vi.waitFor(() => {
+      expect(requests.some((request) => request.includes('/access/grants'))).toBe(true);
+      expect(page.findHostByTestId('review-findings:select-mode')).not.toBeNull();
+    },
+      { timeout: 10_000 });
+  } finally {
+    await page.unmount();
+  }
+});

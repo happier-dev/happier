@@ -1,8 +1,11 @@
-import { ScmComparisonSourceSchema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
+import { ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
+import type { ScmLogListRequest, ScmLogListResponse } from '../scm/index.js';
 import type { ScmComparisonCaptureInput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
-import { isPersonOnlyReviewRoundV1, type ReviewArtifactV1, type ReviewRecordPortV1, type ReviewRecordStartResultV1, type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewSourceKindV1 } from './reviewArtifactV1.js';
+import { isPersonOnlyReviewRoundV1, readReviewRoundRangeV1, type ReviewArtifactV1, type ReviewRecordPortV1, type ReviewRecordStartResultV1,
+  type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewSourceKindV1 } from './reviewArtifactV1.js';
 import type { ReviewPrepareRoundInputV1, ReviewPreparedRoundV1 } from './reviewRoundActionsV1.js';
+import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
 import { reviewReviewerDisplayNamesForStartV1, reviewReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import type { ScmWorkingSnapshot } from '../scm/workingSnapshot.js';
@@ -41,26 +44,87 @@ function readReviewedHead(comparison: ScmComparison | undefined): string | undef
     ? comparison.endpoints.after : undefined;
 }
 
+type ReadRoundHistory = (input: ScmLogListRequest) => Promise<ScmLogListResponse>;
+type CaptureRoundComparison = (input: ScmComparisonCaptureInput) => Promise<ScmComparison>;
+
+function lastReviewPullRequest(review: ReviewArtifactV1 | null | undefined) {
+  for (let index = (review?.rounds.length ?? 0) - 1; index >= 0; index--) {
+    const source = review?.rounds[index]?.comparisonCapture?.input.source;
+    if (source?.kind === 'pullRequest') return source;
+  }
+}
+
+function livePullRequestSource(source: Extract<ScmComparisonSource, { kind: 'pullRequest' }>): ScmComparisonSource {
+  const { baseOid: _base, headOid: _head, ...locator } = source.locator;
+  return { kind: 'pullRequest', locator };
+}
+
+function refuseNewCommits(code: ReviewNewRoundRefusalV1): never {
+  throw new RpcError(code, code);
+}
+
+async function captureNewReviewCommits(input: Readonly<{
+  previous: ReviewArtifactV1['rounds'][number] | undefined;
+  pullRequest: Extract<ScmComparisonSource, { kind: 'pullRequest' }> | undefined;
+  captureInput: ScmComparisonCaptureInput;
+  captureComparison: CaptureRoundComparison;
+  readHistory?: ReadRoundHistory;
+}>) {
+  const { previous, pullRequest, captureInput, captureComparison, readHistory } = input;
+  if (!previous?.reviewedHead || (previous.state !== 'completed' && previous.state !== 'partial')
+    || !pullRequest || !readHistory) refuseNewCommits('baseline_unavailable');
+  const current = await captureComparison({ ...captureInput, source: livePullRequestSource(pullRequest) });
+  const range = ScmRevisionRangeV1Schema.safeParse({
+    kind: 'revisionRange', baseOid: previous.reviewedHead, headOid: current.endpoints.after,
+  });
+  if (!range.success || current.source.kind !== 'pullRequest' || current.freshness !== 'current') refuseNewCommits('baseline_unavailable');
+  if (range.data.baseOid === range.data.headOid) refuseNewCommits('no_new_commits');
+  const history = await readHistory({ cwd: captureInput.cwd, limit: 1, revisionRange: range.data });
+  const evidence = history.revisionRange;
+  if (!history.success || !evidence?.historyComplete || evidence.baseOid !== range.data.baseOid
+    || evidence.headOid !== range.data.headOid) refuseNewCommits('baseline_unavailable');
+  if (evidence.graphRelation === 'diverged') refuseNewCommits('baseline_not_ancestor');
+  if (evidence.graphRelation !== 'forward') refuseNewCommits('baseline_unavailable');
+  const comparison = await captureComparison({ ...captureInput, source: range.data });
+  if (comparison.endpoints.before !== range.data.baseOid || comparison.endpoints.after !== range.data.headOid
+    || comparison.inventory.state === 'unavailable') refuseNewCommits('baseline_unavailable');
+  return comparison;
+}
+
+function requireNewCommitsInScope(comparison: ScmComparison, selectedPathCount: number): void {
+  if (selectedPathCount > 0) return;
+  refuseNewCommits(comparison.inventory.state === 'complete' ? 'no_new_commits' : 'baseline_unavailable');
+}
+
 /** A person-only Review repeats its record and evidence without inventing execution. */
 export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: Readonly<{
   reviewRecords: Pick<ReviewRecordPortV1, 'start'>;
   workflowRunId?: string;
   captureComparison: (input: ScmComparisonCaptureInput, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmComparison>;
+  readHistory?: (input: ScmLogListRequest, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmLogListResponse>;
+  scope?: ReviewNewRoundScopeV1;
   startedAt: number;
   signal?: AbortSignal;
 }>): Promise<ReviewPreparedRoundV1> {
   const previous = review.rounds.at(-1);
-  if (!previous || !isPersonOnlyReviewRoundV1(previous)
-    || previous.comparisonId && !previous.comparisonCapture) throw new RpcError('invalid_parameters', 'invalid_parameters');
+  if (!previous || !isPersonOnlyReviewRoundV1(previous)) throw new RpcError('invalid_parameters', 'invalid_parameters');
   const retained = previous.comparisonCapture;
+  const pullRequest = lastReviewPullRequest(review);
+  const newCommits = deps.scope === 'new_commits';
+  if (newCommits && !retained) refuseNewCommits('baseline_unavailable');
+  if (previous.comparisonId && !retained) throw new RpcError('invalid_parameters', 'invalid_parameters');
   let comparison: ScmComparison | undefined;
   if (retained) {
     const { comparisonId: _priorId, ...input } = retained.input;
-    comparison = await deps.captureComparison(input, retained.target);
+    const captureComparison: CaptureRoundComparison = request => deps.captureComparison(request, retained.target);
+    comparison = newCommits ? await captureNewReviewCommits({ previous, pullRequest, captureInput: input, captureComparison,
+      readHistory: deps.readHistory && (request => deps.readHistory!(request, retained.target)),
+    }) : await captureComparison(pullRequest ? { ...input, source: livePullRequestSource(pullRequest) } : input);
+    if (newCommits) requireNewCommitsInScope(comparison, comparison.inventory.files.length);
   }
   const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
-    subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : comparison ? 'comparison' : 'repository',
+    subjectKind: (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request' : comparison ? 'comparison' : 'repository',
     sourceKind: 'direct', reviewerIds: [], reviewedHead: readReviewedHead(comparison),
     ...(comparison && retained ? { comparisonId: comparison.id, comparisonCapture: { ...retained,
       input: { ...retained.input, source: comparison.source, comparisonId: comparison.id } } } : {}),
@@ -127,8 +191,9 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
 
 /** One initial admission and round/comparison preparation owner for every reviewer path. */
 export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1, deps: Readonly<{
-  reviewRecords: Pick<ReviewRecordPortV1, 'start'>;
-  captureComparison: (input: ScmComparisonCaptureInput) => Promise<ScmComparison>;
+  reviewRecords: Pick<ReviewRecordPortV1, 'start'> & Partial<Pick<ReviewRecordPortV1, 'read'>>;
+  captureComparison: CaptureRoundComparison;
+  readHistory?: ReadRoundHistory;
   cwd?: string;
   comparisonTarget?: ReviewRoundComparisonCaptureV1['target'];
   sourceKind?: ReviewSourceKindV1;
@@ -140,23 +205,51 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   let comparisonCapture = input.comparisonCapture;
   const isInitialAdmission = 'reviewStart' in input;
   const isNewRound = !isInitialAdmission && input.previousRoundContext !== undefined && input.previousRoundContext !== null;
+  const newCommits = isNewRound && readRecord(input.previousRoundContext).scope === 'new_commits';
+  if (newCommits && (input.reviewInput.scope === 'repository' || !deps.comparisonTarget)) refuseNewCommits('baseline_unavailable');
+  let pinnedRound: ReviewArtifactV1['rounds'][number] | undefined;
   if ((!isInitialAdmission && !comparison && input.reviewInput.comparisonId) || (isNewRound && input.reviewInput.scope !== 'repository')) {
-    const cwd = input.comparisonCapture?.cwd ?? input.reviewInput.cwd ?? comparison?.repository.rootPath ?? deps.cwd;
-    if (!cwd) throw new RpcError('workspace_unavailable', 'workspace_unavailable');
-    const source = input.comparisonCapture?.source ?? comparison?.source ?? await resolveReviewComparisonSourceV1(input.reviewInput);
-    if (!source) throw new RpcError('Review comparison capture requires the original source selector', 'invalid_parameters');
+    let source = input.comparisonCapture?.source ?? comparison?.source ?? await resolveReviewComparisonSourceV1(input.reviewInput);
     const { comparisonId: retainedCaptureId, ...captureOptions } = input.comparisonCapture ?? {};
-    const comparisonId = isNewRound ? undefined : input.reviewInput.comparisonId ?? retainedCaptureId;
+    let comparisonId = isNewRound ? undefined : input.reviewInput.comparisonId ?? retainedCaptureId;
+    const review = isNewRound && (newCommits || !source || source.kind === 'revisionRange')
+      ? await deps.reviewRecords.read?.(input.reviewRound.reviewId, deps.signal) : undefined;
+    const previous = review?.rounds.at(-1);
+    const cwd = input.comparisonCapture?.cwd ?? input.reviewInput.cwd ?? comparison?.repository.rootPath
+      ?? deps.cwd ?? previous?.comparisonCapture?.input.cwd;
+    if (!cwd && newCommits) refuseNewCommits('baseline_unavailable');
+    if (!cwd) throw new RpcError('workspace_unavailable', 'workspace_unavailable');
+    const boundSource = ScmComparisonSourceSchema.safeParse(input.reviewInput.source);
+    const boundPullRequest = boundSource.success && boundSource.data.kind === 'pullRequest' ? boundSource.data : undefined;
+    const pullRequest = lastReviewPullRequest(review) ?? (source?.kind === 'pullRequest' ? source : boundPullRequest);
+    if (newCommits && deps.workflowRunId) {
+      pinnedRound = review?.rounds.find(round => readReviewRoundRangeV1(round) && round.runs
+        .some(run => run.kind === 'workflow' && run.runId === deps.workflowRunId));
+      if (pinnedRound) {
+        source = readReviewRoundRangeV1(pinnedRound)!;
+        comparisonId = pinnedRound.comparisonCapture?.input.comparisonId;
+        if (!comparisonId) refuseNewCommits('baseline_unavailable');
+      }
+    } else if (isNewRound && !newCommits && pullRequest) source = livePullRequestSource(pullRequest);
+    source ??= pullRequest;
+    if (!source && newCommits) refuseNewCommits('baseline_unavailable');
+    if (!source) throw new RpcError('Review comparison capture requires the original source selector', 'invalid_parameters');
     comparisonCapture = { ...captureOptions, cwd, source,
       ...(comparisonId ? { comparisonId } : {}),
     };
-    comparison = await deps.captureComparison(comparisonCapture);
+    comparison = newCommits && !pinnedRound
+      ? await captureNewReviewCommits({ previous, pullRequest, captureInput: comparisonCapture,
+        captureComparison: deps.captureComparison, readHistory: deps.readHistory })
+      : await deps.captureComparison(comparisonCapture);
   }
-  const scmReviewScope = comparison ? resolveCapturedReviewScmScopeV1(comparison, input.reviewInput) : undefined;
+  const scmReviewScope = comparison
+    ? resolveCapturedReviewScmScopeV1(comparison, input.reviewInput, newCommits ? 'stored_filter' : 'explicit')
+    : undefined;
   if (scmReviewScope?.status === 'unsupported') {
     const diagnostic = scmReviewScope.diagnostics[0];
     throw new RpcError(diagnostic?.message ?? 'The selected review scope is unavailable.', diagnostic?.code ?? 'scm_status_unavailable');
   }
+  if (newCommits && comparison && scmReviewScope) requireNewCommitsInScope(comparison, scmReviewScope.selectedPaths.length);
   const { projection: _projection, ...retainedCaptureInput } = comparisonCapture ?? {};
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;
@@ -167,9 +260,10 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : input.reviewStart.subjectKind,
     reviewedHead: readReviewedHead(comparison),
     startedAt: deps.startedAt, signal: deps.signal,
-  }) : isNewRound ? await deps.reviewRecords.start({
+  }) : pinnedRound ? { reviewRound: { reviewId: input.reviewRound.reviewId, roundOrdinal: pinnedRound.ordinal },
+    updateHandle: undefined, retryFromRuns: undefined } : isNewRound ? await deps.reviewRecords.start({
     reviewId: input.reviewRound.reviewId, title,
-    subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : comparison ? 'comparison' : 'repository',
+    subjectKind: (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request' : comparison ? 'comparison' : 'repository',
     sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     reviewerIds: retried ?? roster,

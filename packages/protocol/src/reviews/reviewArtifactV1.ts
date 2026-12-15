@@ -129,6 +129,11 @@ export type ReviewArtifactV1 = Readonly<z.infer<typeof ReviewArtifactHeaderV1Sch
 export function isPersonOnlyReviewRoundV1(round: Pick<ReviewArtifactBodyV1['rounds'][number], 'reviewerIds' | 'runs'>): boolean {
   return round.reviewerIds.length === 0 && round.runs.every(run => run.kind === 'workflow');
 }
+
+export function readReviewRoundRangeV1(round: Pick<ReviewArtifactV1['rounds'][number], 'comparisonCapture'> | undefined) {
+  const source = round?.comparisonCapture?.input.source;
+  return source?.kind === 'revisionRange' ? source : undefined;
+}
 export type ReviewRoundReviewerQualityV1 = z.infer<typeof ReviewRoundReviewerQualityV1Schema>;
 export type ReviewRoundQualityV1 = Readonly<{
   aggregation: ReviewQualityAggregationV1;

@@ -369,7 +369,7 @@ export function GitlabMergeRequestPublicationControls({
   const [acknowledgement, setAcknowledgement] = React.useState<readonly string[] | null>(null);
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const headRevision = input.observation.snapshot.reviewRevision?.headSha;
-  const { quality, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
     open ? input.admittedReview?.reviewId : undefined,
     open ? input.admittedReview?.roundOrdinal : undefined,
     headRevision,
@@ -378,7 +378,7 @@ export function GitlabMergeRequestPublicationControls({
 
   React.useEffect(() => {
     setAcknowledgement(null);
-  }, [headRevision, includeWalkthrough, quality, selectedIds, summary, verdict, walkthrough]);
+  }, [headRevision, includeWalkthrough, quality, range, selectedIds, summary, verdict, walkthrough]);
 
   const draftFindings = React.useMemo(
     () => proposals.proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
@@ -427,10 +427,11 @@ export function GitlabMergeRequestPublicationControls({
         findings: selectedFindings,
         reviewId: input.admittedReview?.reviewId,
         quality,
+        range,
         walkthrough: includeWalkthrough ? walkthrough : undefined,
       }),
     };
-  }, [headRevision, includeWalkthrough, input.admittedReview?.reviewId, open, quality, selectedFindings, summaryBody, verdict, verdictBlocked, walkthrough]);
+  }, [headRevision, includeWalkthrough, input.admittedReview?.reviewId, open, quality, range, selectedFindings, summaryBody, verdict, verdictBlocked, walkthrough]);
   const verdictNeedsBody = verdict !== 'none' && summaryBody === '';
   const publish = reviewPublicationPublish(text, { proposalCount: proposals.proposals.length, entryCount: selected.length });
   // Validate the invariant target/entries/revision once per open/selection/verdict change — never per Summary keystroke.

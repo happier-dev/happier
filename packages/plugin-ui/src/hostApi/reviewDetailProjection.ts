@@ -1,13 +1,15 @@
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { ReviewPrRoundQualityV1, ReviewPublicationWalkthroughStopV1 } from '@happier-dev/plugin-sdk/reviews';
+import type { ScmRevisionRangeV1 } from '@happier-dev/plugin-sdk/scm';
 
 import type { PluginUiResourceProjection } from './resourceStore.js';
 
 type RoundWalkthrough = Readonly<{ roundOrdinal: number; stops: readonly ReviewPublicationWalkthroughStopV1[] }>;
 type ReviewDetailResource = PluginActionResultById['review.get'] & Readonly<{
-  roundRevision?: Readonly<{ roundOrdinal: number; reviewedHead: string }>;
-  roundRevisions?: readonly Readonly<{ ordinal: number; reviewedHead: string }>[];
+  roundRevision?: Readonly<{ roundOrdinal: number; reviewedHead: string; range?: ScmRevisionRangeV1 }>;
+  roundRevisions?: readonly Readonly<{ ordinal: number; reviewedHead: string; range?: ScmRevisionRangeV1 }>[];
+  roundRange?: ScmRevisionRangeV1;
   roundQuality?: ReviewPrRoundQualityV1;
   roundWalkthrough?: RoundWalkthrough;
 }>;
