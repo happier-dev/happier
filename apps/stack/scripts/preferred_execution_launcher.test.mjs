@@ -977,6 +977,51 @@ test('native worker grants use the original arrival before running the payload',
   }
 });
 
+test('native remote preparation keeps one arrival across two package grants and the payload', {
+  skip: process.platform !== 'linux', timeout: 60_000,
+}, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true,
+    availableKiB: resolveHeavyweightMemoryFloorKiB('package-dist') + 1_048_576 });
+  const controller = await isolatedRoutingController(fixture);
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  const checkout = resolve(worker.launcher, '../../../..');
+  await writeFile(join(checkout, 'focused.test.mjs'), "console.log('payload ran');\n");
+  const bootstrap = join(checkout, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs');
+  const original = await readFile(bootstrap, 'utf8');
+  // Supply two external preparation commands before the real bootstrap. Each
+  // reaches the real worker launcher and broker as its own admission request.
+  await writeFile(bootstrap, `import { spawnSync } from 'node:child_process';
+for (const name of ['first', 'second']) {
+  const result = spawnSync('/bin/sh', [${JSON.stringify(worker.launcher)}, '--heavyweight-admission',
+    '--class=package-dist', '--machine=starved', '--', process.execPath, '-e', 'console.log(process.argv[1])', name],
+    { stdio: 'inherit' });
+  if (result.status !== 0 || result.error) throw result.error ?? new Error('Package preparation failed');
+}
+${original}`);
+  const provenance = join(worker.admissionRoot, 'dev-target-command-load-native', 'provenance.jsonl');
+  const env = { ...fixture.invocation.env };
+  delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
+  const supplied = Date.now() - 3_600_000;
+  for (const arrivedAt of [undefined, supplied]) {
+    const options = arrivedAt ? [`--env=HAPPIER_COMMIT_GATE_ARRIVED_AT=${arrivedAt}`] : [];
+    const start = Date.now();
+    const result = spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved', ...options,
+      '--', 'node', '--test', 'focused.test.mjs'], { ...fixture.invocation, env });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.match(result.stdout, /payload ran/);
+    const grants = (await readFile(provenance, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+      .filter(row => row.phase === 'admitted' && ['package-dist', 'validation'].includes(row.className)).slice(-3);
+    assert.deepEqual(grants.map(row => row.className), ['package-dist', 'package-dist', 'validation']);
+    const [first, second, payload] = grants;
+    assert.equal(second.enqueuedAt, first.enqueuedAt, 'the second preparation must keep the first arrival');
+    assert.equal(payload.enqueuedAt, first.enqueuedAt, 'the payload must keep the same arrival');
+    if (arrivedAt) assert.equal(first.enqueuedAt, arrivedAt);
+    else assert.ok(first.enqueuedAt >= start && first.enqueuedAt <= first.admittedAt,
+      'an unstamped run cannot enter with an arrival before it started or after it was admitted');
+  }
+});
+
 async function isolatedRoutingController(fixture) {
   // Controller preparation must inspect its owned workspace, never publish
   // Protocol exports into the test runner's concurrently changing checkout.

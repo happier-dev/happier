@@ -1585,6 +1585,10 @@ Selection excludes machines whose total RAM is below the selected class's requir
 
 In current 0.3 development source, only a request exceeding total physical memory is permanently infeasible and emits `HSTACK_ADMISSION_CAPACITY:<executionId>` before payload execution. AUTO excludes that worker for this invocation and re-evaluates the pool; an explicit pin returns the refusal. A physically fitting request with insufficient current unreserved memory is busy or waits. Achievable memory determines the current reserving head and remote placement eligibility (AUTO and explicit pins), never permanent capacity. An explicit remote request above achievable memory but within the ceiling queues like any other waiter. A waiting request above achievable memory keeps waiting without reserving a head floor until memory recovers. The broker samples the first arrival without existing memory demand, slot releases, disk reclamation and shared recovery ticks; later queued arrivals and cached placement/status reads reuse that observation.
 
+A native dispatch gives every worker preparation step and the final payload
+one arrival time captured before routing. This keeps the run's age in each
+queue, including when it joins a later queue during preparation.
+
 For a run named by P03 on the board, pass `--queue-first` to
 `scripts/testing/runExactTree.mjs`, `scripts/workspaces/checkCommitTypeCoherence.mjs`,
 or to `hstack-exec` before the command delimiter (after `--target` when pinned).

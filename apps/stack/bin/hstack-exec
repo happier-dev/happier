@@ -964,11 +964,13 @@ while [ "$#" -gt 0 ]; do
         ''|[0-9]*|*[!A-Za-z0-9_]*) printf '%s\n' '[preferred-execution] invalid remote environment key' >&2; exit 1 ;;
       esac
       remote_env_assignment=" export $remote_env_key=$(quote_remote "$remote_env_value");"
-      explicit_remote_environment="$explicit_remote_environment$remote_env_assignment"
+      # Arrival belongs to the whole dispatch and is exported before preparation.
+      if [ "$remote_env_key" = HAPPIER_COMMIT_GATE_ARRIVED_AT ]; then
+        admission_arrived_at=$remote_env_value
+      else
+        explicit_remote_environment="$explicit_remote_environment$remote_env_assignment"
+      fi
       case "$remote_env_key" in
-        HAPPIER_COMMIT_GATE_ARRIVED_AT)
-          admission_arrived_at=$remote_env_value
-          ;;
         HAPPIER_STACK_SKIP_REFRESH_DEPS|HAPPIER_STACK_DISABLE_REFRESH_DEPS)
           explicit_remote_dependency_environment="$explicit_remote_dependency_environment$remote_env_assignment"
           ;;
@@ -1065,6 +1067,17 @@ if [ "$list_execution_workers" = 0 ]; then
     fi
     run_local "$@"
   fi
+fi
+# Stamp the run before routing or control-scope re-entry. Sibling worker
+# preparations and the payload will all inherit this same arrival.
+if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ]; then
+  if [ -z "$admission_arrived_at" ]; then
+    admission_arrived_at=$(date +%s%3N 2>/dev/null) || admission_arrived_at=
+    case "$admission_arrived_at" in
+      ''|*[!0-9]*) admission_arrived_at=$(run_dependency_free_node -p 'Date.now()') || exit $? ;;
+    esac
+  fi
+  export HAPPIER_COMMIT_GATE_ARRIVED_AT="$admission_arrived_at"
 fi
 # Validate an explicit execution policy before delegation can change cwd or
 # default discovery can choose another Stack. Even a warm projection cannot
@@ -2802,6 +2815,8 @@ fi
 project_inherited_command_environment "$command_preparation_environment_names"
 remote_script="$remote_script$projected_command_environment"
 remote_script="$remote_script$explicit_remote_dependency_environment"
+# Export before opening the dependency view, which may take admissions too.
+remote_script="$remote_script export HAPPIER_COMMIT_GATE_ARRIVED_AT=$(quote_remote "$admission_arrived_at");"
 if [ -n "$queue_first_option" ]; then
   remote_script="$remote_script export HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST=1;"
 fi
