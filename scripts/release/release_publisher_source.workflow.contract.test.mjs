@@ -37,7 +37,6 @@ function fixture(t) {
 
 for (const [product, file, job, legacy] of [
   ['npm', 'release-npm.yml', 'release', 'Verify authorized source remains canonical'],
-  ['Docker', 'publish-docker.yml', 'prepare_candidate', 'Verify stable candidate is current main'],
 ]) {
   test(`${product} publishes an admitted preview ancestor before main moves and refuses unadmitted source`, (t) => {
     const f = fixture(t);
@@ -45,8 +44,7 @@ for (const [product, file, job, legacy] of [
     const guard = steps.find((step) => step.name === 'Verify admitted publication source')
       ?? steps.find((step) => step.name === legacy || step.name === 'Guard stable channel');
     assert.ok(guard, 'publication source must be verified before publishing');
-    const preparation = product === 'Docker' ? steps.find((step) => step.name === 'Freeze and verify candidate source SHA').run : '';
-    const run = (authorized = f.candidate, branch = 'preview', channel = product === 'npm' ? 'production' : 'stable', cwd = f.cwd) => spawnSync('bash', ['-c', `${preparation}\n${guard.run}`], {
+    const run = (authorized = f.candidate, branch = 'preview', channel = 'production', cwd = f.cwd) => spawnSync('bash', ['-c', guard.run], {
       cwd,
       encoding: 'utf8',
       env: { ...process.env, GITHUB_WORKSPACE: f.cwd, GITHUB_OUTPUT: join(f.cwd, 'github-output'), AUTHORIZED_SHA: authorized, SOURCE_SHA: f.git('rev-parse', 'HEAD'), CANONICAL_REF: 'main', PROMOTION_SOURCE_REF: branch, CHANNEL: channel, RESOLVED_SOURCE_REF: f.candidate },
@@ -78,7 +76,7 @@ for (const [product, file, job, legacy] of [
     assert.equal(result.status, 0, `an admitted hotfix SHA publishes: ${result.stderr}`);
     assert.notEqual(run(f.outside, f.candidate).status, 0, 'a hotfix cannot publish a SHA other than the admitted one');
     f.git('update-ref', 'HEAD', f.candidate);
-    assert.equal(run(f.candidate, 'dev', product === 'npm' ? 'preview' : 'preview').status, 0, 'preview G3 uses dev');
+    assert.equal(run(f.candidate, 'dev', 'preview').status, 0, 'preview G3 uses dev');
     assert.equal(run(f.candidate, 'dev').status, 0, 'direct dev-to-production retains its admitted source');
     assert.notEqual(run(f.candidate, 'unreviewed').status, 0, 'a missing promotion branch must refuse');
     assert.notEqual(run(f.candidate, '').status, 0, 'standalone publication still requires current channel identity');
@@ -86,14 +84,3 @@ for (const [product, file, job, legacy] of [
     assert.equal(run(f.candidate, '').status, 0, 'standalone publication accepts current main');
   });
 }
-
-test('release publishers consume the admitted plan source instead of re-deciding the branch', () => {
-  const jobs = workflow('release-channel.yml').jobs;
-  for (const name of ['publish_docker']) {
-    const publisher = workflow(name === 'publish_npm' ? 'release-npm.yml' : 'publish-docker.yml');
-    assert.equal(publisher.on.workflow_dispatch?.inputs?.promotion_source_ref, undefined, 'standalone dispatch cannot forge preflight admission');
-    assert.equal(publisher.on.workflow_call.inputs.promotion_source_ref.default, '');
-    assert.ok(jobs[name].needs.includes('plan'), `${name} needs its authority producer`);
-    assert.equal(jobs[name].with.promotion_source_ref, "${{ fromJSON(needs.plan.outputs.value || '{}').source_ref }}");
-  }
-});

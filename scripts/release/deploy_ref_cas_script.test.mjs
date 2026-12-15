@@ -58,44 +58,6 @@ function createRemote() {
   return { root, remote, work, baseSha, candidateSha, competingSha };
 }
 
-test('deploy-ref CAS promotes an exact remote commit and rejects stale observed state', () => {
-  const fixture = createRemote();
-  const originalCwd = process.cwd();
-  try {
-    process.chdir(fixture.work);
-    const promoted = promoteDeployRef({
-      candidateSha: fixture.candidateSha,
-      targetRef: 'refs/heads/deploy/preview/ui',
-      remote: 'origin',
-      expectedCurrentSha: fixture.baseSha,
-    });
-    assert.deepEqual(promoted, {
-      oldSha: fixture.baseSha,
-      newSha: fixture.candidateSha,
-      changed: true,
-    });
-    assert.equal(readRemoteRef('origin', 'refs/heads/deploy/preview/ui'), fixture.candidateSha);
-
-    git(fixture.work, [
-      'push', '--quiet', '--force', 'origin',
-      `${fixture.competingSha}:refs/heads/deploy/preview/ui`,
-    ]);
-    assert.throws(
-      () => promoteDeployRef({
-        candidateSha: fixture.candidateSha,
-        targetRef: 'refs/heads/deploy/preview/ui',
-        remote: 'origin',
-        expectedCurrentSha: fixture.baseSha,
-      }),
-      /changed concurrently|expected current/i,
-    );
-    assert.equal(readRemoteRef('origin', 'refs/heads/deploy/preview/ui'), fixture.competingSha);
-  } finally {
-    process.chdir(originalCwd);
-    fs.rmSync(fixture.root, { recursive: true, force: true });
-  }
-});
-
 test('deploy-ref CAS creates a missing allowed ref with an empty lease', () => {
   const fixture = createRemote();
   const originalCwd = process.cwd();
@@ -105,7 +67,6 @@ test('deploy-ref CAS creates a missing allowed ref with an empty lease', () => {
       candidateSha: fixture.candidateSha,
       targetRef: 'refs/heads/deploy/production/docs',
       remote: 'origin',
-      expectedCurrentSha: null,
     });
     assert.equal(promoted.oldSha, null);
     assert.equal(readRemoteRef('origin', 'refs/heads/deploy/production/docs'), fixture.candidateSha);
@@ -115,7 +76,9 @@ test('deploy-ref CAS creates a missing allowed ref with an empty lease', () => {
   }
 });
 
-test('deploy-ref CAS verifies an ambiguous failed push instead of retrying the mutation', () => {
+for (const competing of [false, true]) test(competing
+  ? 'deploy-ref CAS preserves a write that wins between the ref read and push'
+  : 'deploy-ref CAS verifies an ambiguous failed push instead of retrying the mutation', () => {
   const fixture = createRemote();
   const originalCwd = process.cwd();
   const binDir = path.join(fixture.root, 'bin');
@@ -129,6 +92,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.GIT_CALLS_PATH, JSON.stringify(args) + '\\n');
+if (args.includes('push') && ${competing}) {
+  const update = spawnSync(process.env.REAL_GIT, ['--git-dir', ${JSON.stringify(fixture.remote)},
+    'update-ref', 'refs/heads/deploy/preview/ui', ${JSON.stringify(fixture.competingSha)}]);
+  if (update.status !== 0) process.exit(2);
+}
 const result = spawnSync(process.env.REAL_GIT, args, { stdio: 'inherit' });
 if (args.includes('push')) process.exit(1);
 process.exit(result.status ?? 1);
@@ -143,13 +111,17 @@ process.exit(result.status ?? 1);
     process.env.PATH = `${binDir}:${originalPath ?? ''}`;
     process.env.REAL_GIT = realGit;
     process.env.GIT_CALLS_PATH = callsPath;
-    const promoted = promoteDeployRef({
+    const promote = () => promoteDeployRef({
       candidateSha: fixture.candidateSha,
       targetRef: 'refs/heads/deploy/preview/ui',
       remote: 'origin',
-      expectedCurrentSha: fixture.baseSha,
     });
-    assert.equal(promoted.newSha, fixture.candidateSha);
+    if (competing) {
+      assert.throws(promote, /stale info[\s\S]*Deploy ref verification failed/u);
+      assert.equal(readRemoteRef('origin', 'refs/heads/deploy/preview/ui'), fixture.competingSha);
+    } else {
+      assert.equal(promote().newSha, fixture.candidateSha);
+    }
     const calls = fs.readFileSync(callsPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(calls.filter((args) => args.includes('push')).length, 1, 'ambiguous mutation must never be retried');
     assert.ok(calls.filter((args) => args.includes('ls-remote')).length >= 2, 'ambiguous mutation must be observed');

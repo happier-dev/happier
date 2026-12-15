@@ -78,6 +78,8 @@ on:
         value: ${{ jobs.coordinator.outputs.candidate_version }}
       rolling_result:
         value: ${{ jobs.coordinator.outputs.rolling_result }}
+      distribution:
+        value: ${{ jobs.coordinator.outputs.distribution }}
       npm_requested:
         value: ${{ jobs.coordinator.outputs.npm_requested }}
       npm_result:
@@ -108,6 +110,7 @@ jobs:
       candidate_result: ${{ steps.status.outputs.candidate_result }}
       candidate_version: ${{ steps.status.outputs.candidate_version }}
       rolling_result: ${{ steps.status.outputs.rolling_result }}
+      distribution: ${{ steps.status.outputs.distribution }}
       npm_requested: ${{ steps.status.outputs.npm_requested }}
       npm_result: ${{ steps.status.outputs.npm_result }}
       npm_url: ${{ steps.status.outputs.npm_url }}

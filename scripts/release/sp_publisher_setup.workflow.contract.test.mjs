@@ -61,17 +61,6 @@ test('inert publisher candidates need only their exact tree', () => {
   }
 });
 
-test('Docker calls retain the shared channel lock and separate same-source transports', () => {
-  const jobs = workflow('publish-docker.yml');
-  assert.equal(jobs.concurrency.group, 'publish-docker-${{ github.repository }}-${{ inputs.channel }}');
-  assert.equal(jobs.concurrency['cancel-in-progress'], false);
-  const upload = jobs.jobs.prepare_candidate.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
-  const download = jobs.jobs.publish.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
-  const name = step => step.with.name.replace(/\$\{\{[^}]*source_sha\s*\}\}/, 'EXACT_SHA');
-  assert.equal(name(upload), name(download));
-  for (const input of ['channel', 'hosted_services', 'build_relay', 'build_dev_box', 'build_iroh_relay', 'build_sqlite_helper', ...(pnpm ? ['build_voice_bridge'] : [])]) assert.ok(upload.with.name.includes(`inputs.${input}`), input);
-});
-
 test('promotion jobs install the signing closure through the existing action', () => {
   for (const [file, id] of promotionJobs) {
     const job = workflow(file).jobs[id];

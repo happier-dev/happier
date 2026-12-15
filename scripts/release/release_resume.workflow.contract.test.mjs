@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import YAML from 'yaml';
+import { projectReleaseStatus } from '../pipeline/release/project-release-status.mjs';
+import { projectHostedReleaseStatus } from '../pipeline/release/run-release-operation.mjs';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
 
@@ -18,10 +20,10 @@ function needs(job) {
   return Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : [];
 }
 
-function evaluate(expression, { inputs = {}, needs = {}, steps = {}, github = {} } = {}) {
-  return Function('inputs', 'needs', 'steps', 'github', 'fromJSON', 'format', 'always', 'cancelled',
+function evaluate(expression, { inputs = {}, needs = {}, steps = {}, github = {}, jobs = {} } = {}) {
+  return Function('inputs', 'needs', 'steps', 'github', 'jobs', 'fromJSON', 'format', 'always', 'cancelled',
     `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(
-    inputs, needs, steps, github, JSON.parse,
+    inputs, needs, steps, github, jobs, JSON.parse,
     (template, ...args) => template.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)])),
     () => true, () => false,
   );
@@ -157,46 +159,54 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.equal(statusProjection.env.CLI_VERSION, '${{ needs.release_graph.outputs.candidate_version || needs.release_graph.outputs.version }}');
   assert.equal(statusProjection.env.CLI_RESUME_VERIFIED, "${{ needs.release_graph.outputs.version != '' }}");
   assert.match(statusProjection.env.IMMUTABLE_VERIFICATION_RESULT, /needs\.release_graph\.outputs\.candidates_verified == 'true' && 'success'/u);
-  assert.match(String(plan.outputs.publish_docker_needed), /steps\.resolve_resume\.outputs\.docker_requested == 'true'/);
-  assert.match(String(plan.outputs.publish_docker_relay_needed), /docker_requested == 'true' && steps\.resolve_resume\.outputs\.server_requested == 'true'/);
-  assert.match(String(plan.outputs.publish_docker_dev_box_needed), /docker_requested == 'true' && steps\.resolve_resume\.outputs\.cli_requested == 'true'/);
-  assert.match(String(parsed.jobs.publish_docker.if), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_docker_needed == 'true'/);
-  assert.match(String(parsed.jobs.publish_docker.if), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_docker_complete != 'true'/);
-  assert.match(String(parsed.jobs.publish_docker.with.build_relay), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_docker_relay_needed == 'true'/);
-  assert.match(String(parsed.jobs.publish_docker.with.build_dev_box), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_docker_dev_box_needed == 'true'/);
-  assert.match(String(statusProjection.env.REQUEST_DOCKER), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_docker_requested == 'true'/);
   assert.equal(statusProjection.env.CLI_ROLLING_RESUME_COMPLETE, "${{ fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete }}");
-  assert.ok(needs(parsed.jobs.deploy_ui).includes('plan'));
-  assert.match(String(plan.outputs.deploy_ui_requested), /steps\.resolve_resume\.outputs\.deploy_ui_requested == 'true'/);
-  const resumedWeb = { resolve_resume: { outputs: { deploy_ui_web_requested: 'true', ui_web_requested: 'true' } }, bump_plan: { outputs: { publish_ui_web: 'false' } } };
-  for (const environment of ['preview', 'production', 'dev']) {
-    assert.equal(evaluate(plan.outputs.deploy_ui_web, { inputs: { environment }, steps: resumedWeb }), environment !== 'dev', 'dev delivery must not become a web/store deployment');
-  }
-  assert.match(String(parsed.jobs.deploy_ui.if), /deploy_ui_web == 'true'/);
-  assert.match(String(parsed.jobs.deploy_ui.if), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.deploy_ui_resume_complete != 'true'/);
-  assert.match(String(plan.outputs.deploy_ui_resume_complete), /steps\.resolve_resume\.outputs\.deploy_ui_complete == 'true'/);
-  assert.match(String(plan.outputs.deploy_ui_resume_complete), /steps\.resolve_resume\.outputs\.deploy_ui_expo_action == fromJSON\(steps\.request\.outputs\.request_json\)\.ui_expo_action/);
-  assert.match(String(plan.outputs.deploy_ui_resume_complete), /steps\.resolve_resume\.outputs\.deploy_ui_desktop_mode == fromJSON\(steps\.request\.outputs\.request_json\)\.desktop_mode/);
   assert.equal(parsed.jobs.release_graph.with.request, '${{ needs.plan.outputs.value }}');
-  assert.match(String(statusProjection.env.REQUEST_DEPLOY_UI), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_deploy_ui_requested == 'true'/);
-  assert.match(String(statusProjection.env.REQUEST_DEPLOY_UI), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.deploy_ui_requested == 'true'/);
-  for (const [jobName, outputName, requestEnv] of [
-    ['deploy_server', 'deploy_server_requested', 'REQUEST_DEPLOY_SERVER'],
-    ['deploy_website', 'deploy_website_requested', 'REQUEST_DEPLOY_WEBSITE'],
-    ['deploy_docs', 'deploy_docs_requested', 'REQUEST_DEPLOY_DOCS'],
-  ]) {
-    assert.ok(needs(parsed.jobs[jobName]).includes('plan'));
-    assert.match(String(plan.outputs[outputName]), new RegExp(`steps\\.resolve_resume\\.outputs\\.${outputName} == 'true'`));
-    assert.match(String(parsed.jobs[jobName].if), new RegExp(`fromJSON\\(needs\\.plan\\.outputs\\.value \\|\\| '\\{\\}'\\)\\.${outputName} == 'true'`));
-    assert.match(String(parsed.jobs[jobName].if), new RegExp(`fromJSON\\(needs\\.plan\\.outputs\\.value \\|\\| '\\{\\}'\\)\\.resume_${outputName.replace('_requested', '_complete')} != 'true'`));
-    assert.match(String(statusProjection.env[requestEnv]), new RegExp(`fromJSON\\(needs\\.plan\\.outputs\\.value \\|\\| '\\{\\}'\\)\\.resume_${outputName} == 'true'`));
-  }
   assert.match(String(statusProjection.env.REQUEST_NPM), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_npm_requested == 'true'/);
-  for (const name of ['DEPLOY_SERVER_RESUME_COMPLETE', 'DEPLOY_WEBSITE_RESUME_COMPLETE', 'DEPLOY_DOCS_RESUME_COMPLETE', 'DOCKER_RESUME_COMPLETE', 'NPM_RESUME_COMPLETE']) {
+  for (const name of ['DEPLOY_WEBSITE_RESUME_COMPLETE', 'DEPLOY_DOCS_RESUME_COMPLETE', 'NPM_RESUME_COMPLETE']) {
     assert.match(String(statusProjection.env[name]), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_/, `${name} must preserve accepted resume evidence`);
   }
-  assert.match(String(statusProjection.env.DEPLOY_UI_RESUME_COMPLETE), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.deploy_ui_resume_complete/);
 });
+test('the hosted channel reports independent distribution outcomes and preserves resumed deployments', () => {
+  const sha = 'a'.repeat(40);
+  const { fields } = projectHostedReleaseStatus({ surfaces: [
+    { id: 'deploy:ref-server', result: 'failed' },
+    { id: 'deploy:server', result: 'pending' },
+    { id: 'deploy:ui', result: 'success' },
+    { id: 'deploy:docs', result: 'success' },
+    { id: 'docker:publish', result: 'success' },
+    { id: 'homebrew:publish', result: 'failed' },
+  ] }, 'failure');
+  const graph = workflow('release-graph.yml');
+  const coordinator = { outputs: { distribution: evaluate(graph.jobs.coordinator.outputs.distribution, {
+    steps: { status: { outputs: fields } },
+  }) } };
+  const distribution = evaluate(graph.on.workflow_call.outputs.distribution.value, { jobs: { coordinator } });
+  const channel = workflow('release-channel.yml');
+  const step = channel.jobs.release_status.steps.find((step) => String(step.name).includes('Project release status'));
+  const needs = {
+    plan: { outputs: { value: JSON.stringify({
+      deploy_ui_requested: 'true', resume_deploy_website_requested: 'true', resume_deploy_website_complete: 'true',
+    }) } },
+    release_graph: { outputs: { ...fields, distribution } },
+  };
+  const names = ['REQUEST_DEPLOY_SERVER', 'REQUEST_DEPLOY_UI', 'REQUEST_DEPLOY_WEBSITE', 'REQUEST_DEPLOY_DOCS',
+    'REQUEST_DOCKER', 'REQUEST_HOMEBREW', 'HOMEBREW_RESULT', 'DEPLOY_SERVER_RESULT', 'DEPLOY_UI_RESULT',
+    'DEPLOY_WEBSITE_RESULT', 'DEPLOY_WEBSITE_RESUME_COMPLETE', 'DEPLOY_DOCS_RESULT', 'DOCKER_RESULT'];
+  const env = Object.fromEntries(names.map((name) => [name, String(evaluate(step.env[name], { needs }))]));
+  const status = projectReleaseStatus('standard', { ...env, SOURCE_SHA: sha, RELEASE_CHANNEL: 'production',
+    RELEASE_RUN: '12', RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/12', RELEASE_RUN_NAME: 'release' });
+  assert.deepEqual(Object.fromEntries(status.surfaces.filter(({ id }) =>
+    ['deploy_server', 'deploy_ui', 'deploy_website', 'deploy_docs', 'docker', 'homebrew_tap'].includes(id))
+    .map(({ id, result, recoveryHint }) => [id, [result, recoveryHint?.job]])), {
+    deploy_server: ['failed', 'release_graph'],
+    deploy_ui: ['accepted', 'release_graph'],
+    deploy_website: ['accepted', 'release_graph'],
+    deploy_docs: ['accepted', 'release_graph'],
+    docker: ['accepted', 'release_graph'],
+    homebrew_tap: ['failed', 'release_graph'],
+  });
+});
+
 test('scheduled idle runs replace the dev status artifact without competing with publish status', () => {
   const idle = workflow('release.yml').jobs.scheduled_idle_status;
   const upload = idle.steps.find((step) => step.with?.name === 'happier-release-status-dev');

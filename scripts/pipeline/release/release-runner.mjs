@@ -60,10 +60,12 @@ export async function runRelease({
   if (nodes.length) mkdirSync(operationDir, { recursive: true });
   const output = join(operationDir, 'release-status.json');
   const npm = nodes.find(({ id }) => id === 'npm:publish');
+  const dockerProducts = byId.get('docker:publish')?.products;
   const observe = (id, result, identity = {}) => {
     const version = releaseNodeVersion(admitted, id);
     observations.set(id, { id, result, identity: {
-      ...(version && { version }), ...(id === npm?.id && { products: npmProductsForNode(npm) }), ...identity,
+      ...(version && { version }), ...(id === npm?.id && { products: npmProductsForNode(npm) }),
+      ...(id === 'docker:publish' && dockerProducts && { products: dockerProducts }), ...identity,
     } });
   };
   for (const node of nodes) {
@@ -169,11 +171,13 @@ export async function runRelease({
       const local = !run && runsInPlace(node, mode, platform);
       // A placement run fails as a unit. Batch phases for one product so a failed
       // sibling cannot discard independently ready products' artifacts.
-      // Keep mobile dependency installs apart from runs that receive signing secrets.
-      const key = run ? `run:${run.id}` : node.workflow ?? (local ? node.id : [
+      // Docker and protected deploys run as their own hosted runs. Keep mobile
+      // dependency installs apart from runs that receive signing secrets.
+      const independent = local || node.placement === 'docker' || node.independent;
+      const key = run ? `run:${run.id}` : independent ? node.id : node.workflow ?? [
         node.placement, node.id.split(':')[0], Boolean(node.bestEffort), Boolean(node.detach),
         Boolean(node.withholdSharedSigningSecrets),
-      ].join('/'));
+      ].join('/');
       if (!groups.has(key)) groups.set(key, { nodes: [], run });
       groups.get(key).nodes.push(node);
     }

@@ -7,7 +7,7 @@ import { parse } from 'yaml';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
-const promotionWorkflows = ['promote-ui.yml', 'promote-website.yml', 'promote-docs.yml'];
+const promotionWorkflows = ['promote-website.yml', 'promote-docs.yml'];
 
 async function loadWorkflow(name) {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8');

@@ -1,5 +1,6 @@
 // @ts-check
 
+import { resolveDeployPlan } from './compute-deploy-plan.mjs';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -243,8 +244,19 @@ export function resolveSourceBumpPlan({ repoRoot, environment, sourceSha, dispat
   const { reuseVersion } = resolveUiWebCandidate({
     repoRoot, sourceSha, environment, selected: plan.publish_ui_web,
   });
+  const deployServer = dispatch.deployTargets.includes('server');
+  const deployWebsite = dispatch.deployTargets.includes('website');
+  const deployDocs = dispatch.deployTargets.includes('docs');
+  const deployments = deployServer || deployWebsite || deployDocs ? resolveDeployPlan({
+    repoRoot, deployEnvironment: environment, sourceRef: sourceSha, forceDeploy: dispatch.forceDeploy,
+    deployServer, deployWebsite, deployDocs,
+  }) : undefined;
   return {
     bumpPlan: {
+      deploy_server_needed: deployments?.server.needed, bump_server: plan.bump_server,
+      deploy_website_needed: deployments?.website.needed, bump_website: plan.bump_website,
+      deploy_docs_needed: deployments?.docs.needed,
+      publish_docker_relay: plan.publish_docker_relay, publish_docker_dev_box: plan.publish_docker_dev_box,
       publish_cli: plan.publish_cli, publish_cli_binaries: plan.publish_cli_binaries, publish_stack: plan.publish_stack,
       publish_server_runtime_needed: plan.publish_server_runtime, publish_ui_web_needed: plan.publish_ui_web,
       npm_publish_stack_needed: plan.publish_stack, npm_publish_server_needed: plan.publish_server,

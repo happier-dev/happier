@@ -10,6 +10,7 @@ import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.
 import { defaultDistTagForChannel } from '../npm/dist-tag.mjs';
 import { allowlistReleaseBuildEnv, loadSecrets } from '../secrets/load-secrets.mjs';
 import { admitRelease } from './admit-release.mjs';
+import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
 import { devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
@@ -38,18 +39,25 @@ async function materialize(root, sha, directory, env, withGit) {
 
 function executor({ root, operationDir, admitted, env, secrets, artifactDir }) {
   let candidate;
+  let candidateArchive;
   let control;
   let otaControl;
   const ring = normalizePublicReleaseChannel(admitted.environment);
   async function checkout({ name, sha, buildEnv, install, withGit }) {
     const directory = join(operationDir, `${name}-${randomUUID()}`);
     await materialize(root, sha, directory, buildEnv, withGit);
-    await install(directory, buildEnv);
+    await install?.(directory, buildEnv);
     return directory;
   }
   return createReleaseNodeExecutor({
     controlRoot: root, env, secrets, artifactDir,
-    candidateRoot(buildEnv) {
+    candidateRoot(buildEnv, { archive = false } = {}) {
+      if (archive) {
+        candidateArchive ??= checkout({
+          name: 'docker-source', sha: admitted.sourceSha, buildEnv, withGit: false,
+        });
+        return candidateArchive;
+      }
       candidate ??= checkout({
         name: 'candidate', sha: admitted.sourceSha, buildEnv, withGit: true,
         install: async (directory, env) => {
@@ -118,7 +126,7 @@ async function resolveVersions(input, root, products, suppliedVersions = {}) {
 }
 
 const nodeProducts = (nodes) => Object.keys(RELEASE_PRODUCT_MANIFESTS)
-  .filter((product) => nodes.some(({ id }) => id.startsWith(`${product}:`)));
+  .filter((product) => nodes.some(({ id, products }) => id.startsWith(`${product}:`) || products?.includes(product)));
 
 function hostedArtifactDirectory(operationDir, id) {
   return join(operationDir, 'artifacts', nodeArtifact(id));
@@ -140,7 +148,8 @@ async function downloadArtifacts({ repository, runId, ids, operationDir, env }) 
 
 export function projectHostedReleaseNodeInputs(group, request, out) {
   const ids = group.map(({ id }) => id);
-  const deps = Object.fromEntries(group.flatMap(({ deps }) => deps).filter((id) => !ids.includes(id) && !RELEASE_NODES.find((node) => node.id === id)?.workflow)
+  const artifactConsumers = group.filter((node) => !['docker', 'deploy', 'homebrew'].includes(node.id.split(':')[0]));
+  const deps = Object.fromEntries(artifactConsumers.flatMap(({ deps }) => deps).filter((id) => !ids.includes(id) && !RELEASE_NODES.find((node) => node.id === id)?.workflow)
     .flatMap((id) => out(id)?.hostedRun ? [[id, out(id).hostedRun.id]] : []));
   const placement = group[0].placement;
   const npmProducts = group[0].id === 'npm:publish' ? npmProductsForNode(group[0]) : undefined;
@@ -179,6 +188,7 @@ export function hostedReleaseRequestFromEnvironment(env) {
     sourceChecksWaived: env.WAIVE_CI === 'true', overrideReason: env.OVERRIDE_REASON,
     operationId: env.OPERATION_ID, resumeRunId: env.RESUME_RUN_ID,
     workflowRef: env.GITHUB_REF_NAME, legacyTail: true, bumpPlan: plan,
+    deployTargets: plan.deploy_targets ? plan.deploy_targets.split(',') : undefined,
     resumeVersions: productFacts((id) => plan[`resume_${id}_version`] || (id === 'ui_web' ? plan.reuse_ui_web_version : undefined)),
     resumeRollingComplete: productFacts((id) => enabled(`resume_${id}_rolling_complete`)),
     resumeNpmProducts: Object.keys(npmCandidateNodes).filter((id) => enabled(`resume_npm_publish_${id}_requested`)),
@@ -239,7 +249,24 @@ export function projectHostedReleaseStatus(status, outcome) {
   const candidate = lookup.get('cli:publish');
   const rolling = lookup.get('cli:promote');
   const npm = lookup.get('npm:publish');
+  const distribution = {
+    deploy_server_requested: lookup.has('deploy:server'),
+    deploy_server_result: surfaceOutcome(surfaces.filter(({ id }) => ['docker:hosted-server', 'deploy:ref-server', 'deploy:server', 'deploy:verify-server'].includes(id))),
+    deploy_ui_result: surfaceOutcome(surfaces.filter(({ id }) => ['docker:hosted-ui', 'deploy:ref-ui', 'deploy:ui'].includes(id))),
+    ...Object.fromEntries(['website', 'docs'].flatMap((component) => {
+      const surface = lookup.get(`deploy:${component}`);
+      return [
+        [`deploy_${component}_requested`, Boolean(surface)],
+        [`deploy_${component}_result`, surfaceOutcome(surface ? [surface] : [])],
+      ];
+    })),
+    docker_requested: lookup.has('docker:publish'),
+    docker_result: surfaceOutcome(surfaces.filter(({ id }) => id === 'docker:publish')),
+    homebrew_requested: lookup.has('homebrew:publish') && !lookup.get('homebrew:publish').identity?.skipped,
+    homebrew_result: surfaceOutcome(surfaces.filter(({ id }) => id === 'homebrew:publish')),
+  };
   const fields = {
+    distribution: JSON.stringify(distribution),
     apk_result: surfaceOutcome(mobile.filter(({ id }) => id.endsWith('-apk'))),
     mobile_result: surfaceOutcome(mobile.filter(({ required }) => required !== false)),
     desktop_result: surfaceOutcome(desktop),
@@ -363,7 +390,8 @@ export async function runReleaseOperation(input, {
   const result = await runRelease({
     mode, dryRun, operationDir: dir, resume, admittedNodeIds, requestedNodeIds: nodes?.flatMap((ids) => ids.split(',').map((id) => id.trim())),
     admit: async () => {
-      admitted = admittedNodeIds ? input : await admitRelease({ ...input, resumeNpmProducts, resumeNodeIds: resume?.nodeIds, entry: mode, repoRoot, operationId, dryRun,
+      admitted = admittedNodeIds ? input : await admitRelease({ ...input, resumeNpmProducts,
+        resumeDockerProducts: resume?.observed['docker:publish']?.identity.products, resumeNodeIds: resume?.nodeIds, entry: mode, repoRoot, operationId, dryRun,
         ciRunId: input.ciRunId || resume?.ciRunId,
         sourceSha: input.sourceSha || resume?.sourceSha,
         controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
@@ -413,12 +441,16 @@ export async function runReleaseOperation(input, {
         }, { repository: request.repository, ref: input.workflowRef ?? 'dev', resolveCommand, onRun, detach: true });
         return awaitValidation(run, group, context);
       }
+      if (group[0].workflow) return dispatchReleaseDeploy(group[0], context, { resolveCommand });
       const run = await dispatchNodes(group, context);
       return detach ? null : readNodeResults(run, group, context);
     },
     reattach: async (run, group, context) => {
-      if (group[0].workflow) return awaitValidation(run, group, context);
-      await awaitHostedRun(run, { repository: context.admitted.repository, resolveCommand });
+      if (group[0].workflow === 'release-verify.yml') return awaitValidation(run, group, context);
+      const settled = await awaitHostedRun(run, { repository: context.admitted.repository, resolveCommand });
+      if (group[0].workflow) {
+        return { [group[0].id]: { sourceSha: context.admitted.sourceSha, hostedRun: settled } };
+      }
       return readNodeResults(run, group, context);
     },
   });
@@ -450,7 +482,13 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   }
   const dependencies = new Set(selected.flatMap((node) => node.deps));
   const upstream = Object.fromEntries(Object.entries(context.deps).filter(([id, runId]) => dependencies.has(id) && Number.isSafeInteger(runId) && runId > 0));
-  const products = [...new Set([...nodeProducts(selected), ...npmProducts, ...nodeProducts(Object.keys(upstream).map((id) => ({ id })))])];
+  const publishesDocker = selected.some(({ id }) => id === 'docker:publish');
+  const dockerProducts = publishesDocker ? Object.keys(versions) : [];
+  if (publishesDocker && (dockerProducts.length === 0
+    || dockerProducts.some((product) => !['server', 'cli'].includes(product)))) {
+    throw new Error('[release] Docker publication requires selected binary products');
+  }
+  const products = [...new Set([...nodeProducts(selected), ...dockerProducts, ...npmProducts, ...nodeProducts(Object.keys(upstream).map((id) => ({ id })))])];
   const admitted = await admitRelease({
     ...input, entry: 'node', repoRoot, sourceBranch: context.sourceBranch, publishCliBinariesNeeded: products.includes('cli'),
   });

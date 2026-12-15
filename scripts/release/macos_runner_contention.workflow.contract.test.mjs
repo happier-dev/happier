@@ -6,24 +6,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import YAML from 'yaml';
 const root=new URL('../../',import.meta.url).pathname;
-for(const name of ['publish-server-runtime.yml']) test(`${name}: one macOS signing allocation keeps both notarization paths`,()=>{
-const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs.finalize_darwin;
-assert.equal(job['runs-on'],'macos-15');assert.equal(job.strategy,undefined);
-assert.ok(job.steps.some(s=>s.uses==='./.github/actions/install-signing-dependencies'));
-const signing=job.steps.filter(s=>s.run?.includes('run.mjs release-sign-darwin'));
-if (name === 'publish-server-runtime.yml') {
-  assert.equal(signing.length, 1);
-  assert.doesNotMatch(signing[0].run, /--target/, 'the server call must let the script start both architectures');
-}
-for (const arch of ['darwin-arm64','darwin-x64']) {
-  if (name !== 'publish-server-runtime.yml') {
-    assert.ok(signing.some(s => s.run.includes(`--target ${arch}`)), arch);
-  }
-  assert.ok(job.steps.some(s => s.uses?.startsWith('actions/upload-artifact@')
-    && s.with.name.includes(arch) && s.with.path.endsWith(`/${arch}`)));
-}
-assert.doesNotMatch(JSON.stringify(job),/install-yarn-dependencies|install-pnpm-dependencies/);
-});
 test('scheduled admission yields to a running standard release before candidate work',()=>{
 const {jobs}=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8'));
 const step=jobs.prepare_release_candidate.steps.find(s=>s.id==='release_need');

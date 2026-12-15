@@ -1,56 +1,36 @@
-import { evaluate as evaluateCondition, createAdmittedDevPlan } from './releaseConditionsTestkit.mjs';
-import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse } from 'yaml';
+import { planGraph } from '../pipeline/release/release-graph.mjs';
 
 const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
-const evaluate = (expression, needs, environment = 'production') => evaluateCondition(expression, { dry_run: false, resume_run_id: '', environment }, needs);
+const index = (admitted) => new Map(planGraph(admitted).map((node) => [node.id, node]));
 
-
-test('web deployment has no native/CLI candidate barrier and aggregate acquires no artifacts', () => {
-  for (const job of ['deploy_ui', 'deploy_docs', 'deploy_website']) {
-    assert.ok(!workflow.jobs[job].needs.includes('verify_release_candidates'));
+test('the channel tail consumes the graph without duplicating Cloudflare dispatch', () => {
+  for (const job of ['deploy_docs', 'deploy_website']) {
+    assert.equal(workflow.jobs[job], undefined);
   }
   assert.equal(workflow.jobs.verify_resume_candidates, undefined);
   assert.ok(workflow.jobs.release_status.needs.includes('release_graph'));
 });
 
-
-test('web deployment requires its signed candidate while unrelated products may fail', () => {
-  const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
-  needs.plan.result = 'success';
-  needs.plan.outputs = { value: JSON.stringify({ deploy_ui_requested: 'true', deploy_ui_web: 'true', deploy_ui_desktop_mode: 'none' }) };
-  for (const result of ['false', '']) {
-    needs.release_graph.outputs.products = JSON.stringify({ ui_web: { verified: result === 'true' } });
-    assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), false, `web deployment refuses ${result} signature/identity verification`);
-  }
-  needs.release_graph.outputs.products = JSON.stringify({ ui_web: { verified: true } });
-  assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), true, 'verified web can deploy despite failed siblings');
-  assert.ok(workflow.jobs.deploy_ui.needs.includes('release_graph'));
-  needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), deploy_ui_web: 'false' });
-  needs.release_graph.outputs.products = JSON.stringify({ ui_web: { verified: false } });
-  assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), false, 'native-only releases do not deploy web');
-  assert.ok(everyTruthyPathRequires(workflow.jobs.deploy_ui.if, (atom) => atom === '!cancelled()'),
-    'cancellation blocks deployment');
+test('hosted web requires its own verified candidate, and native-only publication has no web deployment', () => {
+  const options = { environment: 'production', uiExpoAction: 'full', deployTargets: ['ui'] };
+  const native = index(options);
+  assert.ok(native.has('mobile:publish-ota'));
+  assert.ok(!native.has('deploy:ui'));
+  const withWeb = index({ ...options, bumpPlan: { publish_ui_web_needed: true } });
+  assert.deepEqual(withWeb.get('docker:hosted-ui').deps, ['ui-web:validate']);
+  assert.deepEqual(withWeb.get('deploy:ui').deps, ['deploy:ref-ui', 'docker:hosted-ui']);
+  assert.ok(!withWeb.has('deploy:server'));
 });
 
-
-test('dev publishes each verified sibling with dev references and no standard side effects', () => {
-  const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
-  needs.plan.result = 'success';
-  const plan = createAdmittedDevPlan();
-  for (const key of ['deploy_ui_requested', 'deploy_server_requested', 'deploy_website_requested', 'deploy_docs_requested', 'deploy_ui_web', 'publish_homebrew_tap_needed']) assert.equal(plan[key], 'false', `${key} is decided by the planner`);
-  assert.equal(plan.deploy_ui_expo_action, 'none');
-  assert.equal(plan.deploy_ui_desktop_mode, 'none');
-  needs.plan.outputs.value = JSON.stringify(plan);
-  const inputs = { dry_run: false, environment: 'dev', shared_desktop_prepared: false, shared_dev_mobile_prepared: false };
-  needs.release_graph.outputs.candidates_verified = 'true';
-  needs.release_graph.outputs.products = JSON.stringify({ server: { verified: true } });
-  for (const id of ['promote_main', 'sync_dev', 'promote_github_latest', 'deploy_ui', 'deploy_server', 'deploy_website', 'deploy_docs', 'publish_homebrew_tap']) {
-    assert.equal(evaluateCondition(workflow.jobs[id].if, inputs, needs), false, `${id} must be standard-only`);
-  }
-  assert.equal(evaluateCondition(workflow.jobs.publish_docker.with.channel, inputs, needs), 'dev');
-  assert.equal(evaluateCondition(workflow.jobs.publish_docker.with.push_latest, inputs, needs), false);
+test('dev retains its selected Docker products and leaves standard targets alone', () => {
+  const dev = index({
+    environment: 'dev', deployTargets: ['cli', 'website', 'docs'],
+    bumpPlan: { deploy_website_needed: 'true', resume_deploy_docs_requested: 'true' },
+  });
+  assert.deepEqual(dev.get('docker:publish').products, ['cli']);
+  assert.ok(![...dev.keys()].some((id) => /^(?:deploy:|terminal:)|^homebrew:publish$/u.test(id)));
 });

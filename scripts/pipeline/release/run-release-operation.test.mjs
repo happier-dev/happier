@@ -25,6 +25,16 @@ async function nodeRequestFromWorkflow(workflow, inputs, repository, directory) 
   return JSON.parse(await readFile(join(directory, 'node-request.json'), 'utf8'));
 }
 
+test('the scheduled dev request with empty deploy targets still selects CLI and server Docker images', () => {
+  const request = hostedReleaseRequestFromEnvironment({
+    ENVIRONMENT: 'dev',
+    PLAN: JSON.stringify({ deploy_targets: '', publish_server_runtime_needed: 'true' }),
+  });
+  const graph = planGraph(request);
+  assert.deepEqual(graph.find(({ id }) => id === 'docker:publish').products, ['server', 'cli']);
+  assert.ok(graph.some(({ id }) => id === 'cli:promote'));
+});
+
 test('approved production CI waivers run server-only and web-only releases through hosted admission and node ingress, never locally', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'release-ci-waiver-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -143,7 +153,7 @@ test('approved production CI waivers run server-only and web-only releases throu
     await assert.rejects(admitRelease(localRequest('server_runner', { overrideReason: '' })), /override_reason is required/);
     // Hosted source validation runs the release contract suite for a waived candidate; local admission has no such evidence.
     await assert.rejects(admitRelease(localRequest('server_runner')), /exact-source release contract evidence is required/);
-    await assert.rejects(admitRelease(localRequest('ui')), /Local production cannot execute deploy targets: ui\./);
+    await assert.rejects(admitRelease(localRequest('ui')), /exact-source release contract evidence is required/);
 
     const project = (id) => projectHostedReleaseNodeInputs([RELEASE_NODES.find((node) => node.id === id)], {
       ...request, ciWaiver: { status: 'WAIVED', reason }, versions: { server: '1.2.4', cli: '1.2.3' },
@@ -263,6 +273,17 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
       .map(([key, expression]) => [key, evaluate(expression, inputs, {}, {}, steps) ?? '']));
     return { admit_release_node: { outputs } };
   }
+  await t.test('Docker dispatch and ingress carry only the selected binary version', async () => {
+    const admitted = {
+      repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha,
+      ciRunId: '21', operationId: 'rel_docker_fixture', versions: { cli: '1.2.3', server: '1.2.4' },
+      bumpPlan: { publish_cli_binaries: true, publish_docker_dev_box: true },
+    };
+    const node = planGraph(admitted).find(({ id }) => id === 'docker:publish');
+    const inputs = projectHostedReleaseNodeInputs([node], admitted, () => undefined);
+    await admitPlacement(inputs);
+    assert.deepEqual(JSON.parse(await readFile(output, 'utf8')).versions, { cli: '1.2.3' });
+  });
   await t.test('only a Darwin desktop finalizer enables Xcode, Rust targets and Bun', async () => {
     const job = workflow.jobs.release_node_darwin;
     for (const [id, enabled] of [['desktop:finalize-darwin-aarch64', true], ['cli:sign-darwin', false]]) {
@@ -373,6 +394,7 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
   git('tag', 'server-v1.2.3');
   git('branch', '-m', 'dev');
   git('branch', 'main');
+  git('branch', 'deploy/production/server');
   git('remote', 'add', 'origin', root);
   const unchanged = await commit({ 'README.md': 'hotfix for another component' });
   const changed = await commit({
@@ -380,8 +402,11 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
     'apps/server/package.json': packageVersion('1.2.4'),
     'packages/relay-server/package.json': packageVersion('1.2.4'),
     'scripts/pipeline/expo/ota-update.mjs': 'console.log("fixture OTA preparation");',
+    'apps/docs/fixture.md': 'Changed docs',
+    'apps/website/fixture.md': 'Changed website',
   });
   git('branch', 'hotfix/fixture');
+  for (const target of ['docs', 'website']) git('branch', `deploy/production/${target}`, unchanged);
 
   const repository = 'happier-dev/happier';
   const classifiers = ['ui', 'server', 'cli', 'stack', 'ui_e2e', 'server_db_contract', 'release_contracts',
@@ -445,12 +470,16 @@ else process.exit(91);
       ...['ui', 'cli', 'stack', 'server', 'website', 'shared']
         .flatMap((key) => [`--changed-${key}`, changes[`changed_${key}`]]),
       ...['app', 'cli', 'stack', 'server'].flatMap((key) => [`--versioned-${key}-changed`, versioned[`changed_${key}`]]));
+    const deploy = run('compute-deploy-plan', '--deploy-environment', 'production', '--source-ref', sourceSha,
+      '--force-deploy', 'false', '--deploy-server', 'true', '--deploy-ui', 'true', '--deploy-website', 'false', '--deploy-docs', 'false');
     const { reuseVersion } = run('resolve-ui-web-candidate', '--environment', 'production',
       '--web-selected', String(bump.publish_ui_web), '--source-sha', sourceSha);
     const request = hostedReleaseRequestFromEnvironment({
       GITHUB_REPOSITORY: repository, ENVIRONMENT: 'production', CONTROL_SHA: changed,
       CI_RUN_ID: '21', OPERATION_ID: operationId, SOURCE_VALIDATION_SHA: sourceSha, SOURCE_CONTRACTS_RESULT: 'success',
       PLAN: JSON.stringify({ validation_profile: 'hotfix', source_sha: sourceSha,
+        deploy_targets: deployTargets, deploy_server_needed: String(deploy.deploy_server.needed),
+        publish_docker_relay: String(bump.publish_docker_relay),
         publish_server_runtime_needed: String(bump.publish_server_runtime), npm_publish_server_needed: String(bump.publish_server),
         publish_ui_web_needed: String(bump.publish_ui_web), reuse_ui_web_version: reuseVersion }),
     });
@@ -465,15 +494,6 @@ else process.exit(91);
       '--ci-run-id', '21', '--dry-run', ...(grant ? ['--approved-intent', packet] : []), ...args,
     ], { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, HOME: dir, HAPPIER_PIPELINE_REPO_ROOT: root, GITHUB_ACTIONS: '', POSTHOG_API_KEY: '', SENTRY_DSN: '' } });
   }
-
-  await t.test('refuses approved deploys before running any graph node', async () => {
-    for (const deploy_targets of ['server,ui', 'server', 'ui']) {
-      const { approvedIntent: grant } = request(changed, true, deploy_targets);
-      const result = await localCli([], grant);
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, new RegExp(`Local production cannot execute deploy targets: ${deploy_targets.replaceAll(',', ', ')}\\. Run`, 'u'));
-    }
-  });
 
   await writeFile(join(dir, 'corepack'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await writeFile(join(dir, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
@@ -509,6 +529,25 @@ else process.exit(91);
     assert.ok(web.every(({ id }) => id.startsWith('ui-web:')));
   });
 
+  await t.test('approved packets select the requested production deploy chains', async () => {
+    await serveCi(changed);
+    for (const targets of ['docs', 'website', 'docs,website', 'server', 'server,ui']) {
+      const requested = targets.split(',');
+      const input = request(changed, requested.includes('ui'), targets);
+      if (requested.every((target) => ['docs', 'website'].includes(target))) {
+        const result = await localCli([], input.approvedIntent);
+        assert.equal(result.status, 0, result.stderr);
+      }
+      const admitted = await admitRelease(input);
+      const expected = requested.flatMap((target) => {
+        if (target === 'server') return ['docker:hosted-server', 'deploy:ref-server', 'deploy:server', 'deploy:verify-server'];
+        if (target === 'ui') return ['docker:hosted-ui', 'deploy:ref-ui', 'deploy:ui'];
+        return [`deploy:${target}`];
+      });
+      assert.deepEqual(ids(admitted).filter((id) => id.startsWith('deploy:') || id.startsWith('docker:hosted-')).sort(), expected.sort(), targets);
+    }
+  });
+
   await t.test('unchanged server and web leave existing immutable tags alone', async () => {
     await serveCi(unchanged);
     const local = await admitRelease(request(unchanged, false, 'ui'));
@@ -522,6 +561,7 @@ else process.exit(91);
     const hostedIds = ids(await hosted(changed, false));
     assert.deepEqual(ids(local), hostedIds);
     assert.ok(ids(local).includes('server:publish'));
+    assert.ok(!hostedIds.some((id) => id.startsWith('deploy:')));
 
     const operated = new Set();
     function finish(node, env) {

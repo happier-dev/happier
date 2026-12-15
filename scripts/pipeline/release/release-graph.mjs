@@ -136,8 +136,39 @@ const main = { id: 'terminal:main', placement: 'linux-release-shared', trusted: 
 const latest = { id: 'terminal:latest', placement: 'linux-release-shared', trusted: true, deps: [main.id] };
 const issues = { id: 'terminal:issues', placement: 'issues', trusted: true, deps: [main.id, snapshot.id] };
 
+const hostedImages = { id: 'docker:hosted-server', placement: 'docker', trusted: true, products: ['server'], deps: ['server:validate'] };
+const docker = { id: 'docker:publish', placement: 'docker', trusted: true, deps: [promote.id, 'server:validate', hostedImages.id] };
+const hostedUiImage = { id: 'docker:hosted-ui', placement: 'docker', trusted: true, deps: ['ui-web:validate'] };
+const deployRef = (component) => ({
+  id: `deploy:ref-${component}`, placement: 'linux-release-shared', hosted: true, trusted: true, independent: true,
+  deps: [`docker:hosted-${component}`],
+});
+const deploy = (component) => ({
+  id: `deploy:${component}`, placement: `deploy-${component}`, workflow: 'deploy.yml', trusted: true, independent: true,
+  deps: [`deploy:ref-${component}`, `docker:hosted-${component}`],
+});
+const serverRevision = {
+  id: 'deploy:verify-server', placement: 'linux-release-shared', hosted: true, trusted: true, independent: true,
+  deps: ['deploy:server'],
+};
+const cloudflareDeploys = ['website', 'docs'].map((component) => ({
+  id: `deploy:${component}`, placement: `deploy-${component}`,
+  workflow: `promote-${component}.yml`, trusted: true, independent: true, deps: [],
+}));
+const homebrew = { id: 'homebrew:publish', placement: 'linux-release-shared', hosted: true, trusted: true, products: ['cli'], deps: [promote.id] };
+const deploymentNodes = [docker, hostedImages, hostedUiImage, ...['server', 'ui'].flatMap((component) => [deployRef(component), deploy(component)]), serverRevision, ...cloudflareDeploys, homebrew];
+
+function deploymentRequested(admitted, component) {
+  const facts = admitted.bumpPlan ?? {};
+  return admitted.environment !== 'dev' && (enabled(facts[`resume_deploy_${component}_requested`]) || (
+    (admitted.dispatch?.deployTargets ?? admitted.deployTargets)?.includes(component)
+    && (enabled(facts[`deploy_${component}_needed`]) || (facts[`bump_${component}`] ?? 'none') !== 'none'
+      || enabled(admitted.dispatch?.forceDeploy ?? facts.force_deploy))
+  ));
+}
+
 export const RELEASE_NODES = Object.freeze([
-  windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, npm, snapshot, main, latest, issues,
+  windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, main, latest, issues,
 ].map((node) => Object.freeze({ ...node, deps: Object.freeze(node.deps) })));
 
 const enabled = (value) => value === true || value === 'true';
@@ -158,11 +189,12 @@ export function resolveReleaseGraphProducts(admitted, resumeNodeIds = admitted.r
     const recorded = admitted.resumeNpmProducts ?? ['cli'];
     for (const product of Object.keys(npmProducts)) npmProducts[product] = recorded.includes(product);
   }
+  const serverDeployRequested = deploymentRequested(admitted, 'server');
   const devTarget = (target) => dev && (admitted.deployTargets?.includes(target) ?? true);
   const publications = {
     cli: devTarget('cli') || enabled(facts.publish_cli_binaries),
     stack: enabled(facts.publish_stack ?? devTarget('stack')),
-    server: enabled(facts.publish_server_runtime_needed ?? devTarget('server_runner')),
+    server: enabled(facts.publish_server_runtime_needed ?? devTarget('server_runner')) || serverDeployRequested,
     'ui-web': enabled(facts.publish_ui_web_needed ?? (dev && shouldPublishUiWeb({
       deployTargets: admitted.deployTargets ?? ['ui'],
       uiExpoAction: admitted.uiExpoAction ?? 'full',
@@ -175,28 +207,50 @@ export function resolveReleaseGraphProducts(admitted, resumeNodeIds = admitted.r
   const products = Object.fromEntries(Object.entries(publications).map(([product, requested]) => [
     product, resumeNodeIds ? resumeNodeIds.includes(`${product}:verify`) : requested || Boolean(resumedVersions[product]),
   ]));
-  return { channel, dev, products, npmProducts, resumedVersions, rollingComplete };
+  return { channel, dev, products, npmProducts, resumedVersions, rollingComplete, serverDeployRequested };
 }
 
 export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNodeIds } = {}) {
-  const { channel, dev, products, npmProducts, resumedVersions, rollingComplete } = resolveReleaseGraphProducts(admitted, resumeNodeIds);
+  const { channel, dev, products, npmProducts, resumedVersions, rollingComplete, serverDeployRequested } = resolveReleaseGraphProducts(admitted, resumeNodeIds);
   const plansNpm = Object.values(npmProducts).some(Boolean) && !enabled(admitted.resumeNpmComplete);
   const needsLauncher = (products.cli && !resumedVersions.cli) || (products.stack && !resumedVersions.stack)
     || (plansNpm && (npmProducts.cli || npmProducts.stack));
   const resumedIds = resumeNodeIds && new Set(resumeNodeIds);
   if (requestedNodeIds && !resumedIds) throw new Error('[release] --nodes requires a saved operation to resume');
   const uiIds = selectUiReleaseNodes(admitted);
+  const facts = admitted.bumpPlan ?? {};
+  const serverDeploy = serverDeployRequested && !enabled(facts.resume_deploy_server_complete);
+  const uiDeploy = !dev && (products['ui-web'] || enabled(facts.resume_deploy_ui_web_requested))
+    && !enabled(facts.deploy_ui_resume_complete);
+  const buildRelay = products.server && (dev || enabled(facts.publish_docker_relay)
+    || enabled(facts.resume_docker_requested) && enabled(facts.resume_server_requested));
+  const buildDevBox = products.cli && (dev || enabled(facts.publish_docker_dev_box)
+    || enabled(facts.resume_docker_requested) && enabled(facts.resume_cli_requested));
+  const staticDeployIds = cloudflareDeploys.filter(({ id }) => {
+    const component = id.split(':')[1];
+    return deploymentRequested(admitted, component) && !enabled(facts[`resume_deploy_${component}_complete`]);
+  }).map(({ id }) => id);
+  const deployIds = new Set([
+    ...(!enabled(facts.resume_docker_complete) && (buildRelay || buildDevBox) ? [docker.id] : []),
+    ...(serverDeploy ? [hostedImages.id] : []),
+    ...(uiDeploy ? [hostedUiImage.id] : []),
+    ...(serverDeploy ? ['deploy:ref-server', 'deploy:server', serverRevision.id] : []),
+    ...(uiDeploy ? ['deploy:ref-ui', 'deploy:ui'] : []),
+    ...staticDeployIds,
+    ...(channel === 'stable' && products.cli ? [homebrew.id] : []),
+  ]);
   const publishesUiAssets = !dev && (products['ui-web'] || uiIds.size > 0);
   const selected = RELEASE_NODES.filter((node) => {
     if (resumedIds) return resumedIds.has(node.id);
     const [product, phase] = node.id.split(':');
     if (dryRun && !node.build) return false;
+    if (deploymentNodes.some(({ id }) => id === node.id)) return deployIds.has(node.id);
     if (product === 'release-notes') return publishesUiAssets;
     if (product === 'mobile' || product === 'desktop') return uiIds.has(node.id);
     if (node.id === windows.id) return needsLauncher;
     if (node.id === npm.id) return plansNpm;
     if (node.id === snapshot.id || product === 'terminal') {
-      return !admitted.legacyTail && (Object.values(products).some(Boolean) || uiIds.size > 0) && channel === 'stable';
+      return !admitted.legacyTail && (Object.values(products).some(Boolean) || uiIds.size > 0 || deployIds.size > 0) && channel === 'stable';
     }
     if (!products[product]) return plansNpm && npmProducts[product] && (phase === 'verify' || node.id === npmCandidateNodes[product]);
     if (phase === 'promote' && enabled(rollingComplete[product])) return false;
@@ -208,11 +262,16 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
   }
   const graph = selected.map((node) => ({
     ...node,
+    ...(node.id === docker.id ? { products: resumedIds?.has(docker.id)
+      ? admitted.resumeDockerProducts
+      : [buildRelay && 'server', buildDevBox && 'cli'].filter(Boolean),
+      bestEffort: dev,
+    } : {}),
     deps: [
       ...node.deps,
       ...(node.needsReleaseNotes && node.id.endsWith(':publish') ? [snapshot.id] : []),
       ...(needsUiAssets(node) ? [uiAssetPublish.id] : []),
-      ...(node.id === main.id ? [uiAssetPublish.id, ...uiReleaseNodes.filter((entry) => !entry.nonBlocking || entry.requiredDispatch).map(({ id }) => id)] : []),
+      ...(node.id === main.id ? [...deploymentNodes.map(({ id }) => id), uiAssetPublish.id, ...uiReleaseNodes.filter((entry) => !entry.nonBlocking || entry.requiredDispatch).map(({ id }) => id)] : []),
     ]
       .filter((id) => selectedIds.has(id) && (node.id !== npm.id || (id === windows.id
         ? npmProducts.cli || npmProducts.stack : npmProducts[id.split(':')[0]]))),

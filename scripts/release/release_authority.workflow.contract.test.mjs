@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import YAML from 'yaml';
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { RELEASE_NODES } from '../pipeline/release/release-graph.mjs';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
 
@@ -30,35 +31,28 @@ function reachableWorkflowNames(entrypoints) {
   return reachable;
 }
 
+function releaseWorkflowNames() {
+  return reachableWorkflowNames(['release.yml', ...RELEASE_NODES.map(({ workflow }) => workflow).filter(Boolean)]);
+}
+
 function needs(job) {
   if (Array.isArray(job?.needs)) return job.needs;
   return job?.needs ? [job.needs] : [];
 }
 
-function renderConcurrencyGroup(template, { repository, channel, ref }) {
-  return template
-    .replaceAll('${{ github.repository }}', repository)
-    .replaceAll('${{ inputs.channel }}', channel)
-    .replaceAll('${{ github.ref }}', ref);
-}
-
-test('the full hosted release binds one exact candidate SHA and publishes runtime before deploying that exact SHA', () => {
+test('the full hosted release binds one exact candidate SHA', () => {
   const release = workflow('release-channel.yml');
   const candidate = channelPlan;
   assert.ok(candidate, 'release workflow must bind the post-promotion candidate source once');
   assert.ok(candidate.outputs.source_sha);
 
   const coordinator = release.jobs.release_graph;
-  const deploy = release.jobs.deploy_server;
   assert.deepEqual(needs(coordinator), ['plan']);
   assert.equal(coordinator.with.request, '${{ needs.plan.outputs.value }}');
-  assert.deepEqual(needs(deploy), ['plan', 'release_graph']);
-  assert.equal(deploy.with.source_ref, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
-  assert.equal(deploy.with.publish_runtime_release, false);
 });
 
 test('every GitHub App token reachable from standard or scheduled release declares repository and permission scope', () => {
-  const reachable = reachableWorkflowNames(['release.yml']);
+  const reachable = releaseWorkflowNames();
   for (const name of reachable) {
     const parsed = workflow(name);
     for (const [jobName, job] of Object.entries(parsed.jobs)) {
@@ -76,25 +70,18 @@ test('every GitHub App token reachable from standard or scheduled release declar
 test('release-path tokens use only the current-repository permissions their mutations require', () => {
   const expected = new Map([
     ['promote-branch.yml/promote/Create GitHub App token', 'write'],
-    ['promote-ui.yml/promote/Create GitHub App token', 'write'],
     ['promote-website.yml/promote/Create GitHub App token', 'write'],
     ['promote-docs.yml/promote/Create GitHub App token', 'write'],
-    ['promote-server.yml/promote_deploy_ref/Create trusted promotion GitHub App token', 'write'],
-    ['publish-docker.yml/publish/Create GitHub App token', 'read'],
   ]);
   const workflowWriters = new Set([
     'promote-branch.yml/promote/Create GitHub App token',
-    'promote-ui.yml/promote/Create GitHub App token',
     'promote-website.yml/promote/Create GitHub App token',
     'promote-docs.yml/promote/Create GitHub App token',
-    'promote-server.yml/promote_deploy_ref/Create trusted promotion GitHub App token',
   ]);
   // Hosted deploys dispatch deploy.yml on the protected deploy ref and watch that run.
   const actionsWriters = new Set([
-    'promote-ui.yml/promote/Create GitHub App token',
-    'promote-server.yml/promote_deploy_ref/Create trusted promotion GitHub App token',
   ]);
-  const reachable = reachableWorkflowNames(['release.yml']);
+  const reachable = releaseWorkflowNames();
   const observed = new Set();
   for (const name of reachable) {
     const parsed = workflow(name);
@@ -137,77 +124,8 @@ test('npm publication does not own CLI GitHub immutable or rolling releases', ()
   assert.ok(parsed.jobs['publish-cli'], 'npm CLI package publication must remain active');
 });
 
-test('signed rolling publishers serialize one repository/product/channel writer across workflow refs', () => {
-  const publishers = [
-    ['publish-server-runtime.yml', 'publish-server-runtime'],
-  ];
-  const previewGroups = [];
-
-  for (const [workflowName, product] of publishers) {
-    const concurrency = workflow(workflowName).concurrency;
-    assert.equal(
-      concurrency.group,
-      `${product}-\${{ github.repository }}-\${{ inputs.channel }}`,
-      `${workflowName} must key its only rolling writer by repository, product, and channel`,
-    );
-    assert.equal(
-      concurrency['cancel-in-progress'],
-      false,
-      `${workflowName} must queue an in-flight same-channel publisher rather than cancel it`,
-    );
-
-    const base = {
-      repository: 'happier-dev/happier',
-      channel: 'preview',
-    };
-    const mainGroup = renderConcurrencyGroup(concurrency.group, {
-      ...base,
-      ref: 'refs/heads/main',
-    });
-    const retryRefGroup = renderConcurrencyGroup(concurrency.group, {
-      ...base,
-      ref: 'refs/heads/retry-release',
-    });
-    assert.equal(
-      retryRefGroup,
-      mainGroup,
-      `${workflowName} permits concurrent writers for one channel when workflow refs differ`,
-    );
-    assert.notEqual(
-      renderConcurrencyGroup(concurrency.group, {
-        repository: base.repository,
-        channel: 'stable',
-        ref: 'refs/heads/main',
-      }),
-      mainGroup,
-      `${workflowName} must keep channels independently serialized`,
-    );
-    previewGroups.push(mainGroup);
-  }
-
-  assert.equal(
-    new Set(previewGroups).size,
-    publishers.length,
-    'each signed product must retain its own repository/channel writer group',
-  );
-});
-
-test('every publish-server-runtime job sets up Node before its first repository script', () => {
-  const parsed = workflow('publish-server-runtime.yml');
-  for (const [jobName, job] of Object.entries(parsed.jobs)) {
-    const steps = job.steps ?? [];
-    const firstScript = steps.findIndex((step) => typeof step.run === 'string' && /node scripts\/pipeline\//.test(step.run));
-    if (firstScript < 0) continue;
-    const setupNode = steps.findIndex((step) => step.uses === 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020');
-    assert.ok(setupNode >= 0 && setupNode < firstScript, `${jobName} runs a repository script before setup-node`);
-  }
-});
-
-test('server rolling recovery has one entry through the hosted release graph', () => {
-  const legacy = workflow('publish-server-runtime.yml');
-  assert.equal(legacy.on.workflow_dispatch, undefined);
-  assert.equal(legacy.on.workflow_call.inputs.retry_version, undefined);
-  assert.equal(legacy.on.workflow_call.inputs.resume_version, undefined);
-  assert.equal(legacy.jobs.promote_existing, undefined);
-  assert.equal(legacy.jobs.promote_existing_fresh_runner_retry, undefined);
+test('server recovery uses the graph instead of reinstating a standalone publisher', () => {
+  const root = workflow('release.yml');
+  assert.ok(root.on.workflow_dispatch.inputs.resume_run_id);
+  assert.throws(() => workflow('publish-server-runtime.yml'), { code: 'ENOENT' });
 });

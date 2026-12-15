@@ -66,7 +66,7 @@ test('F1 builds selected CLI targets, leaves npm parallel with CLI promotion, an
   f.finishNpm();
   const status = await f.result;
   assert.equal(f.count(), 1);
-  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
+  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
   assert.ok(!f.executed.includes('cli:build-linux-x64'), 'the Mac has no native Linux x64 PTY binding');
   assert.ok(f.executed.includes('terminal:main'));
   assert.ok(f.executed.includes('terminal:latest'));
@@ -122,13 +122,19 @@ test('F4 resumes from the local status projection, reattaches to npm, and does n
       versions: { cli: '1.2.3' }, bumpPlan: { publish_cli: false, publish_cli_binaries: false } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
     reattach: async (run, group) => {
-      assert.deepEqual(run, hostedRun);
-      assert.deepEqual(group.map(({ id }) => id), ['npm:publish']);
-      return { 'npm:publish': { version: '1.2.3' } };
+      const [node] = group;
+      const saved = observed.surfaces.find(({ id }) => id === node.id);
+      assert.deepEqual(run, node.id === 'npm:publish' ? hostedRun : saved.identity.hostedRun);
+      assert.ok(['npm:publish', 'homebrew:publish'].includes(node.id));
+      return { [node.id]: { version: '1.2.3' } };
     },
     dispatch: async (group) => {
-      assert.deepEqual(group.map(({ id }) => id), ['terminal:issues']);
-      return { 'terminal:issues': {} };
+      const [node] = group;
+      assert.ok(['homebrew:publish', 'terminal:issues'].includes(node.id));
+      if (node.id === 'homebrew:publish') {
+        assert.equal(observed.surfaces.find(({ id }) => id === node.id).result, 'pending');
+      }
+      return { [node.id]: {} };
     },
     execute: async (node) => {
       assert.match(node.id, /^terminal:/u, 'resume must reuse already published outputs');
@@ -179,8 +185,12 @@ test('F4 selected-node resume reattaches to npm and preserves the pending termin
       return { 'npm:publish': { version: '1.2.3', hostedRun: run } };
     },
     dispatch: async (group) => {
-      assert.deepEqual(group.map(({ id }) => id), ['terminal:issues']);
-      return { 'terminal:issues': {} };
+      const [node] = group;
+      assert.ok(['homebrew:publish', 'terminal:issues'].includes(node.id));
+      if (node.id === 'homebrew:publish') {
+        assert.equal(observed.surfaces.find(({ id }) => id === node.id).result, 'pending');
+      }
+      return { [node.id]: {} };
     },
     execute: async (node) => assert.fail(`selected-node resume must not execute ${node.id}`),
   };

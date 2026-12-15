@@ -181,7 +181,7 @@ export function projectReleaseStatus(mode, env) {
     surfaces: [
       ...(env.CHANNEL_PROMOTION_RESULT === undefined ? [] : [observed('channel_promotion', 'CHANNEL_PROMOTION_RESULT', exact('CHANNEL_PROMOTION_RESULT'), { job: 'promote_main' })]),
       ...(env.GITHUB_LATEST_RESULT === undefined ? [] : [accepted('github_latest', 'GITHUB_LATEST_RESULT', '', { job: 'promote_github_latest' })]),
-      ...(env.HOMEBREW_RESULT === undefined ? [] : [accepted('homebrew_tap', 'HOMEBREW_RESULT', '', { job: 'publish_homebrew_tap' })]),
+      ...(env.HOMEBREW_RESULT === undefined ? [] : [accepted('homebrew_tap', 'HOMEBREW_RESULT', '', { job: 'release_graph' })]),
       observed('candidate', 'CANDIDATE_RESULT', exact('CANDIDATE_RESULT'), { job: 'prepare_release_candidate' }),
       observed('immutable_candidate_verification', 'IMMUTABLE_VERIFICATION_RESULT', exact('IMMUTABLE_VERIFICATION_RESULT'), { job: 'verify_release_candidates' },
         env.VERIFICATION_RISKS_JSON ? { verificationRisks: parseReleaseVerificationRisks(JSON.parse(env.VERIFICATION_RISKS_JSON)) } : {}),
@@ -193,7 +193,11 @@ export function projectReleaseStatus(mode, env) {
       promoted('hstack_rolling_release', 'STACK_RESULT', 'STACK_ROLLING_RESUME_COMPLETE', { job: 'promote_hstack_binaries' }, 'HSTACK_RESUME_VERIFIED'),
       promoted('server_rolling_release', 'SERVER_RESULT', 'SERVER_ROLLING_RESUME_COMPLETE', { job: 'promote_server_runtime' }, 'SERVER_RESUME_VERIFIED'),
       promoted('ui_web_rolling_release', 'UI_WEB_RESULT', 'UI_WEB_ROLLING_RESUME_COMPLETE', { job: 'promote_ui_web' }, 'UI_WEB_RESUME_VERIFIED'),
-      accepted('deploy_ui', 'DEPLOY_UI_RESULT', 'DEPLOY_UI_RESUME_COMPLETE', { job: 'deploy_ui' }, deployUiResumeIdentity), accepted('deploy_server', 'DEPLOY_SERVER_RESULT', 'DEPLOY_SERVER_RESUME_COMPLETE', { job: 'deploy_server' }), accepted('deploy_website', 'DEPLOY_WEBSITE_RESULT', 'DEPLOY_WEBSITE_RESUME_COMPLETE', { job: 'deploy_website' }), accepted('deploy_docs', 'DEPLOY_DOCS_RESULT', 'DEPLOY_DOCS_RESUME_COMPLETE', { job: 'deploy_docs' }), accepted('docker', 'DOCKER_RESULT', 'DOCKER_RESUME_COMPLETE', { job: 'publish_docker' }), npm,
+      accepted('deploy_ui', 'DEPLOY_UI_RESULT', 'DEPLOY_UI_RESUME_COMPLETE', { job: 'release_graph' }, deployUiResumeIdentity),
+      accepted('deploy_server', 'DEPLOY_SERVER_RESULT', 'DEPLOY_SERVER_RESUME_COMPLETE', { job: 'release_graph' }),
+      accepted('deploy_website', 'DEPLOY_WEBSITE_RESULT', 'DEPLOY_WEBSITE_RESUME_COMPLETE', { job: 'release_graph' }),
+      accepted('deploy_docs', 'DEPLOY_DOCS_RESULT', 'DEPLOY_DOCS_RESUME_COMPLETE', { job: 'release_graph' }),
+      accepted('docker', 'DOCKER_RESULT', 'DOCKER_RESUME_COMPLETE', { job: 'release_graph' }), npm,
       ...(devDelivery ? [
         accepted('ui_mobile', 'MOBILE_RESULT', 'UI_MOBILE_RESUME_COMPLETE', { job: 'ui_mobile' }),
         accepted('ui_desktop', 'DESKTOP_RESULT', 'UI_DESKTOP_RESUME_COMPLETE', { job: 'ui_desktop', action: 'Resume the exact-source release to retry desktop delivery.' }, { candidateOriginRunId: desktopOriginRunId }),

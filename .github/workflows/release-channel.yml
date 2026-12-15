@@ -33,9 +33,6 @@ on:
       environment:
         required: true
         type: string
-      force_deploy:
-        required: true
-        type: boolean
       waive_ci:
         required: true
         type: boolean
@@ -235,47 +232,6 @@ jobs:
             || format('promote main from {0}', fromJSON(needs.plan.outputs.value || '{}').source_ref)
         }}
 
-  deploy_ui:
-    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web == 'true' && fromJSON(needs.release_graph.outputs.products || '{}').ui_web.verified == true }}
-    needs: [plan, release_graph]
-    permissions:
-      packages: write
-      contents: write
-      actions: write
-    uses: ./.github/workflows/promote-ui.yml
-    secrets: inherit
-    with:
-      environment: ${{ inputs.environment }}
-      force_deploy: ${{ inputs.force_deploy }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      allow_cross_promote: true
-      bump: none
-      run_tests: false
-      source_ci_result: ${{ inputs.shared_ci_result }}
-      deploy_web: true
-      release_notes_id: ${{ inputs.release_notes_id }}
-
-  deploy_server:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && (fromJSON(needs.release_graph.outputs.products || '{}').server.verified == true || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}
-    needs:
-      - plan
-      - release_graph
-    permissions:
-      packages: write
-      contents: write
-      actions: read
-    uses: ./.github/workflows/promote-server.yml
-    secrets: inherit
-    with:
-      environment: ${{ inputs.environment }}
-      force_deploy: ${{ inputs.force_deploy }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      allow_cross_promote: true
-      bump: none
-      publish_runtime_release: false
-      server_version: ${{ fromJSON(needs.release_graph.outputs.products || '{}').server.version || fromJSON(needs.plan.outputs.value || '{}').resume_server_version }}
-      run_tests: false
-
   release_graph:
     if: ${{ inputs.dry_run != true && needs.plan.result == 'success' }}
     needs: [plan]
@@ -301,60 +257,6 @@ jobs:
       mysql_result: ${{ inputs.shared_mysql_result }}
       platform_result: ${{ inputs.shared_platform_result }}
       trust_roots_result: ${{ inputs.shared_trust_roots_result }}
-
-  publish_docker:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_docker_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_docker_needed == 'true' && needs.release_graph.outputs.cli_complete == 'true' && (fromJSON(needs.release_graph.outputs.products || '{}').server.requested != true || fromJSON(needs.release_graph.outputs.products || '{}').server.verified == true)) }}
-    needs:
-      - plan
-      - release_graph
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/publish-docker.yml
-    secrets: inherit
-    with:
-      channel: ${{ inputs.environment == 'production' && 'stable' || inputs.environment }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      promotion_source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_ref }}
-      authorized_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      server_version: ${{ fromJSON(needs.release_graph.outputs.products || '{}').server.version }}
-      cli_version: ${{ needs.release_graph.outputs.version }}
-      push_latest: ${{ inputs.environment != 'dev' }}
-      build_relay: ${{ fromJSON(needs.plan.outputs.value || '{}').publish_docker_relay_needed == 'true' }}
-      build_dev_box: ${{ fromJSON(needs.plan.outputs.value || '{}').publish_docker_dev_box_needed == 'true' }}
-
-  deploy_website:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_website_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_website_requested == 'true') }}
-    needs:
-      - plan
-    permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/promote-website.yml
-    secrets: inherit
-    with:
-      environment: ${{ inputs.environment }}
-      force_deploy: ${{ inputs.force_deploy }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      allow_cross_promote: true
-      bump: none
-      run_build: true
-
-  deploy_docs:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_docs_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_docs_requested == 'true') }}
-    needs:
-      - plan
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/promote-docs.yml
-    secrets: inherit
-    with:
-      environment: ${{ inputs.environment }}
-      force_deploy: ${{ inputs.force_deploy }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      allow_cross_promote: true
-      run_build: true
 
   await_release_npm:
     name: Await the stable npm publications
@@ -390,22 +292,14 @@ jobs:
     name: Verify promoted release references
     needs:
       - plan
-      - deploy_server
-      - deploy_ui
       - release_graph
-      - publish_docker
-      - deploy_website
-      - deploy_docs
       - await_release_npm
-      - publish_homebrew_tap
     if: >-
       ${{ always() && inputs.dry_run != true &&
           needs.plan.result == 'success' && needs.release_graph.result == 'success' &&
           (inputs.environment == 'dev' &&
             (needs.release_graph.outputs.apk_result != 'failed' || fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete == 'true') ||
-          inputs.environment != 'dev' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-            (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true' ||
-             fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested != 'true' && needs.deploy_server.result == 'skipped')) }}
+          inputs.environment != 'dev' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -453,86 +347,6 @@ jobs:
             release_target="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '.target_commitish')"
             test "$release_target" = "$EXPECTED_SHA"
           done
-      - name: Verify loaded server API revision
-        if: (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true') && ((inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL != '') || (inputs.environment != 'production' && vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL != ''))
-        env:
-          SERVER_API_VERSION_URL: ${{ inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL || vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL }}
-          CANDIDATE_SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-        run: |
-          set -euo pipefail
-          test -n "$SERVER_API_VERSION_URL"
-          node scripts/pipeline/release/verify-loaded-release-revision.mjs \
-            --url "$SERVER_API_VERSION_URL" \
-            --expected-source-sha "$CANDIDATE_SOURCE_SHA"
-      - name: Record unavailable server runtime observation
-        if: (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true') && ((inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL == '') || (inputs.environment != 'production' && vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL == ''))
-        run: |
-          echo 'The server deployment was accepted, but this environment has no canonical API version URL configured; loaded-runtime identity remains unobserved.' >> "$GITHUB_STEP_SUMMARY"
-
-  publish_homebrew_tap:
-    name: Publish the Homebrew formula to the tap
-    needs:
-      - plan
-      - release_graph
-    if: always() && inputs.dry_run != true && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').publish_homebrew_tap_needed == 'true' && needs.release_graph.outputs.version != '' && (needs.release_graph.outputs.rolling_result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Render the formula from the published release
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CLI_VERSION: ${{ needs.release_graph.outputs.version }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/render-homebrew-packages.mjs \
-            --cli-version "$CLI_VERSION" \
-            --repo "$GITHUB_REPOSITORY" \
-            --out-dir "$RUNNER_TEMP/homebrew"
-      - name: Create GitHub App token for the tap
-        id: tap_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ vars.HOMEBREW_TAP_REPO_NAME }}
-          permission-contents: write
-      - name: Commit Formula/happier.rb when it changed
-        env:
-          GH_TOKEN: ${{ steps.tap_token.outputs.token }}
-          TAP_REPO: ${{ github.repository_owner }}/${{ vars.HOMEBREW_TAP_REPO_NAME }}
-          CLI_VERSION: ${{ needs.release_graph.outputs.version }}
-        run: |
-          set -euo pipefail
-          rendered="$RUNNER_TEMP/homebrew/Formula/happier.rb"
-          path="Formula/happier.rb"
-          current_sha=""
-          if gh api "repos/$TAP_REPO/contents/$path" > "$RUNNER_TEMP/tap-current.json" 2>/dev/null; then
-            current_sha="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).sha)' "$RUNNER_TEMP/tap-current.json")"
-            node -e 'const f=require("fs");const j=JSON.parse(f.readFileSync(process.argv[1],"utf8"));f.writeFileSync(process.argv[2],Buffer.from(j.content,"base64"))' \
-              "$RUNNER_TEMP/tap-current.json" "$RUNNER_TEMP/tap-current.rb"
-            if cmp -s "$RUNNER_TEMP/tap-current.rb" "$rendered"; then
-              echo "The tap already carries happier $CLI_VERSION." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-          fi
-          args=(-X PUT "repos/$TAP_REPO/contents/$path" -f "message=happier $CLI_VERSION" -f "content=$(base64 -w0 "$rendered")")
-          if [ -n "$current_sha" ]; then args+=(-f "sha=$current_sha"); fi
-          gh api "${args[@]}" --jq '.commit.html_url' | tee -a "$GITHUB_STEP_SUMMARY"
-
   advance_release_issues:
     name: Advance issues to the released channel
     if: ${{ always() && needs.release_verify.result == 'success' && needs.snapshot_release_issues.outputs.eligible == 'true' && ((inputs.environment == 'dev' && fromJSON(needs.plan.outputs.value || '{}').source_sha == fromJSON(needs.plan.outputs.value || '{}').source_head_sha) || (inputs.environment != 'dev' && needs.release_status.result == 'success')) }}
@@ -619,17 +433,11 @@ jobs:
     needs:
       - plan
       - release_graph
-      - deploy_ui
-      - deploy_server
-      - deploy_website
-      - deploy_docs
-      - publish_docker
       - await_release_npm
       - release_verify
       - sync_dev
       - promote_main
       - promote_github_latest
-      - publish_homebrew_tap
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -682,12 +490,12 @@ jobs:
           SERVER_RESUME_VERIFIED: ${{ fromJSON(needs.release_graph.outputs.products || '{}').server.verified == true }}
           UI_WEB_RESUME_VERIFIED: ${{ fromJSON(needs.release_graph.outputs.products || '{}').ui_web.verified == true }}
           REQUEST_DEPLOY_UI: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' }}
-          REQUEST_DEPLOY_SERVER: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true' }}
-          REQUEST_DEPLOY_WEBSITE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_website_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_website_requested == 'true' }}
-          REQUEST_DEPLOY_DOCS: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_docs_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_docs_requested == 'true' }}
-          REQUEST_DOCKER: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_docker_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').publish_docker_needed == 'true' }}
-          REQUEST_HOMEBREW: ${{ fromJSON(needs.plan.outputs.value || '{}').publish_homebrew_tap_needed == 'true' }}
-          HOMEBREW_RESULT: ${{ needs.publish_homebrew_tap.result }}
+          REQUEST_DEPLOY_SERVER: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_requested == 'true' || fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_server_requested == true }}
+          REQUEST_DEPLOY_WEBSITE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_website_requested == 'true' || fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_website_requested == true }}
+          REQUEST_DEPLOY_DOCS: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_docs_requested == 'true' || fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_docs_requested == true }}
+          REQUEST_DOCKER: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_docker_requested == 'true' || fromJSON(needs.release_graph.outputs.distribution || '{}').docker_requested == true }}
+          REQUEST_HOMEBREW: ${{ fromJSON(needs.release_graph.outputs.distribution || '{}').homebrew_requested == true }}
+          HOMEBREW_RESULT: ${{ fromJSON(needs.release_graph.outputs.distribution || '{}').homebrew_result || 'skipped' }}
           REQUEST_NPM: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_npm_requested == 'true' || needs.release_graph.outputs.npm_requested == 'true' }}
           DEPLOY_UI_WEB: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_web_requested == 'true' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web == 'true' }}
           DEPLOY_UI_EXPO_ACTION: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action || 'none' }}
@@ -711,11 +519,11 @@ jobs:
           STACK_RESULT: ${{ (fromJSON(needs.release_graph.outputs.products || '{}').stack.rolling_result || 'skipped') }}
           SERVER_RESULT: ${{ (fromJSON(needs.release_graph.outputs.products || '{}').server.rolling_result || 'skipped') }}
           UI_WEB_RESULT: ${{ (fromJSON(needs.release_graph.outputs.products || '{}').ui_web.rolling_result || 'skipped') }}
-          DEPLOY_UI_RESULT: ${{ (needs.release_graph.outputs.ui_result == 'failed' || needs.deploy_ui.result == 'failure' || needs.deploy_ui.result == 'cancelled') && 'failure' || ((needs.release_graph.outputs.ui_result == 'success' || needs.deploy_ui.result == 'success') && 'success' || needs.deploy_ui.result) }}
-          DEPLOY_SERVER_RESULT: ${{ needs.deploy_server.result }}
-          DEPLOY_WEBSITE_RESULT: ${{ needs.deploy_website.result }}
-          DEPLOY_DOCS_RESULT: ${{ needs.deploy_docs.result }}
-          DOCKER_RESULT: ${{ needs.publish_docker.result }}
+          DEPLOY_UI_RESULT: ${{ (needs.release_graph.outputs.ui_result == 'failed' || fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_ui_result == 'failed') && 'failure' || ((needs.release_graph.outputs.ui_result == 'success' || fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_ui_result == 'success') && 'success' || fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_ui_result || 'skipped') }}
+          DEPLOY_SERVER_RESULT: ${{ fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_server_result || 'skipped' }}
+          DEPLOY_WEBSITE_RESULT: ${{ fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_website_result || 'skipped' }}
+          DEPLOY_DOCS_RESULT: ${{ fromJSON(needs.release_graph.outputs.distribution || '{}').deploy_docs_result || 'skipped' }}
+          DOCKER_RESULT: ${{ fromJSON(needs.release_graph.outputs.distribution || '{}').docker_result || 'skipped' }}
           NPM_RESULT: skipped
           NPM_NODE_RESULT: ${{ needs.await_release_npm.result != 'skipped' && needs.await_release_npm.result || needs.release_graph.outputs.npm_result }}
           NPM_NODE_URL: ${{ needs.release_graph.outputs.npm_url }}

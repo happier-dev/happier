@@ -1,3 +1,4 @@
+import { executeDockerNode, executeDeployRef, publishHomebrew, verifyServerDeployment } from './release-deploy-node.mjs';
 import { executeDesktopNode } from './release-desktop-node.mjs';
 import { executeMobileNode } from './release-mobile-node.mjs';
 import { spawn } from 'node:child_process';
@@ -55,7 +56,7 @@ export async function stageCliPublicationAssets(deps, artifactDir, assets) {
 }
 
 export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedRoot, env, secrets, artifactDir }) {
-  const candidate = () => candidateRoot(allowlistReleaseBuildEnv(env));
+  const candidate = (options) => candidateRoot(allowlistReleaseBuildEnv(env), options);
   const nodeScript = (root, script, args, environment, secretValues, cwd = root) =>
     runReleaseProcess(process.execPath, [join(root, script), ...args], { cwd, env: environment, secretValues });
   const run = (root, name, args, { cwd, env, secretValues }) =>
@@ -128,6 +129,21 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
       // Tauri targets share generated frontend and sidecar paths in each desktop tree.
       desktopTail = desktopTail.then(build, build);
       result = await desktopTail;
+    } else if (node.placement === 'docker') {
+      result = await executeDockerNode(node, {
+        admitted, channel, dir, candidate,
+        run: (name, args, options) => run(controlRoot, name, args, options), credentials: await secrets(),
+      });
+    } else if (id.startsWith('deploy:ref-')) {
+      await executeDeployRef(phase.slice('ref-'.length), {
+        admitted, run: (name, args, options) => run(controlRoot, name, args, options), credentials: await secrets(),
+      });
+    } else if (id === 'deploy:verify-server') {
+      result = await verifyServerDeployment({ sourceSha, env: nodeEnv });
+    } else if (id === 'homebrew:publish') {
+      result = await publishHomebrew({
+        admitted, dir, run: (name, args, options) => run(controlRoot, name, args, options), credentials: await secrets(),
+      });
     } else if (id === 'shared:windows-launcher') {
       const root = await candidate();
       await script(controlRoot, 'build-windows-service-launcher', ['--source-tree', root, '--out', join(root, launcherPath)], buildEnv);

@@ -4,7 +4,7 @@ import { listRetiredReleaseChannelAliases } from '../release/lib/public-release-
 
 import { execFileSync, spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -508,6 +508,7 @@ async function main() {
       'build-relay': { type: 'string', default: 'true' },
       'build-dev-box': { type: 'string', default: 'true' },
       'hosted-services': { type: 'string', default: '' },
+      'result-file': { type: 'string' },
       'dry-run': { type: 'boolean', default: false },
       'no-push': { type: 'boolean', default: false },
     },
@@ -732,9 +733,10 @@ async function main() {
     });
     if (digest) hosted.image += `@${digest}`;
   }
-  if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, `hosted_images=${JSON.stringify(Object.fromEntries(hostedImages.flatMap(({ consumers, image }) => consumers.map((service) => [service, image]))))}\n`);
-  }
+  const imageMap = JSON.stringify(Object.fromEntries(hostedImages.flatMap(({ consumers, image }) =>
+    consumers.map((service) => [service, image]))));
+  if (values['result-file']) writeFileSync(values['result-file'], imageMap);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `hosted_images=${imageMap}\n`);
 }
 
 main().catch((err) => {

@@ -1,5 +1,7 @@
 // @ts-check
 
+import { pathToFileURL } from 'node:url';
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -130,6 +132,69 @@ function diffPaths(cwd, from, to) {
     .filter(Boolean);
 }
 
+/**
+ * @param {{ repoRoot: string, remote?: string, deployEnvironment: string, sourceRef: string,
+ * forceDeploy?: boolean, deployUi?: boolean, deployServer?: boolean, deployWebsite?: boolean, deployDocs?: boolean }} input
+ */
+export function resolveDeployPlan({
+  repoRoot, remote = 'origin', deployEnvironment, sourceRef, forceDeploy = false, deployUi = false, deployServer = false, deployWebsite = false, deployDocs = false,
+}) {
+  const deployRefs = [
+    `deploy/${deployEnvironment}/ui`,
+    `deploy/${deployEnvironment}/server`,
+    `deploy/${deployEnvironment}/website`,
+    `deploy/${deployEnvironment}/docs`,
+  ];
+  const remoteRefs = resolveRemoteReleasePlanningRefs({
+    repoRoot,
+    remote,
+    branchNames: OBJECT_ID_PATTERN.test(sourceRef) ? [] : [sourceRef],
+    optionalBranchNames: deployRefs,
+    tagPrefixes: [],
+    objectIds: OBJECT_ID_PATTERN.test(sourceRef) ? [sourceRef] : [],
+  });
+  const sourceSha = OBJECT_ID_PATTERN.test(sourceRef) ? sourceRef : remoteRefs.branches[sourceRef];
+
+  /**
+   * @param {string} deployRef
+   * @param {boolean} enabled
+   * @param {string[]} patterns
+   */
+  function planOne(deployRef, enabled, patterns) {
+    const deploySha = remoteRefs.branches[deployRef] ?? '';
+    if (!deploySha) {
+      return { needed: Boolean(enabled && forceDeploy), commits_behind: 0, relevant_changes: false };
+    }
+
+    const commits = commitCount(repoRoot, deploySha, sourceSha);
+    const base = mergeBaseOr(repoRoot, deploySha, sourceSha, deploySha);
+    const changed = commits !== 0 ? anyMatch(patterns, diffPaths(repoRoot, base, sourceSha)) : false;
+    const needed = Boolean((enabled && forceDeploy) || (enabled && commits !== 0 && changed));
+    return { needed, commits_behind: commits, relevant_changes: changed };
+  }
+
+  const ui = planOne(`deploy/${deployEnvironment}/ui`, deployUi, [
+    'apps/ui/*',
+    'packages/agents/*',
+    'packages/protocol/*',
+  ]);
+  const server = planOne(`deploy/${deployEnvironment}/server`, deployServer, [
+    'apps/server/*',
+    'packages/relay-server/*',
+    'packages/privacy-kit/*',
+    'packages/agents/*',
+    'packages/protocol/*',
+  ]);
+  const website = planOne(`deploy/${deployEnvironment}/website`, deployWebsite, [
+    'apps/website/*',
+    'scripts/release/installers/*',
+    'scripts/pipeline/release/sync-installers.mjs',
+  ]);
+  const docs = planOne(`deploy/${deployEnvironment}/docs`, deployDocs, ['apps/docs/*']);
+
+  return { sourceSha, ui, server, website, docs };
+}
+
 function main() {
   const repoRoot = path.resolve(process.cwd());
   const { values } = parseArgs({
@@ -151,7 +216,6 @@ function main() {
   const sourceRef = String(values['source-ref'] ?? '').trim();
   if (!deployEnvironment) fail('--deploy-environment is required');
   if (!sourceRef) fail('--source-ref is required');
-  const sourceIsImmutableObjectId = OBJECT_ID_PATTERN.test(sourceRef);
 
   const forceDeploy = parseBoolString(values['force-deploy'], '--force-deploy');
   const deployUi = parseBoolString(values['deploy-ui'], '--deploy-ui');
@@ -160,59 +224,9 @@ function main() {
   const deployDocs = parseBoolString(values['deploy-docs'], '--deploy-docs');
 
   const remote = String(values.remote ?? '').trim() || 'origin';
-  const deployRefs = [
-    `deploy/${deployEnvironment}/ui`,
-    `deploy/${deployEnvironment}/server`,
-    `deploy/${deployEnvironment}/website`,
-    `deploy/${deployEnvironment}/docs`,
-  ];
-  const remoteRefs = resolveRemoteReleasePlanningRefs({
-    repoRoot,
-    remote,
-    branchNames: sourceIsImmutableObjectId ? [] : [sourceRef],
-    optionalBranchNames: deployRefs,
-    tagPrefixes: [],
-    objectIds: sourceIsImmutableObjectId ? [sourceRef] : [],
+  const { sourceSha, ui, server, website, docs } = resolveDeployPlan({
+    repoRoot, remote, deployEnvironment, sourceRef, forceDeploy, deployUi, deployServer, deployWebsite, deployDocs,
   });
-  const sourceSha = sourceIsImmutableObjectId ? sourceRef : remoteRefs.branches[sourceRef];
-
-  /**
-   * @param {string} key
-   * @param {string} deployRef
-   * @param {boolean} enabled
-   * @param {string[]} patterns
-   */
-  function planOne(key, deployRef, enabled, patterns) {
-    const deploySha = remoteRefs.branches[deployRef] ?? '';
-    if (!deploySha) {
-      return { needed: Boolean(enabled && forceDeploy), commits_behind: 0, relevant_changes: false };
-    }
-
-    const commits = commitCount(repoRoot, deploySha, sourceSha);
-    const base = mergeBaseOr(repoRoot, deploySha, sourceSha, deploySha);
-    const changed = commits !== 0 ? anyMatch(patterns, diffPaths(repoRoot, base, sourceSha)) : false;
-    const needed = Boolean((enabled && forceDeploy) || (enabled && commits !== 0 && changed));
-    return { needed, commits_behind: commits, relevant_changes: changed };
-  }
-
-  const ui = planOne('deploy_ui', `deploy/${deployEnvironment}/ui`, deployUi, [
-    'apps/ui/*',
-    'packages/agents/*',
-    'packages/protocol/*',
-  ]);
-  const server = planOne('deploy_server', `deploy/${deployEnvironment}/server`, deployServer, [
-    'apps/server/*',
-    'packages/relay-server/*',
-    'packages/privacy-kit/*',
-    'packages/agents/*',
-    'packages/protocol/*',
-  ]);
-  const website = planOne('deploy_website', `deploy/${deployEnvironment}/website`, deployWebsite, [
-    'apps/website/*',
-    'scripts/release/installers/*',
-    'scripts/pipeline/release/sync-installers.mjs',
-  ]);
-  const docs = planOne('deploy_docs', `deploy/${deployEnvironment}/docs`, deployDocs, ['apps/docs/*']);
 
   const githubOutput = String(values['github-output'] ?? '').trim();
   writeGithubOutput(githubOutput, {
@@ -258,4 +272,4 @@ function main() {
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

@@ -82,8 +82,6 @@ test('F2 pending stable CLI npm holds terminal promotion without holding product
   assert.ok(jobs.promote_main.needs.includes('release_verify'));
   assert.ok(jobs.promote_github_latest.needs.includes('promote_main'));
   assert.ok(jobs.advance_release_issues.needs.includes('release_status'));
-  assert.ok(!jobs.publish_docker.needs.includes('release_verify'));
-  assert.ok(!jobs.publish_homebrew_tap.needs.includes('release_verify'));
 });
 
 test('stable terminal issue writes use the hosted issue-label identity after npm succeeds', () => {

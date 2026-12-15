@@ -654,8 +654,10 @@ Resume the exact operation to recover unfinished desktop nodes.
 Unsigned desktop candidate preparation begins after exact-source validation.
 Signing and publication continue to use that admitted source.
 
-Docker publication consumes verified immutable candidates independently of their
-rolling channel promotions.
+Hosted server and UI images build from verified immutable candidates. Public
+Docker publication waits for CLI rolling promotion when the release selects
+CLI. When the release also deploys the server, the hosted server image finishes
+first so the two publishers write shared registry tags in order.
 
 Dependency caches retain Yarn package downloads, keyed by runner OS, `yarn.lock`
 and Yarn configuration. Workspace version bumps do not invalidate this cache;
@@ -695,13 +697,19 @@ run:
 node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>
 ```
 
-Local production and hotfix execution takes a hmaint-approved intent. Run
-packets with server, UI web, website, or docs deploy targets on GitHub until those
-deploys join the graph. Local runs publish no Docker images or Homebrew
-formula yet; those still run only in the hosted release. A CI-waived stable
-release runs on GitHub, because hosted source validation supplies the release
-contract evidence the waiver does not cover. Hotfix releases require exact-SHA
-CI.
+Local production and hotfix execution takes a hmaint-approved intent.
+A release started on the Mac can publish Docker images and the
+configured Homebrew formula through GitHub nodes. Server and UI web deployments
+dispatch the protected deploy workflow with the image digests issued by the
+Docker node. Selected website and docs deployments dispatch their respective
+promotion workflows on GitHub, where the Cloudflare credentials live. Dev
+releases publish development artifacts without deploying. A dev Docker failure
+appears in release status and leaves rolling verification eligible on either
+host. Each deploy runs independently, so a server rollout refusal leaves a
+selected UI deployment eligible to proceed. A CI-waived stable release runs on
+GitHub, where source validation supplies the release contract
+evidence the waiver does not cover.
+Hotfix releases require exact-SHA CI.
 Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
 the npm run URL when publication continues after the CLI is usable. Stable
@@ -727,7 +735,9 @@ It records hosted runs by ID so resume can reattach, and a published immutable
 candidate is verified before it is reused. For a hosted release, the coordinator
 reads the graph operation checkpoint from the original release run.
 
-The hosted channel consumes verified graph versions for Docker, deploys, mobile, desktop, Homebrew, and the release tail.
+The release graph passes verified product versions to Docker and Homebrew.
+The hosted channel uses the recorded graph outcomes for its final verification,
+promotion, issue updates and release status.
 CLI and HStack share one Windows launcher build, also used for their npm packages.
 The npm node publishes the selected CLI, Stack, and server-runner packages through GitHub OIDC.
 
@@ -1031,18 +1041,18 @@ existing bytes. Rolling publication still requires a forward version.
 
 ## Deploy branches → production infrastructure
 
-Development change, pending operator switch: server and UI promotion publish
+Development change, pending operator switch: the release graph publishes
 hosted images in CI before advancing the deploy ref with the existing
-compare-and-swap operation. The publisher builds from that exact candidate and
-returns `hosted_images`, mapping each service to
+compare-and-swap operation. The publisher builds from the admitted candidate
+and returns the digest map as the `hosted_images` input to `deploy.yml`,
+mapping each service to
 `ghcr.io/happier-dev/relay-server:<server-version>-<channel>-<source-sha>@sha256:<digest>`
 for both API and worker, and `ghcr.io/happier-dev/webapp:<ui-version>-<channel>-<source-sha>@sha256:<digest>` for UI.
 Channel tags remain convenient aliases; deployment consumes the digest-pinned
 output. API and worker use the same public relay image with full/Postgres runtime
 env; UI uses the generic webapp stage, published to both GHCR and
-`happierdev/webapp` on Docker Hub. Server promotion requires the exact server
-artifact version, supplied by runtime publication or the `server_version` input;
-the immutable release target must match the hosted image's candidate SHA.
+`happierdev/webapp` on Docker Hub. The server image build uses the graph’s exact runtime version and checks that
+the immutable release target matches the candidate SHA.
 
 After a changed deploy ref, or when `force_deploy` is selected, promotion updates
 Dokploy's `dockerImage` plus documented runtime env and requests deployment, API before worker. It refuses
@@ -1183,7 +1193,7 @@ For the server, database migrations should be automated as part of the deploymen
 dispatch from `dev`. It resolves the current `dev` SHA once and uses it for all
 builds. The schedule must also be installed on the repository default branch.
 
-The Docker publisher's reusable `build_only` input runs actual multi-platform
+The reusable Docker build workflow runs actual multi-platform
 builds with `--no-push`, without registry authentication or Sentry mutation.
 Relay and dev-box images consume the existing verified dev release artifacts;
 the webapp image builds current source and exercises dependency acquisition.

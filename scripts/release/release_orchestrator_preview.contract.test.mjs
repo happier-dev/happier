@@ -50,9 +50,8 @@ test('release workflow only promotes and publishes the exact prepared candidate 
     /no longer receives updates/u,
   );
 
-  assert.match(raw, /source_ref:\s*\$\{\{ fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha \}\}/);
+  assert.equal(jobs.promote_main.with.source_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
   assert.equal(jobs.release_graph.with.request, '${{ needs.plan.outputs.value }}');
-  assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
   for (const required of ["inputs.dry_run != true", "inputs.environment == 'production'", "needs.release_verify.result == 'success'"]) {
     assert.ok(everyTruthyPathRequires(jobs.sync_dev.if, (atom) => atom === required), `dev synchronization requires ${required}`);
   }
@@ -72,11 +71,7 @@ test('release workflow publishes server runner only when explicitly requested', 
   assert.match(planning, /--deploy-targets "\$\{DEPLOY_TARGETS\}"/);
 
   assert.equal(parse(raw).jobs.release_graph.with.request, '${{ needs.plan.outputs.value }}');
-  assert.match(
-    raw,
-    /deploy_server:[\s\S]*?publish_runtime_release:\s*false/,
-    'SaaS server deploy must not implicitly publish rolling server runtime releases',
-  );
+
 });
 
 test('release workflow accepts the public validation profile and routes its automatic suites', async () => {
@@ -95,16 +90,6 @@ test('release workflow accepts the public validation profile and routes its auto
   assert.equal(candidateVerifier?.with?.run_cli_update_continuity, undefined);
   assert.equal(candidateVerifier?.with?.run_daemon_continuity, undefined);
   assert.equal(candidateVerifier?.with?.run_installers_smoke, undefined);
-});
-
-test('release workflow routes docker publishing through stable for production and preview for preview', async () => {
-  const raw = await loadWorkflow('release-channel.yml');
-  for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_docker.with.channel, { environment }, {}), channel);
-  assert.match(
-    raw,
-    /publish_docker:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
-    'docker publishing should build from the exact prepared candidate',
-  );
 });
 
 test('release workflow delegates deploy plan computation to pipeline script', async () => {
@@ -127,10 +112,10 @@ test('release workflows do not embed invalid JS escaping in node -p/-e snippets'
   const release = await loadWorkflow('release-channel.yml');
   const planning = await loadWorkflow('release-channel-plan.yml');
   const releaseNpm = await loadWorkflow('release-npm.yml');
-  const promoteServer = await loadWorkflow('promote-server.yml');
+  const dispatcher = await loadWorkflow('release.yml');
 
   // These sequences produce broken JavaScript (backslashes are passed literally to Node).
-  for (const raw of [release, planning, releaseNpm, promoteServer]) {
+  for (const raw of [release, planning, releaseNpm, dispatcher]) {
     assert.doesNotMatch(raw, /require\(\\"/, 'do not use require(\\") style escaping in workflows');
     assert.doesNotMatch(raw, /require\(\\"node:fs\\"/, 'do not escape quotes inside node -e single-quoted strings');
   }
@@ -279,13 +264,11 @@ test('publish-github-release delegates release creation + asset upload to the pi
 
 
 
-test('release workflow lets promote-ui derive exact-candidate Expo notes from the approved release ID', async () => {
+test('release workflow does not accept an operator-authored release message', async () => {
   const raw = await loadWorkflow('release-channel.yml');
   const workflow = parse(raw);
   assert.equal(workflow?.on?.workflow_dispatch?.inputs?.release_message, undefined, 'release.yml must not accept operator-authored release notes');
-  assert.match(raw, /deploy_ui:[\s\S]*?uses:\s*\.\/\.github\/workflows\/promote-ui\.yml/);
-  assert.equal(workflow.jobs.deploy_ui.with.run_tests, false, 'release admission owns source tests; UI promotion must not rerun them after artifact verification');
-  assert.doesNotMatch(raw, /deploy_ui:[\s\S]*?expo_update_message:/);
+
 });
 
 test('local release planning resolves remote identities without changing local refs', async () => {

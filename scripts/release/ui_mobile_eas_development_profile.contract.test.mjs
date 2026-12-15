@@ -143,7 +143,7 @@ test('apps/ui direct release scripts enable Expo Router web modal support for EA
 });
 
 test('UI mobile release workflows enable Expo Router web modal support', () => {
-  for (const workflowName of ['build-ui-mobile-local.yml', 'promote-ui.yml']) {
+  for (const workflowName of ['build-ui-mobile-local.yml']) {
     const raw = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', workflowName), 'utf8');
     assert.match(
       raw,
@@ -158,7 +158,6 @@ test('UI GitHub workflows keep their install scope aligned with apps/ui eas.json
     JSON.parse(fs.readFileSync(path.join(repoRoot, 'apps', 'ui', 'eas.json'), 'utf8'))?.build?.base?.env?.HAPPIER_INSTALL_SCOPE ?? '',
   );
   const workflowPaths = [
-    path.join(repoRoot, '.github', 'workflows', 'promote-ui.yml'),
     path.join(repoRoot, '.github', 'workflows', 'build-tauri.yml'),
   ];
 

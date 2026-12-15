@@ -93,18 +93,18 @@ jobs:
       bump_server: ${{ steps.bump_plan.outputs.bump_server }}
       bump_website: ${{ steps.bump_plan.outputs.bump_website }}
       should_bump: ${{ steps.bump_plan.outputs.should_bump }}
+      force_deploy: ${{ fromJSON(steps.request.outputs.request_json).force_deploy }}
+      deploy_targets: ${{ fromJSON(steps.request.outputs.request_json).deploy_targets }}
+      publish_docker_relay: ${{ steps.bump_plan.outputs.publish_docker_relay }}
+      publish_docker_dev_box: ${{ steps.bump_plan.outputs.publish_docker_dev_box }}
       publish_cli: ${{ steps.bump_plan.outputs.publish_cli }}
       publish_cli_binaries: ${{ steps.bump_plan.outputs.publish_cli_binaries }}
       publish_stack: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true') }}
       publish_server: ${{ inputs.environment != 'dev' && steps.bump_plan.outputs.publish_server }}
       source_sha: ${{ steps.planning_source.outputs.source_sha }}
       publish_server_runtime_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true') }}
-      publish_homebrew_tap_needed: ${{ inputs.environment != 'dev' && (fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
       publish_ui_web_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') }}
       reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
-      publish_docker_needed: ${{ inputs.environment == 'dev' && 'true' || (steps.resolve_resume.outputs.docker_requested == 'true' || steps.bump_plan.outputs.publish_docker_relay == 'true' || steps.bump_plan.outputs.publish_docker_dev_box == 'true') }}
-      publish_docker_relay_needed: ${{ inputs.environment == 'dev' && 'true' || ((steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.server_requested == 'true') || steps.bump_plan.outputs.publish_docker_relay == 'true') }}
-      publish_docker_dev_box_needed: ${{ inputs.environment == 'dev' && 'true' || ((steps.resolve_resume.outputs.docker_requested == 'true' && steps.resolve_resume.outputs.cli_requested == 'true') || steps.bump_plan.outputs.publish_docker_dev_box == 'true') }}
       npm_publish_stack_needed: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.npm_publish_stack_requested == 'true' || steps.bump_plan.outputs.publish_stack == 'true') }}
       npm_publish_server_needed: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.npm_publish_server_requested == 'true' || steps.bump_plan.outputs.publish_server == 'true') }}
       compatibility_analysis_required: ${{ steps.plan.outputs.compatibility_analysis_required }}
@@ -123,9 +123,6 @@ jobs:
       deploy_docs_needed: ${{ inputs.environment != 'dev' && (steps.deploy_plan.outputs.deploy_docs_needed) }}
       deploy_ui_requested: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_ui_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') && (steps.deploy_plan.outputs.deploy_ui_needed == 'true' || steps.bump_plan.outputs.bump_app != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true || fromJSON(steps.request.outputs.request_json).ui_expo_action != 'none' || fromJSON(steps.request.outputs.request_json).desktop_mode != 'none'))) }}
       deploy_ui_resume_complete: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_ui_complete == 'true' && steps.resolve_resume.outputs.deploy_ui_web_requested == format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') && steps.resolve_resume.outputs.deploy_ui_expo_action == fromJSON(steps.request.outputs.request_json).ui_expo_action && steps.resolve_resume.outputs.deploy_ui_desktop_mode == fromJSON(steps.request.outputs.request_json).desktop_mode) }}
-      deploy_server_requested: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_server_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',server,') && (steps.deploy_plan.outputs.deploy_server_needed == 'true' || steps.bump_plan.outputs.bump_server != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true))) }}
-      deploy_website_requested: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_website_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',website,') && (steps.deploy_plan.outputs.deploy_website_needed == 'true' || steps.bump_plan.outputs.bump_website != 'none' || fromJSON(steps.request.outputs.request_json).force_deploy == true))) }}
-      deploy_docs_requested: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_docs_requested == 'true' || (contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',docs,') && (steps.deploy_plan.outputs.deploy_docs_needed == 'true' || fromJSON(steps.request.outputs.request_json).force_deploy == true))) }}
       deploy_ui_web: ${{ inputs.environment != 'dev' && (steps.resolve_resume.outputs.deploy_ui_web_requested == 'true' || format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') == 'true') }}
       deploy_ui_expo_action: ${{ steps.resolve_resume.outputs.deploy_ui_expo_action != 'none' && steps.resolve_resume.outputs.deploy_ui_expo_action || fromJSON(steps.request.outputs.request_json).ui_expo_action }}
       deploy_ui_desktop_mode: ${{ (steps.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_and_publish' || fromJSON(steps.request.outputs.request_json).desktop_mode == 'build_and_publish') && 'build_and_publish' || (steps.resolve_resume.outputs.deploy_ui_desktop_mode == 'build_only' || fromJSON(steps.request.outputs.request_json).desktop_mode == 'build_only') && 'build_only' || 'none' }}

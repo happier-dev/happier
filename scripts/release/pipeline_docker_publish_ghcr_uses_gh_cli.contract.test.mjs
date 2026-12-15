@@ -48,6 +48,7 @@ if [ "$1" = "buildx" ] && [ "$2" = "inspect" ]; then
   exit 0
 fi
 if [ "$1" = "login" ]; then
+  cat >/dev/null
   user=""
   shift
   while [ $# -gt 0 ]; do

@@ -32,9 +32,7 @@ test('release workflow verifies immutable candidates before promoting preview or
     if (product !== 'ui-web') assert.ok(byId.get('npm:publish').deps.includes(validation.id));
   }
   assert.ok(workflow.jobs.release_verify.needs.includes('release_graph'));
-  for (const optionalJob of ['deploy_ui', 'deploy_website', 'deploy_docs', 'publish_docker', 'await_release_npm']) {
-    assert.ok(workflow.jobs.release_verify.needs.includes(optionalJob), `${optionalJob} must settle before channel promotion`);
-  }
+  assert.ok(workflow.jobs.release_verify.needs.includes('await_release_npm'));
   assert.match(JSON.stringify(workflow.jobs.release_verify.steps), /Verify rolling references bind the candidate SHA/);
   const plan = await loadPlan();
   assert.ok(plan.steps.findIndex((step) => step.id === 'resolve_resume') < plan.steps.findIndex((step) => step.id === 'bump_plan'));
@@ -50,24 +48,6 @@ test('release resume consumes the original admitted risks after the target branc
   for (const risk of ['cli_upgrade', 'session_continuity', 'relay_upgrade']) {
     assert.match(plan.outputs[`risk_${risk}`], /steps\.resolve_resume\.outputs\.verification_risks_json/);
   }
-});
-
-test('post-promotion verification receives the selected server runtime probe URL', async () => {
-  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'release-channel.yml'), 'utf8'));
-  assert.ok(workflow.jobs.release_verify.needs.includes('deploy_server'));
-  const serverProbe = workflow.jobs.release_verify.steps.find((step) => step.name === 'Verify loaded server API revision');
-  assert.ok(serverProbe, 'the short signoff must retain the deployed-server identity check');
-  assert.equal(serverProbe.env.CANDIDATE_SOURCE_SHA, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
-  assert.equal(serverProbe.env.SERVER_API_VERSION_URL, "${{ inputs.environment == 'production' && vars.HAPPIER_SERVER_API_PRODUCTION_VERSION_URL || vars.HAPPIER_SERVER_API_PREVIEW_VERSION_URL }}");
-  assert.match(
-    String(serverProbe.if),
-    /vars\.HAPPIER_SERVER_API_(?:PRODUCTION|PREVIEW)_VERSION_URL != ''/,
-    'a loaded-runtime check may only run when the selected deployment exposes a canonical probe URL',
-  );
-  const unobservable = workflow.jobs.release_verify.steps.find((step) => step.name === 'Record unavailable server runtime observation');
-  assert.ok(unobservable, 'an unobservable loaded runtime must be reported explicitly instead of failing or claiming verification');
-  assert.match(String(unobservable.if), /vars\.HAPPIER_SERVER_API_(?:PRODUCTION|PREVIEW)_VERSION_URL == ''/);
-  assert.doesNotMatch(JSON.stringify(workflow.jobs.release_verify), /run_installers_smoke|run_binary_smoke|run_session_continuity/);
 });
 
 test('active releases advance a pre-promotion issue snapshot only after release verification', async () => {
@@ -277,8 +257,6 @@ test('remote release uses one publication decision for publishers and their admi
   for (const [output, planOutput] of [
     ['publish_server_runtime_needed', 'publish_server_runtime'],
     ['publish_ui_web_needed', 'publish_ui_web'],
-    ['publish_docker_relay_needed', 'publish_docker_relay'],
-    ['publish_docker_dev_box_needed', 'publish_docker_dev_box'],
   ]) {
     assert.match(outputs[output], new RegExp(`steps\\.bump_plan\\.outputs\\.${planOutput} == 'true'`));
     assert.doesNotMatch(outputs[output], /steps\.plan\.outputs\.changed_|fromJSON\(steps\.request\.outputs\.request_json\)\.force_deploy/);

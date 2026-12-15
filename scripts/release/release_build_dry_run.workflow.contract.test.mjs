@@ -21,7 +21,7 @@ test('weekly dev builds cannot publish or receive signing secrets', () => {
   }
   assert.match(JSON.stringify(w.jobs.cli), /build-cli-binaries.mjs/);
   const docker = workflow('publish-docker');
-  assert.match(docker.jobs.trusted_ref_guard.if, /inputs.build_only != true/);
+  assert.deepEqual(Object.keys(docker.jobs), ['build_only']);
   assert.match(JSON.stringify(docker.jobs.build_only), /--no-push/);
 });
 test('Docker no-push builds real build commands without registry login or Sentry writes', () => {

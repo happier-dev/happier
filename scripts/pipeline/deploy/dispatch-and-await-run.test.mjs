@@ -116,3 +116,59 @@ test('a long wait reads the accepted run with current credentials at each poll',
   assert.equal((await result).conclusion, 'success');
   assert.deepEqual(keys, [1, 2]);
 });
+
+test('a newly dispatched run can become readable after a 404 and survive a 500 after watch', async (t) => {
+  const { dispatchAndAwaitRun } = await import('./dispatch-and-await-run.mjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  const lookups = [404, 'in_progress', 500, 'in_progress', 'completed'];
+  const pending = dispatchAndAwaitRun('deploy.yml', {}, {
+    repository: 'happier-dev/happier',
+    ref: 'deploy/production/server',
+    command: async (args) => {
+      calls.push(args);
+      if (args.includes('POST')) return '{"workflow_run_id":123}';
+      if (args[0] === 'run') return '';
+      const status = lookups.shift();
+      if (typeof status === 'number') throw Object.assign(new Error('gh failed'), { stderr: `HTTP ${status}` });
+      return JSON.stringify({ status, conclusion: 'success' });
+    },
+  });
+  pending.catch(() => {});
+  for (const watchCount of [0, 1, 1, 2]) {
+    await new Promise(setImmediate);
+    assert.equal(calls.filter(([command]) => command === 'run').length, watchCount);
+    t.mock.timers.tick(2_000);
+  }
+  assert.equal((await pending).conclusion, 'success');
+  assert.equal(lookups.length, 0);
+});
+
+test('hosted dispatch surfaces failures and requires a returned run identity', async () => {
+  const { dispatchAndAwaitRun, HostedRunFailedError } = await import('./dispatch-and-await-run.mjs');
+  const repository = 'happier-dev/happier';
+  const ref = 'deploy/production/server';
+  const unauthorized = Object.assign(new Error('gh failed'), { stderr: 'HTTP 401' });
+  await assert.rejects(dispatchAndAwaitRun('deploy.yml', {}, {
+    repository, ref, command: async () => { throw unauthorized; },
+  }), unauthorized);
+  await assert.rejects(dispatchAndAwaitRun('deploy.yml', {}, {
+    repository, ref, command: async () => '{}',
+  }), /did not return a workflow run ID/u);
+
+  for (const conclusion of ['failure', 'cancelled']) {
+    await assert.rejects(dispatchAndAwaitRun('deploy.yml', {}, {
+      repository, ref,
+      command: async (args) => args.includes('POST') ? '{"workflow_run_id":123}'
+        : JSON.stringify({ status: 'completed', conclusion }),
+    }), (error) => error instanceof HostedRunFailedError && error.conclusion === conclusion);
+  }
+  await assert.rejects(dispatchAndAwaitRun('deploy.yml', {}, {
+    repository, ref,
+    command: async (args) => {
+      if (args.includes('POST')) return '{"workflow_run_id":123}';
+      assert.deepEqual(args, ['api', `repos/${repository}/actions/runs/123`]);
+      throw unauthorized;
+    },
+  }), unauthorized);
+});

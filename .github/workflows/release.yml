@@ -387,7 +387,6 @@ jobs:
       validation_profile: ${{ matrix.channel == 'dev' && 'integrated' || needs.release_preflight.outputs.validation_profile }}
       dry_run: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && inputs.dry_run }}
       environment: ${{ matrix.channel }}
-      force_deploy: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && inputs.force_deploy }}
       waive_ci: ${{ needs.release_preflight.outputs.waive_ci == 'true' }}
       override_reason: ${{ inputs.override_reason }}
       include_validation_suites: ${{ inputs.include_validation_suites }}
@@ -906,6 +905,69 @@ jobs:
           security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
           rm -f "$CERTIFICATE_PATH"
 
+  release_node_docker:
+    if: ${{ inputs.nodes != '' && inputs.placement == 'docker' }}
+    needs: [admit_release_node]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: release-shared
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.admit_release_node.outputs.control_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Publish admitted Docker images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKERHUB_USERNAME: ${{ (fromJSON(inputs.nodes).ids == 'docker:publish' || fromJSON(inputs.nodes).ids == 'docker:hosted-ui') && secrets.DOCKERHUB_USERNAME || '' }}
+          DOCKERHUB_TOKEN: ${{ (fromJSON(inputs.nodes).ids == 'docker:publish' || fromJSON(inputs.nodes).ids == 'docker:hosted-ui') && secrets.DOCKERHUB_TOKEN || '' }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME != '' && secrets.GHCR_USERNAME || github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PAT != '' && secrets.GHCR_PAT || github.token }}
+        run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$GITHUB_WORKSPACE/.release-node"
+      - name: Update Docker Hub README (relay-server)
+        if: hashFiles('.release-node/results/release-node-docker-publish/relay-server.md') != ''
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@432a30c9e07499fd01da9f8a49f0faf9e0ca5b77
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: happierdev/relay-server
+          readme-filepath: .release-node/results/release-node-docker-publish/relay-server.md
+          short-description: Self-host the Happier Server (Docker image)
+      - name: Update Docker Hub README (dev-box)
+        if: hashFiles('.release-node/results/release-node-docker-publish/dev-box.md') != ''
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@432a30c9e07499fd01da9f8a49f0faf9e0ca5b77
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: happierdev/dev-box
+          readme-filepath: .release-node/results/release-node-docker-publish/dev-box.md
+          short-description: Happier dev box (CLI + daemon in Docker)
+      - name: Upload placement results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-node-results
+          path: .release-node/results
+          if-no-files-found: error
+          include-hidden-files: true
+
   release_node_linux_release_shared:
     if: ${{ inputs.nodes != '' && (inputs.placement == 'linux-release-shared' || inputs.placement == 'dev-ios') }}
     needs: [admit_release_node]
@@ -941,6 +1003,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-actions: read
+          permission-workflows: ${{ startsWith(fromJSON(inputs.nodes).ids, 'deploy:ref-') && 'write' || '' }}
       - name: Run admitted placement nodes
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -950,8 +1013,13 @@ jobs:
           EXPO_TOKEN: ${{ startsWith(fromJSON(inputs.nodes).ids, 'mobile:') && secrets.EXPO_TOKEN || '' }}
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ contains(fromJSON(inputs.nodes).ids, 'mobile:submit-android') && inputs.channel == 'production' && secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '' }}
           APPLE_API_PRIVATE_KEY: ${{ contains(fromJSON(inputs.nodes).ids, 'mobile:submit-ios') && secrets.APPLE_API_PRIVATE_KEY || '' }}
-          RELEASE_BOT_APP_ID: ${{ (inputs.placement == 'dev-ios' || fromJSON(inputs.nodes).ids == 'release-notes:publish') && secrets.RELEASE_BOT_APP_ID || '' }}
-          RELEASE_BOT_PRIVATE_KEY: ${{ (inputs.placement == 'dev-ios' || fromJSON(inputs.nodes).ids == 'release-notes:publish') && secrets.RELEASE_BOT_PRIVATE_KEY || '' }}
+          RELEASE_BOT_APP_ID: ${{ (inputs.placement == 'dev-ios' || contains(fromJSON(inputs.nodes).ids, 'homebrew:publish') || fromJSON(inputs.nodes).ids == 'release-notes:publish') && secrets.RELEASE_BOT_APP_ID || '' }}
+          RELEASE_BOT_PRIVATE_KEY: ${{ (inputs.placement == 'dev-ios' || contains(fromJSON(inputs.nodes).ids, 'homebrew:publish') || fromJSON(inputs.nodes).ids == 'release-notes:publish') && secrets.RELEASE_BOT_PRIVATE_KEY || '' }}
+          HOMEBREW_TAP_REPO_NAME: ${{ vars.HOMEBREW_TAP_REPO_NAME }}
+          RUNTIME_ACTIVITY_ROLLOUT_STAGE: ${{ vars[format('HAPPIER_{0}_SERVER_RUNTIME_ACTIVITY_ROLLOUT_STAGE', inputs.channel == 'production' && 'PRODUCTION' || 'PREVIEW')] }}
+          RUNTIME_ACTIVITY_MINIMUM_FENCE_SHA: ${{ vars[format('HAPPIER_{0}_SERVER_FENCE_AWARE_MINIMUM_SHA', inputs.channel == 'production' && 'PRODUCTION' || 'PREVIEW')] }}
+          RUNTIME_ACTIVITY_R2_DRAINED_SHA: ${{ vars[format('HAPPIER_{0}_SERVER_SESSION_SYNC_R2_DRAINED_SHA', inputs.channel == 'production' && 'PRODUCTION' || 'PREVIEW')] }}
+          SERVER_API_VERSION_URL: ${{ vars[format('HAPPIER_SERVER_API_{0}_VERSION_URL', inputs.channel == 'production' && 'PRODUCTION' || 'PREVIEW')] }}
         run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
       - name: Upload detached iOS operation status
         if: ${{ always() && inputs.placement == 'dev-ios' }}

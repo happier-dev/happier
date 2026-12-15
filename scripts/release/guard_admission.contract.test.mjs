@@ -165,9 +165,9 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     assert.equal(red.status, 1, red.stdout + red.stderr);
     assert.match(red.stdout, /direct release entry retains trusted-ref and actor admission/);
     writeFileSync(resolve(scratch, '.github/workflows/release.yml'), YAML.stringify(workflows['release.yml']));
-    const child = structuredClone(workflows['publish-docker.yml']);
+    const child = structuredClone(workflows['release-npm.yml']);
     child.jobs.release_actor_guard.if = "${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}";
-    writeFileSync(resolve(scratch, '.github/workflows/publish-docker.yml'), YAML.stringify(child));
+    writeFileSync(resolve(scratch, '.github/workflows/release-npm.yml'), YAML.stringify(child));
     const duplicate = run();
     assert.equal(duplicate.status, 1, duplicate.stdout + duplicate.stderr);
     assert.match(duplicate.stdout, /mixed release children consume caller admission/);
@@ -211,7 +211,7 @@ test('every additional caller identity requires successful admission on every pa
 
 test('scheduled dev inherits release admission only from canonical root control and the original actor', () => {
   const trusted = { repository: 'happier-dev/happier', event_name: 'schedule', ref: 'refs/heads/dev', actor: 'maintainer', triggering_actor: 'maintainer', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev' };
-  for (const file of ['publish-server-runtime.yml', 'release-npm.yml', 'publish-docker.yml', 'tests.yml']) {
+  for (const file of ['release-npm.yml', 'tests.yml']) {
     const guard = workflows[file].jobs.release_actor_guard;
     const actor = guard?.steps.find(step => step.uses === './.github/actions/release-actor-guard');
     const refusal = actor?.if || guard?.if;
@@ -225,9 +225,9 @@ test('scheduled dev inherits release admission only from canonical root control 
       assert.equal(evaluate(condition, inputs, {}, { ...trusted, ...override }), true, `${file} preserves admission for ${JSON.stringify(override)}`);
     }
   }
-  for (const file of ['promote-branch.yml', 'promote-ui.yml', 'promote-server.yml', 'promote-docs.yml', 'promote-website.yml']) {
+  for (const file of ['promote-branch.yml', 'promote-docs.yml', 'promote-website.yml']) {
     const guard = workflows[file].jobs.release_actor_guard;
     const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
-    assert.equal(evaluate(actor.if || guard.if, {}, {}, trusted), true, `${file} receives no scheduled standard authority`);
+    assert.equal(evaluate(actor.if || guard.if || '${{ true }}', {}, {}, trusted), true, `${file} receives no scheduled standard authority`);
   }
 });
