@@ -34,5 +34,17 @@ export function registerExternalSourcesRpcHandlers(params: Readonly<{
   params.rpcHandlerManager.registerHandler(EXTERNAL_SOURCES_RPC_METHODS.CLEAR_MANUAL_END, async (raw: unknown) => (
     await service.clearManualEnd(raw)
   ));
+  params.rpcHandlerManager.registerHandler(EXTERNAL_SOURCES_RPC_METHODS.GET_DIAGNOSTICS, async () => (
+    await service.getDiagnostics()
+  ));
+  params.rpcHandlerManager.registerHandler(EXTERNAL_SOURCES_RPC_METHODS.LIST_BACKUPS, async () => (
+    await service.listBackups()
+  ));
+  params.rpcHandlerManager.registerHandler(EXTERNAL_SOURCES_RPC_METHODS.RESTORE_BACKUP, async (raw: unknown) => (
+    await service.restoreBackup(raw)
+  ));
+  params.rpcHandlerManager.registerHandler(EXTERNAL_SOURCES_RPC_METHODS.SAVE_NOTIFICATIONS, async (raw: unknown) => (
+    await service.saveNotifications(raw)
+  ));
   return service;
 }

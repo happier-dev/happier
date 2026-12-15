@@ -317,4 +317,63 @@ describe('ExternalSourcesService', () => {
     if (!cleared.ok) throw new Error('expected snapshot');
     expect(cleared.sessions).toEqual([]);
   });
+
+  it('saves external reminder preferences with default-off validation and lists/restores configuration backups', async () => {
+    const { root, shared } = await fixture();
+    const service = new ExternalSourcesService(root, {
+      nowMs: () => 1_700_000_000_000,
+      version: '1.2.3',
+      platform: 'darwin',
+      arch: 'arm64',
+    });
+    await writeSharedEvent(shared, 'start.json', makeEvent({
+      sourceId: 'codex', sessionId: 'PRIVATE_SESSION', runId: 'PRIVATE_RUN', sequence: 1, kind: 'started',
+      occurredAt: 1_700_000_000, eventId: 'evt-private',
+    }));
+    const snapshot = await service.getSnapshot();
+    if (!snapshot.ok) throw new Error('expected snapshot');
+    expect(snapshot.notifications).toEqual({
+      enabled: false, attention: true, terminal: true, showTitles: false,
+    });
+
+    const diagnostics = await service.getDiagnostics();
+    expect(diagnostics.ok).toBe(true);
+    if (!diagnostics.ok) throw new Error('expected diagnostics');
+    const serialized = JSON.stringify(diagnostics.report);
+    expect(diagnostics.report).toMatchObject({
+      schemaVersion: 1, version: '1.2.3', platform: 'darwin', arch: 'arm64',
+    });
+    expect(serialized).not.toContain('PRIVATE_SESSION');
+    expect(serialized).not.toContain('PRIVATE_RUN');
+    expect(serialized).not.toContain('Codex');
+
+    await expect(service.saveNotifications({
+      notifications: { enabled: true, attention: false, terminal: true, showTitles: false },
+    })).resolves.toEqual({ ok: true });
+    await expect(service.saveNotifications({
+      notifications: { enabled: 'yes', attention: true, terminal: true, showTitles: false },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_request' });
+    const saved = await service.getSnapshot();
+    if (!saved.ok) throw new Error('expected snapshot');
+    expect(saved.notifications).toEqual({
+      enabled: true, attention: false, terminal: true, showTitles: false,
+    });
+
+    // Legacy sources file is migrated with a backup copy of its original bytes.
+    const legacyRoot = join(root, '..', 'legacy-external-config');
+    await mkdir(legacyRoot, { recursive: true });
+    const legacySources = JSON.stringify([{ id: 'codex', name: 'Codex', color: '#68A879', adapter: 'codex', enabled: true }]);
+    await writeFile(join(legacyRoot, 'sources.json'), legacySources);
+    const backupService = new ExternalSourcesService(legacyRoot);
+    const listed = await backupService.listBackups();
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) throw new Error('expected backups');
+    expect(listed.sources).toHaveLength(1);
+    await expect(backupService.restoreBackup({
+      file: 'sources', id: listed.sources[0]!.id,
+    })).resolves.toEqual({ ok: true });
+    await expect(backupService.restoreBackup({
+      file: 'sources', id: 'not-a-backup',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
+  });
 });

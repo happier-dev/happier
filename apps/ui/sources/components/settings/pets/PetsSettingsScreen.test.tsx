@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { router } from 'expo-router';
 import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import {
@@ -1687,5 +1688,25 @@ describe('PetsSettingsScreen', () => {
         expect(deviceOverrideMenu?.props.itemTrigger?.itemProps?.testID).toBeUndefined();
         const desktopOverrideMenu = screen.findAllByType('DropdownMenu')[1];
         expect(desktopOverrideMenu?.props.itemTrigger?.itemProps?.testID).toBeUndefined();
+    });
+
+    it('links to external sources, reminders, backups and diagnostics settings', async () => {
+        const pushSpy = vi.spyOn(router, 'push');
+        try {
+            const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+            const screen = await renderScreen(<PetsSettingsScreen />);
+
+            await screen.pressByTestIdAsync('settings-pets-related-sources');
+            await screen.pressByTestIdAsync('settings-pets-related-reminders');
+            await screen.pressByTestIdAsync('settings-pets-related-backups');
+            await screen.pressByTestIdAsync('settings-pets-related-diagnostics');
+
+            expect(pushSpy).toHaveBeenCalledWith('/settings/external-sources');
+            expect(pushSpy).toHaveBeenCalledWith('/settings/notifications');
+            expect(pushSpy).toHaveBeenCalledWith('/settings/external-sources?section=backups');
+            expect(pushSpy).toHaveBeenCalledWith('/settings/diagnosis');
+        } finally {
+            pushSpy.mockRestore();
+        }
     });
 });

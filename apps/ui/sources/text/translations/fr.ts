@@ -3758,6 +3758,12 @@ export const fr: TranslationStructure = {
         helpDocsSubtitle: 'Ouvre la doc Happier pour la configuration et le dépannage des compagnons.',
         chooseLocalDirectoryTitle: 'Choisir un dossier de compagnon local',
         chooseLocalDirectorySubtitle: 'Prévisualisez et importez un dossier de compagnon Codex ou SourcePet depuis cet ordinateur. Les fichiers d’origine sont conservés.',
+        relatedSettingsTitle: 'Sources et maintenance',
+        relatedSourcesTitle: 'Sources externes et sessions',
+        relatedSourcesSubtitle: 'Examiner la surveillance locale, le suivi et les sessions ouvertes',
+        relatedBackupsTitle: 'Sauvegarde et restauration',
+        relatedBackupsSubtitle: 'Restaurer des sauvegardes validées de configuration des sources externes',
+        relatedDiagnosticsSubtitle: 'Aperçu des diagnostics anonymisés des sources locales',
         detectCodexPetsTitle: 'Détecter les pets Codex',
         detectCodexPetsSubtitle: 'Cherche des pets compatibles dans les homes Codex locaux.',
         detectedCodexPetsTileSubtitle: 'Trouvé dans Codex, prêt à rejoindre cet appareil.',
@@ -11411,7 +11417,27 @@ settingsSession: {
             confirm: 'Supprimer',
             cancel: 'Annuler',
         },
-    }
+    },
+
+    settingsExternalSources: {
+        title: 'Sources externes',
+        unavailable: 'Le service de sources local est indisponible sur cette machine.',
+        refresh: 'Actualiser',
+        sourcesTitle: 'Sources externes',
+        sessionsTitle: 'Sessions externes',
+        noSessions: 'Aucune session externe active ou non lue.',
+        markRead: 'Marquer comme lu',
+        stopTracking: 'Arrêter le suivi',
+        notificationsTitle: 'Rappels',
+        notificationsEnabledSubtitle: 'Les notifications système des sessions externes sont activées.',
+        notificationsDisabledSubtitle: 'Les notifications système des sessions externes sont désactivées par défaut.',
+        backupsTitle: 'Sauvegardes de configuration',
+        backupsEmpty: 'Aucune sauvegarde validée disponible.',
+        restore: 'Restaurer',
+        diagnosticsTitle: 'Aperçu des diagnostics',
+        diagnosticsSubtitle: 'Aperçu des métadonnées anonymisées exportables.',
+        diagnosticsPreviewTitle: 'Charger l’aperçu des diagnostics',
+    },
 };
 
 export type TranslationsFr = typeof fr;

@@ -50,6 +50,7 @@ import { PetsAnimationSettingsSection } from './petsSettingsScreen/PetsAnimation
 import { PetsDesktopOverlaySettingsSection } from './petsSettingsScreen/PetsDesktopOverlaySettingsSection';
 import { PetsLocalLibrarySection } from './petsSettingsScreen/PetsLocalLibrarySection';
 import { PetsOverviewSection } from './petsSettingsScreen/PetsOverviewSection';
+import { PetsRelatedSettingsSection } from './petsSettingsScreen/PetsRelatedSettingsSection';
 import {
     buildImportPayload,
     isDetectedPet,
@@ -556,6 +557,8 @@ export function PetsSettingsScreen() {
                 selectedPetSource={selectedPetPackage.source}
                 onAnimationSpeedChange={handleAnimationSpeedChange}
             />
+
+            <PetsRelatedSettingsSection />
 
             {accountPetsEnabled ? (
                 <PetsAccountLibrarySection

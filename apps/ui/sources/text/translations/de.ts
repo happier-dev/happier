@@ -3758,6 +3758,12 @@ export const de: TranslationStructure = {
         helpDocsSubtitle: 'Die Happier-Docs zu Einrichtung und Fehlersuche für Begleiter öffnen.',
         chooseLocalDirectoryTitle: 'Lokalen Haustierordner auswählen',
         chooseLocalDirectorySubtitle: 'Vorschau und Import eines Codex- oder SourcePet-Haustierordners von diesem Computer. Originaldateien bleiben erhalten.',
+        relatedSettingsTitle: 'Quellen und Wartung',
+        relatedSourcesTitle: 'Externe Quellen und Sitzungen',
+        relatedSourcesSubtitle: 'Lokale Überwachung, Verfolgung und geöffnete Sitzungen prüfen',
+        relatedBackupsTitle: 'Sicherung und Wiederherstellung',
+        relatedBackupsSubtitle: 'Validierte lokale Sicherungen der externen Quellenkonfiguration wiederherstellen',
+        relatedDiagnosticsSubtitle: 'Anonymisierte lokale Quellendiagnose anzeigen',
         detectCodexPetsTitle: 'Codex-Pets erkennen',
         detectCodexPetsSubtitle: 'In lokalen Codex-Homes nach kompatiblen Pets suchen.',
         detectedCodexPetsTileSubtitle: 'In Codex gefunden und bereit für dieses Gerät.',
@@ -11424,7 +11430,27 @@ settingsSession: {
             confirm: 'Löschen',
             cancel: 'Abbrechen',
         },
-    }
+    },
+
+    settingsExternalSources: {
+        title: 'Externe Quellen',
+        unavailable: 'Der lokale Quellendienst ist auf diesem Rechner nicht verfügbar.',
+        refresh: 'Aktualisieren',
+        sourcesTitle: 'Quellen',
+        sessionsTitle: 'Sitzungen',
+        noSessions: 'Keine aktiven oder ungelesenen externen Sitzungen.',
+        markRead: 'Als gelesen markieren',
+        stopTracking: 'Überwachung beenden',
+        notificationsTitle: 'Erinnerungen',
+        notificationsEnabledSubtitle: 'Systembenachrichtigungen für externe Sitzungen sind aktiviert.',
+        notificationsDisabledSubtitle: 'Systembenachrichtigungen für externe Sitzungen sind standardmäßig aus.',
+        backupsTitle: 'Konfigurationssicherungen',
+        backupsEmpty: 'Noch keine validierten Sicherungen verfügbar.',
+        restore: 'Wiederherstellen',
+        diagnosticsTitle: 'Diagnosevorschau',
+        diagnosticsSubtitle: 'Vorschau anonymisierter Metadaten zum Export.',
+        diagnosticsPreviewTitle: 'Diagnosevorschau laden',
+    },
 };
 
 export type TranslationsDe = typeof de;

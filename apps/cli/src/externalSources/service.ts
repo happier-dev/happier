@@ -8,6 +8,9 @@ import type {
   ExternalSourceSessionOpenResponseV1,
   ExternalSourceSessionV1,
   ExternalSourcesSnapshotResponseV1,
+  ExternalSourcesDiagnosticsResponseV1,
+  ExternalSourcesBackupsResponseV1,
+  ExternalSourcesConfigMutationResponseV1,
 } from '@happier-dev/protocol';
 
 import {
@@ -35,6 +38,8 @@ import {
 } from './index';
 import { importInbox } from './importInbox';
 import { NotificationLedger, type Notice } from './notifications';
+import { createDiagnostics } from './diagnostics';
+import { validateNotifications } from './notificationPreferences';
 import { inspectApplication, launchCapability, resolveInstalledApplication, type LaunchProfile } from './launch';
 
 export type ExternalSourcesServiceDeps = Readonly<{
@@ -44,6 +49,9 @@ export type ExternalSourcesServiceDeps = Readonly<{
   openExternal?: (target: Readonly<{ url?: string; appPath?: string }>) => Promise<boolean>;
   resolveInstalledApplication?: typeof resolveInstalledApplication;
   inspectApplication?: typeof inspectApplication;
+  version?: string;
+  platform?: string;
+  arch?: string;
 }>;
 
 type PreferencesRecord = Record<string, unknown>;
@@ -436,6 +444,127 @@ export class ExternalSourcesService {
         this.monitoring = previousMonitoring;
         this.preferences = previousPreferences;
         return { ok: false, errorCode: 'internal_error', error: 'Unable to persist tracking state.' };
+      }
+      return { ok: true };
+    });
+  }
+
+  async getDiagnostics(): Promise<ExternalSourcesDiagnosticsResponseV1> {
+    return this.serial(async () => {
+      try {
+        await this.refresh(this.nowMs());
+      } catch {
+        return { ok: false, errorCode: 'internal_error', error: 'External sources diagnostics failed.' };
+      }
+      const connections = this.connections();
+      const report = createDiagnostics({
+        version: this.deps.version ?? process.env.HAPPIER_CLI_VERSION ?? 'unknown',
+        platform: this.deps.platform ?? process.platform,
+        arch: this.deps.arch ?? process.arch,
+        sources: this.sources,
+        sessions: this.store.sessions,
+        connections,
+        errors: this.configurationIssues.map((issue) => `config-${issue.code}`),
+      });
+      return {
+        ok: true,
+        report: {
+          schemaVersion: 1 as const,
+          generatedAt: report.generatedAt,
+          version: report.version,
+          platform: report.platform,
+          arch: report.arch,
+          sources: report.sources as unknown as Array<Record<string, unknown>>,
+          sessions: report.sessions as unknown as Array<Record<string, unknown>>,
+          counts: report.counts as Record<string, number>,
+          errors: report.errors,
+        },
+      };
+    });
+  }
+
+  async listBackups(): Promise<ExternalSourcesBackupsResponseV1> {
+    return this.serial(async () => {
+      try {
+        await this.initialize();
+        const [preferences, sources] = await Promise.all([
+          this.config.listBackups('preferences'),
+          this.config.listBackups('sources'),
+        ]);
+        return { ok: true, preferences, sources };
+      } catch {
+        return { ok: false, errorCode: 'internal_error', error: 'Unable to list configuration backups.' };
+      }
+    });
+  }
+
+  async restoreBackup(raw: unknown): Promise<ExternalSourcesConfigMutationResponseV1> {
+    return this.serial(async () => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      }
+      const record = raw as Record<string, unknown>;
+      if ((record.file !== 'preferences' && record.file !== 'sources')
+        || typeof record.id !== 'string' || !record.id || record.id.length > 1000
+        || Object.keys(record).some((key) => !['file', 'id'].includes(key))) {
+        return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      }
+      try {
+        await this.initialize();
+        await this.config.restore(record.file, record.id);
+        const loaded = await this.config.initialize();
+        this.preferences = { ...loaded.preferences };
+        this.sources = loaded.sources ?? [];
+        this.configurationIssues = loaded.issues;
+        try {
+          this.monitoring = validateMonitoring(this.preferences.monitoring ?? {});
+        } catch {
+          this.monitoring = { staleAfterSeconds: 120, profiles: {}, manualEnds: {} };
+        }
+        try {
+          this.experience = validateExperience(this.preferences.experience ?? {});
+        } catch {
+          this.experience = validateExperience({});
+        }
+        return { ok: true };
+      } catch (error) {
+        const code = (error as Error).message;
+        if (code === 'Unknown backup' || code === 'Invalid backup ID' || code === 'Invalid backup') {
+          return { ok: false, errorCode: 'not_found', error: 'Configuration backup was not found.' };
+        }
+        return { ok: false, errorCode: 'internal_error', error: 'Unable to restore configuration backup.' };
+      }
+    });
+  }
+
+  async saveNotifications(raw: unknown): Promise<ExternalSourcesConfigMutationResponseV1> {
+    return this.serial(async () => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      }
+      const record = raw as Record<string, unknown>;
+      if (!record.notifications || typeof record.notifications !== 'object' || Array.isArray(record.notifications)
+        || Object.keys(record).some((key) => key !== 'notifications')) {
+        return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      }
+      let notifications;
+      try {
+        notifications = validateNotifications(record.notifications);
+      } catch {
+        return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      }
+      await this.initialize();
+      const nextExperience = { ...this.experience, notifications };
+      const previousExperience = this.experience;
+      const previousPreferences = this.preferences;
+      this.experience = nextExperience;
+      this.preferences = { ...this.preferences, experience: nextExperience };
+      try {
+        await this.persistPreferences();
+      } catch {
+        this.experience = previousExperience;
+        this.preferences = previousPreferences;
+        return { ok: false, errorCode: 'internal_error', error: 'Unable to save notification preferences.' };
       }
       return { ok: true };
     });

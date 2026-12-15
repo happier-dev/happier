@@ -3844,6 +3844,12 @@ export const ca: TranslationStructure = {
         helpDocsSubtitle: 'Obre la documentació de Happier per configurar i diagnosticar la companya.',
         chooseLocalDirectoryTitle: 'Tria una carpeta de mascota local',
         chooseLocalDirectorySubtitle: 'Previsualitza i importa una carpeta de mascota de Codex o SourcePet d’aquest ordinador. Els fitxers originals es conserven.',
+        relatedSettingsTitle: 'Fonts i manteniment',
+        relatedSourcesTitle: 'Fonts externes i sessions',
+        relatedSourcesSubtitle: 'Revisa el monitoratge local, el seguiment i les sessions obertes',
+        relatedBackupsTitle: 'Còpia i restauració',
+        relatedBackupsSubtitle: 'Restaura còpies validades de configuració de fonts externes locals',
+        relatedDiagnosticsSubtitle: 'Previsualització de diagnòstics anonimitzats de fonts locals',
         detectCodexPetsTitle: 'Detecta mascotes de Codex',
         detectCodexPetsSubtitle: 'Cerca mascotes compatibles als Codex homes locals.',
         detectedCodexPetsTileSubtitle: 'Trobada a Codex i a punt d’unir-se a aquest dispositiu.',
@@ -11328,7 +11334,27 @@ settingsSession: {
         friendRequestGeneric: 'Nova sol·licitud d\'amistat',
         friendAccepted: ({ name }: { name: string }) => `Ara ets amic de ${name}`,
         friendAcceptedGeneric: 'Sol·licitud d\'amistat acceptada',
-    }
+    },
+
+    settingsExternalSources: {
+        title: 'Fonts externes',
+        unavailable: 'El servei local de fonts no està disponible en aquest ordinador.',
+        refresh: 'Actualitza',
+        sourcesTitle: 'Fonts',
+        sessionsTitle: 'Sessions externes',
+        noSessions: 'No hi ha sessions externes actives ni sense llegir.',
+        markRead: 'Marca com a llegida',
+        stopTracking: 'Atura el seguiment',
+        notificationsTitle: 'Recordatoris',
+        notificationsEnabledSubtitle: 'Les notificacions del sistema per a sessions externes estan activades.',
+        notificationsDisabledSubtitle: 'Les notificacions del sistema per a sessions externes estan desactivades per defecte.',
+        backupsTitle: 'Còpies de configuració',
+        backupsEmpty: 'Encara no hi ha còpies validades disponibles.',
+        restore: 'Restaura',
+        diagnosticsTitle: 'Previsualització de diagnòstic',
+        diagnosticsSubtitle: 'Previsualització de metadades anonimitzades exportables.',
+        diagnosticsPreviewTitle: 'Carrega la previsualització de diagnòstic',
+    },
 } as const;
 
 export type TranslationsCa = typeof ca;
