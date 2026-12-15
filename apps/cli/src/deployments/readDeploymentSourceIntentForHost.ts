@@ -28,7 +28,7 @@ import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { fetchWorkspaceCommitRef, requireWorkspaceCommitRepository, resolveWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
-import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, selectScmRequesterCustody } from '@/scm/accountScope';
+import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, selectActionRequesterCustody } from '@/scm/accountScope';
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
@@ -164,9 +164,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     if (publishedGitProviders && !repository) return refuse('repository_required');
     const needsWorkspace = folder !== undefined || repository && (publishedGitProviders !== undefined || request.requireWorkspace !== false);
     if (needsWorkspace) await requireWorkspaceRequester(request.context, host.resolveRequesterIdentity);
-    const custody = repository ? selectScmRequesterCustody({ machineAdmission: request.context.machineAdmission,
-        callerInputAuthorization: readHostReviewedChildOriginalAuthorizationV1(request.context)
-            ?? request.context.externalActionExecutionAuthorization }, true) : undefined;
+    const custody = repository ? selectActionRequesterCustody(request.context) : undefined;
     const withRepositoryCredentials = custody?.kind === 'another_account' ? <T>(effect: () => T): T =>
         readScmRequesterCredentials() === undefined ? runWithAdmittedScmRequesterCredentials(null, effect) : effect() : undefined;
     // Local reads need the scope too: in a partial checkout Git fetches a missing object on demand.

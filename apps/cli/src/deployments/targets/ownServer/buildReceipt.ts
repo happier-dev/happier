@@ -24,6 +24,7 @@ import { recordDeploymentSourceProgress } from './sourceOperationLog';
 import { captureOwnServerDeploymentSource, replaceOwnServerDeploymentSource } from './sourceProvenance';
 import type { OwnServerDeploymentReceipt, OwnServerDeploymentRequest, OwnServerDeploymentResult, OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
+import { selectActionRequesterCustody } from '@/scm/accountScope';
 
 type BuildSecretRevision = NonNullable<OwnServerDeploymentDetailsV1['buildSecretRevisions']>[number];
 function refuse(code: string): never { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); }
@@ -146,6 +147,11 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             deploymentRevision: initial.receipt.deployment.revision, state: 'running' };
         if (!isDeepStrictEqual(initial.content.images, initial.basis.images)) refuse('outcome_unknown');
         if (initial.basis.buildServices?.length && initial.content.sourceIntent.kind === 'stored') refuse('needs_repository');
+        // A build runs in this Machine owner's daemon with the owner's Docker credentials and agents, so another
+        // Account's Deploy here uses prebuilt images only.
+        if (initial.basis.buildServices?.length && selectActionRequesterCustody(request.context).kind === 'another_account') {
+            refuse('deployment_build_requires_machine_owner');
+        }
         const runtime = await host.runtime.acquire({ ...request, executionRole: 'build',
             materialization: { kind: 'deployment', deploymentId: initial.receipt.deployment.id } }, { ...initial,
                 ...(initial.retainedSourceIntent ? { retainedSourceIntent: initial.retainedSourceIntent } : {}),

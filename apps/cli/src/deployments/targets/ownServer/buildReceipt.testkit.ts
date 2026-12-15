@@ -238,7 +238,10 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
 }>) => Promise<void>, options: Readonly<{ mode?: 'source' | 'mixed' | 'prebuilt' | 'stored' | 'closure'; secretRevision?: number;
     deploymentId?: string; buildSecret?: boolean; revokeAfter?: 'config' | 'build'; registryAccess?: 'pull' | 'pushPull'; failBuild?: boolean;
     coldImages?: boolean; buildReference?: boolean; changingBuildReference?: boolean; secretBuildArgument?: boolean;
-    referenceRemoteConsumer?: boolean; referenceBindAddress?: string; referencePublishedPort?: number; referenceIroh?: boolean; referenceDualPublication?: boolean; referenceNetworkObserved?: boolean }> = {}) {
+    referenceRemoteConsumer?: boolean; referenceBindAddress?: string;
+    /** The app service's Compose build context, as authored. */ appBuildContext?: string;
+    /** Whose admitted Deploy this is on the builder Machine. */ requester?: 'custodian' | 'another_account';
+    /** Carry a reviewed workspace folder as the approved source instead of the repository. */ source?: 'folder'; referencePublishedPort?: number; referenceIroh?: boolean; referenceDualPublication?: boolean; referenceNetworkObserved?: boolean }> = {}) {
     const root = await mkdtemp(join(tmpdir(), 'happier-build-receipt-'));
     const homeServerIdentityId = 'srv_build_receipt';
     const previousConfiguration = { happyHomeDir: configuration.happyHomeDir, settingsFile: configuration.settingsFile,
@@ -263,7 +266,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
         const usesBuildSecret = options.buildSecret !== false;
         const model = { services: {
             app: { image: 'example/app:reviewed', ...(sourceBuildServices.includes('app') ? {
-                build: { context: '.', ...(options.secretBuildArgument ? { args: { CANARY: '${BUILD_TOKEN}' } } : {}), ...(usesBuildSecret ? { secrets: ['token'] } : {}) } } : {}),
+                build: { context: options.appBuildContext ?? '.', ...(options.secretBuildArgument ? { args: { CANARY: '${BUILD_TOKEN}' } } : {}), ...(usesBuildSecret ? { secrets: ['token'] } : {}) } } : {}),
                 environment: { RUNTIME_TOKEN: '${RUNTIME_TOKEN:?required}' },
                 ...(options.mode === 'closure' ? { depends_on: ['worker'] } : {}) },
             worker: { image: 'example/worker:reviewed', ...(sourceBuildServices.includes('worker') ? { build: { context: '.' } } : {}) },
@@ -430,6 +433,14 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                 receipt.content.images.push(image);
             }
         }
+        if (options.source === 'folder' && receipt.content.sourceIntent.kind === 'repository') {
+            // The fixture still materializes from its repository; only paths that stop before materialization use a folder.
+            const compose = structuredClone(receipt.content.sourceIntent.compose);
+            if (!compose) throw new Error('Compose fixture required');
+            receipt.content.sourceIntent = { kind: 'folder', workspaceId: 'member-workspace', compose,
+                manifestFingerprint: source.manifestFingerprint, fileCount: 2, totalBytes: 64, excludedPaths: [] };
+            environment.content.definition = { kind: 'folder', workspaceId: 'member-workspace', compose: structuredClone(compose) };
+        }
         receipt.content.ownServer = { approvedInputBasis: { v: 1, environmentId: environment.environment.id,
             environmentRevision: environment.environment.revision, targetLinkId: link.id, targetLinkRevision: link.revision,
             sourceIntent: receipt.content.sourceIntent, ...projection,
@@ -458,7 +469,8 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                 // Native Compose resolves local build paths against the source
                 // project directory even for --no-interpolate config output.
                 for (const service of Object.values(value.services) as { build?: { context: string } }[]) {
-                    if (service.build) service.build.context = resolve(request.args[request.args.indexOf('--project-directory') + 1], service.build.context);
+                    // Like Compose, a remote context (URL or Git address) is kept as written.
+                    if (service.build && !/^(?:[a-z][a-z0-9+.-]*:\/\/|git@)/iu.test(service.build.context)) service.build.context = resolve(request.args[request.args.indexOf('--project-directory') + 1], service.build.context);
                 }
                 if (options.revokeAfter === 'config') runtimeCurrent = false;
                 return { exitCode: 0, stdout: JSON.stringify(value) };
@@ -570,7 +582,9 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
             contentBodyVersion: receipt.deployment.contentBodyVersion }, receipt: { ok: true,
             environmentId: environment.environment.id, revision: environment.environment.revision, deploymentId: receipt.deployment.id,
             deploymentRevision: receipt.deployment.revision, state: 'running' },
-            context: { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
+            context: { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} },
+                ...(options.requester ? { machineAdmission: { actorAccountId: options.requester === 'another_account' ? 'member-account' : 'owner-account',
+                    custodianAccountId: 'owner-account', machineId: 'builder-c', installationId: 'installation-c', role: 'use' as const, encryptionMode: 'plain' as const } } : {}) } };
         await run({ host, request, receipt, environment, referenceEnvironment, history, boundaryActivity, nativeRequests, root,
             deploymentRoot: sourceAdmission.deploymentRoot, environmentInstanceId: sourceAdmission.environmentInstanceId,
             sourceTargetPath: resolveDeploymentSourcePathForHost(sourceAdmission),

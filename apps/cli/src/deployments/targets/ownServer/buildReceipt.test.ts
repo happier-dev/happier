@@ -46,6 +46,27 @@ describe('admitted builder receipt production', () => {
             expect(nativeRequests.some(call => call.args.includes('bake') && !call.args.includes('--print'))).toBe(false);
         }, { secretBuildArgument: reason === 'secret_build_argument' });
     });
+    // Candidate blocker 49: the build runs in the Machine owner's daemon, with the owner's Docker config and agents.
+    it.each(['another_account', 'custodian'] as const)('builds only for the Machine owner, never for another Account\'s Deploy (%s)', async requester => {
+        await withBuilder(async ({ host, request, nativeRequests }) => {
+            const result = await buildOwnServerDeploymentReceipt(host, request);
+            const built = nativeRequests.some(call => call.args[0] === 'buildx' && call.args.includes('bake') && !call.args.includes('--print'));
+            if (requester === 'custodian') {
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                expect(built).toBe(true);
+                return;
+            }
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'deployment_build_requires_machine_owner' });
+            expect(built).toBe(false);
+        }, { requester, appBuildContext: 'https://git.example.test/member/app.git#main' });
+    });
+    it('refuses another Account\'s build from a reviewed workspace folder on this Machine', async () => {
+        await withBuilder(async ({ host, request, nativeRequests }) => {
+            const result = await buildOwnServerDeploymentReceipt(host, request);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'deployment_build_requires_machine_owner' });
+            expect(nativeRequests.some(call => call.args[0] === 'buildx')).toBe(false);
+        }, { requester: 'another_account', source: 'folder' });
+    });
     it('executes the approved build after the trusted native tool version changes', async () => {
         await withBuilder(async ({ host, request, receipt, nativeRequests }) => {
             receipt.content.ownServer!.approvedInputBasis.toolVersion = 'reviewed-older-version';

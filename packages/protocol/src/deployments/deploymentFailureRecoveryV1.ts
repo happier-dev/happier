@@ -159,6 +159,7 @@ const recoveries = {
         'This platform deploys from a repository definition. Create an Environment that deploys from a repository, or run this stored definition on your own server.',
         'source', 'Open Source details'),
     repository_required: recovery('This deployment needs a repository. Choose one for the project before deploying.', 'source', 'Choose repository'),
+    deployment_build_requires_machine_owner: recovery("This machine builds only for its owner, because a build here would use the owner's credentials. Prebuilt images still deploy here, or choose one of your own machines to build.", 'machines', 'Choose machine'),
     needs_repository: recovery('The selected operation needs repository files. Link a repository source and review the operation again.', 'source', 'Link repository'),
     source_access_denied: recovery('You cannot manage the selected project source. Ask its owner for access or choose a source you can manage.', 'source', 'Review source access'),
     source_changed: recovery('The project source changed after preparation. Reload it and review the deployment from the current source.', 'source', 'Reload project source'),

@@ -135,6 +135,7 @@ const reachableFailures = [
     ['deployment_source_data_kept', 'settings'],
     ['repository_required', 'source'],
     ['needs_repository', 'source'],
+    ['deployment_build_requires_machine_owner', 'machines'],
     ['source_access_denied', 'source'],
     ['source_changed', 'source'],
     ['source_identity_mismatch', 'source'],

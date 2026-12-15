@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readHostReviewedChildOriginalAuthorizationV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 
 const requesterAccount = new AsyncLocalStorage<Readonly<{ accountId: string;
   executionAuthorization?: ExternalActionExecutionAuthorizationV1; workflowOriginSessionId?: string }>>();
@@ -89,6 +90,13 @@ export function selectScmRequesterCustody(context: ScmCustodyIngress | undefined
     || binding && binding.accountId !== binding.custodianAccountId ? 'another_account'
     : admission || binding ? 'custodian' : 'unattributed';
   return { kind, ...(authorization ? { authorization } : {}) };
+}
+
+/** The same decision for an Action this Machine runs (a Deploy's source read and its build): the Machine admission,
+ * or the Action's own authorization, where a reviewed child carries its parent's original one. */
+export function selectActionRequesterCustody(context: ActionExecutorContext): ScmRequesterCustody {
+  return selectScmRequesterCustody({ machineAdmission: context.machineAdmission,
+    callerInputAuthorization: readHostReviewedChildOriginalAuthorizationV1(context) ?? context.externalActionExecutionAuthorization }, true);
 }
 
 const requesterCredentials = new AsyncLocalStorage<ScmRequesterCredentials>();
