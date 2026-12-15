@@ -467,6 +467,9 @@ require('node:readline').createInterface({ input: socket }).on('line', line => {
       const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
       const red = readFileSync('value', 'utf8') === 'red\\n';
       appendFileSync(${JSON.stringify(phases)}, red ? 'RED\\n' : 'GREEN\\n');
+      for (const name of ['HAPPIER_EXACT_WAIT', 'HAPPIER_EXACT_RESUME']) {
+        if (Object.hasOwn(process.env, name)) appendFileSync(${JSON.stringify(phases)}, 'Inherited ' + name + '\\n');
+      }
       if (red && ${keepLifeline} && !existsSync(${JSON.stringify(dropped)})) {
         writeFileSync(${JSON.stringify(held)}, '');
       }

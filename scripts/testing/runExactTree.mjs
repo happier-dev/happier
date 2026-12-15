@@ -107,6 +107,7 @@ const waitingPhase = process.env.HAPPIER_EXACT_WAIT === '1' ? process.env.HAPPIE
 
 async function runAdmittedPhase([name, tree, revision, expected, requestedAt, selection], signal) {
   if (waitingPhase) await unlink(waitingPhase);
+  delete process.env.HAPPIER_EXACT_WAIT;
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools,
     serverSource, command, tests } = await readWorkerRequest();
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
@@ -170,6 +171,8 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
   if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
   }
+  const resumePhase = process.env.HAPPIER_EXACT_RESUME;
+  delete process.env.HAPPIER_EXACT_RESUME;
   await assertWorkerDisk(scratch);
   const commits = new Map(git(repository, ['log', '-3', '--format=%T %H', `refs/heads/${ref}`, '--'])
     .split('\n').map(line => line.split(' ')));
@@ -200,7 +203,7 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
     }
   }
   for (const { name, tree, expected } of phases) {
-    if (name === 'RED' && process.env.HAPPIER_EXACT_RESUME === 'GREEN') continue;
+    if (name === 'RED' && resumePhase === 'GREEN') continue;
     signal.throwIfAborted();
     if (waitingPhase) await writeFile(waitingPhase, name + '\n');
     const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [

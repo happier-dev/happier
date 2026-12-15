@@ -23,6 +23,7 @@ while (( !cancelled )) && IFS= read -r request < "$frame"; do
   if (( cancelled )); then wait "$pid" 2>/dev/null; fi
   if (( write_failed && !status )); then status=126; fi
   if (( cancelled || status != 255 )) || [[ -n $phase ]]; then break; fi
+  echo "[exact-tree] SSH connection to $worker dropped. Waiting before checking whether validation can resume." >&2
   # Stagger the single recovery over the fleet's one-minute resubmission window.
   sleep "$((1 + RANDOM % 60))" &
   delay=$!
