@@ -98,6 +98,22 @@ function checkoutHunksMatch(landed, dirty, update) {
     hunk.oldLine === expected[i].oldLine && hunk.body === expected[i].body);
 }
 
+// A clean three-way merge can still insert a draft twice. Compare only whole
+// new blocks in disjoint insertions, not replacements or punctuation alone.
+function duplicatesNewInsertion(dirty, update, readParent) {
+  const insertions = dirty.filter(edit => !edit.oldCount).map(edit => '\n' + edit.body);
+  if (!insertions.length) return false;
+  let parent;
+  for (const hunk of update) {
+    if (hunk.oldCount || !insertions.some(body => body.includes('\n' + hunk.body))) continue;
+    const block = hunk.added.join('\n');
+    if (!/[\p{L}\p{N}]/u.test(Buffer.from(block, 'latin1').toString('utf8'))) continue;
+    parent ??= '\n' + readParent() + '\n';
+    if (!parent.includes('\n' + block + '\n')) return true;
+  }
+  return false;
+}
+
 function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths } = {}) {
   const git = gitAt(cwd, env);
   const sharedEnv = { ...env };
@@ -219,9 +235,18 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths } = {}) {
           warn('unproven-preimage', 'File content or mode differs from the committed pre-image');
           continue;
         }
-      } else if (!checkoutHunksMatch(landedHunks, textHunks(dirty), updateHunks)) {
-        warn('unproven-preimage', missing);
-        continue;
+      } else {
+        const dirtyHunks = textHunks(dirty);
+        if (!checkoutHunksMatch(landedHunks, dirtyHunks, updateHunks)) {
+          warn('unproven-preimage', missing);
+          continue;
+        }
+        if (duplicatesNewInsertion(dirtyHunks, updateHunks,
+          () => runGit(cwd, env, ['cat-file', 'blob', `${parent}:${name}`], { encoding: 'latin1' }))) {
+          warn('unproven-preimage', 'The checkout already inserted the landed block at another position');
+          review.push(name);
+          continue;
+        }
       }
       applyProvenUpdate(update, merged);
     } catch (error) {
@@ -272,7 +297,7 @@ function reconcilePublishedCheckout(cwd, env, commit, options) {
       ] : []),
       ...(lane && review.length ? [
         '',
-        `${lane}, please review these paths separately. Additions and deletions were held together. Preserve other lanes’ work and leave intentional origin-only reversals untouched.`,
+        `${lane}, please review these paths separately. Reconciliation held the entire file to avoid repeating an insertion or removing existing work. Preserve other lanes’ work and leave intentional origin-only reversals untouched.`,
         '',
         ...review.map(name => `- ${JSON.stringify(name)}`),
       ] : []),

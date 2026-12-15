@@ -535,6 +535,70 @@ function checkoutDrift(stderr) {
   return JSON.parse(diagnostic.slice(prefix.length));
 }
 
+test('reconciliation holds a whole file when the checkout inserted its new block elsewhere', t => {
+  const f = fixture(t);
+  const boardPath = path.join(f.cwd, BOARD_PATH);
+  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
+  fs.writeFileSync(boardPath, '# Board\n');
+  const parent = 'top\na\nb\nc\nd\ne\nbottom\n';
+  const first = 'export const value = 42;\n';
+  const block = 'begin\n  detail\nend\n';
+  for (const name of ['earlier', 'later']) f.write(name, parent);
+  f.git('add', '--', 'earlier', 'later');
+  f.git('commit', '-qm', 'test: common preimage');
+  f.write('earlier', parent.replace('bottom', block + 'bottom'));
+  f.write('later', parent.replace('a\n', first + 'a\n') + 'also landed\n');
+  f.git('add', '--', 'earlier', 'later');
+  f.git('commit', '-qm', 'test: land new blocks\n\nLane: FIXTURE-REPLAY');
+  f.write('later', 'foreign staging\n');
+  f.git('add', '--', 'later');
+  const earlier = parent.replace('a\n', block + 'a\n');
+  const later = parent.replace('b\n', 'foreign\n' + first + 'other\nb\n');
+  f.write('earlier', earlier);
+  f.write('later', later);
+
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--reconcile-commit', 'HEAD', path.join(f.cwd, '.git')], { cwd: f.cwd, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'later'), 'utf8'), later);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'earlier'), 'utf8'), earlier);
+  assert.equal(f.git('show', ':later'), 'foreign staging\n');
+  const records = fs.readFileSync(path.join(f.cwd, '.git/checkout-drift.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(records.map(row => [row.path, row.reason]), [['earlier', 'unproven-preimage'], ['later', 'unproven-preimage']]);
+  const board = fs.readFileSync(boardPath, 'utf8');
+  const headings = readBoardHeadings(board);
+  assert.deepEqual(headings.map(h => [h.kind, ...h.entries.map(entry => entry.base)]), [['ASK', 'FIXTURE-REPLAY']]);
+  assert.match(board, /"earlier"/);
+  assert.match(board, /"later"/);
+});
+
+test('reconciliation still merges disjoint edits sharing punctuation, prior text, partial blocks or replacement lines', t => {
+  const f = fixture(t);
+  const parent = 'top\nstart\nmiddle\nother\nusage\nend\n';
+  const cases = [
+    ['punctuation', '}\n', '}\nusage\n'],
+    ['repeated', 'middle\n', 'middle\nusage\n'],
+    ['partial', 'open\nentry\nclose\n', 'entry\nusage\n'],
+    ['replacement', 'result\n', 'result\n'],
+  ];
+  for (const [name] of cases) f.write(name, parent);
+  const names = cases.map(([name]) => name);
+  f.git('add', '--', ...names);
+  f.git('commit', '-qm', 'test: common preimage');
+  for (const [name, added] of cases) f.write(name, parent.replace('start', added + 'start'));
+  f.git('add', '--', ...names);
+  f.git('commit', '-qm', 'test: disjoint insertions');
+  for (const [name, , dirty] of cases) f.write(name, parent.replace('usage\n', dirty));
+
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--reconcile-commit', 'HEAD', path.join(f.cwd, '.git')], { cwd: f.cwd, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  for (const [name, added, dirty] of cases) {
+    assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'),
+      parent.replace('start', added + 'start').replace('usage\n', dirty), name);
+  }
+});
+
 test('reports a conflicting checkout hunk without overwriting it or failing the committed packet', async t => {
   const f = fixture(t);
   const patchFile = path.join(f.cwd, 'selected.patch');
