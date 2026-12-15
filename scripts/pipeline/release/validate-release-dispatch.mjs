@@ -11,6 +11,8 @@ import { resolvePackagePublicationTargets } from './resolve-bump-plan.mjs';
 import { releaseTargets } from './component-registry.mjs';
 import { validateReleaseValidationRefinements } from '../release-validation/resolve-validation-plan.mjs';
 
+export const RELEASE_CONTROL_BRANCHES = Object.freeze(['dev', 'preview', 'main']);
+
 const SHA = /^[0-9a-f]{40}$/u;
 const OPERATION = /^rel_[A-Za-z0-9_-]{8,80}$/u;
 const ATTEMPT = /^attempt_[1-9][0-9]*$/u;
@@ -149,7 +151,7 @@ export function validateReleaseDispatch(input) {
     : environment === 'production' ? 'main' : 'preview';
   const compareLabel = `${baseRef}..${sourceRef}`;
 
-  if (input.eventName === 'workflow_dispatch' && !['dev', 'preview', 'main'].includes(text(input.refName))) {
+  if (input.eventName === 'workflow_dispatch' && !RELEASE_CONTROL_BRANCHES.includes(text(input.refName))) {
     throw new Error(`Refusing workflow_dispatch from untrusted ref '${text(input.refName)}'.`);
   }
   const deployTargets = text(input.deployTargets).toLowerCase().replaceAll(/\s/gu, '').split(',').filter(Boolean);

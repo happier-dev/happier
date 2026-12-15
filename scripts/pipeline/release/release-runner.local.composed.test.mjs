@@ -8,7 +8,7 @@ const sourceSha = 'a'.repeat(40);
 const controlSha = 'b'.repeat(40);
 const operationId = 'rel_f1fixture';
 
-async function fixture(t, environment, npmError, { mode = 'local', legacyTail = false } = {}) {
+async function fixture(t, environment, npmError, { mode = 'local', profile = 'stable' } = {}) {
   const operationDir = await mkdtemp(join(tmpdir(), 'release-operation-'));
   t.after(() => rm(operationDir, { recursive: true, force: true }));
   const { runRelease } = await import('./release-runner.mjs');
@@ -27,7 +27,7 @@ async function fixture(t, environment, npmError, { mode = 'local', legacyTail = 
     admit: async () => {
       admissionCount++;
       return { environment, sourceSha, controlSha, operationId, ciRunId: '23', repository: 'happier-dev/happier',
-        versions: { cli: environment === 'dev' ? '1.2.3-dev.1' : '1.2.3' }, legacyTail,
+        profile, versions: { cli: environment === 'dev' ? '1.2.3-dev.1' : '1.2.3' },
         bumpPlan: { publish_cli_binaries: true, publish_cli: true } };
     },
     execute: async (node, { env, admitted }) => {
@@ -62,7 +62,7 @@ test('F1 builds selected CLI targets, leaves npm parallel with CLI promotion, an
   const f = await fixture(t, 'production');
   const error = f.result.then(() => new Promise(() => {}), (cause) => { throw cause; });
   await Promise.race([f.cliUsable, error]);
-  assert.ok(!f.executed.some((id) => id.startsWith('terminal:')));
+  assert.ok(!f.executed.some((id) => ['terminal:main', 'terminal:latest', 'terminal:sync-dev'].includes(id)));
   f.finishNpm();
   const status = await f.result;
   assert.equal(f.count(), 1);
@@ -80,27 +80,29 @@ test('dev finishes with a durable pending npm URL while CLI is already usable', 
   const status = await f.result;
   f.finishNpm();
   assert.ok(f.executed.includes('cli:promote'));
-  assert.ok(!f.executed.some((id) => id.startsWith('terminal:')));
+  assert.deepEqual(f.executed.filter((id) => id.startsWith('terminal:')), ['terminal:verify']);
   const npm = status.surfaces.find(({ id }) => id === 'npm:publish');
   assert.equal(npm.result, 'pending');
   assert.match(npm.identity.hostedRun.url, /github\.com\/happier-dev\/happier\/actions\/runs\/\d+$/u);
   assert.equal(JSON.parse(await readFile(join(f.operationDir, 'release-status.json'))).operationId, operationId);
 });
 
-test('F2 stable hosted transition releases its verified CLI result while the legacy tail owns the npm wait', async (t) => {
-  const f = await fixture(t, 'production', undefined, { mode: 'hosted', legacyTail: true });
-  const detached = await f.npmStarted;
-  f.finishNpm();
-  assert.equal(detached, true);
-  const status = await f.result;
-  assert.equal(f.count(), 1);
-  assert.equal(status.surfaces.find(({ id }) => id === 'cli:promote').result, 'success');
-  const npm = status.surfaces.find(({ id }) => id === 'npm:publish');
-  assert.equal(npm.result, 'pending');
-  assert.equal(npm.required, true);
-  assert.match(npm.identity.hostedRun.url, /github\.com\/happier-dev\/happier\/actions\/runs\/\d+$/u);
-  assert.deepEqual([...new Set(f.dispatched)].sort(), ['darwin', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
-});
+for (const profile of ['stable', 'hotfix']) {
+  test(`O1 hosted ${profile} verifies rolling references but holds all terminal writes for npm`, async (t) => {
+    const f = await fixture(t, 'production', undefined, { mode: 'hosted', profile });
+    const detached = await f.npmStarted;
+    const pending = JSON.parse(await readFile(join(f.operationDir, 'release-status.json')));
+    f.finishNpm();
+    const status = await f.result;
+    assert.equal(detached, false);
+    for (const id of ['terminal:main', 'terminal:latest', 'terminal:issues']) {
+      assert.equal(pending.surfaces.find((surface) => surface.id === id).result, 'pending');
+      assert.equal(status.surfaces.find((surface) => surface.id === id).result, 'success');
+    }
+    assert.equal(status.surfaces.find(({ id }) => id === 'terminal:verify').result, 'success');
+    assert.equal(status.surfaces.some(({ id }) => id === 'terminal:sync-dev'), profile !== 'hotfix');
+  });
+}
 
 test('F4 resumes from the local status projection, reattaches to npm, and does not replay the published graph', async (t) => {
   const operation = await fixture(t, 'production');

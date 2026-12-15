@@ -1,13 +1,14 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
+import { RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
 import { summarizeReleaseStatus } from './summarize-release-status.mjs';
 
 import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 
 function runsInPlace(node, mode, platform) {
-  return mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64' && !node.hosted
+  return node.placement === 'coordinator' || mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64' && !node.hosted
     && ['linux-untrusted', 'linux-release-shared', 'darwin', 'desktop-darwin-build'].includes(node.placement);
 }
 
@@ -26,7 +27,9 @@ export async function runRelease({
   const failures = [];
   const failedNodes = new Set();
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const hasFailedInput = (node) => node.deps.some((id) => failedNodes.has(id) || hasFailedInput(byId.get(id)));
+  const failedInput = (id) => failedNodes.has(id) || hasFailedInput(byId.get(id));
+  const hasFailedInput = (node) => node.deps.some((id) => failedInput(id) && !acceptsFailedInput(node, id));
+  const acceptsFailedInput = (node, id) => node.id === 'terminal:verify' && byId.get(id).bestEffort;
   const nonBlockingSurfaceIds = nodes.filter((node) => node.nonBlocking).map(({ id }) => id);
 
   if (resume || Object.values(admitted.resumeVersions ?? {}).some(Boolean)) {
@@ -61,11 +64,14 @@ export async function runRelease({
   const output = join(operationDir, 'release-status.json');
   const npm = nodes.find(({ id }) => id === 'npm:publish');
   const dockerProducts = byId.get('docker:publish')?.products;
+  const risks = admitted.verificationRisks ?? admitted.risks;
+  const verificationRisks = Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map((id) => [id, Boolean(risks?.[id])]));
   const observe = (id, result, identity = {}) => {
     const version = releaseNodeVersion(admitted, id);
     observations.set(id, { id, result, identity: {
       ...(version && { version }), ...(id === npm?.id && { products: npmProductsForNode(npm) }),
-      ...(id === 'docker:publish' && dockerProducts && { products: dockerProducts }), ...identity,
+      ...(id === 'docker:publish' && dockerProducts && { products: dockerProducts }),
+      ...(id === 'terminal:status' && { verificationRisks }), ...identity,
     } });
   };
   for (const node of nodes) {
@@ -116,6 +122,7 @@ export async function runRelease({
     for (const node of group) pending.delete(node.id);
     const work = Promise.resolve().then(async () => {
       if (hostedRun) return reattach(hostedRun, group, { ...context, detach: false });
+      if (group[0].placement === 'coordinator') return { [key]: {} };
       if (local) {
         const node = group[0];
         return { [node.id]: await execute(node, { ...context, env: node.trusted ? env : allowlistReleaseBuildEnv(env) }) };
@@ -185,7 +192,7 @@ export async function runRelease({
       const ready = new Set([...completed.keys(), ...dispatched]);
       const waiting = new Set(group.nodes);
       for (;;) {
-        const next = [...waiting].filter((node) => node.deps.every((id) => ready.has(id)));
+        const next = [...waiting].filter((node) => node.deps.every((id) => ready.has(id) || acceptsFailedInput(node, id) && failedInput(id)));
         if (!next.length) break;
         for (const node of next) {
           waiting.delete(node);

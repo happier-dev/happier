@@ -46,7 +46,8 @@ test('a Cloudflare release dispatches only the requested publisher even when bot
       admit: () => ({ ...request, sourceSha, legacyTail: true, deployTargets: [target], bumpPlan: {
         deploy_docs_needed: plan.docs.needed, deploy_website_needed: plan.website.needed,
       } }),
-      dispatch: ([node], context) => dispatchReleaseDeploy(node, context, {
+      execute: () => ({}),
+      dispatch: (group, context) => !group[0].workflow ? Object.fromEntries(group.map(({ id }) => [id, {}])) : dispatchReleaseDeploy(group[0], context, {
         command: async (args, body) => {
           if (args.includes('POST')) {
             assert.ok(args.some((arg) => arg.endsWith(`/promote-${target}.yml/dispatches`)));
@@ -64,7 +65,7 @@ test('a Cloudflare release dispatches only the requested publisher even when bot
         },
       }),
     });
-    assert.deepEqual(status.surfaces.map(({ id, result }) => [id, result]), [[`deploy:${target}`, 'success']]);
+    assert.deepEqual(status.surfaces.filter(({ id }) => id.startsWith('deploy:')).map(({ id, result }) => [id, result]), [[`deploy:${target}`, 'success']]);
     assert.equal(status.surfaces[0].identity.hostedRun.id, 45);
     const { fields } = projectHostedReleaseStatus(status, 'success');
     const distribution = JSON.parse(fields.distribution);
@@ -109,7 +110,7 @@ test('historical hosted resume selects unfinished work and an operation checkpoi
       resume_deploy_website_requested: 'true', resume_deploy_website_complete: 'true',
     },
   };
-  assert.deepEqual(planGraph(admitted).map(({ id }) => id), ['deploy:docs']);
+  assert.deepEqual(planGraph(admitted).map(({ id }) => id).filter((id) => id.startsWith('deploy:')), ['deploy:docs']);
   assert.deepEqual(planGraph(admitted, { resumeNodeIds: ['cli:promote'] }).map(({ id }) => id), ['cli:promote']);
 });
 

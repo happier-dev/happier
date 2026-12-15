@@ -1022,12 +1022,13 @@ async function runReleaseWrappedScript({
   const subcommand = String(subcommandRaw ?? '').trim();
 
   if (subcommand === 'release-node') {
-    const { admitHostedNodes, runHostedNodes } = await import('./release/run-release-operation.mjs');
+    const { admitHostedNodes, hostedNodeRequestFromEnvironment, runHostedNodes } = await import('./release/run-release-operation.mjs');
     const { values } = parseArgs({ args: rest, options: {
-      'admit-request': { type: 'string' }, request: { type: 'string' }, out: { type: 'string' },
+      'admit-request': { type: 'string' }, 'admit-request-env': { type: 'boolean' }, request: { type: 'string' }, out: { type: 'string' },
     } });
-    if (values['admit-request']) {
-      await admitHostedNodes(JSON.parse(fs.readFileSync(values['admit-request'], 'utf8')), { repoRoot, output: values.out });
+    if (values['admit-request'] || values['admit-request-env']) {
+      await admitHostedNodes(values['admit-request-env'] ? hostedNodeRequestFromEnvironment(process.env)
+        : JSON.parse(fs.readFileSync(values['admit-request'], 'utf8')), { repoRoot, output: values.out });
     } else {
       await runHostedNodes({
         repoRoot, requestFile: values.request, operationDir: values.out,
@@ -4761,48 +4762,20 @@ async function runReleaseWrappedScript({
             return;
           }
 
-          if (deployEnvironment === 'preview-and-production') {
-            const authorizedPromotionSource = plannedSource ?? await resolvePromotionSource();
-            console.log(`[pipeline] combined release dry-run: preview + production <= ${authorizedPromotionSource.sha}`);
-            console.log(`[pipeline] release profile=${releaseProfile.id}`);
-            console.log('[pipeline] hosted execution reuses this exact source and CI evidence while each channel builds its own embedded-policy artifacts.');
-            return;
-          }
-
+          const authorizedSource = plannedSource ?? await resolvePromotionSource();
+          const { workflow, inputs } = createHostedDispatch(authorizedSource.sha);
           console.log(`[pipeline] release: environment=${deployEnvironment} confirm=${action}`);
           console.log(`[pipeline] release profile=${releaseProfile.id}`);
-
-          const authorizedSource = plannedSource ?? await resolvePromotionSource();
-          const { planGraph } = await import('./release/release-graph.mjs');
-          const { resolveSourceBumpPlan } = await import('./release/resolve-bump-plan.mjs');
-          const planning = deployEnvironment === 'dev' ? {} : resolveSourceBumpPlan({
-            repoRoot, environment: deployEnvironment, sourceSha: authorizedSource.sha,
-            dispatch: {
-              deployTargets, uiExpoAction, desktopMode, forceDeploy, publishUiWeb,
-              baseRef: hotfixBaseRef || (deployEnvironment === 'production' ? 'main' : 'preview'),
-            },
-          });
-          const graph = planGraph({ environment: deployEnvironment, ...planning }, { dryRun: true });
-          console.log(`[pipeline] release plan: source=${promotionSourceBranch}@${authorizedSource.sha}`);
-          for (const { id, placement } of graph) console.log(`- ${id} (${placement})`);
-
+          console.log(`[pipeline] release source: ${promotionSourceBranch}@${authorizedSource.sha}`);
           if (deployEnvironment === 'dev') {
             console.log('[pipeline] dry-run: hosted dispatch is owned by release.yml');
           } else {
             console.log('[pipeline] dry-run: hosted dispatch inputs');
-            console.log('- workflow: release.yml');
+            console.log(`- workflow: ${workflow}`);
           }
-          console.log(`- environment: ${deployEnvironment}`);
-          console.log(`- deploy_targets: ${deployTargets.join(',')}`);
-          console.log(`- force_deploy: ${forceDeploy}`);
-          console.log(`- ui_expo_action: ${uiExpoAction}`);
-          console.log(`- desktop_mode: ${desktopMode}`);
-          console.log(`- confirm: ${action}`);
-          console.log(`- release_profile: ${releaseProfile.id}`);
-          console.log(`- waive_ci: ${waiveCi}`);
-          console.log(`- include_validation_suites: ${includeValidationSuites.join(',') || 'none'}`);
-          console.log(`- waive_validation_suites: ${waiveValidationSuites.join(',') || 'none'}`);
-          if (overrideReason) console.log(`- override_reason: ${overrideReason}`);
+          for (const [key, value] of Object.entries(inputs)) {
+            if (value) console.log(`- ${key}: ${value}`);
+          }
           return;
         }
 }

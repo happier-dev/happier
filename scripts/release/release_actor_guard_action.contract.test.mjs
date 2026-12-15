@@ -86,7 +86,7 @@ test('release actor admission restricts the Actions bot to schedule and admits t
 });
 
 test('the hosted release coordinator receives the release App credentials for node dispatch', () => {
-  const coordinator = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/workflows/release-graph.yml'), 'utf8'));
+  const coordinator = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8'));
   const run = coordinator.jobs.coordinator.steps.find(step => step.run?.includes('release --run hosted'));
   assert.equal(run.env.RELEASE_BOT_APP_ID, '${{ secrets.RELEASE_BOT_APP_ID }}');
   assert.equal(run.env.RELEASE_BOT_PRIVATE_KEY, '${{ secrets.RELEASE_BOT_PRIVATE_KEY }}');

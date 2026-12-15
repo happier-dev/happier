@@ -9,6 +9,7 @@ import { openSync, closeSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
+import { RELEASE_CONTROL_BRANCHES } from './validate-release-dispatch.mjs';
 import { validateCandidateVersions } from './verify-release-candidate-identity.mjs';
 import { parseReleaseVerificationRisks, RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
 import { selectsMobileSubmit } from './lib/ui-release-selection.mjs';
@@ -45,7 +46,6 @@ const RESUMABLE_VERIFIED_SURFACES = new Map([
   ['server_rolling_release', 'serverRolling'],
   ['ui_web_rolling_release', 'uiWebRolling'],
 ]);
-const TRUSTED_RELEASE_CONTROL_BRANCHES = new Set(['dev', 'preview', 'main']);
 const RESUMABLE_WORKFLOW_EVENTS = new Map([
   ['.github/workflows/nightly-dev.yml', new Set(['schedule', 'workflow_dispatch'])],
   ['.github/workflows/release.yml', new Set(['schedule', 'workflow_dispatch'])],
@@ -263,7 +263,7 @@ export function inspectReleaseResumeOrigin(input) {
     || (workflowPath === '.github/workflows/nightly-dev.yml' && input.expected.channel !== 'dev')) {
     throw new Error('[release] resume origin event and channel do not match the scheduled dev release contract');
   }
-  if (!TRUSTED_RELEASE_CONTROL_BRANCHES.has(requiredString(run.head_branch, 'resume origin control branch'))) {
+  if (!RELEASE_CONTROL_BRANCHES.includes(requiredString(run.head_branch, 'resume origin control branch'))) {
     throw new Error('[release] resume origin control branch is not trusted');
   }
   const rerun = input.rerun;
@@ -365,7 +365,9 @@ function resolveOperationResume({ status: value, expected }) {
       hostedRuns[id] = hostedRun;
     }
   }
-  return { sourceSha, controlSha, ciRunId, nodeIds: Object.keys(observed), completed, hostedRuns, observed };
+  const risks = observed['terminal:status']?.identity.verificationRisks;
+  const verificationRisks = risks === undefined ? undefined : parseReleaseVerificationRisks(risks);
+  return { sourceSha, controlSha, ciRunId, verificationRisks, nodeIds: Object.keys(observed), completed, hostedRuns, observed };
 }
 
 export function resolveReleaseResume(input) {
@@ -629,6 +631,57 @@ export async function readHostedReleaseOperationStatus({ repository, channel, ru
   }
 }
 
+/** Select the graph checkpoint first, including on an origin cancelled before aggregate status. */
+export async function readHostedReleaseResume({ repository, channel, runId, sourceSha, operationId,
+  capture = execFileSyncPortable }) {
+  if (!/^[\w.-]+\/[\w.-]+$/u.test(repository) || !/^[1-9][0-9]*$/u.test(String(runId))) {
+    throw new Error('[release] invalid hosted operation origin');
+  }
+  const route = `repos/${repository}/actions/runs/${runId}`;
+  const api = (path, paginate = false) => JSON.parse(String(capture('gh', ['api', path,
+    ...(paginate ? ['--paginate', '--slurp'] : [])], { encoding: 'utf8' })));
+  const originRun = api(route);
+  const artifacts = api(`${route}/artifacts?per_page=100`, true);
+  const graph = await readHostedReleaseOperationStatus({ repository, channel, runId, originRun, artifacts, capture });
+  if (graph) {
+    // During the migration the aggregate retained evidence for products not yet
+    // in the graph. Use that historical record when it is available, unless
+    // the checkpoint is from the final graph.
+    const hasAggregate = flattenArtifacts(artifacts).some((artifact) =>
+      ['happier-release-status', `happier-release-status-${channel}`].includes(artifact.name));
+    if (!hasAggregate || graph.surfaces.some(({ id }) => id === 'terminal:status')) return { graph };
+  }
+
+  const expected = { repository, channel, sourceSha, operationId, workflowPath: '.github/workflows/release.yml' };
+  const inspected = inspectReleaseResumeOrigin({ originRun, artifacts, expected });
+  const dir = await mkdtemp(join(tmpdir(), 'happier-legacy-release-resume-'));
+  try {
+    const archivePath = join(dir, 'status.zip');
+    await downloadReleaseResumeArtifact({ repository, artifactId: inspected.artifactId,
+      digest: inspected.artifactDigest, archivePath, capture });
+    const status = JSON.parse(String(capture('unzip', ['-p', archivePath, 'release-status.json'], { encoding: 'utf8' })));
+    const jobs = api(`${route}/jobs?filter=latest&per_page=50`, true);
+    return { legacy: resolveReleaseResume({ originRun, artifacts, status, jobs,
+      downloadedDigest: inspected.artifactDigest, expected,
+      ...readLegacyReleaseCandidateEvidence(status, expected, capture),
+    }) };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch((error) => console.warn(`[release] resume cleanup: ${error.message}`));
+  }
+}
+
+function readLegacyReleaseCandidateEvidence(status, expected, capture = execFileSyncPortable) {
+  if (!Array.isArray(status?.surfaces) || !status.surfaces.some(legacyPublishedCandidate)) return {};
+  const api = (path, query) => String(capture('gh', ['api', '--paginate',
+    `repos/${expected.repository}/${path}`, '--jq', `${query} | @json`], { encoding: 'utf8' }))
+    .trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const sourceSha = requiredSha(status.sourceSha, 'resume status source SHA');
+  return {
+    publishedReleases: api('releases?per_page=100', '.[] | {tag_name, draft}'),
+    tagRefs: api('git/matching-refs/tags/', `.[] | select(.object.type == "commit" and .object.sha == "${sourceSha}") | {ref, object: {type: .object.type, sha: .object.sha}}`),
+  };
+}
+
 /**
  * Discover the most recent proven production store-build source for each platform.
  * The graph checkpoint records native completion independently of short-lived native archives.
@@ -779,23 +832,12 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (mode === 'resolve') {
     const status = await readJson(String(values['status-json'] ?? ''));
-    let legacyEvidence = {};
-    if (Array.isArray(status?.surfaces) && status.surfaces.some(legacyPublishedCandidate)) {
-      const api = (path, query) => execFileSyncPortable('gh', ['api', '--paginate',
-        `repos/${expected.repository}/${path}`, '--jq', `${query} | @json`], { encoding: 'utf8' })
-        .trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-      const sourceSha = requiredSha(status.sourceSha, 'resume status source SHA');
-      legacyEvidence = {
-        publishedReleases: api('releases?per_page=100', '.[] | {tag_name, draft}'),
-        tagRefs: api('git/matching-refs/tags/', `.[] | select(.object.type == "commit" and .object.sha == "${sourceSha}") | {ref, object: {type: .object.type, sha: .object.sha}}`),
-      };
-    }
     const resolved = resolveReleaseResume({
       originRun,
       artifacts,
       downloadedDigest: String(values['downloaded-digest'] ?? ''),
       status,
-      ...legacyEvidence,
+      ...readLegacyReleaseCandidateEvidence(status, expected),
       jobs: values['jobs-json'] ? await readJson(values['jobs-json']) : undefined,
       expected,
     });

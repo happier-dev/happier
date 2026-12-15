@@ -1,6 +1,5 @@
 import { readFileSync as readChannelPlanFile } from 'node:fs';
 import { parse as parseChannelPlan } from 'yaml';
-const channelPlan = parseChannelPlan(readChannelPlanFile(new URL('../../.github/workflows/release-channel-plan.yml', import.meta.url), 'utf8')).jobs.plan;
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -40,17 +39,6 @@ function needs(job) {
   return job?.needs ? [job.needs] : [];
 }
 
-test('the full hosted release binds one exact candidate SHA', () => {
-  const release = workflow('release-channel.yml');
-  const candidate = channelPlan;
-  assert.ok(candidate, 'release workflow must bind the post-promotion candidate source once');
-  assert.ok(candidate.outputs.source_sha);
-
-  const coordinator = release.jobs.release_graph;
-  assert.deepEqual(needs(coordinator), ['plan']);
-  assert.equal(coordinator.with.request, '${{ needs.plan.outputs.value }}');
-});
-
 test('every GitHub App token reachable from standard or scheduled release declares repository and permission scope', () => {
   const reachable = releaseWorkflowNames();
   for (const name of reachable) {
@@ -69,12 +57,10 @@ test('every GitHub App token reachable from standard or scheduled release declar
 
 test('release-path tokens use only the current-repository permissions their mutations require', () => {
   const expected = new Map([
-    ['promote-branch.yml/promote/Create GitHub App token', 'write'],
     ['promote-website.yml/promote/Create GitHub App token', 'write'],
     ['promote-docs.yml/promote/Create GitHub App token', 'write'],
   ]);
   const workflowWriters = new Set([
-    'promote-branch.yml/promote/Create GitHub App token',
     'promote-website.yml/promote/Create GitHub App token',
     'promote-docs.yml/promote/Create GitHub App token',
   ]);

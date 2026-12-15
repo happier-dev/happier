@@ -132,12 +132,22 @@ const needsUiAssets = (node) => node.id === 'ui-web:publish'
   || ['mobile:publish-ota', 'mobile:publish-apk', 'desktop:publish'].includes(node.id)
   || node.id.startsWith('mobile:submit-');
 const snapshot = { id: 'issues:snapshot', placement: 'issues', trusted: true, deps: [] };
-const main = { id: 'terminal:main', placement: 'linux-release-shared', trusted: true, deps: [validate.id, promote.id, ...componentNodes.filter(({ id }) => /:(validate|promote)$/u.test(id)).map(({ id }) => id), npm.id] };
-const latest = { id: 'terminal:latest', placement: 'linux-release-shared', trusted: true, deps: [main.id] };
-const issues = { id: 'terminal:issues', placement: 'issues', trusted: true, deps: [main.id, snapshot.id] };
+const publishesBeforeIssueAdvance = (node) => node.needsReleaseNotes || node.id.startsWith('docker:')
+  || node.id.startsWith('deploy:') || node.id.startsWith('mobile:submit-')
+  || [npm.id, uiAssetPublish.id, devIos.id].includes(node.id);
+const rolling = [promote.id, ...componentNodes.filter(({ id }) => id.endsWith(':promote')).map(({ id }) => id),
+  'mobile:publish-apk', desktopPromote.id];
+const verifyRolling = { ...shared('terminal:verify', promote.id), deps: rolling, withholdSharedSigningSecrets: true };
+const candidateValidation = [validate.id, ...componentNodes.filter(({ id }) => id.endsWith(':validate')).map(({ id }) => id)];
+const main = { ...shared('terminal:main', verifyRolling.id), deps: [verifyRolling.id, npm.id, ...candidateValidation], withholdSharedSigningSecrets: true };
+const latest = { ...shared('terminal:latest', main.id), deps: [main.id, ...candidateValidation],
+  withholdSharedSigningSecrets: true };
+const issues = { id: 'terminal:issues', placement: 'issues', trusted: true, deps: [main.id, latest.id, verifyRolling.id, snapshot.id] };
+const syncDev = { ...shared('terminal:sync-dev', main.id), withholdSharedSigningSecrets: true };
+const status = { id: 'terminal:status', placement: 'coordinator', deps: [], trusted: false };
 
 const hostedImages = { id: 'docker:hosted-server', placement: 'docker', trusted: true, products: ['server'], deps: ['server:validate'] };
-const docker = { id: 'docker:publish', placement: 'docker', trusted: true, deps: [promote.id, 'server:validate', hostedImages.id] };
+const docker = { id: 'docker:publish', placement: 'docker', trusted: true, deps: [validate.id, 'server:validate'] };
 const hostedUiImage = { id: 'docker:hosted-ui', placement: 'docker', trusted: true, deps: ['ui-web:validate'] };
 const deployRef = (component) => ({
   id: `deploy:ref-${component}`, placement: 'linux-release-shared', hosted: true, trusted: true, independent: true,
@@ -168,7 +178,7 @@ function deploymentRequested(admitted, component) {
 }
 
 export const RELEASE_NODES = Object.freeze([
-  windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, main, latest, issues,
+  windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev, status,
 ].map((node) => Object.freeze({ ...node, deps: Object.freeze(node.deps) })));
 
 const enabled = (value) => value === true || value === 'true';
@@ -249,9 +259,14 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
     if (product === 'mobile' || product === 'desktop') return uiIds.has(node.id);
     if (node.id === windows.id) return needsLauncher;
     if (node.id === npm.id) return plansNpm;
-    if (node.id === snapshot.id || product === 'terminal') {
-      return !admitted.legacyTail && (Object.values(products).some(Boolean) || uiIds.size > 0 || deployIds.size > 0) && channel === 'stable';
-    }
+    const publishes = Object.values(products).some(Boolean) || uiIds.size > 0 || deployIds.size > 0 || plansNpm;
+    const stable = channel === 'stable' && publishes;
+    if (node.id === snapshot.id || node.id === issues.id) return stable || (dev && publishes && admitted.sourceSha === admitted.devHeadSha && Boolean(admitted.devHeadSha));
+    if (node.id === main.id || node.id === latest.id) return stable;
+    if (node.id === syncDev.id) return stable && admitted.profile === 'stable' && admitted.syncDev !== false;
+    if (node.id === status.id) return publishes;
+    if (node.id === verifyRolling.id) return Object.values(products).some(Boolean) || enabled(rollingComplete['ui-desktop'])
+      || uiIds.has('mobile:publish-apk') || uiIds.has(desktopPromote.id);
     if (!products[product]) return plansNpm && npmProducts[product] && (phase === 'verify' || node.id === npmCandidateNodes[product]);
     if (phase === 'promote' && enabled(rollingComplete[product])) return false;
     return !resumedVersions[product] || !(node.build || phase === 'sign-darwin' || (product !== 'cli' && phase === 'publish'));
@@ -260,6 +275,9 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
   if (resumedIds && selectedIds.size !== resumedIds.size) {
     throw new Error('[release] resume contains unknown node IDs');
   }
+  const requiredProducts = selected.filter((entry) => (!entry.nonBlocking || entry.requiredDispatch)
+    && !(dev && (entry.id === npm.id || entry.id === docker.id || entry.id.startsWith('desktop:')))
+    && ![status.id, snapshot.id, issues.id, verifyRolling.id].includes(entry.id));
   const graph = selected.map((node) => ({
     ...node,
     ...(node.id === docker.id ? { products: resumedIds?.has(docker.id)
@@ -268,19 +286,23 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
       bestEffort: dev,
     } : {}),
     deps: [
-      ...node.deps,
-      ...(node.needsReleaseNotes && node.id.endsWith(':publish') ? [snapshot.id] : []),
+      ...node.deps.filter((id) => node.id !== docker.id || (id === validate.id
+        ? resumedIds ? admitted.resumeDockerProducts?.includes('cli') : buildDevBox
+        : resumedIds ? admitted.resumeDockerProducts?.includes('server') : buildRelay)),
+      ...(publishesBeforeIssueAdvance(node) ? [snapshot.id] : []),
       ...(needsUiAssets(node) ? [uiAssetPublish.id] : []),
       ...(node.id === main.id ? [...deploymentNodes.map(({ id }) => id), uiAssetPublish.id, ...uiReleaseNodes.filter((entry) => !entry.nonBlocking || entry.requiredDispatch).map(({ id }) => id)] : []),
+      ...(node.id === issues.id && dev ? requiredProducts.map(({ id }) => id) : []),
+      ...(node.id === status.id ? [...requiredProducts.map(({ id }) => id), verifyRolling.id, issues.id] : []),
     ]
-      .filter((id) => selectedIds.has(id) && (node.id !== npm.id || (id === windows.id
+      .filter((id) => selectedIds.has(id) && (node.id !== npm.id || id === snapshot.id || (id === windows.id
         ? npmProducts.cli || npmProducts.stack : npmProducts[id.split(':')[0]]))),
     ...(dev && node.id.startsWith('desktop:') ? { nonBlocking: true, bestEffort: true } : {}),
     ...(node.platform && node.id.startsWith('mobile:build-') && selectedIds.has(`mobile:submit-${node.platform}`)
       ? { storeSubmit: true } : {}),
     ...(node.id === devIos.id ? { devIosSubmit: selectsMobileSubmit(admitted.uiExpoAction
       ?? (admitted.deployTargets?.includes('ui') ? 'full' : 'none')) } : {}),
-    ...(node.id === npm.id ? { nonBlocking: dev, detach: dev || admitted.legacyTail === true } : {}),
+    ...(node.id === npm.id ? { nonBlocking: dev, detach: dev } : {}),
   }));
   if (!requestedNodeIds) return graph;
 

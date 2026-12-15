@@ -11,28 +11,38 @@ import { admitRelease } from './admit-release.mjs';
 import { planGraph, RELEASE_NODES, resolveReleaseGraphProducts } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
 import { resolveReleaseResume } from './resolve-release-resume.mjs';
-import { admitHostedNodes, hostedReleaseRequestFromEnvironment, projectHostedReleaseNodeInputs, projectHostedReleaseStatus, runHostedNodes } from './run-release-operation.mjs';
+import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedReleaseRequestFromEnvironment, projectHostedReleaseNodeInputs, projectHostedReleaseStatus, runHostedNodes } from './run-release-operation.mjs';
+import { validateReleaseDispatchFromEnvironment } from './validate-release-dispatch.mjs';
 import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
-async function nodeRequestFromWorkflow(workflow, inputs, repository, directory) {
-  const ingress = workflow.jobs.admit_release_node.steps.find(({ id }) => id === 'admit').run;
-  const encodeNodeRequest = ingress.slice(0, ingress.indexOf('\nnode scripts/pipeline/run.mjs'));
-  execFileSync('bash', ['-ec', encodeNodeRequest], { env: {
-    ...process.env, RUNNER_TEMP: directory, GITHUB_REPOSITORY: repository, INPUTS: JSON.stringify(inputs),
-  } });
-  return JSON.parse(await readFile(join(directory, 'node-request.json'), 'utf8'));
+async function nodeRequestFromWorkflow(workflow, inputs, repository) {
+  assert.match(workflow.jobs.admit_release_node.steps.find(({ id }) => id === 'admit').run, /--admit-request-env/u);
+  return hostedNodeRequestFromEnvironment({ GITHUB_REPOSITORY: repository, INPUTS: JSON.stringify(inputs) });
 }
 
 test('the scheduled dev request with empty deploy targets still selects CLI and server Docker images', () => {
   const request = hostedReleaseRequestFromEnvironment({
-    ENVIRONMENT: 'dev',
-    PLAN: JSON.stringify({ deploy_targets: '', publish_server_runtime_needed: 'true' }),
+    GITHUB_EVENT_NAME: 'schedule',
   });
   const graph = planGraph(request);
   assert.deepEqual(graph.find(({ id }) => id === 'docker:publish').products, ['server', 'cli']);
   assert.ok(graph.some(({ id }) => id === 'cli:promote'));
+  for (const id of ['stack:promote', 'server:promote', 'ui-web:promote', 'mobile:publish-ota', 'mobile:dev-ios', 'desktop:promote']) {
+    assert.ok(graph.some((node) => node.id === id), id);
+  }
+});
+
+test('publication waits for the issue snapshot even when no binary publication is selected', () => {
+  const npmOnly = planGraph({ environment: 'production', profile: 'hotfix', bumpPlan: { publish_cli: true } });
+  assert.ok(!npmOnly.some(({ id }) => id === 'cli:publish'));
+  assert.ok(npmOnly.find(({ id }) => id === 'npm:publish').deps.includes('issues:snapshot'));
+
+  const dev = planGraph({ ...hostedReleaseRequestFromEnvironment({ GITHUB_EVENT_NAME: 'schedule' }),
+    sourceSha: 'a'.repeat(40), devHeadSha: 'a'.repeat(40) });
+  assert.ok(dev.find(({ id }) => id === 'mobile:dev-ios').deps.includes('issues:snapshot'));
+  assert.ok(!dev.find(({ id }) => id === 'cli:build-darwin-arm64').deps.includes('issues:snapshot'));
 });
 
 test('approved production CI waivers run server-only and web-only releases through hosted admission and node ingress, never locally', async (t) => {
@@ -386,12 +396,16 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
   const packageVersion = (version) => JSON.stringify({ version });
   await commit({
     'apps/ui/package.json': packageVersion('1.2.3'),
+    'apps/cli/package.json': packageVersion('1.2.3'),
+    'apps/stack/package.json': packageVersion('1.2.3'),
+    'apps/ui/CHANGELOG.md': '## Release fixture - 2026-12-15\n\n<!-- happier-release-note-projections:v1\n{"expo":{"message":"Fixture notes."}}\n-->\n\nFixture notes.\n',
     'apps/server/package.json': packageVersion('1.2.3'),
     'packages/relay-server/package.json': packageVersion('1.2.3'),
     'scripts/pipeline/tauri/build-updater-artifacts.mjs': 'console.error("fixture desktop build reached"); process.exit(31);',
   });
   git('tag', 'ui-web-v1.2.3');
   git('tag', 'server-v1.2.3');
+  git('tag', 'cli-v1.2.3');
   git('branch', '-m', 'dev');
   git('branch', 'main');
   git('branch', 'deploy/production/server');
@@ -399,6 +413,7 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
   const unchanged = await commit({ 'README.md': 'hotfix for another component' });
   const changed = await commit({
     'apps/ui/package.json': packageVersion('1.2.4'),
+    'apps/cli/package.json': packageVersion('1.2.4'),
     'apps/server/package.json': packageVersion('1.2.4'),
     'packages/relay-server/package.json': packageVersion('1.2.4'),
     'scripts/pipeline/expo/ota-update.mjs': 'console.log("fixture OTA preparation");',
@@ -460,30 +475,14 @@ else process.exit(91);
   }
   const ids = (admitted) => planGraph(admitted).map(({ id }) => id);
   async function hosted(sourceSha, publishUiWeb, deployTargets = 'server_runner,ui') {
-    const run = (script, ...args) => JSON.parse(execFileSync(process.execPath, [
-      join(repoRoot, 'scripts/pipeline/release', script + '.mjs'), ...args,
-    ], { cwd: root, encoding: 'utf8' }));
-    const changes = run('compute-changed-components', '--base', 'server-v1.2.3', '--head', sourceSha);
-    const versioned = run('compute-versioned-component-changes', '--environment', 'production', '--head', sourceSha);
-    const bump = run('resolve-bump-plan', '--environment', 'production', '--bump-preset', 'none',
-      '--require-materialized', '--deploy-targets', deployTargets, '--publish-ui-web', String(publishUiWeb),
-      ...['ui', 'cli', 'stack', 'server', 'website', 'shared']
-        .flatMap((key) => [`--changed-${key}`, changes[`changed_${key}`]]),
-      ...['app', 'cli', 'stack', 'server'].flatMap((key) => [`--versioned-${key}-changed`, versioned[`changed_${key}`]]));
-    const deploy = run('compute-deploy-plan', '--deploy-environment', 'production', '--source-ref', sourceSha,
-      '--force-deploy', 'false', '--deploy-server', 'true', '--deploy-ui', 'true', '--deploy-website', 'false', '--deploy-docs', 'false');
-    const { reuseVersion } = run('resolve-ui-web-candidate', '--environment', 'production',
-      '--web-selected', String(bump.publish_ui_web), '--source-sha', sourceSha);
-    const request = hostedReleaseRequestFromEnvironment({
-      GITHUB_REPOSITORY: repository, ENVIRONMENT: 'production', CONTROL_SHA: changed,
-      CI_RUN_ID: '21', OPERATION_ID: operationId, SOURCE_VALIDATION_SHA: sourceSha, SOURCE_CONTRACTS_RESULT: 'success',
-      PLAN: JSON.stringify({ validation_profile: 'hotfix', source_sha: sourceSha,
-        deploy_targets: deployTargets, deploy_server_needed: String(deploy.deploy_server.needed),
-        publish_docker_relay: String(bump.publish_docker_relay),
-        publish_server_runtime_needed: String(bump.publish_server_runtime), npm_publish_server_needed: String(bump.publish_server),
-        publish_ui_web_needed: String(bump.publish_ui_web), reuse_ui_web_version: reuseVersion }),
+    const inputs = request(sourceSha, publishUiWeb, deployTargets).dispatchPlan.hostedDispatch.inputs;
+    const hosted = hostedReleaseRequestFromEnvironment({
+      GITHUB_REPOSITORY: repository, GITHUB_REF_NAME: 'dev', CONTROL_SHA: changed, INPUTS: JSON.stringify(inputs),
     });
-    return await admitRelease({ ...request, entry: 'hosted', legacyTail: false, repoRoot: root });
+    const dispatch = validateReleaseDispatchFromEnvironment(Object.fromEntries(
+      Object.entries(inputs).map(([name, value]) => [name.toUpperCase(), value]),
+    ));
+    return admitRelease({ ...hosted, dispatch, entry: 'hosted', repoRoot: root });
   }
 
   async function localCli(args, grant) {
@@ -523,10 +522,10 @@ else process.exit(91);
     const { products } = resolveReleaseGraphProducts({ environment: 'dev', deployTargets: ['cli', 'ui'] });
     assert.equal(products['ui-web'], true);
     const ota = planGraph({ environment: 'dev', deployTargets: ['ui'], uiExpoAction: 'ota', desktopMode: 'none' });
-    assert.deepEqual(ota.map(({ id }) => id), ['mobile:prepare-ota', 'mobile:publish-ota']);
+    assert.deepEqual(ota.map(({ id }) => id), ['mobile:prepare-ota', 'mobile:publish-ota', 'terminal:status']);
     const web = planGraph({ environment: 'dev', deployTargets: ['ui'], uiExpoAction: 'none', desktopMode: 'none' });
     assert.ok(web.some(({ id }) => id === 'ui-web:promote'));
-    assert.ok(web.every(({ id }) => id.startsWith('ui-web:')));
+    assert.ok(web.every(({ id }) => id.startsWith('ui-web:') || id.startsWith('terminal:')));
   });
 
   await t.test('approved packets select the requested production deploy chains', async () => {
@@ -581,9 +580,49 @@ else process.exit(91);
       },
       dispatch: async (group) => Object.fromEntries(group.map((node) => [node.id, finish(node)])),
     });
-    assert.deepEqual([...operated].sort(), hostedIds.sort());
+    assert.deepEqual([...operated, 'terminal:status'].sort(), hostedIds.sort());
     assert.equal(status.surfaces.find(({ id }) => id === 'server:promote').result, 'success');
   });
+  await t.test('F1 approved CLI and server hotfix completes deployment while npm holds the production tail', async () => {
+    await serveCi(changed);
+    const input = request(changed, false, 'cli,server,server_runner');
+    const npm = Promise.withResolvers();
+    const deployment = Promise.withResolvers();
+    const rolling = Promise.withResolvers();
+    const events = [];
+    function finish(node) {
+      for (const dep of node.deps) assert.ok(events.includes(dep), `${dep} must precede ${node.id}`);
+      events.push(node.id);
+      if (node.id === 'deploy:verify-server') deployment.resolve();
+      if (node.id === 'cli:promote') rolling.resolve();
+      return { sourceSha: changed, version: '1.2.4' };
+    }
+    const result = runRelease({
+      mode: 'local', platform: 'darwin', operationDir: join(dir, 'f1-cli-server'),
+      admit: () => admitRelease(input),
+      execute: async (node) => finish(node),
+      async dispatch(group) {
+        if (group.some(({ id }) => id === 'npm:publish')) await npm.promise;
+        return Object.fromEntries(group.map((node) => [node.id, finish(node)]));
+      },
+    });
+    try {
+      await Promise.race([Promise.all([deployment.promise, rolling.promise]), result]);
+      for (const id of ['server:publish', 'server:validate', 'docker:hosted-server', 'deploy:ref-server',
+        'deploy:server', 'deploy:verify-server', 'cli:promote']) assert.ok(events.includes(id), id);
+      for (const id of ['terminal:main', 'terminal:latest', 'terminal:issues']) assert.ok(!events.includes(id), id);
+    } finally {
+      npm.resolve();
+    }
+    const status = await result;
+    for (const [before, after] of [['npm:publish', 'terminal:main'], ['terminal:main', 'terminal:latest'],
+      ['terminal:latest', 'terminal:issues']]) {
+      assert.ok(events.indexOf(before) >= 0 && events.indexOf(after) > events.indexOf(before), after);
+    }
+    assert.equal(status.surfaces.find(({ id }) => id === 'terminal:status').result, 'success');
+    assert.ok(!events.includes('terminal:sync-dev'), 'a hotfix must not sync dev');
+  });
+
   await t.test('hosted web reuses an existing exact-source candidate', async () => {
     assert.ok(ids(await hosted(changed, true)).includes('ui-web:publish'));
     git('tag', 'ui-web-v1.2.4', changed);
@@ -593,43 +632,8 @@ else process.exit(91);
   });
 });
 
-test('the hosted coordinator carries the plan facts and historical resume inputs into one request', () => {
-  const request = hostedReleaseRequestFromEnvironment({
-    GITHUB_REPOSITORY: 'happier-dev/happier', ENVIRONMENT: 'production', CONTROL_SHA: 'b'.repeat(40),
-    CI_RUN_ID: '21', OPERATION_ID: 'rel_hosted_fixture', RESUME_RUN_ID: '20',
-    SOURCE_VALIDATION_SHA: 'a'.repeat(40), SOURCE_CONTRACTS_RESULT: 'success',
-    PLAN: JSON.stringify({
-      validation_profile: 'hotfix', source_sha: 'a'.repeat(40), source_branch: 'dev',
-      resume_cli_version: '1.2.3', resume_stack_version: '2.3.4', resume_server_version: '3.4.5',
-      reuse_ui_web_version: '4.5.6', resume_cli_rolling_complete: 'true', resume_server_rolling_complete: 'true',
-      resume_npm_publish_cli_requested: 'true', resume_npm_publish_server_requested: 'true',
-      resume_npm_complete: 'true', release_notes_github_markdown: 'Approved notes.',
-      risk_cli_upgrade: 'true', risk_session_continuity: 'true', risk_relay_upgrade: 'true',
-    }),
-  });
-  assert.equal(request.profile, 'hotfix');
-  assert.equal(request.releaseMessage, 'Approved notes.');
-  assert.equal(request.sourceValidation.validatedSourceSha, request.sourceSha);
-  for (const risk of ['cliUpgrade', 'sessionContinuity', 'relayUpgrade']) assert.equal(request.risks[risk], true);
-  assert.deepEqual(request.resumeVersions, { cli: '1.2.3', stack: '2.3.4', server: '3.4.5', 'ui-web': '4.5.6' });
-  assert.deepEqual(request.resumeNpmProducts, ['cli', 'server']);
-  const ids = planGraph(request).map(({ id }) => id);
-  assert.ok(ids.includes('ui-web:promote'));
-  assert.ok(ids.includes('stack:promote'));
-  assert.ok(!ids.includes('ui-web:publish'));
-  assert.ok(!ids.includes('cli:promote'));
-  assert.ok(!ids.includes('server:promote'));
-  assert.ok(!ids.includes('npm:publish'));
-});
-
 test('production OTA-only requests schedule the same release-notes assets as web releases', () => {
-  const plan = {
-    source_sha: 'a'.repeat(40), validation_profile: 'hotfix', deploy_ui_requested: 'true',
-    deploy_ui_expo_action: 'ota', deploy_ui_desktop_mode: 'none', publish_ui_web_needed: 'false',
-  };
-  const request = hostedReleaseRequestFromEnvironment({
-    PLAN: JSON.stringify(plan), ENVIRONMENT: 'production', RELEASE_NOTES_ID: 'release-123',
-  });
+  const request = { environment: 'production', profile: 'hotfix', uiExpoAction: 'ota', desktopMode: 'none' };
   const graph = planGraph(request);
   assert.ok(graph.find(({ id }) => id === 'mobile:publish-ota').deps.includes('release-notes:publish'));
   assert.ok(graph.find(({ id }) => id === 'release-notes:publish').deps.includes('release-notes:build'));

@@ -42,7 +42,7 @@ test('the saved download cache drops the tarballs Yarn never reads back', () => 
 
   const restoreKey = steps.find((step) => step.id === 'dependencies').with.key;
   const release = YAML.parse(readFileSync(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
-  const hotfixRestore = release.jobs.release_preflight.steps
+  const hotfixRestore = release.jobs.coordinator.steps
     .find((step) => step.name === 'Restore native comparison dependency downloads');
   assert.equal(hotfixRestore.with.key, restoreKey, 'the hotfix comparison reuses the same cache entry');
 });

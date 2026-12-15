@@ -1,7 +1,7 @@
 import { executeDockerNode, executeDeployRef, publishHomebrew, verifyServerDeployment } from './release-deploy-node.mjs';
 import { executeDesktopNode } from './release-desktop-node.mjs';
 import { executeMobileNode } from './release-mobile-node.mjs';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -16,6 +16,12 @@ import { readAuthorizedServerBaseVersion } from './publishing/authorized-server-
 import { releaseNodeVersion, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
 import { inspectImmutableReleaseCandidate, resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
 import { formatPublicReleaseChannel, getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
+
+export function rollingProductsForVerification(node, out, admitted) {
+  return [...new Set([...Object.keys(admitted.resumeRollingComplete ?? {})
+    .filter((product) => admitted.resumeRollingComplete[product] === true), ...node.deps.filter((id) => out(id) && !out(id).skipped)
+    .map((id) => id === 'mobile:publish-apk' ? 'ui-mobile' : id === 'desktop:promote' ? 'ui-desktop' : id.split(':')[0])])];
+}
 
 export const nodeArtifact = (id) => `release-node-${id.replace(':', '-')}`;
 const launcher = 'happier-service-launcher.exe';
@@ -272,29 +278,54 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
     } else if (id === 'issues:snapshot' || id === 'terminal:issues') {
       const token = env.GH_TOKEN;
       if (!token) throw new Error('[release] the hosted issue-label identity is required');
-      if (id === 'issues:snapshot') {
-        const stages = admitted.sourceBranch === 'dev' ? ['stage:source', 'stage:dev', 'stage:preview'] : ['stage:preview'];
-        const issues = await Promise.all(stages.map(async (fromStage) => [fromStage, await snapshotOpenIssueNumbers({
-          repository, fromStage, token, candidateSha: sourceSha,
-        })]));
-        await writeFile(join(dir, 'issues.json'), JSON.stringify(Object.fromEntries(issues)));
-      } else {
-        for (const [fromStage, issueNumbers] of Object.entries(JSON.parse(await readFile(join(depsDirectory('issues:snapshot'), 'issues.json'), 'utf8')))) {
-          await advanceIssueStage({ repository, issueNumbers, fromStage, toStage: 'stage:stable', token });
+      try {
+        if (id === 'issues:snapshot') {
+          const stages = environment === 'dev' ? ['stage:source']
+            : admitted.sourceBranch === 'dev'
+              ? ['stage:source', 'stage:dev', 'stage:preview'] : ['stage:preview'];
+          const issues = await Promise.all(stages.map(async (fromStage) => [fromStage, await snapshotOpenIssueNumbers({
+            repository, fromStage, token, candidateSha: sourceSha,
+          })]));
+          await writeFile(join(dir, 'issues.json'), JSON.stringify(Object.fromEntries(issues)));
+        } else if (!out('issues:snapshot')?.skipped) {
+          for (const [fromStage, issueNumbers] of Object.entries(JSON.parse(await readFile(join(depsDirectory('issues:snapshot'), 'issues.json'), 'utf8')))) {
+            await advanceIssueStage({ repository, issueNumbers, fromStage, toStage: environment === 'dev' ? 'stage:dev' : 'stage:stable', token });
+          }
         }
+      } catch (error) {
+        console.warn(`[release] ${id}: ${error.message}`);
+        result.skipped = true;
       }
-    } else if (id === 'terminal:main' || id === 'terminal:latest') {
+    } else if (id === 'terminal:verify') {
       const credentials = await secrets();
-      if (id === 'terminal:main') {
-        const source = admitted.profile === 'hotfix' ? sourceSha : admitted.sourceBranch;
-        const reset = admitted.dispatch?.mode.endsWith('_reset') === true;
-        await nodeScript(controlRoot, 'scripts/pipeline/github/promote-branch.mjs', ['--source', source, '--source-sha', sourceSha, '--target', 'main',
-          '--mode', reset ? 'reset' : 'fast_forward', '--allow-reset', String(reset), '--confirm', `${reset ? 'reset' : 'promote'} main from ${source}`], credentials.env, credentials.secretValues);
-      } else {
+      const products = admitted.rollingProducts ?? rollingProductsForVerification(node, out, admitted);
+      await Promise.all(products.map(async (product) => {
+        const tag = `${product}-${channel}`;
+        await nodeScript(controlRoot, 'scripts/pipeline/github/resolve-authorized-release-source.mjs', [
+          '--source-ref', `refs/tags/${tag}`, '--authorized-sha', sourceSha, '--remote', 'origin',
+        ], credentials.env, credentials.secretValues);
+        const { target_commitish: target } = JSON.parse(execFileSync('gh', ['api',
+          `repos/${repository}/releases/tags/${tag}`], { env: credentials.env, encoding: 'utf8' }));
+        if (target !== sourceSha) throw new Error(`[release] ${tag} release target does not match ${sourceSha}`);
+      }));
+    } else if (id === 'terminal:main' || id === 'terminal:latest' || id === 'terminal:sync-dev') {
+      const credentials = await secrets();
+      if (id === 'terminal:latest') {
         const versions = Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS).map((product) => [
-          `${product.toUpperCase().replace('-', '_')}_VERSION`, out(`${product}:verify`)?.version,
+          `${product.toUpperCase().replace('-', '_')}_VERSION`,
+          admitted.latestVersions?.[product] ?? out(`${product}:validate`)?.version,
         ]));
         await nodeScript(controlRoot, 'scripts/pipeline/github/promote-release-latest.mjs', [], { ...credentials.env, ...versions }, credentials.secretValues);
+      } else {
+        const { token } = await mintReleaseAppToken(repository, credentials.env, 'write', { actions: null, workflows: 'write' });
+        const sync = id === 'terminal:sync-dev';
+        const source = sync ? 'main' : admitted.profile === 'hotfix' ? sourceSha : admitted.sourceBranch;
+        const target = sync ? 'dev' : 'main';
+        const reset = !sync && (admitted.resetMain ?? admitted.dispatch?.mode.endsWith('_reset')) === true;
+        await nodeScript(controlRoot, 'scripts/pipeline/github/promote-branch.mjs', ['--source', source, '--source-sha', sourceSha, '--target', target,
+          '--mode', reset ? 'reset' : 'fast_forward', '--allow-reset', String(reset), '--confirm', `${reset ? 'reset' : 'promote'} ${target} from ${source}`,
+          ...(sync ? ['--preserve-target-descendant'] : []),
+        ], { ...credentials.env, GH_TOKEN: token }, [...credentials.secretValues, token]);
       }
     } else {
       throw new Error(`[release] unsupported node ${id}`);

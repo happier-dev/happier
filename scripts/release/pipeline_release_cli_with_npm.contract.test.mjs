@@ -56,7 +56,6 @@ test('pipeline CLI release dry-run reports hosted inputs and the graph’s unsig
     assert.match(out, /- workflow: release\.yml/);
     assert.match(out, /- deploy_targets: cli/);
     assert.match(out, /- force_deploy: true/);
-    assert.match(out, /- cli:build-linux-x64 \(linux-untrusted\)/);
     assert.doesNotMatch(out, /npm:publish|cli:publish|cli:promote/);
   } finally {
     stub.cleanup();

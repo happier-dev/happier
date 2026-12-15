@@ -9,8 +9,12 @@ import { spawnSync } from 'node:child_process';
 import {
   inspectReleaseResumeOrigin,
   readHostedReleaseOperationStatus,
+  readHostedReleaseResume,
   resolveReleaseResume,
 } from './resolve-release-resume.mjs';
+import { applyLegacyResume } from './run-release-operation.mjs';
+import { planGraph } from './release-graph.mjs';
+import { runRelease } from './release-runner.mjs';
 import { projectReleaseStatus } from './project-release-status.mjs';
 
 const SOURCE_SHA = 'a'.repeat(40);
@@ -1051,4 +1055,117 @@ test('a failed-job rerun reads the current run checkpoint while it is in progres
   await assert.rejects(readHostedReleaseOperationStatus({ ...origin, rerun: { id: RUN_ID, attempt: 3 } }), /origin run must be completed/);
   await assert.rejects(readHostedReleaseOperationStatus({ ...origin, rerun: { id: RUN_ID + 1, attempt: 2 } }), /origin run must be completed/);
   assert.deepEqual(await readHostedReleaseOperationStatus({ ...origin, rerun: { id: RUN_ID, attempt: 2 } }), checkpoint);
+});
+
+function serveHostedOrigin(t, run, artifactName, checkpoint, jobs = []) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-origin-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, 'release-status.json'), JSON.stringify(checkpoint));
+  const zipped = spawnSync('zip', ['-q', '-', 'release-status.json'], { cwd: root });
+  assert.equal(zipped.status, 0, zipped.stderr.toString());
+  const artifact = statusArtifact({
+    name: artifactName, digest: `sha256:${createHash('sha256').update(zipped.stdout).digest('hex')}`,
+  });
+  return (command, args, options) => {
+    if (command === 'unzip') return spawnSync(command, args, options).stdout;
+    if (args[1].endsWith('/zip')) return fs.writeFileSync(options.stdio[1], zipped.stdout);
+    if (args[1].includes('/artifacts?')) return JSON.stringify([{ artifacts: [artifact] }]);
+    if (args[1].includes('/jobs?')) return JSON.stringify([{ jobs }]);
+    assert.ok(args[1].endsWith(`/runs/${RUN_ID}`), args.join(' '));
+    return JSON.stringify(run);
+  };
+}
+
+test('F4 cancelled hosted origin resumes from the runner checkpoint and reattaches to the exact npm run', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-checkpoint-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = originRun({ path: '.github/workflows/release.yml', conclusion: 'cancelled' });
+  const operationId = 'rel_hosted_cancelled';
+  const version = '0.2.21';
+  const request = {
+    repository: REPOSITORY, environment: 'production', profile: 'hotfix', sourceSha: SOURCE_SHA,
+    operationId, versions: { cli: version }, bumpPlan: { publish_cli: true, publish_cli_binaries: true },
+    run: { id: run.id, url: run.html_url, controlSha: SOURCE_SHA, ciRunId: '23', name: operationId },
+  };
+  const npmRun = { id: RUN_ID + 1, url: `https://github.com/${REPOSITORY}/actions/runs/${RUN_ID + 1}` };
+  const result = () => ({ sourceSha: SOURCE_SHA, version });
+  await assert.rejects(runRelease({
+    mode: 'hosted', operationDir: root, admit: () => request,
+    async dispatch(nodes, { onRun }) {
+      if (nodes[0].id === 'npm:publish') {
+        onRun(npmRun);
+        throw new Error('Coordinator lost its connection');
+      }
+      return Object.fromEntries(nodes.map(({ id }) => [id, result()]));
+    },
+  }), /lost its connection/);
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(root, 'release-status.json'), 'utf8'));
+  const { graph, legacy } = await readHostedReleaseResume({
+    repository: REPOSITORY, channel: 'production', runId: RUN_ID, sourceSha: SOURCE_SHA, operationId,
+    capture: serveHostedOrigin(t, run, 'cli-release-operation-production', checkpoint),
+  });
+  assert.equal(legacy, undefined);
+  const resume = resolveReleaseResume({ operationOrigin: true, status: graph,
+    expected: { repository: REPOSITORY, operationId, channel: 'production', sourceSha: SOURCE_SHA } });
+  assert.deepEqual(resume.hostedRuns['npm:publish'], npmRun);
+  assert.equal(resume.completed['cli:publish'].version, version);
+
+  const observed = [];
+  const completed = await runRelease({
+    mode: 'hosted', operationDir: root, admit: () => ({ ...request, resumeNpmProducts: ['cli'] }),
+    resume, inspectCandidate: result,
+    async reattach(run, nodes) {
+      assert.deepEqual(run, npmRun);
+      assert.deepEqual(nodes.map(({ id }) => id), ['npm:publish']);
+      observed.push('npm:publish');
+      return { 'npm:publish': result() };
+    },
+    async dispatch(nodes) {
+      for (const { id } of nodes) {
+        assert.match(id, /^terminal:(main|latest|issues)$/u);
+        observed.push(id);
+      }
+      return Object.fromEntries(nodes.map(({ id }) => [id, result()]));
+    },
+  });
+  assert.deepEqual(observed, ['npm:publish', 'terminal:main', 'terminal:latest', 'terminal:issues']);
+  assert.equal(completed.surfaces.find(({ id }) => id === 'terminal:status').result, 'success');
+});
+
+test('F4 pre-graph hosted origin preserves the published candidate and honors historical native job evidence', async (t) => {
+  const run = originRun({ path: '.github/workflows/release.yml' });
+  const operationId = 'rel_legacy_production';
+  const version = '0.2.21';
+  const releaseStatus = projectReleaseStatus('standard', {
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: run.html_url, RELEASE_RUN_NAME: `RELEASE (${operationId})`,
+    HMAINT_OPERATION_ID: operationId, RELEASE_CHANNEL: 'production', SOURCE_SHA,
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'success',
+    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'success', SERVER_VERSION: version, SERVER_RESUME_VERIFIED: 'true',
+    SERVER_ROLLING_RESUME_COMPLETE: 'true',
+    REQUEST_DEPLOY_UI: 'true', DEPLOY_UI_EXPO_ACTION: 'full', DEPLOY_UI_WEB: 'false',
+    DEPLOY_UI_DESKTOP_MODE: 'none', DEPLOY_UI_RESULT: 'failure',
+  });
+  const steps = ['Publish Android OTA from validated bytes', 'Publish iOS OTA from validated bytes']
+    .map(name => ({ name, status: 'completed', conclusion: 'success' }));
+  const jobs = [{ id: 2000, run_id: RUN_ID, head_sha: SOURCE_SHA, name: 'Release production channel / deploy_ui / promote',
+    status: 'completed', conclusion: 'success', steps }, {
+    id: 2001, run_id: RUN_ID, head_sha: SOURCE_SHA,
+    name: 'Release production channel / Publish native store builds / Build (ios)', status: 'completed', conclusion: 'success',
+    steps: [{ name: 'EAS build (pipeline)', status: 'completed', conclusion: 'success' }],
+  }];
+  const { legacy } = await readHostedReleaseResume({
+    repository: REPOSITORY, channel: 'production', runId: RUN_ID, sourceSha: SOURCE_SHA, operationId,
+    capture: serveHostedOrigin(t, run, 'happier-release-status-production', releaseStatus, jobs),
+  });
+  assert.equal(legacy.uiCompleted.ota, true);
+  assert.equal(legacy.uiCompleted.nativeIos, true);
+  assert.equal(legacy.versions.server, version);
+  const dispatch = { deployTargets: [], uiExpoAction: 'none', desktopMode: 'none' };
+  const resumed = applyLegacyResume({ environment: 'production', profile: 'hotfix', dispatch }, legacy);
+  const ids = planGraph(resumed).map(({ id }) => id);
+  assert.equal(resumed.sourceSha, SOURCE_SHA);
+  assert.ok(ids.includes('server:verify'));
+  assert.ok(ids.includes('mobile:build-apk'));
+  for (const id of ['server:build', 'server:sign-darwin', 'server:publish', 'server:promote',
+    'mobile:prepare-ota', 'mobile:publish-ota', 'mobile:submit-ios', 'deploy:ui']) assert.ok(!ids.includes(id), id);
 });

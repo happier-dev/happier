@@ -1,6 +1,6 @@
 import { sign } from 'node:crypto';
 
-export async function mintReleaseAppToken(repository, env, contents, { actions = 'write' } = {}) {
+export async function mintReleaseAppToken(repository, env, contents, { actions = 'write', workflows } = {}) {
   const id = env.RELEASE_BOT_APP_ID;
   const key = env.RELEASE_BOT_PRIVATE_KEY;
   if (!id || !key) throw new Error('[release] the release-bot App ID and private key are required');
@@ -21,7 +21,7 @@ export async function mintReleaseAppToken(repository, env, contents, { actions =
   };
   const installation = await request(`/repos/${repository}/installation`);
   const { token, expires_at } = await request(`/app/installations/${installation.id}/access_tokens`, {
-    repositories: [repository.split('/')[1]], permissions: { contents, ...(actions && { actions }) },
+    repositories: [repository.split('/')[1]], permissions: { contents, ...(actions && { actions }), ...(workflows && { workflows }) },
   });
   const expiresAt = Date.parse(expires_at);
   if (!token || !Number.isFinite(expiresAt)) throw new Error('[release] release-bot token or expiry was not returned');

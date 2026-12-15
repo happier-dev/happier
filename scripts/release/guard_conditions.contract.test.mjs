@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
+import { RELEASE_CONTROL_BRANCHES } from '../pipeline/release/validate-release-dispatch.mjs';
 import { evaluate } from './releaseConditionsTestkit.mjs';
 import { inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 
@@ -11,10 +12,7 @@ const directory = new URL('../../.github/workflows/', import.meta.url);
 const workflows = Object.fromEntries(readdirSync(directory).filter(file => /\.yml$/.test(file))
   .map(file => [file, parse(readFileSync(new URL(file, directory), 'utf8'))]));
 if (process.env.GUARD_DEPLOY_WORKFLOW) workflows['deploy.yml'] = parse(readFileSync(process.env.GUARD_DEPLOY_WORKFLOW, 'utf8'));
-// The existing channel admission owns the supported release control branches.
-const channelGuard = workflows['release.yml'].jobs.release_preflight.steps.map(step => step.run ?? '').join('\n');
-const releaseRefs = [...new Set([...channelGuard.matchAll(/workflows\/release.yml@(refs\/heads\/[\w.]+)/g)].map(match => match[1]))];
-assert.ok(releaseRefs.length);
+const releaseRefs = RELEASE_CONTROL_BRANCHES.map(branch => `refs/heads/${branch}`);
 const deployRefs = ['preview', 'production'].flatMap(environment => ['ui', 'server', 'website', 'docs'].map(component => `refs/heads/deploy/${environment}/${component}`));
 function github(caller, ref, event_name = caller === 'deploy-on-deploy-branch.yml' ? 'push' : 'workflow_dispatch', repository = 'happier-dev/happier') {
   return { event_name, repository, ref, ref_name: ref.replace('refs/heads/', ''), workflow_ref: `${repository}/.github/workflows/${caller}@${ref}` };

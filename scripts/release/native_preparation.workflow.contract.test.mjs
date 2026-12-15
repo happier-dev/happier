@@ -17,7 +17,7 @@ test('mobile OTA and desktop builds start from the graph without unrelated produ
     assert.equal(node.trusted, false);
     assert.deepEqual(node.deps, []);
   }
-  assert.deepEqual(nodes.find(({ id }) => id === 'mobile:publish-ota').deps, ['mobile:prepare-ota', 'release-notes:publish']);
+  assert.deepEqual(nodes.find(({ id }) => id === 'mobile:publish-ota').deps, ['mobile:prepare-ota', 'issues:snapshot', 'release-notes:publish']);
 });
 
 

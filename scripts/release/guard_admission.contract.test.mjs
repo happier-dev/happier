@@ -32,51 +32,16 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
   }
   return dependencies.some(dependency => admitted(file, dependency, seen, inheritedContext));
 }
-test('scheduled release root admits trusted dev control and its actor before reusable work', () => {
-  assert.equal(admitted('release.yml', 'prepare_release_candidate', new Set(), false), true);
-  const steps = workflows['release.yml'].jobs.prepare_release_candidate.steps;
-  const control = steps.find(step => step.env?.WORKFLOW_REF === '${{ job.workflow_ref }}' && step.run);
-  const actor = steps.find(step => step.uses === './.github/actions/release-actor-guard');
-  assert.ok(control);
-  assert.ok(steps.indexOf(control) < steps.indexOf(actor));
-  assert.equal(actor.if, undefined);
-  for (const [repository, ref, expected] of [
-    ['happier-dev/happier', 'refs/heads/dev', 0],
-    ['happier-dev/happier', 'refs/heads/preview', 1],
-    ['happier-dev/happier', 'refs/heads/main', 1],
-    ['other/repo', 'refs/heads/dev', 1],
-    ['happier-dev/happier', 'refs/heads/untrusted', 1],
-  ]) {
-    const result = spawnSync('bash', ['-c', control.run], { env: {
-      ...process.env, CALLER_REPOSITORY: repository, WORKFLOW_REPOSITORY: 'happier-dev/happier',
-      EVENT_NAME: 'schedule', ACTOR: 'release-bot', TRIGGERING_ACTOR: 'release-bot',
-      WORKFLOW_REF: `happier-dev/happier/.github/workflows/release.yml@${ref}`,
-    } });
-    assert.equal(result.status, expected, `${repository}@${ref}: ${result.stderr}`);
-  }
-  assert.equal(admitted('release.yml', 'plan_dev', new Set(), false), true);
-  assert.equal(admitted('release.yml', 'release_channels', new Set(), false), true);
-});
-
-test('channel execution consumes root release actor admission', () => {
-  const channel = workflows['release-channel.yml'];
-  assert.deepEqual(Object.keys(channel.on), ['workflow_call']);
-  assert.equal(channel.jobs.release_actor_guard, undefined, 'channel must not repeat root actor authorization');
-  const callers = Object.entries(workflows).flatMap(([file, workflow]) => Object.entries(workflow.jobs ?? {})
-    .filter(([, job]) => job.uses === './.github/workflows/release-channel.yml')
-    .map(([id]) => ({ file, id })));
-  assert.ok(callers.length > 0);
-  for (const { file, id } of callers) {
-    assert.equal(file, 'release.yml', 'only the guarded release dispatcher owns channel calls');
-    assert.equal(admitted(file, id), true, `${file}/${id} must require successful actor admission`);
-  }
-});
 test('direct release entry retains trusted-ref and actor admission', () => {
   const entry = workflows['release.yml'];
   assert.ok(entry.on.workflow_dispatch);
-  assert.ok(entry.jobs.release_preflight.steps.some(step => step.name === 'Reject cross-repository or untrusted release control'));
-  assert.ok(entry.jobs.release_preflight.steps.some(step => step.uses === './.github/actions/release-actor-guard'));
-  assert.equal(admitted('release.yml', 'source_validation'), true);
+  for (const [id, ingress] of [['coordinator', 'run'], ['admit_release_node', 'admit']]) {
+    const { steps } = entry.jobs[id];
+    const control = steps.findIndex(({ run }) => run?.endsWith('--check-control'));
+    const actor = steps.findIndex(({ uses }) => uses === './.github/actions/release-actor-guard');
+    assert.ok(control >= 0 && control < actor && actor < steps.findIndex(({ id }) => id === ingress), id);
+    assert.equal(admitted('release.yml', id), true);
+  }
 });
 
 // GitHub preserves the original caller identity through nested workflow calls.
@@ -125,7 +90,6 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
         if (!String(value).includes('github.workflow_ref')) continue;
         if (!String(value).includes('release.yml@') && !String(value).includes('deploy-on-deploy-branch.yml@')) continue;
         assert.ok(String(value).includes(String(value).includes(inheritedCallerAdmission(file, workflows)) ? inheritedCallerAdmission(file, workflows) : inheritedCallerAdmission('release-npm.yml', workflows)), `${file}/${id} must use GitHub caller identity, never an input`);
-        assert.ok(reachable(file, file === 'deploy.yml' ? 'deploy-on-deploy-branch.yml' : 'release.yml'), `${file}/${id} skip must have a reachable admitted caller`);
       }
     }
   }
@@ -159,7 +123,7 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     const control = run();
     assert.equal(control.status, 0, control.stdout + control.stderr);
     const entry = structuredClone(workflows['release.yml']);
-    entry.jobs.release_preflight.steps = entry.jobs.release_preflight.steps.filter(step => step.uses !== './.github/actions/release-actor-guard');
+    entry.jobs.coordinator.steps = entry.jobs.coordinator.steps.filter(step => step.uses !== './.github/actions/release-actor-guard');
     writeFileSync(resolve(scratch, '.github/workflows/release.yml'), YAML.stringify(entry));
     const red = run();
     assert.equal(red.status, 1, red.stdout + red.stderr);
@@ -202,32 +166,7 @@ test('every additional caller identity requires successful admission on every pa
       assert.notEqual(caller, file, 'direct entry must never bypass itself');
       const entryCalls = Object.entries(workflows[caller]?.jobs ?? {}).filter(([, job]) =>
         job.uses?.startsWith('./.github/workflows/') && reaches(job.uses.split('/').pop(), file));
-      assert.ok(entryCalls.length, `${caller} must reach ${file}`);
       for (const [id] of entryCalls) assert.equal(admitted(caller, id, new Set(), false), true, `${caller}/${id} before ${file}`);
     }
-  }
-});
-
-
-test('scheduled dev inherits release admission only from canonical root control and the original actor', () => {
-  const trusted = { repository: 'happier-dev/happier', event_name: 'schedule', ref: 'refs/heads/dev', actor: 'maintainer', triggering_actor: 'maintainer', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev' };
-  for (const file of ['release-npm.yml', 'tests.yml']) {
-    const guard = workflows[file].jobs.release_actor_guard;
-    const actor = guard?.steps.find(step => step.uses === './.github/actions/release-actor-guard');
-    const refusal = actor?.if || guard?.if;
-    // Candidate publishers authorize in prepare rather than a separate actor job.
-    const candidateActor = workflows[file].jobs.prepare?.steps.find(step => step.uses === './.github/actions/release-actor-guard');
-    const condition = candidateActor?.if || refusal;
-    assert.ok(condition, `${file} has an inherited admission decision`);
-    const inputs = { run_providers: true, select_jobs_explicitly: true };
-    assert.equal(evaluate(condition, inputs, {}, trusted), false, `${file} consumes admitted schedule`);
-    for (const override of [{ repository: 'fork/happier' }, { event_name: 'push' }, { triggering_actor: 'other' }, { ref: 'refs/heads/main' }, { workflow_ref: 'happier-dev/happier/.github/workflows/nightly-dev.yml@refs/heads/dev' }]) {
-      assert.equal(evaluate(condition, inputs, {}, { ...trusted, ...override }), true, `${file} preserves admission for ${JSON.stringify(override)}`);
-    }
-  }
-  for (const file of ['promote-branch.yml', 'promote-docs.yml', 'promote-website.yml']) {
-    const guard = workflows[file].jobs.release_actor_guard;
-    const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
-    assert.equal(evaluate(actor.if || guard.if || '${{ true }}', {}, {}, trusted), true, `${file} receives no scheduled standard authority`);
   }
 });

@@ -3,51 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse } from 'yaml';
 
-const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
 const ci = parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
-
-import { evaluate } from './releaseConditionsTestkit.mjs';
-
-function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
-  const needs = Object.fromEntries(Object.keys(workflow.jobs).map(id => [id, { result: 'success', outputs: {} }]));
-  needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), ...{
-    publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true',
-    resume_ui_native_android_complete: 'true', resume_ui_native_ios_complete: 'false',
-    publish_stack: 'true',
-    npm_publish_stack_needed: 'true', npm_publish_server_needed: 'true',
-  } });
-  Object.assign(needs.release_graph.outputs, { cli_complete: 'true', candidates_verified: 'true', products: JSON.stringify({ stack: { verified: true }, server: { requested: true, verified: true } }) });
-  needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(needs.plan.outputs.value || '{}'), deploy_ui_expo_action: 'native_submit' });
-  needs.release_graph.outputs.version = '0.2.27';
-  needs.release_graph.outputs.rolling_result = 'success';
-  return { needs, inputs: { waive_ci, resume_run_id: resume ? '46757004913' : '', dry_run,
-    shared_ci_result: waive_ci ? 'skipped' : 'success', environment: 'production' } };
-}
-
-test('admission reaches its CI decision owner and requested publishers run for fresh, waived, and resumed releases', () => {
-  for (const waive_ci of [false, true]) for (const resume of [false, true]) for (const dry_run of [false, true]) {
-    const { inputs, needs } = context({ waive_ci, resume, dry_run });
-    const scenario = JSON.stringify({ waive_ci, resume, dry_run });
-    const admission = workflow.jobs.plan.steps.find(step => step.run?.includes('admit-release.mjs'));
-    const admitted = evaluate(admission.if ?? '${{ true }}', inputs, needs);
-    if (!dry_run) assert.equal(admitted, true, `admission must reach admit-release.mjs: ${scenario}`);
-    needs.plan.result = admitted || dry_run ? 'success' : 'failure';
-    assert.equal(evaluate(workflow.jobs.release_graph.if, inputs, needs), !dry_run, scenario);
-  }
-});
-
-
-test('admission owns failed or skipped CI results instead of its job condition re-deciding them', () => {
-  for (const shared_ci_result of ['failure', 'cancelled', 'skipped']) {
-    const { inputs, needs } = context();
-    inputs.shared_ci_result = shared_ci_result;
-    const admission = workflow.jobs.plan.steps.find(step => step.run?.includes('admit-release.mjs'));
-    assert.equal(evaluate(admission.if ?? '${{ true }}', inputs, needs), true, shared_ci_result);
-  }
-  const { inputs, needs } = context();
-  needs.plan.result = 'failure';
-  for (const [id, job] of Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_'))) assert.equal(evaluate(job.if, inputs, needs), false, id);
-});
 
 test('every workflow change selects the CI release contracts lane', () => {
   assert.ok(ci.on.push);

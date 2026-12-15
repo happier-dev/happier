@@ -9,15 +9,19 @@ import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFail
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
 import { defaultDistTagForChannel } from '../npm/dist-tag.mjs';
 import { allowlistReleaseBuildEnv, loadSecrets } from '../secrets/load-secrets.mjs';
+import { projectReleaseStatus } from './project-release-status.mjs';
 import { admitRelease } from './admit-release.mjs';
 import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
 import { devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
-import { createReleaseNodeExecutor, nodeArtifact, runReleaseProcess } from './release-node.mjs';
+import { createReleaseNodeExecutor, nodeArtifact, rollingProductsForVerification, runReleaseProcess } from './release-node.mjs';
 import { runRelease } from './release-runner.mjs';
-import { readHostedReleaseOperationStatus, resolveReleaseResume } from './resolve-release-resume.mjs';
+import { readHostedReleaseOperationStatus, readHostedReleaseResume, resolveReleaseResume } from './resolve-release-resume.mjs';
 import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
+
+import { prepareHostedRelease } from './prepare-hosted-release.mjs';
+export { hostedReleaseRequestFromEnvironment } from './prepare-hosted-release.mjs';
 
 const exec = promisify(execFile);
 const operationPattern = /^rel_[\w-]{8,80}$/u;
@@ -148,8 +152,10 @@ async function downloadArtifacts({ repository, runId, ids, operationDir, env }) 
 
 export function projectHostedReleaseNodeInputs(group, request, out) {
   const ids = group.map(({ id }) => id);
-  const artifactConsumers = group.filter((node) => !['docker', 'deploy', 'homebrew'].includes(node.id.split(':')[0]));
-  const deps = Object.fromEntries(artifactConsumers.flatMap(({ deps }) => deps).filter((id) => !ids.includes(id) && !RELEASE_NODES.find((node) => node.id === id)?.workflow)
+  const artifacts = group.flatMap(({ id, deps }) => id === 'terminal:issues' ? ['issues:snapshot']
+    : ['docker', 'deploy', 'homebrew', 'terminal'].includes(id.split(':')[0]) ? []
+      : deps.filter((dep) => dep !== 'issues:snapshot'));
+  const deps = Object.fromEntries(artifacts.filter((id) => !ids.includes(id) && !RELEASE_NODES.find((node) => node.id === id)?.workflow)
     .flatMap((id) => out(id)?.hostedRun ? [[id, out(id).hostedRun.id]] : []));
   const placement = group[0].placement;
   const npmProducts = group[0].id === 'npm:publish' ? npmProductsForNode(group[0]) : undefined;
@@ -166,57 +172,15 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
       desktopCliVersion: ids.includes('desktop:validate') ? out('cli:validate')?.version : undefined,
       devIosSubmit: group.find(({ id }) => id === 'mobile:dev-ios')?.devIosSubmit,
       storeSubmit: group.filter((node) => node.storeSubmit).map(({ id }) => id),
+      rollingProducts: ids.includes('terminal:verify') ? rollingProductsForVerification(group.find(({ id }) => id === 'terminal:verify'), out, request) : undefined,
+      latestVersions: ids.includes('terminal:latest') ? Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS)
+        .map((product) => [product, out(`${product}:validate`)?.version])) : undefined,
+      resetMain: ids.includes('terminal:main') ? request.dispatch?.mode.endsWith('_reset') : undefined,
       releaseNotesId: request.releaseNotesId,
       expoReleaseMessage: group.some((node) => node.needsReleaseNotes) ? request.expoReleaseMessage : undefined,
       serverPromotionRetry: request.serverPromotionRetry,
       releaseMessage: group.some((node) => node.needsReleaseNotes) ? request.releaseMessage : undefined,
       sourceContractsResult: request.sourceContractsResult, trustRootsResult: request.trustRootsResult }),
-  };
-}
-
-export function hostedReleaseRequestFromEnvironment(env) {
-  const plan = JSON.parse(env.PLAN);
-  const productFacts = (read) => Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS).filter((id) => !['desktop', 'mobile'].includes(id)).map((id) => [
-    id, read(id.replace('-', '_')),
-  ]));
-  const enabled = (key) => plan[key] === 'true';
-  return {
-    repository: env.GITHUB_REPOSITORY, environment: env.ENVIRONMENT,
-    profile: plan.validation_profile || (env.ENVIRONMENT === 'dev' ? 'integrated' : 'stable'),
-    sourceSha: plan.source_sha, sourceBranch: plan.source_branch || plan.source_ref,
-    controlSha: env.CONTROL_SHA, ciRunId: env.CI_RUN_ID,
-    sourceChecksWaived: env.WAIVE_CI === 'true', overrideReason: env.OVERRIDE_REASON,
-    operationId: env.OPERATION_ID, resumeRunId: env.RESUME_RUN_ID,
-    workflowRef: env.GITHUB_REF_NAME, legacyTail: true, bumpPlan: plan,
-    deployTargets: plan.deploy_targets ? plan.deploy_targets.split(',') : undefined,
-    resumeVersions: productFacts((id) => plan[`resume_${id}_version`] || (id === 'ui_web' ? plan.reuse_ui_web_version : undefined)),
-    resumeRollingComplete: productFacts((id) => enabled(`resume_${id}_rolling_complete`)),
-    resumeNpmProducts: Object.keys(npmCandidateNodes).filter((id) => enabled(`resume_npm_publish_${id}_requested`)),
-    resumeNpmComplete: enabled('resume_npm_complete'),
-    releaseMessage: plan.release_notes_github_markdown,
-    expoReleaseMessage: plan.release_notes_expo_message,
-    releaseNotesId: env.RELEASE_NOTES_ID,
-    ...(env.ENVIRONMENT === 'dev' ? { uiExpoAction: 'full', desktopMode: 'build_and_publish' } : {
-      uiExpoAction: plan.deploy_ui_expo_action,
-      desktopMode: plan.deploy_ui_desktop_mode,
-    }),
-    uiCompleted: env.ENVIRONMENT === 'dev' ? {
-      ota: enabled('resume_mobile_complete'), apk: enabled('resume_mobile_complete'),
-      nativeIos: enabled('resume_mobile_complete'), desktop: enabled('resume_desktop_complete'),
-    } : {
-      ota: plan.resume_deploy_ui_expo_action === plan.deploy_ui_expo_action && enabled('resume_ui_ota_complete'),
-      apk: plan.resume_deploy_ui_expo_action === plan.deploy_ui_expo_action && enabled('resume_ui_apk_complete'),
-      nativeIos: plan.resume_deploy_ui_expo_action === plan.deploy_ui_expo_action && enabled('resume_ui_native_ios_complete'),
-      nativeAndroid: plan.resume_deploy_ui_expo_action === plan.deploy_ui_expo_action && enabled('resume_ui_native_android_complete'),
-      desktop: enabled('deploy_ui_resume_complete'),
-    },
-    sourceBinarySmokeValidated: env.SOURCE_BINARY_SMOKE_VALIDATED === 'true',
-    includeValidationSuites: env.INCLUDE_VALIDATION_SUITES, waiveValidationSuites: env.WAIVE_VALIDATION_SUITES,
-    risks: { cliUpgrade: enabled('risk_cli_upgrade'), sessionContinuity: enabled('risk_session_continuity'),
-      relayUpgrade: enabled('risk_relay_upgrade'), mysqlContract: enabled('risk_mysql_contract'),
-      platformServices: enabled('risk_platform_services'), trustRoots: enabled('risk_trust_roots') },
-    sourceValidation: { validatedSourceSha: env.SOURCE_VALIDATION_SHA, sourceContractsResult: env.SOURCE_CONTRACTS_RESULT,
-      gates: { mysql: env.MYSQL_RESULT, platform: env.PLATFORM_RESULT, trustRoots: env.TRUST_ROOTS_RESULT } },
   };
 }
 
@@ -287,6 +251,7 @@ export function projectHostedReleaseStatus(status, outcome) {
   };
   const lines = run?.ciWaiver ? ['- Exact-SHA CI evidence: **WAIVED**', `- Reason: ${run.ciWaiver.reason}`] : [];
   const hosted = surfaces.filter((surface) => surface.identity?.hostedRun?.url);
+  if (fields.npm_result === 'pending' && fields.npm_url) lines.push(`npm pending ${fields.npm_url}`);
   for (const [url, group] of Map.groupBy(hosted, (surface) => surface.identity.hostedRun.url)) {
     const results = group.map(({ id, result }) => `${id} (${result})`).join(', ');
     lines.push(`- [Hosted run](${url}) — ${results}`);
@@ -303,10 +268,55 @@ export async function writeHostedReleaseStatus({ operationDir, env }) {
   if (summary) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
 }
 
+export function applyLegacyResume(input, legacy) {
+  const ui = legacy.resumeInputs?.deployUi;
+  const completedUi = legacy.completed.deployUi;
+  const dispatch = input.dispatch;
+  if (dispatch && ui?.expoAction !== undefined && ui.expoAction !== 'none'
+      && dispatch.uiExpoAction !== 'none' && ui.expoAction !== dispatch.uiExpoAction) {
+    throw new Error('[release] cannot combine the resumed and requested Expo actions');
+  }
+  const deployTargets = [...new Set([...(dispatch?.deployTargets ?? []),
+    ...['Server', 'Ui', 'Website', 'Docs'].filter((key) => legacy.requested[`deploy${key}`]).map((key) => key.toLowerCase()),
+  ])];
+  return { ...input,
+    sourceSha: legacy.sourceSha, risks: legacy.verificationRisks,
+    ...(dispatch && { dispatch: { ...dispatch, deployTargets,
+      uiExpoAction: ui?.expoAction && ui.expoAction !== 'none' ? ui.expoAction : dispatch.uiExpoAction,
+      desktopMode: ui?.desktopMode && ui.desktopMode !== 'none' ? ui.desktopMode : dispatch.desktopMode,
+      publishUiWeb: dispatch.publishUiWeb || ui?.deployWeb,
+    } }),
+    resumeVersions: Object.fromEntries(Object.entries(legacy.versions).filter(([, version]) => Boolean(version))),
+    resumeRollingComplete: { cli: legacy.completed.cliRolling, stack: legacy.completed.stackRolling,
+      server: legacy.completed.serverRolling, 'ui-web': legacy.completed.uiWebRolling,
+      'ui-desktop': input.environment === 'dev' && legacy.completed.uiDesktop },
+    resumeNpmProducts: Object.keys(npmCandidateNodes).filter((id) =>
+      legacy.resumeInputs?.npm[`publish${id[0].toUpperCase()}${id.slice(1)}`]),
+    resumeNpmComplete: legacy.completed.npm,
+    uiCompleted: { ...legacy.uiCompleted, ...(input.environment === 'dev' && legacy.completed.uiMobile
+      && { ota: true, apk: true, nativeIos: true }),
+      desktop: legacy.completed.uiDesktop || completedUi && ui?.desktopMode !== 'none' },
+    bumpPlan: {
+      resume_cli_requested: Boolean(legacy.versions.cli),
+      resume_server_requested: Boolean(legacy.versions.server),
+      resume_deploy_ui_web_requested: ui?.deployWeb === true,
+      deploy_ui_resume_complete: completedUi && ui?.deployWeb === true,
+      ...Object.fromEntries([
+        ['docker', 'docker'], ['deploy_server', 'deployServer'],
+        ['deploy_docs', 'deployDocs'], ['deploy_website', 'deployWebsite'],
+      ].flatMap(([node, fact]) => [
+        [`resume_${node}_requested`, legacy.requested[fact]],
+        [`resume_${node}_complete`, legacy.completed[fact]],
+      ])),
+    },
+  };
+}
+
 export async function runReleaseOperation(input, {
   repoRoot, mode, dryRun = false, resumeOperation, operationDir, nodes, admittedNodeIds,
 }) {
   let hostedStatus = null;
+  let legacy;
   if (mode === 'hosted') {
     const { repository, environment: channel } = input;
     const rerun = { id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT) };
@@ -314,9 +324,34 @@ export async function runReleaseOperation(input, {
       hostedStatus = await readHostedReleaseOperationStatus({ repository, channel, runId: rerun.id, rerun });
     }
     if (!hostedStatus && !admittedNodeIds && input.resumeRunId) {
-      hostedStatus = await readHostedReleaseOperationStatus({ repository, channel, runId: input.resumeRunId });
+      ({ graph: hostedStatus = null, legacy } = await readHostedReleaseResume({
+        repository, channel, runId: input.resumeRunId, sourceSha: input.sourceSha, operationId: input.operationId,
+      }));
     }
   }
+  if (mode === 'hosted' && input.inputs) {
+    input = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy });
+    if (input.skip) {
+      console.log(input.skip);
+      if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, input.skip + '\n');
+      if (input.decision) {
+        const idle = projectReleaseStatus('nightly', {
+          NIGHTLY_DECISION: input.decision, SOURCE_SHA: input.sourceSha,
+          RELEASE_RUN: process.env.GITHUB_RUN_ID,
+          RELEASE_RUN_URL: `https://github.com/${input.repository}/actions/runs/${process.env.GITHUB_RUN_ID}`,
+          RELEASE_RUN_NAME: 'RELEASE — Dev',
+        });
+        if (operationDir) {
+          await mkdir(operationDir, { recursive: true });
+          await writeFile(join(operationDir, 'release-status.json'), JSON.stringify(idle, null, 2) + '\n');
+        }
+        if (input.decision === 'blocked_ci') throw new Error(input.skip);
+      }
+      return;
+    }
+    dryRun = input.dryRun;
+  }
+  if (legacy) input = applyLegacyResume(input, legacy);
   const operationId = resumeOperation || input.operationId || hostedStatus?.operationId
     || (mode === 'hosted' ? `rel_hosted_${process.env.GITHUB_RUN_ID}` : `rel_${randomUUID()}`);
   if (!operationPattern.test(operationId)) throw new Error('[release] invalid operation ID');
@@ -339,6 +374,19 @@ export async function runReleaseOperation(input, {
     () => mode === 'local' ? localSecrets(input.environment).env : process.env, mode);
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
+  const validateSource = mode === 'hosted' ? async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
+    const run = await dispatchAndAwaitRun('release-source-validation.yml', {
+      source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,
+      run_contracts: String(needs.contracts), run_mysql: String(Boolean(needs.mysql)),
+      run_platform: String(Boolean(needs.platform)), run_trust_roots: String(Boolean(needs.trustRoots)),
+      reuse_schtasks: String(reuse.self_host_schtasks === 'success'),
+    }, { repository: input.repository, ref: input.workflowRef ?? 'dev', resolveCommand });
+    console.log(`[release] Source validation ${run.url}`);
+    return { validatedSourceSha: sourceSha, sourceContractsResult: needs.contracts ? 'success' : reuse.source_contracts_production,
+      gates: { mysql: needs.mysql ? 'success' : reuse.mysql_result,
+        platform: needs.platform ? 'success' : reuse.platform_result,
+        trustRoots: needs.trustRoots ? 'success' : reuse.trust_roots_result } };
+  } : undefined;
   const secrets = async () => {
     const bundle = localSecrets(admitted.environment);
     const ghToken = await token();
@@ -391,11 +439,12 @@ export async function runReleaseOperation(input, {
     mode, dryRun, operationDir: dir, resume, admittedNodeIds, requestedNodeIds: nodes?.flatMap((ids) => ids.split(',').map((id) => id.trim())),
     admit: async () => {
       admitted = admittedNodeIds ? input : await admitRelease({ ...input, resumeNpmProducts,
+        verificationRisks: resume?.verificationRisks,
         resumeDockerProducts: resume?.observed['docker:publish']?.identity.products, resumeNodeIds: resume?.nodeIds, entry: mode, repoRoot, operationId, dryRun,
         ciRunId: input.ciRunId || resume?.ciRunId,
         sourceSha: input.sourceSha || resume?.sourceSha,
         controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
-      });
+      }, { validateSource });
       if (mode === 'hosted') admitted.run = {
         id: Number(process.env.GITHUB_RUN_ID), url: `https://github.com/${admitted.repository}/actions/runs/${process.env.GITHUB_RUN_ID}`,
         name: operationId, controlSha: admitted.controlSha,
@@ -424,6 +473,7 @@ export async function runReleaseOperation(input, {
       const { admitted: request, out, onRun, detach } = context;
       if (group[0].workflow === 'release-verify.yml') {
         const { overrides } = request.dispatch ?? {};
+        const risks = request.verificationRisks ?? request.risks;
         const run = await dispatchAndAwaitRun(group[0].workflow, {
           channel: request.environment,
           validation_profile: request.profile,
@@ -433,9 +483,9 @@ export async function runReleaseOperation(input, {
           })),
           candidate_source_sha: request.sourceSha,
           source_binary_smoke_validated: String(Boolean(request.sourceBinarySmokeValidated)),
-          risk_cli_upgrade: String(Boolean(request.risks?.cliUpgrade)),
-          risk_session_continuity: String(Boolean(request.risks?.sessionContinuity)),
-          risk_relay_upgrade: String(Boolean(request.risks?.relayUpgrade)),
+          risk_cli_upgrade: String(Boolean(risks?.cliUpgrade)),
+          risk_session_continuity: String(Boolean(risks?.sessionContinuity)),
+          risk_relay_upgrade: String(Boolean(risks?.relayUpgrade)),
           include_validation_suites: request.includeValidationSuites ?? overrides?.includeValidationSuiteIds.join(',') ?? '',
           waive_validation_suites: request.waiveValidationSuites ?? overrides?.waiveValidationSuiteIds.join(',') ?? '',
         }, { repository: request.repository, ref: input.workflowRef ?? 'dev', resolveCommand, onRun, detach: true });
@@ -460,6 +510,18 @@ export async function runReleaseOperation(input, {
   return result;
 }
 
+export function hostedNodeRequestFromEnvironment(env) {
+  const inputs = JSON.parse(env.INPUTS);
+  const { ids, ...context } = JSON.parse(inputs.nodes);
+  return {
+    repository: env.GITHUB_REPOSITORY, operationId: inputs.hmaint_operation_id,
+    environment: inputs.channel, profile: inputs.validation_profile, ciRunId: inputs.ci_run_id,
+    sourceChecksWaived: inputs.waive_ci === true || inputs.waive_ci === 'true', overrideReason: inputs.override_reason,
+    sourceSha: inputs.authorized_promotion_source_sha, controlSha: inputs.workflow_control_sha,
+    placement: inputs.placement, nodes: ids, context,
+  };
+}
+
 export async function admitHostedNodes(input, { repoRoot, output }) {
   const { placement, nodes, operationId, controlSha, context } = input;
   if (!operationPattern.test(operationId) || !/^[0-9a-f]{40}$/u.test(controlSha)) {
@@ -470,7 +532,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     throw new Error('[release] hosted nodes require explicit artifact dependencies');
   }
   const selected = RELEASE_NODES.filter((node) => selectedIds.includes(node.id) && node.placement === placement);
-  if (selected.length === 0 || selected.length !== selectedIds.length || selected.some((node) => node.workflow || node.id === 'terminal:main' || node.id === 'terminal:latest')) {
+  if (selected.length === 0 || selected.length !== selectedIds.length || selected.some((node) => node.workflow || node.placement === 'coordinator')) {
     throw new Error('[release] unknown or misplaced release node');
   }
   if (placement === 'dev-ios' && input.environment !== 'dev') throw new Error('[release] the detached iOS coordinator is dev-only');
@@ -500,6 +562,9 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   }
   const resolved = await resolveVersions({ ...admitted, releaseMessage: context.releaseMessage,
     serverPromotionRetry: context.serverPromotionRetry === true,
+    rollingProducts: context.rollingProducts,
+    latestVersions: context.latestVersions,
+    resetMain: context.resetMain,
     desktopCliVersion: context.desktopCliVersion, releaseNotesId: context.releaseNotesId,
     expoReleaseMessage: context.expoReleaseMessage,
     devIosSubmit: placement === 'dev-ios' && context.devIosSubmit === true,
@@ -518,12 +583,14 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     }
     if (placement === 'linux-release-shared') {
       const allowSigningSecrets = !selected.some((node) => node.withholdSharedSigningSecrets);
-      await appendFile(process.env.GITHUB_OUTPUT, `shared_signing_secrets_allowed=${allowSigningSecrets}\n`);
+      const branchWriter = selected.some(({ id }) => id === 'terminal:main' || id === 'terminal:sync-dev');
+      await appendFile(process.env.GITHUB_OUTPUT, `shared_signing_secrets_allowed=${allowSigningSecrets}\nbranch_writer=${branchWriter}\n`);
     }
     const runner = selected.find((node) => node.runner)?.runner;
     if (runner) await appendFile(process.env.GITHUB_OUTPUT, `runner=${runner}\n`);
     if (placement === 'npm-oidc') await appendFile(process.env.GITHUB_OUTPUT,
       `version=${resolved.versions.cli ?? ''}\nstack_version=${resolved.versions.stack ?? ''}\nserver_version=${resolved.versions.server ?? ''}\n`
+      + npmProducts.map((product) => `publish_${product}=true\n`).join('')
       + `tag=${defaultDistTagForChannel(admitted.environment)}\npromotion_source_ref=${resolved.promotionSourceRef}\nlauncher_run=${upstream['shared:windows-launcher'] ?? ''}\n`);
   }
 }

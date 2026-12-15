@@ -1,44 +1,39 @@
-import {readFileSync,existsSync,mkdtempSync,writeFileSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import YAML from 'yaml';
-const root=new URL('../../',import.meta.url).pathname;
-test('scheduled admission yields to a running standard release before candidate work',()=>{
-const {jobs}=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8'));
-const step=jobs.prepare_release_candidate.steps.find(s=>s.id==='release_need');
-assert.equal(step.env.ADMITTED,'${{ steps.release.outputs.admitted }}');
-// No decision output means no planning, build or publication job starts.
-const output=join(mkdtempSync(join(tmpdir(),'nightly-yield-')),'output');writeFileSync(output,'');
-const result=spawnSync('bash',['-c',step.run],{env:{PATH:process.env.PATH,ADMITTED:'false',EVENT_NAME:'schedule',CI_AVAILABLE:'true',GITHUB_OUTPUT:output},encoding:'utf8'});
-assert.equal(result.status,0,result.stderr);assert.equal(readFileSync(output,'utf8'),'');
-assert.match(jobs.plan_dev.if,/release_needed == 'true'/);
-});
+import { prepareHostedRelease } from '../pipeline/release/prepare-hosted-release.mjs';
 
-test('scheduled admission ignores itself, yields to standard dispatch, and propagates API failure', async () => {
-  const job=YAML.parse(readFileSync(`${root}/.github/workflows/release.yml`,'utf8')).jobs.prepare_release_candidate;
-  const step=job.steps.find(s=>s.id==='release');
-  assert.match(step.if,/github\.event_name == 'schedule'/);
-  const execute=new (Object.getPrototypeOf(async function(){}).constructor)('github','context','core',step.with.script);
-  for (const [runs, admitted] of [
-    [[], true],
-    [[{ id: 987, display_title: 'RELEASE — Publish (manual)' }], false],
-    [[{ id: 987, display_title: 'RELEASE node (rel_fixture, npm-oidc)' }], true],
+const root = new URL('../../', import.meta.url).pathname;
+
+test('nightly waits for standard dispatch and CI before touching a candidate', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'nightly-admission-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'gh');
+  const log = join(dir, 'calls');
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_LOG: log };
+  const request = { inputs: {}, repository: 'happier-dev/happier', environment: 'dev', scheduled: true };
+  for (const [runs, expected] of [
+    [[{ display_title: 'RELEASE — Publish (manual)' }], 'Nightly skipped because a release is in progress.'],
+    [[{ display_title: 'RELEASE node (rel_fixture, npm-oidc)' }], 'Nightly is waiting for completed canonical dev CI.'],
   ]) {
-    const outputs={};
-    const listWorkflowRuns = async request => {
-      assert.equal(request.workflow_id,'release.yml');assert.equal(request.status,'in_progress');assert.equal(request.event,'workflow_dispatch');
-      return { data: { total_count: runs.length, workflow_runs: runs } };
-    };
-    await execute({ rest: { actions: { listWorkflowRuns } }, paginate: async (method, request) => (await method(request)).data.workflow_runs },
-      {repo:{owner:'owner',repo:'repo'}},{setOutput:(key,value)=>outputs[key]=value,notice:()=>{}});
-    assert.equal(outputs.admitted, String(admitted));
+    writeFileSync(log, '');
+    writeFileSync(bin, `#!/usr/bin/env node
+const { appendFileSync } = require('node:fs');
+const route = process.argv.at(-1);
+appendFileSync(process.env.TEST_LOG, route + '\\n');
+if (route.includes('tests.yml')) console.log(JSON.stringify({ workflow_runs: [] }));
+else console.log(JSON.stringify([{ workflow_runs: ${JSON.stringify(runs)} }]));
+`, { mode: 0o755 });
+    assert.equal((await prepareHostedRelease(request, { repoRoot: root, env })).skip, expected);
+    const calls = readFileSync(log, 'utf8');
+    assert.match(calls, /status=in_progress&event=workflow_dispatch/);
+    assert.equal(calls.includes('tests.yml'), expected.includes('CI'));
   }
-  await assert.rejects(execute({rest:{actions:{listWorkflowRuns:async()=>{throw new Error('unavailable')}}}, paginate: (method) => method()},{repo:{}},{}),/unavailable/);
+  writeFileSync(bin, '#!/bin/sh\nexit 91\n', { mode: 0o755 });
+  await assert.rejects(prepareHostedRelease(request, { repoRoot: root, env }), { status: 91 });
 });
-
 
 test('credential-bearing signing tooling uses the repository frozen dependency lock', () => {
   const action=readFileSync(`${root}/.github/actions/install-signing-dependencies/action.yml`,'utf8');

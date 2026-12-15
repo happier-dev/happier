@@ -45,7 +45,6 @@ test('release dev to main dry-run reports CLI and stack facts without predicting
     assert.doesNotMatch(out, /\[pipeline\] rolling version suffix:/);
     assert.match(out, /\[pipeline\] dry-run: hosted dispatch inputs/);
     assert.match(out, /- deploy_targets: cli,stack/);
-    assert.match(out, /- cli:build-darwin-arm64 \(linux-untrusted\)/);
     assert.doesNotMatch(out, /- cli:sign-darwin|^- npm:publish/m);
     assert.doesNotMatch(out, /runPublishCliBinaries|runPublishHstackBinaries/);
   } finally {
