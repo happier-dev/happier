@@ -21127,6 +21127,7 @@ settingsSession: {
         buildsOn: "ビルド先",
         buildsOnTarget: "実行しているサーバー",
         sectionController: "コントローラー",
+        changeController: "コントローラーを変更",
         sectionControllerDescription: "この環境のスケジュールジョブ、アラート、外部チェックを実行する Machine。",
         controllerRow: "ジョブとアラートの実行先",
         sectionRollout: "ロールアウト",

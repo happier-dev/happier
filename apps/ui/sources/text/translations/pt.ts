@@ -21320,6 +21320,7 @@ settingsSession: {
         buildsOn: "Compila em",
         buildsOnTarget: "O servidor onde roda",
         sectionController: "Controlador",
+        changeController: "Alterar controlador",
         sectionControllerDescription: "A Machine que executa os jobs agendados, alertas e verificações externas deste ambiente.",
         controllerRow: "Executa jobs e alertas em",
         sectionRollout: "Rollout",

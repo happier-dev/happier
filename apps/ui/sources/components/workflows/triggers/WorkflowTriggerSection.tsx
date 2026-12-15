@@ -56,6 +56,7 @@ import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
+import { EnvironmentTriggerController } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
@@ -298,7 +299,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const sessionContext = props.startContext?.session;
     const lifetimeSessionId = sessionContext?.subject.sessionId ?? props.set?.scopeSessionId ?? undefined;
     // One Runs on per trigger set: a pending change, the set's, or the editor's Where for a new set.
-    const runsOn = props.draft.context?.project ?? props.set?.project ?? props.whereTarget;
+    const deploymentEnvironment = props.set?.deploymentEnvironment;
+    const runsOn = deploymentEnvironment
+        ? props.set?.project ?? null
+        : props.draft.context?.project ?? props.set?.project ?? props.whereTarget;
     const runsOnDiffers = runsOn !== null && props.whereTarget !== null
         && (runsOn.machineId !== props.whereTarget.machineId || runsOn.directory !== props.whereTarget.directory);
     const serverId = props.accountLifetime?.scope.serverId ?? null;
@@ -544,7 +548,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     };
     const scheduleEditor = scheduleSetup !== null ? <React.Suspense fallback={null}>
         <AccountScheduleEditor anchorRef={scheduleAnchor} scheduleOnly accountLifetime={props.accountLifetime}
-            initialProject={runsOn ?? undefined}
+            initialProject={runsOn ?? undefined} deploymentEnvironment={deploymentEnvironment}
             onRequestClose={() => setScheduleSetup(null)}
             onAddWorkflowSchedule={(when, project) => {
                 const draft = project === null || project === runsOn ? props.draft
@@ -553,6 +557,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 scheduleSetup.openSettings?.(`new:${clientId}`);
             }} />
     </React.Suspense> : null;
+    const controllerField = deploymentEnvironment
+        ? <EnvironmentTriggerController environment={deploymentEnvironment} accountLifetime={props.accountLifetime}
+            testID={`${props.testIDPrefix}-trigger-runs-on`} />
+        : null;
     const custodyProps: WorkflowTriggerCustodyProps = {
         testIDPrefix: props.testIDPrefix,
         accountLifetime: props.accountLifetime,
@@ -631,6 +639,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
                     status={props.status === 'failed' ? readState : <WorkflowTriggerSentenceStatus {...custodyProps}
                         pendingReason={pendingReason} />} editable />
+                {controllerField}
                 {sharedRows.length === 0 && sharedReadFailure === null ? null : (
                     <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}</ItemGroup>
                 )}
@@ -649,11 +658,11 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 <Text testID={`${props.testIDPrefix}-triggers-empty`} style={styles.empty}>{t('workflows.triggers.card.empty')}</Text>
             ) : null}
             {blocks.map((block, index) => index === 0 ? block : <View key={`rule:${index}`} style={styles.rule}>{block}</View>)}
-            {rows.length > 0 && runsOnDiffers ? (
+            {controllerField ?? (rows.length > 0 && runsOnDiffers ? (
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                     runsOn={runsOn} whereTarget={props.whereTarget}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
-            ) : null}
+            ) : null)}
             <WorkflowTriggerCustodyField {...custodyProps} />
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} /> : null}
             {after ? (

@@ -11,6 +11,16 @@ retain their existing admission. No stored credentials or encryption formats
 change. Matching 0.3 readers recognize the new bounded refusal code; earlier
 strict readers still fail closed but cannot present its specific recovery copy.
 
+## Environment-linked Workflow trigger readback (unreleased 0.3)
+
+The existing Workflow trigger Action result carries the Automation definition's
+optional Environment reference. Workflow and Account trigger editors use the
+addressed Environment's existing deployment read to show its controller and
+link to Settings. Saved Health Checks keep their independently chosen observer.
+The Automation API and stored records keep their shapes. Load matching 0.3
+Action readers and executors because the earlier development result validator
+is strict.
+
 ## In-Session MCP tool discovery (unreleased 0.3)
 
 When a client selects MCP `2026-07-28`, the daemon's MCP bridge includes

@@ -21316,6 +21316,7 @@ settingsSession: {
             buildsOn: "Baut auf",
             buildsOnTarget: "Dem Server, auf dem sie läuft",
             sectionController: "Controller",
+            changeController: "Controller ändern",
             sectionControllerDescription: "Die Machine, die geplante Jobs, Benachrichtigungen und externe Prüfungen dieser Umgebung ausführt.",
             controllerRow: "Führt Jobs und Benachrichtigungen aus auf",
             sectionRollout: "Rollout",

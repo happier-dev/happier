@@ -284,6 +284,112 @@ function writtenContext(input: ReturnType<typeof AutomationDefinitionReconcileRe
 // The retained Account adapter below exercises settings, source intake and legacy
 // links. Primary Library presentation consumes the unified view tested alongside it.
 describe('Account Workflow Library and settings', () => {
+    it('opens the owning Environment controller of an observation without offering a placement picker', async () => {
+        const { deploymentEnvironmentRoute } = await import('@/components/projects/deployments/deploymentNavigation');
+        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+        const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentReceiptEventsV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const environment = { serverId, projectSourceId: 'production-source', environmentId: 'production-environment' };
+        let record = createDeploymentEnvironmentHeaderV1({
+            id: environment.environmentId, serverId, projectSourceId: environment.projectSourceId,
+            controllerMachineId: 'environment-controller', contentRedacted: true,
+        });
+        const path = `/v1/deployments/environments/${environment.environmentId}`;
+        let canReadEnvironment = true;
+        home.answer(serverId, path, { select: () => canReadEnvironment
+            ? { body: { ok: true, environment: record, targetLinks: [] } }
+            : { status: 403, body: { ok: false, error: 'deployment_access_denied' } } });
+        const reads = () => home.requests.filter(request => request.method === 'GET' && request.path.split('?')[0] === path);
+        const id = 'inbox-production';
+        routeState.params = { serverId };
+        rows = [AutomationDefinitionDetailSchema.parse({
+            id, name: 'Production observations', description: null, enabled: true, templateVersion: 1,
+            workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+            lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], deploymentEnvironment: environment,
+            observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+            triggers: [storedTrigger(id, 'production-event', 1, {
+                kind: 'pluginEvent', enabled: true, eventRef: { pluginId: 'acme.monitor', localId: 'issue-transition' },
+                sourceInstanceId: 'project:42', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Production issues',
+                filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull',
+                    watcherMaterializationRef: { machineId: 'observer-machine', pluginId: 'acme.monitor', materializationId: 'monitor-1' } },
+            })],
+        })];
+        installRow(id);
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        try {
+            const trigger = `workflows-column:trigger:${id}`;
+            await waitForHomeGovernance(() => expect(screen.findByTestId(trigger)).not.toBeNull());
+            expect(reads()).toHaveLength(0);
+            await screen.pressByTestIdAsync(trigger);
+            const changeController = 'workflows-column-trigger-runs-on-change-controller';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(changeController)).not.toBeNull());
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('environment-controller'));
+            expect(screen.getTextContent()).not.toContain('observer-machine');
+            expect(screen.findAllByType(TriggerRunsOnRow)).toHaveLength(0);
+            await screen.pressByTestIdAsync(changeController);
+            expect(routerPush).toHaveBeenLastCalledWith(deploymentEnvironmentRoute({
+                ...environment, tab: 'settings', section: 'controller',
+            }));
+            await act(async () => {
+                record = { ...record, revision: 2, controllerMachineId: 'new-environment-controller' };
+                const change = buildDeploymentAccountChangeV1({
+                    projectSourceId: environment.projectSourceId, environmentId: environment.environmentId, revision: record.revision,
+                });
+                publishHomeAccountChange(serverId, [change.entityId], { changeKinds: ['account'], workflowTriggersAffect: false });
+            });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('new-environment-controller'));
+            expect(reads()).toHaveLength(2);
+            await act(async () => {
+                canReadEnvironment = false;
+                const change = buildDeploymentAccountChangeV1({
+                    projectSourceId: environment.projectSourceId, environmentId: environment.environmentId, revision: 3,
+                });
+                publishHomeAccountChange(serverId, [change.entityId], { changeKinds: ['account'], workflowTriggersAffect: false });
+            });
+            await waitForHomeGovernance(() => expect(screen.findByTestId(changeController)).toBeNull());
+            expect(reads()).toHaveLength(3);
+            expect(mutations).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('updates the controller of an open Environment trigger without editing its saved assignment', async () => {
+        const { deploymentEnvironmentRoute } = await import('@/components/projects/deployments/deploymentNavigation');
+        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+        const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentReceiptEventsV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const environment = { serverId, projectSourceId: 'production-source', environmentId: 'production-environment' };
+        let record = createDeploymentEnvironmentHeaderV1({
+            id: environment.environmentId, serverId, projectSourceId: environment.projectSourceId,
+            controllerMachineId: 'environment-controller', contentRedacted: true,
+        });
+        home.answer(serverId, `/v1/deployments/environments/${environment.environmentId}`,
+            { select: () => ({ body: { ok: true, environment: record, targetLinks: [] } }) });
+        routeState.params = { serverId };
+        serve(fixture());
+        rows = rows.map(row => AutomationDefinitionDetailSchema.parse({ ...row, deploymentEnvironment: environment }));
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column:trigger:digest')).not.toBeNull());
+            await screen.pressByTestIdAsync('workflows-column:trigger:digest');
+            const changeController = 'workflows-column-trigger-runs-on-change-controller';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(changeController)).not.toBeNull());
+            await screen.pressByTestIdAsync(changeController);
+            expect(routerPush).toHaveBeenLastCalledWith(deploymentEnvironmentRoute({
+                ...environment, tab: 'settings', section: 'controller',
+            }));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('environment-controller'));
+            await act(async () => {
+                record = { ...record, revision: 2, controllerMachineId: 'replacement-controller' };
+                const change = buildDeploymentAccountChangeV1({
+                    projectSourceId: environment.projectSourceId, environmentId: environment.environmentId, revision: record.revision,
+                });
+                publishHomeAccountChange(serverId, [change.entityId], { changeKinds: ['account'], workflowTriggersAffect: false });
+            });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('replacement-controller'));
+            expect(mutations).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
     it.each([false, true])('activates a transcript draft only at its acknowledged revision (superseded=%s)', async superseded => {
         const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
         const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');

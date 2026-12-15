@@ -21088,6 +21088,7 @@ settingsSession: {
         buildsOn: "Construit sur",
         buildsOnTarget: "Le serveur où il s’exécute",
         sectionController: "Contrôleur",
+        changeController: "Changer de contrôleur",
         sectionControllerDescription: "La Machine qui exécute les tâches planifiées, les alertes et les vérifications externes de cet environnement.",
         controllerRow: "Exécute tâches et alertes sur",
         sectionRollout: "Déploiement progressif",

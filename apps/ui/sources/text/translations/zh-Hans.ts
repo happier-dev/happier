@@ -20833,6 +20833,7 @@ settingsSession: {
         buildsOn: "构建于",
         buildsOnTarget: "它运行的服务器",
         sectionController: "控制器",
+        changeController: "更改控制器",
         sectionControllerDescription: "运行此环境的计划任务、警报和外部检查的 Machine。",
         controllerRow: "运行任务和警报于",
         sectionRollout: "发布",

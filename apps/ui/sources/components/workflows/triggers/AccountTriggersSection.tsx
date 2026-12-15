@@ -8,6 +8,7 @@ import { AutomationTriggerReferenceV1Schema, type AutomationTriggerReferenceV1 }
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import { readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
+import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
@@ -57,7 +58,7 @@ import { FieldSelect, TriggerPopover } from './TriggerPopover';
 import { TriggerRow } from './TriggerRow';
 import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from './DeploymentPushTriggerFields';
 import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
-import { TriggerRunsOnRow } from './TriggerRunsOnRow';
+import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
 import { buildTriggerExecutionTarget, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
@@ -319,10 +320,12 @@ function AccountTriggerPopover(props: Readonly<{
     initialEventSeed?: PluginUiOpenAutomationEventRequestV1;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
 }>) {
-    const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(props.set.project ?? null);
+    const [draftProject, setProject] = React.useState<WorkflowProjectTargetV1 | null>(() =>
+        props.set.deploymentEnvironment ? null : props.set.project ?? null);
     const runNow = useAutomationRunNowController(props.accountLifetime);
     const form = readWorkflowTriggerSetForm(props.set, props.triggerId);
     const { set } = props;
+    const project = set.deploymentEnvironment ? set.project ?? null : draftProject;
     const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
     const needsReview = set.legacy?.lockedReason === 'review_required';
     const placements = set.placements ?? [];
@@ -330,6 +333,11 @@ function AccountTriggerPopover(props: Readonly<{
     const placementMachineNames = useMachineDisplayNamesById(placementMachineIds, { serverId: props.accountLifetime?.scope.serverId });
     const triggerId = props.triggerId;
     const savedTrigger = set.triggers.find(trigger => trigger.id === triggerId);
+    const controllerField = set.deploymentEnvironment
+        && !(set.observationOnly && savedTrigger?.kind === 'pluginEvent' && isHealthCheckEventSourceV1(savedTrigger))
+        ? <EnvironmentTriggerController testID="workflows-column-trigger-runs-on"
+            environment={set.deploymentEnvironment} accountLifetime={props.accountLifetime}
+            label={set.observationOnly ? t('projects.deployments.sectionController') : undefined} /> : null;
     const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const deploymentTrigger = set.context?.deploymentTriggers?.find(trigger => trigger.triggerId === triggerId);
@@ -393,15 +401,18 @@ function AccountTriggerPopover(props: Readonly<{
                     title={t('workflows.triggers.row.machines', { count: placements.length })}
                     subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
                     subtitleLines={0} showChevron={false} /> : null}
-                <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project} onChange={setProject} accountLifetime={props.accountLifetime}
-                    description={t('workflows.triggers.editor.runsOnAccountDescription')} />
+                {set.deploymentEnvironment
+                    ? controllerField
+                    : <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project}
+                        onChange={setProject} accountLifetime={props.accountLifetime}
+                        description={t('workflows.triggers.editor.runsOnAccountDescription')} />}
             </>;
             }}
             showThen={deploymentTrigger ? false : undefined}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
                 approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
-                confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : undefined}
+                confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField : undefined}
             onRunNow={!needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
             onToggleEnabled={props.onToggleEnabled}
             subtitle={props.subtitle}
@@ -441,7 +452,7 @@ function AccountTriggerPopover(props: Readonly<{
                         ...(deploymentTrigger && branch !== (deploymentTrigger.branch ?? '')
                             ? { deployment: buildDeploymentPushFilter(branch, deploymentTrigger) } : {}),
                         target,
-                        project,
+                        ...(set.deploymentEnvironment ? {} : { project }),
                         ...(triggerId === null || definition === null ? {} : { trigger: definition }),
                         enabled: value.enabled,
                         executionTarget: buildTriggerExecutionTarget(value.then, set.context?.executionTarget),
@@ -547,7 +558,10 @@ function ExistingAccountEventSourceIntake(props: Omit<NewAccountTriggerPopoverPr
 function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): React.ReactElement {
     const thenOptions = useTriggerThenOptions(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
     const eventSeed = props.eventSeed;
-    const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(() => props.initialProject ?? null);
+    const deploymentSchedule = props.onAddWorkflowSchedule ? props.deploymentEnvironment : undefined;
+    const [draftProject, setProject] = React.useState<WorkflowProjectTargetV1 | null>(() =>
+        deploymentSchedule ? null : props.initialProject ?? null);
+    const project = deploymentSchedule ? props.initialProject ?? null : draftProject;
     const [cloud, setCloud] = React.useState(false);
     const [fundedProvisioning, setFundedProvisioning] = React.useState(false);
     const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
@@ -592,7 +606,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     && (delivery.outcome === 'digest' || delivery.condition !== null)))
                 : props.onAddWorkflowSchedule !== undefined || project !== null}
             setRows={(when) => <>
-                <TriggerRunsOnRow
+                {deploymentSchedule ? <EnvironmentTriggerController testID="workflows-column-new-trigger-runs-on"
+                    environment={deploymentSchedule} accountLifetime={props.accountLifetime} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
                     target={project}
                     onChange={(next) => {
@@ -602,7 +617,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     accountLifetime={props.accountLifetime}
                     description={t('workflows.triggers.editor.runsOnAccountDescription')}
                     cloudPlacement={props.scheduleOnly && when.kind === 'schedule' ? { selected: cloud, onChange: setCloud } : undefined}
-                />
+                />}
                 {cloud && <HostedDataViewPicker testID="workflows-column-new-trigger-data-view"
                     accountLifetime={props.accountLifetime} selected={view} onChange={(selection) => {
                         cloudDraft.current = null;

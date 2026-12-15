@@ -21172,6 +21172,7 @@ settingsSession: {
         buildsOn: "Собирается на",
         buildsOnTarget: "Сервере, на котором работает",
         sectionController: "Контроллер",
+        changeController: "Сменить контроллер",
         sectionControllerDescription: "Machine, которая выполняет запланированные задачи, оповещения и внешние проверки этого окружения.",
         controllerRow: "Выполняет задачи и оповещения на",
         sectionRollout: "Выкатка",

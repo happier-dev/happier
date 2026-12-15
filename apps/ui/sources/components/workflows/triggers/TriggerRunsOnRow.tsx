@@ -1,7 +1,18 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
+import { useDeploymentProject } from '@/components/projects/deployments/useDeploymentProject';
+import { useDeploymentEnvironmentRecord } from '@/components/projects/deployments/useDeploymentReads';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { Text } from '@/components/ui/text/Text';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
+import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
+import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
@@ -10,6 +21,40 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { TriggerPresetCustodyRow } from './TriggerArmCustodyRow';
 import { FieldSelect } from './TriggerPopover';
+
+const styles = StyleSheet.create((theme) => ({
+    controllerValue: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+}));
+
+const CONTROLLER_DEMAND = { mounted: true, visible: true, focused: true } as const;
+
+export function EnvironmentTriggerController({ environment, accountLifetime, label, testID }: Readonly<{
+    environment: DeploymentEnvironmentRefV1;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    label?: string;
+    testID: string;
+}>) {
+    const router = useRouter();
+    const { controller } = useDeploymentProject(accountLifetime ?? null, environment.projectSourceId, CONTROLLER_DEMAND);
+    const { snapshot } = useDeploymentEnvironmentRecord(controller, environment.environmentId, CONTROLLER_DEMAND);
+    const machineId = snapshot.value?.environment.controllerMachineId ?? null;
+    const machineLabel = useServerScopedMachineLabel(environment.serverId, machineId);
+    return <View style={workflowEditorStyles.actionFieldRow} testID={testID}>
+        <WorkflowFieldPair label={label ?? t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
+            <View style={styles.controllerValue}>
+                <Text style={workflowEditorStyles.actionFieldText}>
+                    {machineId !== null ? machineLabel ?? machineId
+                        : t(snapshot.status === 'loading' ? 'common.loading' : 'common.unavailable')}
+                </Text>
+                {snapshot.status !== 'unavailable' ? <SectionActionButton testID={`${testID}-change-controller`} destination
+                    title={t('projects.deployments.changeController')}
+                    onPress={() => router.pushRetainingCurrent(deploymentEnvironmentRoute({
+                        ...environment, tab: 'settings', section: 'controller',
+                    }))} /> : null}
+            </View>
+        </WorkflowFieldPair>
+    </View>;
+}
 
 /**
  * Runs on (04 §5.4, INT §3.1 #9; 07 S4): one machine and folder per trigger set — the set's

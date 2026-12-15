@@ -21213,6 +21213,7 @@ settingsSession: {
         buildsOn: "Compila en",
         buildsOnTarget: "El servidor donde se ejecuta",
         sectionController: "Controlador",
+        changeController: "Cambiar el controlador",
         sectionControllerDescription: "La Machine que ejecuta las tareas programadas, alertas y comprobaciones externas de este entorno.",
         controllerRow: "Ejecuta tareas y alertas en",
         sectionRollout: "Despliegue gradual",

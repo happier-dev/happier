@@ -23963,6 +23963,7 @@ const enProjects = {
       buildsOn: "Builds on",
       buildsOnTarget: "The server it runs on",
       sectionController: "Controller",
+      changeController: "Change controller",
       sectionControllerDescription: "The Machine that runs this environment’s scheduled jobs, alerts and outside checks.",
       controllerRow: "Runs jobs and alerts on",
       sectionRollout: "Rollout",

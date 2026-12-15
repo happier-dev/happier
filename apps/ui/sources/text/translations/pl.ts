@@ -21042,6 +21042,7 @@ settingsSession: {
         buildsOn: "Buduje na",
         buildsOnTarget: "Serwerze, na którym działa",
         sectionController: "Kontroler",
+        changeController: "Zmień kontroler",
         sectionControllerDescription: "Machine, która uruchamia zaplanowane zadania, alerty i zewnętrzne kontrole tego środowiska.",
         controllerRow: "Uruchamia zadania i alerty na",
         sectionRollout: "Wdrażanie",

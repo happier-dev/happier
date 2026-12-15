@@ -35,6 +35,10 @@ import { WorkflowRunAutomationSummariesResultV1Schema } from '@happier-dev/proto
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 // Locale presentation is outside these read/Action contracts; use the shared translation boundary.
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+const workflowRoute = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    router: { push: workflowRoute.push },
+}).module);
 // Native portal and vendor Markdown are platform boundaries; the editor and Actions stay real.
 vi.mock('@/components/ui/popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 280, placement: 'bottom' }));
@@ -301,6 +305,53 @@ afterEach(async () => {
 });
 
 describe('workflow trigger editing lifetime', () => {
+    it('opens the owning Environment controller from a read-only Workflow assignment', async () => {
+        const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { deploymentEnvironmentRoute } = await import('@/components/projects/deployments/deploymentNavigation');
+        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+        const { buildDeploymentAccountChangeV1 } = await import('@happier-dev/protocol/deployments/deploymentReceiptEventsV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const environment = { serverId, projectSourceId: 'production-source', environmentId: 'production-environment' };
+        let record = createDeploymentEnvironmentHeaderV1({
+            id: environment.environmentId, serverId, projectSourceId: environment.projectSourceId,
+            controllerMachineId: 'environment-controller', contentRedacted: true,
+        });
+        home.answer(serverId, `/v1/deployments/environments/${environment.environmentId}`,
+            { select: () => ({ body: { ok: true, environment: record, targetLinks: [] } }) });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Workflow test requires an admitted Account');
+        workflowRoute.push.mockClear();
+        seed(set);
+        rows = rows.map(row => AutomationDefinitionDetailSchema.parse({ ...row, deploymentEnvironment: environment }));
+        function Editor() {
+            const editor = useWorkflowTriggerEditing({ definitionId, sourceKey: 'environment-controller', projectTarget,
+                accountLifetime: lifetime });
+            return <WorkflowTriggerSection testIDPrefix="deployed" set={editor.set} draft={editor.draft}
+                accountLifetime={lifetime} onChangeDraft={editor.setDraft} status={editor.status} onRetry={editor.retry}
+                stepsUnsaved={false} whereTarget={projectTarget} whereSummary="/repo" inputs={[]} />;
+        }
+        const screen = await renderScreen(<Editor />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('deployed-trigger-runs-on-change-controller')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('environment-controller'));
+            expect(screen.findByTestId('deployed-trigger-runs-on-use-same')).toBeNull();
+            await screen.pressByTestIdAsync('deployed-trigger-runs-on-change-controller');
+            expect(workflowRoute.push).toHaveBeenLastCalledWith(deploymentEnvironmentRoute({
+                ...environment, tab: 'settings', section: 'controller',
+            }));
+            await act(async () => {
+                record = { ...record, revision: 2, controllerMachineId: 'replacement-controller' };
+                const change = buildDeploymentAccountChangeV1({
+                    projectSourceId: environment.projectSourceId, environmentId: environment.environmentId, revision: record.revision,
+                });
+                publishHomeAccountChange(serverId, [change.entityId], { changeKinds: ['account'], workflowTriggersAffect: false });
+            });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('replacement-controller'));
+            expect(writes).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps an explicit Cron draft through a presentation remount, saves its expression and reopens it', async () => {
         const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
         seed(WorkflowTriggerSetV1Schema.parse({ ...set, triggers: [{ ...set.triggers[0],

@@ -21216,6 +21216,7 @@ settingsSession: {
         buildsOn: "Compila su",
         buildsOnTarget: "Il server su cui gira",
         sectionController: "Controller",
+        changeController: "Cambia controller",
         sectionControllerDescription: "La Machine che esegue i job pianificati, gli avvisi e i controlli esterni di questo ambiente.",
         controllerRow: "Esegue job e avvisi su",
         sectionRollout: "Rilascio",
