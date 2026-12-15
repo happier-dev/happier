@@ -3816,7 +3816,7 @@ describe('ApprovalDetailScreen', () => {
       summary: 'Resolve src/tool',
       actionArgs: {
         strategy: 'keep_both',
-        controllerMachineId: 'machine-a',
+        controllerMachineId: 'machine-exact',
         hubWorkspaceRefId: 'workspace-a',
         path: 'src/tool',
         source: {
@@ -4852,9 +4852,11 @@ describe('ApprovalDetailScreen', () => {
     });
 
     // The decision owner accepted the answer; the stored request has not caught up yet.
+    // The decision goes out through the demand-loaded executor, so it reaches the daemon after the press returns.
+    await waitForHomeGovernance(() => expect(daemonDecisions()).toEqual([expect.objectContaining({
+      params: expect.objectContaining({ artifactId: 'artifact-1', decision: 'reject' }) })]));
     const { Modal } = await import('@/modal');
     expect(Modal.alert).not.toHaveBeenCalled();
-    expect(daemonDecisions()).toEqual([expect.objectContaining({ params: expect.objectContaining({ artifactId: 'artifact-1', decision: 'reject' }) })]);
     expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody('artifact-1')!).status).toBe('open');
     expect(approvalStatus(screen)).toBe(
       'approvals.status.rejected',
