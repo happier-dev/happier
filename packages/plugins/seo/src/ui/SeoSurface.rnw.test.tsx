@@ -1199,6 +1199,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
 
   it('reads Speed without running a lab audit, and inspects a URL read-only only when it is opened', async () => {
     const boundary = handlers(false, []);
+    let inspectionRequests = 0;
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (call.action === 'deployments.environments.analytics.query')
@@ -1213,10 +1214,13 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         message: 'Multiple pages share search impressions for "growth".',
         urls: ['https://fathom.dev/pricing', 'https://fathom.dev/compare/plans'],
       }] });
-      if (localId === SEO_ACTION_IDS.gscInspect)
+      if (localId === SEO_ACTION_IDS.gscInspect) {
+        inspectionRequests += 1;
+        if (inspectionRequests === 1) throw new PluginError({ code: 'gsc_invalid_response' });
         return json({ inspectionResult: { indexStatusResult: { verdict: 'PASS',
           userCanonical: 'https://fathom.dev/pricing', googleCanonical: 'https://fathom.dev/plans',
           lastCrawlTime: '2026-12-02T06:14:00Z', sitemap: [] } } });
+      }
       return boundary.executeAction(call);
     });
     const called = (localId: string) =>
@@ -1237,7 +1241,12 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const row = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('growth'));
     expect(row).toBeDefined();
     await act(async () => mounted!.kit.press(row!));
-    await settle(mounted, 'Fix canonical with agent');
+    await vi.waitFor(() => expect(inspectionRequests).toBe(1));
+    await settle(mounted, 'Search Console returned an unreadable response.');
+    expect(mounted.text()).toContain('Search Console returned an unreadable response.');
+    await mounted.pressByName('Retry');
+    await mounted.getByRole('button', { name: 'Fix canonical with agent' });
+    expect(inspectionRequests).toBe(2);
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
       action: expect.objectContaining({ localId: SEO_ACTION_IDS.gscInspect }),
       input: expect.objectContaining({ url: 'https://fathom.dev/pricing',

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { SOURCE_NAMES } from './sources.js';
 
 type Read<T> =
   | Readonly<{ kind: 'loading' }>
@@ -12,8 +13,14 @@ export const errorCode = (error: unknown) =>
   typeof error.code === 'string'
     ? error.code
     : 'seo_read_failed';
-export const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : 'The read failed.';
+export function errorMessage(error: unknown): string {
+  const code = errorCode(error);
+  const message = error instanceof Error ? error.message : undefined;
+  if ((!message || message === code) && code === 'gsc_invalid_response') {
+    return `${SOURCE_NAMES.gsc} returned an unreadable response.`;
+  }
+  return message ?? 'The read failed.';
+}
 
 /** One read per dependency change, abandoned when the inputs change or the page leaves. */
 export function useSeoRead<T>(
