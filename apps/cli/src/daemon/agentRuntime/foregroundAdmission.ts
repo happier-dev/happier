@@ -558,6 +558,10 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
             ...(claimed.invocationContext.agentCliLaunch
               ? { agentCliLaunch: claimed.invocationContext.agentCliLaunch }
               : {}),
+            // Daemon-held launch material for this Session's runner `configured_acp_launch` fact.
+            ...(claimed.invocationContext.configuredAcpLaunch
+              ? { configuredAcpLaunch: claimed.invocationContext.configuredAcpLaunch }
+              : {}),
             providerBindingActive: false,
           });
         if (

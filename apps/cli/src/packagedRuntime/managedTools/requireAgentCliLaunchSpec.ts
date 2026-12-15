@@ -3,6 +3,7 @@ import { commandExistsOnPath } from '@happier-dev/cli-common/process';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import type { AdmittedConfiguredAcpLaunch } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import {
   buildMissingAgentCliCommandErrorMessage,
@@ -31,14 +32,27 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
   const launchOptions = { ...opts, catalogSnapshot, cwd: opts.options.directory };
   if (!configured) return declaration?.runtimeSpec ? resolveAgentCliLaunchSpec(agentId, launchOptions) : null;
   // One resolution: the daemon keeps the admitted result for the runner it launches.
-  const admitted = await configured.admitLaunch({ cwd: opts.options.directory });
-  const launch = await configured.hostLaunchFromMaterial(admitted.material, { cwd: opts.options.directory });
-  if (!commandExistsOnPath(launch.command, { cwd: opts.options.directory,
+  return await resolveAdmittedConfiguredAcpLaunchSpec(agentId, configured,
+    await configured.admitLaunch({ cwd: opts.options.directory }), launchOptions);
+}
+
+type ConfiguredAcpLaunchOwner = NonNullable<Awaited<ReturnType<
+  typeof import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp').resolveAccountConfiguredAcpLaunchForAgent>>>;
+
+/** The Agent CLI launch for one admitted Account ACP resolution; a caller that already admitted it reuses that result. */
+export async function resolveAdmittedConfiguredAcpLaunchSpec(
+  agentId: string,
+  configured: ConfiguredAcpLaunchOwner,
+  admitted: AdmittedConfiguredAcpLaunch,
+  opts: AgentCliResolutionOptions & Readonly<{ cwd: string }>,
+): Promise<AgentCliLaunchSpec> {
+  const launch = await configured.hostLaunchFromMaterial(admitted.material, { cwd: opts.cwd });
+  if (!commandExistsOnPath(launch.command, { cwd: opts.cwd,
     env: { ...(opts.processEnv ?? sessionProcessEnvironment()), ...launch.env } })) {
     throw new AgentCliNotFoundError(agentId, `Agent '${configured.configuredBackend.title}' is not installed or its configured command is unavailable.`);
   }
   const spec = buildAgentCliLaunchSpecFromResolution({ command: launch.command,
-    source: configured.configuredBackend.launch.kind === 'command' ? 'system' : 'managed' }, launchOptions);
+    source: configured.configuredBackend.launch.kind === 'command' ? 'system' : 'managed' }, opts);
   if (!spec) {
     throw new AgentCliNotFoundError(agentId, `Agent '${configured.configuredBackend.title}' requires an available JavaScript runtime.`);
   }

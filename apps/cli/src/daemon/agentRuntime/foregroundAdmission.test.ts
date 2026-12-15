@@ -497,6 +497,8 @@ describe('foreground Agent runtime admission', () => {
                   args: [],
                 },
               },
+              configuredAcpLaunch: { definitionId: 'alpha', material: {
+                command: '/opt/requester-acp', args: ['acp'], env: {}, launchEnv: { REQUESTER_ACP_KEY: 'requester-secret' } } },
               providerBindingActive: true,
             },
             authority: {
@@ -536,6 +538,8 @@ describe('foreground Agent runtime admission', () => {
             args: [],
           },
         },
+        configuredAcpLaunch: { definitionId: 'alpha', material: {
+          command: '/opt/requester-acp', args: ['acp'], env: {}, launchEnv: { REQUESTER_ACP_KEY: 'requester-secret' } } },
         providerBindingActive: false,
       },
     });

@@ -171,6 +171,9 @@ const attachRunnerRetainedPluginGenerations = async (
   input: Readonly<{ attach: () => Promise<boolean> }>,
 ) => await input.attach();
 
+const configuredAcpLaunch = () => ({ definitionId: 'alpha', material: {
+  command: '/opt/requester-acp', args: ['acp'], env: {}, launchEnv: { REQUESTER_ACP_KEY: 'requester-secret' } } });
+
 describe('promoteForegroundDaemonServiceAuthority', () => {
   it.each([
     ['reserved local/development', 'happier.agent.codex'],
@@ -210,6 +213,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
           profileId: 'original-profile',
           secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'original-secret' } } },
           environment: { TOKEN: 'not-retained' },
+          configuredAcpLaunch: configuredAcpLaunch(),
           providerBindingActive: false,
         },
         persistAuthorityPath: async () => true,
@@ -218,9 +222,10 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         readPluginImmutableGenerationIntegrityCurrentness,
       })).resolves.toBe(true);
 
+      // The admitted Account ACP launch stays the tracked Session's daemon-held `configured_acp_launch` fact.
       expect(tracked.runnerAgentInvocationContext).toEqual({
         cwd: '/workspace', profileId: 'original-profile', secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'original-secret' } } },
-        environment: {}, providerBindingActive: false,
+        environment: {}, configuredAcpLaunch: configuredAcpLaunch(), providerBindingActive: false,
       });
       expect(readPluginImmutableGenerationIntegrityCurrentness)
         .toHaveBeenCalledWith(

@@ -353,6 +353,9 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     ...(input.invocationContext.agentCliLaunch
       ? { agentCliLaunch: input.invocationContext.agentCliLaunch }
       : {}),
+    ...(input.invocationContext.configuredAcpLaunch
+      ? { configuredAcpLaunch: input.invocationContext.configuredAcpLaunch }
+      : {}),
     providerBindingActive: false,
   });
   delete tracked.agentRuntimeRunnerRestartDisposition;

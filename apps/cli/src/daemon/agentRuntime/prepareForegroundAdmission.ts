@@ -64,6 +64,7 @@ import {
 } from '@/plugins/store/registry/generationCustodyRetirement';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveAccountConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
+import { resolveAdmittedConfiguredAcpLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import {
   HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY,
   serializeProviderBindingLaunchHandoffForEnv,
@@ -349,7 +350,7 @@ function mergeForegroundAdmissionEnvironment(input: Readonly<{
 export async function resolveForegroundFinalPluginPrerequisites(params: Readonly<{
   agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
   memberAgentCliLaunch?: Parameters<typeof resolveSpawnChildEnvironment>[0]['memberAgentCliLaunch'];
-  admittedMemberAgentCliLaunchSpec?: AgentCliLaunchSpec;
+  admittedAgentCliLaunchSpec?: AgentCliLaunchSpec;
   providerBindingContext?: Parameters<typeof resolveSpawnChildEnvironment>[0]['providerBindingContext'];
   happyHomeDir: string;
   pluginRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry;
@@ -361,8 +362,8 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
   return await resolveSpawnChildEnvironment({
     agentIsolation: params.agentIsolation,
     memberAgentCliLaunch: params.memberAgentCliLaunch,
-    ...(params.admittedMemberAgentCliLaunchSpec
-      ? { admittedAgentCliLaunch: { ok: true, launchSpec: params.admittedMemberAgentCliLaunchSpec } }
+    ...(params.admittedAgentCliLaunchSpec
+      ? { admittedAgentCliLaunch: { ok: true, launchSpec: params.admittedAgentCliLaunchSpec } }
       : {}),
     providerBindingContext: params.providerBindingContext,
     happyHomeDir: params.happyHomeDir,
@@ -805,16 +806,15 @@ export async function prepareForegroundAgentRuntimeAdmission(
         || !agentRoutingIdAddressesContributionIdentityV1(request.runtimeDescriptorV1.agentId, selectedAgent.identity))) {
       return refusal(unsupportedForegroundRuntime('foreground.agent_identity', { machineId: request.machineId }));
     }
-    if (selectedAgent?.identity) {
-      // Bind the selected Account row through the same launch owner as daemon
-      // and direct Session execution before creating foreground bootstrap files.
-      await resolveAccountConfiguredAcpLaunchForAgent({
-        identity: selectedAgent.identity,
-        agentTarget: request.agentTarget,
-        startupRuntimeDescriptorV1: request.runtimeDescriptorV1,
-        savedSecretOperationContext: requester?.savedSecretOperationContext,
-      });
-    }
+    // Bind the selected Account row through the same launch owner as daemon
+    // and direct Session execution before creating foreground bootstrap files.
+    // Its one admission (after Machine policy) serves the bootstrap, the claim and the runner's Open.
+    const configuredAcp = selectedAgent?.identity ? await resolveAccountConfiguredAcpLaunchForAgent({
+      identity: selectedAgent.identity,
+      agentTarget: request.agentTarget,
+      startupRuntimeDescriptorV1: request.runtimeDescriptorV1,
+      savedSecretOperationContext: requester?.savedSecretOperationContext,
+    }) : null;
     const foregroundPreparedIdentity = await dependencies.prepareAgentIsolationMember?.({
       requesterWorkAttributionV1: dependencies.requesterSessionRuntimeContext?.bootstrap.attribution
         ?? dependencies.requesterSessionBootstrap?.attribution,
@@ -843,6 +843,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
     });
     if (!organizationAdmission.ok) return refusal(organizationAdmission.error);
     const { permissionMode, permissionModeUpdatedAt } = organizationAdmission;
+    // Admitting can install a managed ACP and read Saved Secrets, so it waits until Machine policy has said yes.
+    const admittedConfiguredAcp = configuredAcp ? await configuredAcp.admitLaunch({ cwd: request.directory }) : undefined;
+    // A protected requester's runner can't open its Account ACP definition: it composes this one.
+    const requesterConfiguredAcp = requester ? admittedConfiguredAcp : undefined;
+    // The facts travel in the bootstrap launch, so a request that names its definition only by target uses the
+    // admitted launch's own descriptor. Without them the runner would select from the installed Account.
+    const launchRuntimeDescriptorV1 = request.runtimeDescriptorV1
+      ?? (requesterConfiguredAcp ? configuredAcp?.runtimeDescriptorV1 : undefined);
     // Machine admission precedes Provider IO. Provider refusals still settle
     // before Agent activation or runner bootstrap material is written.
     const providerLaunch = await prepareForegroundProviderLaunch({ request, lease, dependencies });
@@ -869,8 +877,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
       lease,
       requesterCatalogs: createRequesterLaunchCatalogDemand(requester, request.machineId,
         request.existingSessionId ? dependencies.readExistingSessionMetadata?.() : undefined),
-      ...(request.runtimeDescriptorV1 ? { launch: { runtimeDescriptorV1: request.runtimeDescriptorV1,
+      ...(launchRuntimeDescriptorV1 ? { launch: { runtimeDescriptorV1: launchRuntimeDescriptorV1,
         ...projectAgentIsolationSessionBootstrap(dependencies.agentIsolation, agentLaunchMaterials),
+        ...(requesterConfiguredAcp ? { configuredAcp: requesterConfiguredAcp.facts } : {}),
       } } : {}),
     });
     const registration = lease.registry.agentRuntimesByAgentId.get(
@@ -1713,10 +1722,23 @@ export async function prepareForegroundAgentRuntimeAdmission(
             const providerModel = activeProviderLaunch?.kind === 'managedPurpose'
               ? activeProviderLaunch.selection
               : request.selection?.ref;
+            // The final pass reuses the definition admitted above; it never re-selects one outside the requester.
+            const configuredAcpLaunchSpec = configuredAcp && admittedConfiguredAcp && !memberAgentCliLaunch
+              ? await resolveAdmittedConfiguredAcpLaunchSpec(request.agentId, configuredAcp, admittedConfiguredAcp, {
+                  cwd: request.directory, processEnv: { ...process.env, ...mergedEnvironment.environment,
+                    HAPPIER_HOME_DIR: configuration.happyHomeDir } })
+              : undefined;
+            if (requesterConfiguredAcp && requesterConfiguredAcp.secretValues.length > 0) {
+              transcriptSecretValues = Object.freeze([...new Set([...transcriptSecretValues, ...requesterConfiguredAcp.secretValues])]);
+              const redaction = registerSensitiveDiagnosticValues([...requesterConfiguredAcp.secretValues]);
+              connectedServiceLaunchScope.register({ onFailure: () => redaction.close(), onExit: () => redaction.close() });
+              ownsConnectedServiceLaunchScope = true;
+            }
             const finalSpawnEnvironment = await resolveForegroundFinalPluginPrerequisites({
               agentIsolation: dependencies.agentIsolation,
               memberAgentCliLaunch,
-              ...(memberAgentCliLaunch ? { admittedMemberAgentCliLaunchSpec: admittedAgentCliLaunchSpec } : {}),
+              ...(memberAgentCliLaunch ? { admittedAgentCliLaunchSpec: admittedAgentCliLaunchSpec }
+                : configuredAcpLaunchSpec ? { admittedAgentCliLaunchSpec: configuredAcpLaunchSpec } : {}),
               ...(memberAgentCliLaunch && activeProviderLaunch && providerModel ? {
                 providerBindingContext: { v: 1, agentTargetKey: activeProviderLaunch.agentTargetKey, modelId: providerModel.modelId },
               } : {}),
@@ -1975,6 +1997,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
                       }),
                     }
                   : {}),
+                ...(requesterConfiguredAcp ? { configuredAcpLaunch: Object.freeze({
+                  definitionId: requesterConfiguredAcp.facts.definitionId,
+                  material: requesterConfiguredAcp.material,
+                }) } : {}),
                 providerBindingActive: false,
               }),
               authority: Object.freeze({
