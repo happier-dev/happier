@@ -218,7 +218,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         <View style={styles.bodyPlaceholder} testID="artifact:bodyLoading" />
     ) : (
         <ArtifactBodyActionsProvider value={publishBodyActions}>
-            <ArtifactBody artifact={body.result?.artifact ?? artifact} prepared={body.result} onRetry={body.retry} margin={margin} />
+            <ArtifactBody artifact={body.result?.artifact ?? artifact} prepared={body.result} onRetry={body.retry} margin={margin} lifetime={props.lifetime} />
         </ArtifactBodyActionsProvider>
     ));
 

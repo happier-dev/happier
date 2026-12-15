@@ -54,12 +54,12 @@ afterEach(() => {
 });
 
 async function mountPassages(width: number, attach?: NonNullable<Parameters<typeof ArtifactPassageSelection>[0]['margin']>['attach'],
-  startComment?: (passage: unknown) => void) {
+  startComment?: (passage: unknown) => void, scope?: Parameters<typeof ArtifactPassageSelection>[0]['scope']) {
   // `moved`: a passage that changed after its comment; it has no place in the body and is never marked.
   const onFocus = vi.fn();
   const onOpen = vi.fn();
   const onOpenThreadList = vi.fn();
-  const screen = await renderScreen(<ArtifactPassageSelection artifactId="runbook" markdown={markdown}
+  const screen = await renderScreen(<ArtifactPassageSelection artifactId="runbook" markdown={markdown} scope={scope}
     revision={{ headerVersion: 1, bodyVersion: 1 }} margin={{
       passages: [
         { id: 'paragraph', location: { state: 'exact', range: { start: 0, end: markdown.length } } },
@@ -158,6 +158,18 @@ describe('web inline comment', () => {
     await act(async () => { screen.findAllHostsByTestId('artifact:passage-comment')[0]!.props.onPress(); });
     expect(startComment).toHaveBeenCalledOnce();
     expect(startComment.mock.calls[0]![0]).toMatchObject({ range: { start: 9, end: 26 }, quote: markdown.slice(9, 26) });
+  });
+
+  it('names the Home the document was opened on in the passage it hands over, not the current one', async () => {
+    const startComment = vi.fn();
+    const { screen } = await mountPassages(1000, undefined, startComment, { serverId: 'other-home', accountId: 'alice-on-other' });
+    const selected = document.createRange();
+    selected.setStart(body.firstChild!, 9);
+    selected.setEnd(body.firstChild!, 26);
+    document.getSelection()!.addRange(selected);
+    await act(async () => { document.dispatchEvent(new Event('selectionchange')); });
+    await act(async () => { screen.findAllHostsByTestId('artifact:passage-comment')[0]!.props.onPress(); });
+    expect(startComment.mock.calls[0]![0]).toMatchObject({ ref: { kind: 'doc', artifactId: 'runbook', serverId: 'other-home' } });
   });
 });
 

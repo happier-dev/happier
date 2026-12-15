@@ -21,6 +21,7 @@ import { type MarkdownRenderedSelection, type MarkdownSelectionAction, type Mark
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Text } from '@/components/ui/text/Text';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
@@ -112,15 +113,18 @@ export function ArtifactPassageSelection(
     revision: Revision | null;
     margin?: ArtifactPassageMargin;
     onRequestNativeSelection?: (request: ArtifactNativeSelectionRequest) => void;
+    /** The Account on the Home this Doc was opened on, when its link names one. */
+    scope?: ServerAccountScope;
   }>,
 ): React.ReactElement {
-  const scope = useActiveServerAccountScope();
+  const activeScope = useActiveServerAccountScope();
+  const scope = props.scope ?? activeScope;
   if (props.revision === null)
     return <ArtifactProseBody testID="artifact:body" markdown={props.markdown} />;
   if (Platform.OS !== 'web')
     return <NativePassageSelection key={JSON.stringify([props.artifactId, scope?.serverId, scope?.accountId])}
       {...props} revision={props.revision} scope={scope} />;
-  return <WebPassageSelection {...props} revision={props.revision} />;
+  return <WebPassageSelection {...props} revision={props.revision} scope={scope} />;
 }
 
 /**
@@ -157,13 +161,13 @@ function NativePassageSelection(
     artifactId: string;
     markdown: string;
     revision: Revision;
-    scope: ReturnType<typeof useActiveServerAccountScope>;
+    scope: ServerAccountScope | null;
     margin?: ArtifactPassageMargin;
     onRequestNativeSelection?: (request: ArtifactNativeSelectionRequest) => void;
   }>,
 ) {
   const router = useRouter();
-  const client = useArtifactActionsClient();
+  const client = useArtifactActionsClient(props.scope);
   const scope = props.scope;
   const margin = props.margin;
   // Native has no margin beside the body: a passage opens its thread (the phone thread page).
@@ -307,13 +311,14 @@ function WebPassageSelection(
     artifactId: string;
     markdown: string;
     revision: Revision;
+    scope: ServerAccountScope | null;
     margin?: ArtifactPassageMargin;
   }>,
 ) {
   const { theme } = useUnistyles();
   const router = useRouter();
-  const client = useArtifactActionsClient();
-  const scope = useActiveServerAccountScope();
+  const { scope } = props;
+  const client = useArtifactActionsClient(scope);
   const container = React.useRef<View>(null);
   // The body as read: one run of the Doc's own Markdown, or runs around each painted suggestion. Each run is
   // its own Markdown at its own source offset, so selections and passages map into the Doc exactly as before.

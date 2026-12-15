@@ -3,6 +3,7 @@ import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifact
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
@@ -22,6 +23,8 @@ type ArtifactBodyProps = Readonly<{
     prepared: ArtifactViewRead | null;
     onRetry: () => void;
     margin?: ArtifactPassageMargin;
+    /** The Home this document was opened on, when its link names one. */
+    lifetime?: ServerAccountScopeLifetime;
 }>;
 
 export function ArtifactBody(props: ArtifactBodyProps) {
@@ -50,5 +53,5 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
     }
     return <ArtifactPassageSelection artifactId={artifact.id} markdown={body}
         revision={{ headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }}
-        margin={props.margin} onRequestNativeSelection={showArtifactPassageRefineSheet} />;
+        margin={props.margin} onRequestNativeSelection={showArtifactPassageRefineSheet} scope={props.lifetime?.scope} />;
 }

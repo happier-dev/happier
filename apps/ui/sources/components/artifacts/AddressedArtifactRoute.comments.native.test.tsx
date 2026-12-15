@@ -1,0 +1,128 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { answerDiscussionThreadForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
+import {
+  createSessionFilesViewFixture,
+  installSessionFilesViewBoundaries,
+  prepareSessionFilesViewTestkit,
+} from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+
+const navigation = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn() }));
+
+// A phone reads its selection from the native text menu, so the page needs no browser DOM.
+installSessionFilesViewBoundaries({ platformOS: 'ios' });
+vi.doMock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return { ...createExpoRouterMock({ router: { push: navigation.push } }).module, useLocalSearchParams: () => navigation.params };
+});
+// The vendor's browser Markdown adapter is outside this native platform harness.
+vi.doMock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
+  splitStreamingRevealTextParts: (text: string) => [{ text, reveal: false }],
+}));
+await prepareSessionFilesViewTestkit();
+await import('@/app/(app)/artifacts/[id]');
+await import('@/components/discussions/DiscussionRouteScreen');
+
+const ID = '10000000-0000-4000-8000-000000000001';
+const COMMENT = 'Is this still right?';
+const WAIT = { timeout: 10_000 };
+const discussions = createHomeGovernanceHarness();
+type Home = Awaited<ReturnType<typeof createSessionFilesViewFixture>> & Readonly<{
+  name: string; accountId: string; serverId: string; serverIdentityId: string; body: string;
+  thread: ReturnType<typeof answerDiscussionThreadForTests>;
+}>;
+let homes: Home[] = [];
+
+afterEach(async () => {
+  standardCleanup();
+  for (const home of homes.reverse()) await home.dispose();
+  homes = [];
+  await discussions.reset();
+  navigation.params = {};
+  navigation.push.mockClear();
+});
+
+async function createHome(name: string, accountId: string): Promise<Home> {
+  const features = createRootLayoutFeaturesResponse();
+  for (const id of ['sharing.session', 'sessions.conversations'] as const) {
+    if (!tryWriteServerEnabledBitInPlace(features, id, true)) throw new Error(`Cannot enable ${id}`);
+  }
+  const serverUrl = `https://${name}.test`;
+  const serverIdentityId = `srv_${name.replace('-', '_')}`;
+  const fixture = await createSessionFilesViewFixture({ serverUrl, serverIdentityId, accountId, featureOverrides: { features: features.features },
+    request: async (url, init) => new URL(String(url)).pathname.startsWith('/v1/discussions')
+      ? await discussions.request(url, init) : Response.json({}, { status: 404 }) });
+  const body = `Passage on ${name}.`;
+  const artifact: DecryptedArtifact = { id: ID, sourceServerId: fixture.scope.serverId, title: `Notes on ${name}`, isDecrypted: true,
+    header: { kind: 'markdown', title: `Notes on ${name}` }, body, ownerAccountId: accountId, access: 'owner', storageMode: 'plain',
+    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, accountId));
+  fixture.storage.getState().addArtifact(artifact);
+  const serverId = await discussions.addHome({ name, serverUrl, serverIdentityId, accountId, credentials: fixture.credentials, active: false });
+  const home = { ...fixture, name, accountId, serverId, serverIdentityId, body,
+    thread: answerDiscussionThreadForTests(discussions, serverId, { accountId, loseCreate: false, loseFirstRejoin: false }) };
+  homes.push(home);
+  return home;
+}
+
+it('sends a comment to the Home its document link names, where the next open reads it', async () => {
+  // Each Home is its own server and Account. Both hold a document under this id, because a
+  // server stores a comment only beside a document it can read.
+  const other = await createHome('other-home', 'alice-on-other');
+  const current = await createHome('current-home', 'alice-on-current');
+  const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+  const { DiscussionRouteScreen } = await import('@/components/discussions/DiscussionRouteScreen');
+  const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+  const documentLink = { id: ID, serverId: other.serverId };
+  navigation.params = documentLink;
+  const page = await current.render(<ArtifactDetailScreen />);
+  const passageMenu = () => page.findAllByType('EnrichedMarkdownText' as never)
+    .find(run => String(run.props.markdown).includes(other.body))?.props.contextMenuItems as readonly {
+      onPress: (event: { text: string; renderedText: string; selection: { start: number; end: number } }) => void;
+    }[] | undefined;
+  await vi.waitFor(() => expect(passageMenu()?.length).toBe(1), WAIT);
+  await act(async () => passageMenu()![0]!.onPress({ text: 'Passage', renderedText: other.body, selection: { start: 0, end: 7 } }));
+  expect(navigation.push).toHaveBeenCalledOnce();
+  await page.unmount();
+
+  // Follow the pushed route as it is, then write and send as a person does.
+  navigation.params = Object.fromEntries(new URL(String(navigation.push.mock.calls[0]![0]), 'https://app.test').searchParams);
+  const composer = await current.render(<DiscussionRouteScreen kind="new" />);
+  await vi.waitFor(() => expect(composer.findByTestId('new-session-composer-input')).not.toBeNull(), WAIT);
+  await act(async () => composer.changeTextByTestId('new-session-composer-input', COMMENT));
+  await vi.waitFor(() => expect(composer.findByTestId('new-session-composer-send')?.props.disabled).toBe(false), WAIT);
+  await composer.pressByTestIdAsync('new-session-composer-send');
+  await vi.waitFor(() => expect(homes.flatMap(home => home.thread.messages)).not.toEqual([]), WAIT);
+
+  expect(homes.map(home => ({ home: home.name, received: home.thread.messages.map(message => message.content) }))).toEqual([
+    { home: 'other-home', received: [{ t: 'plain', v: {
+      kind: 'doc_passage_comment',
+      // The saved passage names the Home by its own identity, which every device knows it by.
+      passage: expect.objectContaining({ quote: 'Passage', ref: { kind: 'doc', artifactId: ID, serverId: other.serverIdentityId } }),
+      content: { v: 1, parts: [{ t: 'text', text: COMMENT }] },
+    } }] },
+    { home: 'current-home', received: [] },
+  ]);
+  // A refused send would leave no message, so also compare what was posted at all.
+  const posted = discussions.requests.filter(request => request.method === 'POST' && request.path.startsWith('/v1/discussions'));
+  expect(new Set(posted.map(request => request.serverId))).toEqual(new Set([other.serverId]));
+  await composer.unmount();
+
+  // The count comes from what each Home answers now: its stored message, or nothing.
+  const sentBefore = discussions.requests.length;
+  navigation.params = documentLink;
+  const reopened = await current.render(<ArtifactDetailScreen />);
+  await vi.waitFor(() => expect({
+    comments: reopened.findAllByType(RoundButton).filter(button => button.props.testID === 'artifact:comments').map(button => button.props.title),
+    asked: [...new Set(discussions.requests.slice(sentBefore).filter(request => request.path.includes(`anchorDocArtifactId=${ID}`)).map(request => request.serverId))],
+    // Nothing is compared here; a failure shows every request the page sent.
+    requests: discussions.requests.slice(sentBefore).map(request => `${request.method} ${request.serverId} ${request.path}`),
+  }).toEqual({ comments: ['1'], asked: [other.serverId], requests: expect.any(Array) }), WAIT);
+  await reopened.unmount();
+});
