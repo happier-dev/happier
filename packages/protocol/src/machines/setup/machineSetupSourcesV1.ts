@@ -56,7 +56,7 @@ export function readMachineSetupAppOriginsV1(currentSources: MachineSetupSourceV
   }));
 }
 /** Copy revision is not attachment identity; no extra identity is persisted. */
-export function machineSetupSourceOriginKeyV1(source: MachineSetupSourceEntryV1): string {
+export function machineSetupSourceOriginKeyV1(source: MachineSetupPresetReferenceV1 | Readonly<{ kind: 'direct' }>): string {
   return source.kind === 'accountPreset' ? `account:${source.presetId}`
     : source.kind === 'bundledPreset' ? `bundled:${source.ref.pluginId}/${source.ref.localId}` : 'direct';
 }
@@ -260,6 +260,25 @@ export const MachineSetupOpaquePresetSourceV1Schema = lazyZodSchema(() => z.stri
 }));
 export type MachineSetupOpaquePresetSourceV1 = z.infer<typeof MachineSetupOpaquePresetSourceV1Schema>;
 
+/** Retained Setup addresses can travel through an Action without authored content or overrides. */
+export const MachineSetupSavedSourceReferenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.omit(MachineSetupOpaquePresetSourceV1Schema, { presetContentOverride: true }),
+  bundledPresetReference,
+  z.strictObject({ kind: z.literal('direct') }),
+]));
+export type MachineSetupSavedSourceReferenceV1 = z.infer<typeof MachineSetupSavedSourceReferenceV1Schema>;
+
+export function projectMachineSetupSavedSourceReferenceV1(source: MachineSetupSourceEntryV1 | MachineSetupSourceApplyEntryV1):
+  MachineSetupSavedSourceReferenceV1 {
+  if (source.kind === 'accountPreset' || source.kind === 'accountPresetOpaque') return {
+    kind: 'accountPresetOpaque', presetId: source.presetId, presetRevision: source.presetRevision,
+    contentEncryptionMode: source.contentEncryptionMode,
+    ...(source.setupRevision === undefined ? {} : { setupRevision: source.setupRevision }),
+  };
+  if (source.kind === 'bundledPreset') return { kind: source.kind, ref: source.ref };
+  return { kind: 'direct' };
+}
+
 /** Input sources are carried through Actions. Only the daemon's local source model carries preset setup bytes. */
 export const MachineSetupSourceApplyEntryV1Schema = lazyZodSchema(() => z.union([
   MachineSetupNonAccountPresetSourceEntryV1Schema,
@@ -267,7 +286,7 @@ export const MachineSetupSourceApplyEntryV1Schema = lazyZodSchema(() => z.union(
 ]));
 export type MachineSetupSourceApplyEntryV1 = z.infer<typeof MachineSetupSourceApplyEntryV1Schema>;
 /** Canonical Action-wire identity for a setup source, including opaque saved presets. */
-export function machineSetupSourceApplyOriginKeyV1(source: MachineSetupSourceApplyEntryV1): string {
+export function machineSetupSourceApplyOriginKeyV1(source: MachineSetupSourceApplyEntryV1 | MachineSetupSavedSourceReferenceV1): string {
   return source.kind === 'accountPresetOpaque' ? `account:${source.presetId}` : machineSetupSourceOriginKeyV1(source);
 }
 export const MachineSetupSourceApplyV1Schema = lazyZodSchema(() => z.array(MachineSetupSourceApplyEntryV1Schema).check(

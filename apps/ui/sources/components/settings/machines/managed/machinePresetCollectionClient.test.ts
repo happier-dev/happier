@@ -819,7 +819,7 @@ describe('preset collection and history through Actions', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['create', 'update', 'capture'] as const)('snapshots the local controller display label only on an explicit %s save', async mode => {
+    it.each(['create', 'update'] as const)('snapshots the local controller display label only on an explicit %s save', async mode => {
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
             serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: preset.launch.provider }));
@@ -834,9 +834,7 @@ describe('preset collection and history through Actions', () => {
         harness.answer(serverId, `/v1/machines/presets/${operation}`, { body: { kind: 'saved', preset: createPlainManagedMachinePresetFixture(saved) } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_history');
         const draft = { name: preset.name, creation: { launch: preset.launch, controller: preset.controller } };
-        const save = () => mode === 'capture' ? client.capture({ homeId: 'srv_history', id: preset.id, name: preset.name,
-            owner: saved.owner, teamAcquireDelegated: true, launch: preset.launch, controller: preset.controller }, [{ kind: 'direct', setup: {} }])
-            : mode === 'update' ? client.saveDraft({ draft, preset: saved })
+        const save = () => mode === 'update' ? client.saveDraft({ draft, preset: saved })
                 : client.execute('machines.presets.create', { homeId: preset.homeId, id: preset.id,
                     owner: saved.owner, teamAcquireDelegated: true, privateContent: { v: 1, name: preset.name, launch: preset.launch }, controller: preset.controller });
         expect(await save()).toMatchObject({ kind: 'succeeded' });
@@ -919,7 +917,9 @@ describe('preset collection and history through Actions', () => {
         } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, preset.homeId);
         const captures = [
-            await client.capture({ ...definition, controllerDisplayName: 'Retained supplied label' }, [{ kind: 'direct', setup: {} }]),
+            await client.execute('machines.presets.create', { homeId: definition.homeId, id: definition.id, owner: definition.owner,
+                controller: definition.controller, teamAcquireDelegated: definition.teamAcquireDelegated,
+                privateContent: { v: 1, name: definition.name, launch: definition.launch, setup: {}, controllerDisplayName: 'Retained supplied label' } }),
             await client.execute('machines.presets.update', { homeId: preset.homeId, id: preset.id,
                 expectedRevision: preset.revision, patch: { privateContent: { v: 1, name: 'Edited', launch: preset.launch, controllerDisplayName: 'Retained supplied label' } } },
             { preset: saved }),
@@ -962,10 +962,11 @@ describe('preset collection and history through Actions', () => {
             kind: 'saved', preset: { ...ManagedMachinePresetCreateInputV1Schema.parse(input), revision: 1 },
         } }) });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, preset.homeId);
-        const result = await client.capture({ homeId: preset.homeId, id: preset.id, name: preset.name,
+        const result = await client.execute('machines.presets.create', { homeId: preset.homeId, id: preset.id,
             owner: { kind: 'team', teamId: 'team' }, teamAcquireDelegated: true,
-            controller: preset.controller, launch: preset.launch, controllerDisplayName: 'Retained private builder',
-        }, [{ kind: 'direct', setup: {} }]);
+            controller: preset.controller,
+            privateContent: { v: 1, name: preset.name, launch: preset.launch, setup: {}, controllerDisplayName: 'Retained private builder' },
+        });
         expect(result).toMatchObject({ kind: 'succeeded', value: { kind: 'saved',
             preset: { controllerDisplayName: 'Retained private builder' } } });
         const request = harness.requestsFor('/v1/machines/presets/create')[0]?.input;

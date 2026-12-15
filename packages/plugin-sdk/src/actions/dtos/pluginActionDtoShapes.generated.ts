@@ -13767,6 +13767,13 @@ export type ActionDtoShape_38f3c88a9dbbd68f = [
 export type ActionDtoShape_38fd0ddaa99708c8 = [
     undefined | ActionDtoShape_81c499894ef8cc50[]
 ][0];
+export type ActionDtoShape_3900b2ccc8d47933 = [
+    {
+        pluginId: string;
+        localId: string;
+        revision: string;
+    }
+][0];
 export type ActionDtoShape_39124cdfc56da63e = [
     {
         purpose: string;

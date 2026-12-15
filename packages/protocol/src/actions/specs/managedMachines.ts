@@ -10,7 +10,7 @@ import { MachinePoolAudienceV1Schema } from '../../machines/pools/v1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { MACHINE_POOL_ACTION_IDS_V1, MachinePoolActionInputSchemasV1, MachinePoolActionOutputSchemasV1, MachinePoolWireInputSchemasV1, machinePoolActionEndpointPathV1, type MachinePoolActionIdV1 } from '../../machines/pools/actionsV1.js';
 import { MACHINE_PRESET_HTTP_ACTION_IDS_V1, MACHINE_PRESET_PREPARE_ACTION_ID_V1, MachinePresetActionInputSchemasV1, MachinePresetActionOutputSchemasV1, machinePresetActionEndpointPathV1 } from '../../machines/managed/machinePresetActionsV1.js';
-import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1, MACHINE_PRESET_UPDATE_ACTION_ID_V1 } from '../../machines/managed/machinePresetActionIdsV1.js';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1, MACHINE_PRESET_CREATE_ACTION_ID_V1, MACHINE_PRESET_UPDATE_ACTION_ID_V1 } from '../../machines/managed/machinePresetActionIdsV1.js';
 import { EPHEMERAL_RUNNER_ACTION_IDS_V1, EPHEMERAL_RUNNER_ACTION_TRANSPORTS_V1, EphemeralRunnerActionInputSchemasV1, EphemeralRunnerActionOutputSchemasV1, type EphemeralRunnerActionIdV1 } from '../../ephemeralRunner/actionsV1.js';
 import {
   MANAGED_MACHINE_ACTION_IDS_V1,
@@ -269,7 +269,9 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     return {
       id, executionPlacement: 'account', approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' }, title, description: `${title} on the exact authenticated Home. ${read
         ? 'The host adds opened content for end-to-end encrypted presets you can open with your Account key, including Team presets. Saved Secret bindings stay references.'
-        : 'Preset changes affect future machines only.'}`,
+        : id === MACHINE_PRESET_CREATE_ACTION_ID_V1
+          ? 'Save retained Setup as a new preset from a signed-in Account. API tokens cannot use retained Setup capture. Pass the Machine and desiredRevision from Setup Plan, and the selected source references without setup or presetContentOverride.'
+          : 'Preset changes affect future machines only.'}`,
       safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'danger', placements: [],
       ...(read ? presetReadApprovalCustody : {}),
       bindings: { mcpToolName: `machines_presets_${verb}`, voiceClientToolName: `machines_presets_${verb}` },
@@ -286,6 +288,8 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       serverTransport: { method: 'POST', path: machinePresetActionEndpointPathV1(id) },
       ...(id === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 ? {
         requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
+      } : id === MACHINE_PRESET_CREATE_ACTION_ID_V1 ? {
+        requesterAccountContentDemandForInput: input => 'capture' in readRecord(input),
       } : {}),
     };
   }) satisfies readonly PreNormalizedActionSpec[]),

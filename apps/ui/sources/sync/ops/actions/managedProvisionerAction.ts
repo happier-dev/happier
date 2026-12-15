@@ -9,7 +9,9 @@ import { createManagedMachineActionClient, ManagedMachineActionError } from '@/s
 import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { projectConnectedAccountHostAccessScopes, type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { bindManagedMachineRoleCredentials, ManagedMachineControllerError, projectManagedMachineRolePurposeBindingsV1, prepareManagedMachinePresetAuthoringV1,
-    readManagedMachineRoleCredentialConfigurationsV1, type AdmittedManagedMachinePresetAuthorCensusV1 } from '@happier-dev/cli-common/machines/managed';
+    readManagedMachineRoleCredentialConfigurationsV1, executeManagedMachinePresetCaptureV1, type AdmittedManagedMachinePresetAuthorCensusV1 } from '@happier-dev/cli-common/machines/managed';
+import type { MachinePresetCaptureInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { openManagedMachineReadSnapshots, requestManagedMachinePresetRecipientCensusInContext } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -58,6 +60,31 @@ export async function executeUiManagedProvisionerList(account: LazyActionAccount
     });
 }
 
+async function withUiPresetAuthoringCustody<T>(
+    account: LazyActionAccountContext, signal: AbortSignal | undefined,
+    operation: (ports: Parameters<typeof prepareManagedMachinePresetAuthoringV1>[1]) => Promise<T>,
+): Promise<T | ActionExecuteFailure> {
+    const custody = await captureManagedMachinePresetCustodyV1({ account, signal });
+    if (!custody) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+    try {
+        return await operation({
+            custody: { accountId: custody.accountId, readWriterMode: async () => custody.mode, open: params => custody.open(params),
+                ...(custody.mode === 'e2ee' ? { openE2eeDataKey: custody.openDataKey, readXWingPublicKey: custody.readXWingPublicKey } : {}),
+                withE2eeAccountKey: operation => custody.mode === 'e2ee' ? custody.withAccountKey(operation) : null,
+                readRecipientCensus: census => requestManagedMachinePresetRecipientCensusInContext({ homeId: census.homeId, account, signal }, census) },
+            readSelectedProvisioners: pluginId => readUiManagedProvisioners(account, pluginId),
+            randomBytes: getRandomBytes,
+        });
+    } finally { custody.dispose(); }
+}
+
+export async function executeUiManagedMachinePresetCapture(
+    input: MachinePresetCaptureInputV1, context: ActionExecutorContext, account: LazyActionAccountContext,
+    io: Pick<Parameters<typeof executeManagedMachinePresetCaptureV1>[2], 'readCaptureMachineSetup' | 'create'>,
+) {
+    return withUiPresetAuthoringCustody(account, context.signal, ports => executeManagedMachinePresetCaptureV1(input, context, { ...ports, ...io }));
+}
+
 /** Runs at original Action preparation, before the executor reviews any descriptor-derived role. */
 export async function prepareUiManagedProvisionerAdmission(
     request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
@@ -73,22 +100,10 @@ export async function prepareUiManagedProvisionerAdmission(
         }
     }
     if (request.actionId === 'machines.presets.create' || request.actionId === 'machines.presets.update') {
+        if ('capture' in readRecord(request.input)) return null;
         if (!account) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-        const custody = await captureManagedMachinePresetCustodyV1({ account, signal: request.context.signal });
-        if (!custody) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
-        try {
-            return await prepareManagedMachinePresetAuthoringV1(request, {
-                custody: { accountId: custody.accountId, readWriterMode: async () => custody.mode, open: params => custody.open(params),
-                    ...(custody.mode === 'e2ee' ? { openE2eeDataKey: custody.openDataKey,
-                        readXWingPublicKey: custody.readXWingPublicKey } : {}),
-                    withE2eeAccountKey: operation => custody.mode === 'e2ee' ? custody.withAccountKey(operation) : null,
-                    readRecipientCensus: census => requestManagedMachinePresetRecipientCensusInContext({ homeId: census.homeId,
-                        account, signal: request.context.signal }, census) },
-                admittedRecipientCensus,
-                readSelectedProvisioners: pluginId => readUiManagedProvisioners(account, pluginId),
-                randomBytes: getRandomBytes,
-            });
-        } finally { custody.dispose(); }
+        return withUiPresetAuthoringCustody(account, request.context.signal,
+            ports => prepareManagedMachinePresetAuthoringV1(request, { ...ports, admittedRecipientCensus }));
     }
     if (request.actionId === 'machines.provisioners.check' || request.actionId === 'machines.provisioners.options') {
         const actionId = request.actionId;

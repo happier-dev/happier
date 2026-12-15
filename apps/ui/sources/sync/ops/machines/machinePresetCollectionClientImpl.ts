@@ -2,7 +2,7 @@ import { actionInputValidationFailure } from '@happier-dev/protocol/actions/exec
 import { core } from 'zod/mini';
 import {
     MachinePresetActionInputSchemasV1, MachinePresetActionOutputSchemasV1,
-    type MachinePresetHttpActionIdV1, type MachinePresetActionInputV1, type MachinePresetActionOutputV1,
+    type MachinePresetCaptureInputV1, type MachinePresetHttpActionIdV1, type MachinePresetActionInputV1, type MachinePresetActionOutputV1,
 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import {
     MACHINE_PRESET_RECIPIENT_CENSUS_PATH_V1, ManagedMachinePresetRecipientCensusInputV1Schema, ManagedMachinePresetRecipientCensusResultV1Schema,
@@ -27,10 +27,8 @@ import {
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetMachineV1, type ManagedMachineEnrollmentIdentityV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineProvisionerSizeV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { mergeMachineSetupsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import {
     admitManagedMachinePresetAuthorCensusV1,
     captureManagedMachinePresetSavedSecretReferencesV1,
@@ -145,7 +143,7 @@ type OpenedPresetActionOutput<T extends MachinePresetHttpActionIdV1> =
 export type OpenedMachinePresetActionOutputV1<T extends MachinePresetHttpActionIdV1> = OpenedPresetActionOutput<T>;
 
 type MachinePresetClientInput<T extends MachinePresetHttpActionIdV1> =
-    T extends 'machines.presets.create' ? MachinePresetCreateDraftInput
+    T extends 'machines.presets.create' ? MachinePresetCreateDraftInput | MachinePresetCaptureInputV1
         : T extends 'machines.presets.update' ? MachinePresetUpdateDraftInput
             : MachinePresetActionInputV1<T>;
 
@@ -175,11 +173,6 @@ export type MachinePresetDraftSaveInput = Readonly<{ draft: MachinePresetEditDra
         & Partial<Pick<OpenedMachinePreset, 'owner' | 'controller' | 'controllerPoolId' | 'teamAcquireDelegated'>>> }
     | { id: string; owner: OpenedMachinePreset['owner'] }
 )>;
-export type MachinePresetCaptureInput = Omit<MachinePresetCreateDraftInput, 'privateContent'> & Readonly<{
-    name: string;
-    launch?: ManagedMachinePresetContentV1['launch'];
-    controllerDisplayName?: string;
-}>;
 
 type WriterMode = 'plain' | 'e2ee';
 type PresetInputFailure = Readonly<{ kind: 'failed'; code: string; diagnosticDetail?: string }>;
@@ -793,6 +786,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
             input: MachinePresetActionInputV1<T>; admittedRecipientCensus?: AdmittedManagedMachinePresetAuthorCensusV1;
         }>> {
         if (actionId === 'machines.presets.create') {
+            if ('capture' in input) return { input: input as MachinePresetActionInputV1<T> };
             const draft = input as MachinePresetCreateDraftInput;
             const writerMode = await resolveWriterMode(scope, options?.signal);
             if (!writerMode) return { kind: 'failed', code: 'content_unavailable' };
@@ -1038,18 +1032,6 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         }, options as MachinePresetCollectionOptions<OpenedPresetActionOutput<'machines.presets.create'>> | undefined);
     }
 
-    function capture(input: MachinePresetCaptureInput, sources: MachineSetupSourceV1,
-        options?: MachinePresetCollectionOptions<OpenedPresetActionOutput<'machines.presets.create'>>) {
-        const merged = mergeMachineSetupsV1(sources.map(source => source.setup));
-        const { name, launch, controllerDisplayName, ...structural } = input;
-        return merged.ok ? execute('machines.presets.create', {
-            ...structural,
-            privateContent: { v: 1, name, ...(launch ? { launch } : {}),
-                setup: merged.setup, ...(controllerDisplayName ? { controllerDisplayName } : {}) },
-        }, options) : Promise.resolve<MachinePresetCollectionResult<OpenedPresetActionOutput<'machines.presets.create'>>>(
-            { kind: 'failed', code: merged.errorCode });
-    }
-
-    return Object.freeze({ execute, read, listPage, list, listConfigured, detail, capture, saveDraft,
+    return Object.freeze({ execute, read, listPage, list, listConfigured, detail, saveDraft,
         prepareLaunchNameOverride, prepareAcquireOverride, prepareSetupOverride, prepareResizeOverride });
 }

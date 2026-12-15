@@ -1,10 +1,10 @@
 import {
-    MachinePresetActionInputSchemasV1,
-    MachinePresetActionOutputSchemasV1,
+    MachinePresetWireInputSchemasV1,
+    MachinePresetWireOutputSchemasV1,
     machinePresetActionEndpointPathV1,
     type MachinePresetHttpActionIdV1,
-    type MachinePresetActionInputV1,
-    type MachinePresetActionOutputV1,
+    type MachinePresetWireInputV1,
+    type MachinePresetWireOutputV1,
 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import type { ServerFetch } from '@/sync/http/client';
 
@@ -26,9 +26,9 @@ export class MachinePresetActionError extends Error {
 export type MachinePresetActionClient = Readonly<{
     execute<TActionId extends MachinePresetHttpActionIdV1>(
         actionId: TActionId,
-        input: MachinePresetActionInputV1<TActionId>,
+        input: MachinePresetWireInputV1<TActionId>,
         options?: Readonly<{ signal?: AbortSignal }>,
-    ): Promise<MachinePresetActionOutputV1<TActionId>>;
+    ): Promise<MachinePresetWireOutputV1<TActionId>>;
 }>;
 
 /** The Action caller supplies its captured exact-Home request, including Account custody. */
@@ -36,16 +36,16 @@ export function createMachinePresetActionClient(params: Readonly<{ request: Serv
     return Object.freeze({
         execute: async <TActionId extends MachinePresetHttpActionIdV1>(
             actionId: TActionId,
-            input: MachinePresetActionInputV1<TActionId>,
+            input: MachinePresetWireInputV1<TActionId>,
             options?: Readonly<{ signal?: AbortSignal }>,
-        ): Promise<MachinePresetActionOutputV1<TActionId>> => {
-            const body = MachinePresetActionInputSchemasV1[actionId].parse(input);
+        ): Promise<MachinePresetWireOutputV1<TActionId>> => {
+            const body = MachinePresetWireInputSchemasV1[actionId].parse(input);
             const response = await params.request(machinePresetActionEndpointPathV1(actionId), {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
                 ...(options?.signal ? { signal: options.signal } : {}),
             }, { includeAuth: true });
             const payload: unknown = await response.json();
-            const output = MachinePresetActionOutputSchemasV1[actionId].safeParse(payload);
+            const output = MachinePresetWireOutputSchemasV1[actionId].safeParse(payload);
             if (!output.success) {
                 if (!response.ok) {
                     const obj = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null;
@@ -61,7 +61,7 @@ export function createMachinePresetActionClient(params: Readonly<{ request: Serv
             if (!response.ok && output.data.kind !== 'conflict' && output.data.kind !== 'refused') {
                 throw new MachinePresetActionError(response.status);
             }
-            return output.data as MachinePresetActionOutputV1<TActionId>;
+            return output.data as MachinePresetWireOutputV1<TActionId>;
         },
     });
 }

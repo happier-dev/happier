@@ -29,6 +29,43 @@ const plainCensus = { kind: 'ready' as const, contentEncryptionMode: 'plain' as 
 const controller = { machineId: 'author-computer', installationId: 'author-installation' };
 
 describe('preset author source review', () => {
+  it('saves an attached Setup copy by reference without returning its private body to the requester', async () => {
+    const body = 'echo retained setup from before the origin changed';
+    const source = { kind: 'accountPreset', presetId: 'original', presetRevision: 2 } as const;
+    const readCaptureMachineSetup = async () => ({
+      version: 1 as const, revision: 3, exclusions: [],
+      sources: [{ ...source, contentEncryptionMode: 'plain' as const, setup: { scripts: [{ body, affects: 'none' as const }] } },
+        { kind: 'direct' as const, setup: {} }],
+    });
+    const deps = {
+      custody: { accountId: 'requester', readWriterMode: async () => 'plain' as const,
+        open: params => openManagedMachinePresetRecipientProjectionV1({ ...params, mode: 'plain' }),
+        withE2eeAccountKey: () => null, readRecipientCensus: async () => plainCensus },
+      readSelectedProvisioners: async () => [],
+      randomBytes: (length: number) => new Uint8Array(length),
+    } satisfies Parameters<typeof managed.prepareManagedMachinePresetAuthoringV1>[1];
+    const saved: unknown[] = [];
+    const executor = createActionExecutor({
+      prepareHostReviewedChildren: request => managed.prepareManagedMachinePresetAuthoringV1(request, deps),
+      machinePresetAction: async ({ input, context }) => {
+        if (!('capture' in input)) throw new Error('Expected reference-only Preset Create');
+        return managed.executeManagedMachinePresetCaptureV1(input, context, { ...deps, readCaptureMachineSetup,
+          create: async content => {
+            saved.push(content);
+            return { kind: 'saved', preset: { ...content, revision: 1 } };
+          } });
+      },
+    });
+    const result = await executor.execute('machines.presets.create', {
+      homeId: 'home', id: 'captured', owner: { kind: 'account', accountId: 'requester' },
+      capture: { machineId: 'installed-elsewhere', desiredRevision: 3, name: 'Captured setup',
+        sources: [{ ...source, kind: 'accountPresetOpaque', contentEncryptionMode: 'plain' }] },
+    }, { surface: 'cli', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'home',
+      actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId: 'machines.presets.create' } });
+    expect(result, JSON.stringify(result)).toEqual({ ok: true, result: { kind: 'captured', presetId: 'captured', revision: 1 } });
+    expect(saved).toMatchObject([{ id: 'captured', content: { t: 'plain', v: { setup: { scripts: [{ body, affects: 'none' }] } } } }]);
+  });
+
   it.each([
     { selected: true, code: 'invalid_request' },
     { selected: false, code: 'provider_unavailable' },

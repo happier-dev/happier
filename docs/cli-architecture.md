@@ -4560,6 +4560,11 @@ only the list. Each script/check receives only its own source's Saved Secret
 overlay. Capturing several sources into one new Preset copies every script in
 order and combines compatible declarations into that Preset's one reviewed
 overlay; it does not retain separate source overlays inside the new Preset.
+The mounted Save as preset and the agent's `machines.presets.create` Action
+pass the Machine, desired Setup revision and selected source references. The
+captured Account opens the same admitted Machine Setup field in both paths.
+The saved Preset uses the existing Account-mode authoring path, and the Action
+returns the new Preset ID and revision.
 This toolchain/script stage does
 not create a Project or Session, escalate privileges, or install a missing native
 adapter binary. The native install may download the runtimes requested by its

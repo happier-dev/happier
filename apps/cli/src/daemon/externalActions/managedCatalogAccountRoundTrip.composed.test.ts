@@ -197,7 +197,7 @@ import { prepareWorkflowRunStartV1, WorkflowActionOutputSchemasV1 } from '@happi
 import { projectAcceptedWorkflowRunTarget } from '../../../../ui/sources/components/workflows/run/projectAcceptedWorkflowRunTarget';
 import { makeShareEligibleForTest } from '../../../../server/sources/testkit/shareEligibility.testkit';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { resolveMachineAdmission, setMachineAccessGrantInTx } from '../../../../server/sources/app/machines/machineAccess';
+import { removeMachineAccessGrantInTx, resolveMachineAdmission, setMachineAccessGrantInTx } from '../../../../server/sources/app/machines/machineAccess';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
@@ -280,6 +280,7 @@ describe('managed catalog original Account transport', () => {
     { mode: 'e2ee', installFails: false, surface: 'agent', kind: 'copy' },
     { mode: 'e2ee', installFails: false, surface: 'agent', kind: 'copy', ownCopy: true },
     { mode: 'plain', installFails: false, surface: 'agent', kind: 'plan' },
+    { mode: 'plain', installFails: false, surface: 'agent', kind: 'plan', presetCapture: true },
     { mode: 'plain', installFails: false, surface: 'UI', kind: 'copy-software' },
     { mode: 'plain', installFails: false, surface: 'agent', kind: 'copy-software' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'copy' },
@@ -1049,12 +1050,21 @@ describe('managed catalog original Account transport', () => {
       } });
     }
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
-    if ('rerunSetup' in scenario) {
+    if ('rerunSetup' in scenario || 'presetCapture' in scenario) {
       home.answer(uiServerId, 'POST /v1/machines/read-batch', { select: async (value, request) => {
         const response = await app.inject({ method: 'POST', url: '/v1/machines/read-batch',
           headers: Object.fromEntries(new Headers(request.init?.headers).entries()), payload: value });
         return { status: response.statusCode, body: response.json() };
       } });
+    }
+    if ('presetCapture' in scenario) {
+      for (const path of ['/v1/machines/presets/recipient-census', '/v1/machines/presets/create']) {
+        home.answer(uiServerId, `POST ${path}`, { select: async (value, request) => {
+          const response = await app.inject({ method: 'POST', url: path,
+            headers: Object.fromEntries(new Headers(request.init?.headers).entries()), payload: value });
+          return { status: response.statusCode, body: response.json() };
+        } });
+      }
     }
     const { setRuntimeFetch, resetRuntimeFetch } = await import('../../../../ui/sources/utils/system/runtimeFetch');
     const nativeFetch = globalThis.fetch;
@@ -1633,7 +1643,7 @@ describe('managed catalog original Account transport', () => {
       const { ensureSessionDisplayProjectionsForRead } = await import('../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
       expect(await ensureSessionDisplayProjectionsForRead({ serverId: uiServerId, credentials: captured.credentials,
         request: captured.request, sessionIds: [session.id], isCurrent: captured.accountLifetime.isCurrent })).toBe('satisfied');
-      const invokeAgent = async (actionId: 'template.instantiate' | 'template.updates.apply' | typeof SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action, input: unknown) => {
+      const invokeAgentTool = async (actionId: 'template.instantiate' | 'template.updates.apply' | typeof SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action | 'machines.presets.create', input: unknown) => {
         const tracked = trackedSessionForSingleSessionProcess(trackedSessions, process.pid);
         if (!tracked?.agentRuntimeDaemonServiceAuthorityFilePath) throw new Error('Original Agent runner authority missing');
         const previousAuthorityPath = process.env.HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE;
@@ -1684,7 +1694,8 @@ describe('managed catalog original Account transport', () => {
           sessionCredentials: { token: installedToken, encryption: null },
           accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
             actions: { 'template.instantiate': { toolExposureModes: { agent: 'direct' } },
-              'template.updates.apply': { toolExposureModes: { agent: 'direct' } } },
+              'template.updates.apply': { toolExposureModes: { agent: 'direct' } },
+              ...('presetCapture' in scenario ? { 'machines.presets.create': { toolExposureModes: { agent: 'direct' } } } : {}) },
           }) }) });
         const client = new Client({ name: 'template-recipient-agent', version: '1' });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -1694,15 +1705,14 @@ describe('managed catalog original Account transport', () => {
           if (kind === 'copy-software') {
             const response = await runtime.executeTool({ toolName: 'action_execute', toolCallId: crypto.randomUUID(),
               args: { actionId, input } });
-            expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
-            if (!response.ok) throw new Error(response.errorCode);
-            return ActionApprovalRequestCreatedResultSchema.parse(response.result);
+            return response;
           }
           const response = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
-          expect(response.isError, JSON.stringify(response)).not.toBe(true);
           const block = response.content.find(value => value.type === 'text');
           if (!block || block.type !== 'text') throw new Error('Agent Action tool returned no result');
-          return ActionApprovalRequestCreatedResultSchema.parse(JSON.parse(block.text));
+          return response.isError === true
+            ? { ok: false as const, result: JSON.parse(block.text) }
+            : { ok: true as const, result: JSON.parse(block.text) };
         } finally {
           await client.close();
           await runtime.mcp.close();
@@ -1710,6 +1720,109 @@ describe('managed catalog original Account transport', () => {
           else process.env.HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE = previousAuthorityPath;
         }
       };
+      const invokeAgent = async (...args: Parameters<typeof invokeAgentTool>) => {
+        const response = await invokeAgentTool(...args);
+        expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+        return ActionApprovalRequestCreatedResultSchema.parse(response.ok ? response.result : undefined);
+      };
+      if ('presetCapture' in scenario) {
+        if (!liveParent) throw new Error('Preset capture requires the real Agent Session');
+        const originId = crypto.randomUUID();
+        const capturedId = crypto.randomUUID();
+        const captureMachineId = `preset-copy-${crypto.randomUUID()}`;
+        const body = 'echo retained setup before the origin edit';
+        const changedBody = 'echo the newer origin only';
+        const authorHeaders = { authorization: `Bearer ${authorToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+        const userHeaders = { authorization: `Bearer ${userToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+        const presetContent = (script: string) => ({ t: 'plain', v: {
+          v: 1, name: 'Original attached setup', setup: { scripts: [{ body: script, affects: 'none' }] },
+        } });
+        const original = await app.inject({ method: 'POST', url: '/v1/machines/presets/create', headers: authorHeaders,
+          payload: { homeId, id: originId, owner: { kind: 'account', accountId: author.id },
+            contentEncryptionMode: 'plain', content: presetContent(body), recipients: [] } });
+        expect(original.statusCode, original.payload).toBe(200);
+        const originalPreset = original.json().preset;
+        const source = { kind: 'accountPreset', presetId: originId, presetRevision: originalPreset.revision,
+          setupRevision: originalPreset.setupRevision } as const;
+        await db.machine.create({ data: { id: captureMachineId, accountId: author.id,
+          installationId: `${captureMachineId}-installation`, active: false, metadataVersion: 4,
+          dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+          metadata: encodePlainMachineStoredContent({
+            host: 'preset-copy-host', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',
+            setup: { version: 1, revision: 3, exclusions: [], sources: [
+            { ...source, contentEncryptionMode: 'plain', setup: { scripts: [{ body, affects: 'none' }] } },
+            { kind: 'direct', setup: {} },
+          ] } }),
+        } });
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId: captureMachineId, actorAccountId: author.id,
+          principal: { kind: 'account', accountId: recipient.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        const changed = await app.inject({ method: 'POST', url: '/v1/machines/presets/update', headers: authorHeaders,
+          payload: { homeId, id: originId, expectedRevision: originalPreset.revision, patch: { content: presetContent(changedBody) } } });
+        expect(changed.statusCode, changed.payload).toBe(200);
+
+        liveParent.submitUserPrompt('Save the retained Machine Setup copy.');
+        await vi.waitFor(() => expect(liveParent?.mcpSession.getActiveTurnAdmissionWitness?.()).toBeTruthy(), { timeout: 15_000 });
+        const capture = { homeId, id: capturedId, owner: { kind: 'account', accountId: recipient.id },
+          capture: { machineId: captureMachineId, desiredRevision: 3, name: 'Saved from Machine',
+            sources: [{ ...source, kind: 'accountPresetOpaque', contentEncryptionMode: 'plain' }] } };
+        const proposed = await invokeAgent('machines.presets.create', capture);
+        expect(JSON.stringify(proposed)).not.toContain(body);
+        liveParent.completeCurrentTurn();
+        await vi.waitFor(() => expect(liveParent?.mcpSession.getActiveTurnAdmissionWitness?.()).toBeFalsy(), { timeout: 15_000 });
+        const traceStart = httpOutcomes.length;
+        const replayed = await ui.executeConfirmed('approval.request.decide', {
+          artifactId: proposed.artifactId, decision: 'approve',
+        }, { ...context, callerPermissionMode: 'yolo' });
+        expect(replayed, JSON.stringify({ replayed, requests: httpOutcomes.slice(traceStart)
+          .filter(value => value.url.includes('/v1/machines/') || value.url.startsWith('/v1/actions/')) })).toMatchObject({ ok: true, result: { status: 'executed',
+          execution: { ok: true, result: { kind: 'captured', presetId: capturedId } } } });
+        expect(JSON.stringify(replayed)).not.toContain(body);
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/get', headers: userHeaders,
+          payload: { homeId, id: capturedId } });
+        expect(saved.statusCode, saved.payload).toBe(200);
+        expect(saved.json()).toMatchObject({ kind: 'found', preset: { owner: { accountId: recipient.id },
+          content: { t: 'plain', v: { setup: { scripts: [{ body, affects: 'none' }] } } } } });
+        expect(saved.payload).not.toContain(changedBody);
+
+        const cliCredentials: StoredCredentials = { token: userToken, encryption: null, credentialProvenance: 'stored_session' };
+        const cliPolicy = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'machines.presets.create': ['cli'] } });
+        const cli = createCliActionExecutorFromCredentials({
+          credentials: cliCredentials, readCredentials: async () => cliCredentials,
+          serverId: installedServerId, serverApiUrl: serverUrl, serverIdentityId: homeId,
+          resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features: featurePayload }),
+          actionsSettingsProvider: { getActionsSettings: () => cliPolicy,
+            getAccountSettings: () => AccountSettingsSchema.parse({ actionsSettingsV1: cliPolicy }) },
+        });
+        const cliId = crypto.randomUUID();
+        const cliSaved = await cli.execute('machines.presets.create', { ...capture, id: cliId }, {
+          surface: 'cli', authority: 'present_user', serverId: installedServerId,
+        });
+        expect(cliSaved, JSON.stringify(cliSaved)).toMatchObject({ ok: true,
+          result: { kind: 'captured', presetId: cliId, revision: 0 } });
+        expect(JSON.stringify(cliSaved)).not.toContain(body);
+        const openedCli = await app.inject({ method: 'POST', url: '/v1/machines/presets/get', headers: userHeaders,
+          payload: { homeId, id: cliId } });
+        expect(openedCli.statusCode, openedCli.payload).toBe(200);
+        expect(openedCli.json()).toMatchObject({ kind: 'found', preset: { owner: { accountId: recipient.id },
+          content: { t: 'plain', v: { setup: { scripts: [{ body, affects: 'none' }] } } } } });
+
+        const refusedId = crypto.randomUUID();
+        liveParent.submitUserPrompt('Save another copy of the retained Machine Setup.');
+        await vi.waitFor(() => expect(liveParent?.mcpSession.getActiveTurnAdmissionWitness?.()).toBeTruthy(), { timeout: 15_000 });
+        const proposedRefusal = await invokeAgent('machines.presets.create', { ...capture, id: refusedId });
+        liveParent.completeCurrentTurn();
+        await vi.waitFor(() => expect(liveParent?.mcpSession.getActiveTurnAdmissionWitness?.()).toBeFalsy(), { timeout: 15_000 });
+        await inTx(tx => removeMachineAccessGrantInTx(tx, { machineId: captureMachineId, actorAccountId: author.id,
+          principal: { kind: 'account', accountId: recipient.id } }));
+        const refused = await ui.executeConfirmed('approval.request.decide', {
+          artifactId: proposedRefusal.artifactId, decision: 'approve',
+        }, { ...context, callerPermissionMode: 'yolo' });
+        expect(refused, JSON.stringify(refused)).toMatchObject({ ok: true, result: { status: 'failed',
+          execution: { ok: false, errorCode: 'permission_denied' } } });
+        expect(JSON.stringify(refused)).not.toContain(body);
+        expect(await db.managedMachinePreset.findUnique({ where: { id: refusedId } })).toBeNull();
+        return;
+      }
       if (kind === 'plan') {
         if (!liveParent) throw new Error('Plan continuation requires its real native parent');
         liveParent.submitUserPrompt('Plan the GNU hello setup.');

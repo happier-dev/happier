@@ -32,7 +32,7 @@ import sodium from '@/encryption/libsodium.lib';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import recordedAgentApply from '@/components/approvals/ApprovalPreviewCard.machineSetupRecorded.json';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -1981,18 +1981,23 @@ describe('Machine → Setup tab (P-M1)', () => {
     });
     const serverId = resolveServerProfileScopeIdForIdentifier(home);
     await publishManagedDevbox(serverId);
-    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
     harness.answer(home, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [presetWire(preset('web', 'Web server'))] } });
     const docker = MachinePresetItemV1Schema.parse({ kind: 'softwareRecipe', selection: { ref: { pluginId: 'tools.example', recipeId: 'docker', revision: '1' }, inputs: {} } });
     const firewall = MachinePresetItemV1Schema.parse({ kind: 'setupRecipe', selection: { ref: { pluginId: 'tools.example', recipeId: 'firewall', revision: '1' }, inputs: {} } });
     const keep = MachinePresetItemV1Schema.parse({ kind: 'softwareRecipe', selection: { ref: { pluginId: 'tools.example', recipeId: 'node', revision: '1' }, inputs: {} } });
+    const sources = [
+      { kind: 'accountPreset' as const, presetId: 'web', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: { items: [firewall, docker] } },
+      { kind: 'direct' as const, setup: { items: [keep] } },
+    ];
+    const storedMachine = createMachineFixture({ id: 'devbox', metadata: { ...createMachineFixture().metadata!,
+      setup: { version: 1, revision: 2, sources, exclusions: [] } } });
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({
+      id: 'devbox', accountId: 'owner', machine: storedMachine,
+    }) } });
     harness.answer(home, '/v1/actions/machines.setup.plan', { select: async input => {
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
       return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true,
-        result: setupPlanFromOpened({ desiredRevision: 2, exclusions: [], support: [], sources: [
-          { kind: 'accountPreset', presetId: 'web', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: { items: [firewall, docker] } },
-          { kind: 'direct', setup: { items: [keep] } },
-        ] }) } } };
+        result: setupPlanFromOpened({ desiredRevision: 2, exclusions: [], support: [], sources }) } } };
     } });
     harness.answer(home, '/v1/machines/presets/recipient-census', {
       body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] },
@@ -2031,6 +2036,7 @@ describe('Machine → Setup tab (P-M1)', () => {
     // Unticking drops one item from the copy; the Machine's own setup is not edited.
     await modal.pressByTestIdAsync('machine-save-preset.item:0.0');
     const save = () => (setChrome.mock.calls.at(-1)![0] as { footer: React.ReactElement<{ primary: { onPress(): void } }> }).footer.props.primary;
+    const readsBeforeSave = harness.requestsFor('/v1/machines/read-batch').length;
     await act(async () => save().onPress());
     await waitForHomeGovernance(() => expect(created).toBeDefined());
     expect(created!.setup.items).toEqual([docker, keep]);
@@ -2038,6 +2044,7 @@ describe('Machine → Setup tab (P-M1)', () => {
     expect(created).not.toHaveProperty('launch');
     expect(created).not.toHaveProperty('controller');
     expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(1);
+    expect(harness.requestsFor('/v1/machines/read-batch').slice(readsBeforeSave).map(request => request.input)).toEqual([{ machineIds: ['devbox'] }]);
     expect(setupActions()).toEqual(planned);
     expect(harness.requestsFor('/v1/actions/machines.setup.apply')).toHaveLength(0);
     await waitForHomeGovernance(() => expect(routerHandle.current?.spies.push.mock.calls.at(-1)?.[0])

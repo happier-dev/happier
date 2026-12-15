@@ -1,7 +1,10 @@
-import type { ActionExecutorDeps, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
-import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MachinePresetActionInputSchemasV1, MachinePresetWireInputSchemasV1, type MachinePresetCaptureInputV1, type MachinePresetWireInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedMachinePresetGetResultV1Schema, type ManagedMachinePresetRecipientCensusResultV1,
-  type ManagedMachinePresetRecipientCensusInputV1, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+  type ManagedMachinePresetRecipientCensusInputV1, type ManagedMachinePresetV1, mergeMachineSetupsV1, PresetMutationResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { machineSetupSourceApplyOriginKeyV1, machineSetupSourceOriginKeyV1, projectMachineSetupSavedSourceReferenceV1,
+  readMachineSetupDesiredV1, type MachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { captureManagedMachinePresetAuthorEffectReviewV1, projectManagedMachinePresetForRecipientV1,
   replaceManagedMachinePresetAuthorContentV1, sealManagedMachinePresetContentV1,
   type ManagedMachinePresetContentSealV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -35,6 +38,63 @@ export type AdmittedManagedMachinePresetAuthorCensusV1 = Readonly<{
   result: Extract<ManagedMachinePresetRecipientCensusResultV1, { kind: 'ready' }>;
 }>;
 
+/** Use the published Manage decision and the same retained field as the Setup tab. */
+export function readMachinePresetCaptureSetupV1(machine: Readonly<{ metadata: unknown; access?: { role: string } | null }> | null) {
+  if (machine?.access?.role !== 'manage') return { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied' };
+  const setup = readMachineSetupDesiredV1(machine.metadata);
+  return setup.status === 'ready' ? setup.policy
+    : { ok: false as const, errorCode: 'content_unavailable', error: 'content_unavailable' };
+}
+
+/** Execute an admitted reference-only Create without publishing the opened Setup through the Action. */
+export async function executeManagedMachinePresetCaptureV1(
+  input: MachinePresetCaptureInputV1,
+  context: ActionExecutorContext,
+  deps: Parameters<typeof prepareManagedMachinePresetAuthoringV1>[1] & Readonly<{
+    readCaptureMachineSetup(machineId: string): Promise<MachineSetupDesiredV1 | ActionExecuteFailure>;
+    create(input: MachinePresetWireInputV1<'machines.presets.create'>): Promise<unknown>;
+  }>,
+) {
+  const { capture, ...target } = input;
+  const failure = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
+  const desired = await deps.readCaptureMachineSetup(capture.machineId);
+  if ('ok' in desired) return desired;
+  if (desired.revision !== capture.desiredRevision) return failure('request_conflict');
+  const retained = new Map(desired.sources.map(source => [machineSetupSourceOriginKeyV1(source), source]));
+  const omitted = new Set(capture.omittedItems?.map(({ sourceIndex, itemIndex }) => `${sourceIndex}.${itemIndex}`));
+  const setups = [];
+  for (const [sourceIndex, reference] of capture.sources.entries()) {
+    const origin = machineSetupSourceApplyOriginKeyV1(reference);
+    const source = retained.get(origin);
+    if (!source || !sameStrictJsonValue(reference, projectMachineSetupSavedSourceReferenceV1(source))) return failure('request_conflict');
+    retained.delete(origin);
+    const { items, ...setup } = source.setup;
+    const selected = items?.filter((_, itemIndex) => !omitted.delete(`${sourceIndex}.${itemIndex}`));
+    setups.push(selected?.length ? { ...setup, items: selected } : setup);
+  }
+  if (omitted.size) return failure('invalid_parameters');
+  const merged = mergeMachineSetupsV1(setups);
+  if (!merged.ok) return failure(merged.errorCode);
+  context.signal?.throwIfAborted();
+  const prepared = await prepareManagedMachinePresetAuthoringV1({ actionId: 'machines.presets.create', context, input: {
+    ...target, contentEncryptionMode: 'plain', recipients: [],
+    content: { t: 'plain', v: { v: 1, name: capture.name, setup: merged.setup } },
+  } }, deps);
+  if (!prepared) return failure('admission_unavailable');
+  if ('ok' in prepared) return prepared;
+  const draft = MachinePresetWireInputSchemasV1['machines.presets.create'].safeParse(prepared.input);
+  if (!draft.success) return failure('admission_unavailable');
+  context.signal?.throwIfAborted();
+  const result = await deps.create(draft.data);
+  const refusal = ActionExecuteFailureSchema.safeParse(result);
+  if (refusal.success) return refusal.data;
+  const saved = PresetMutationResultV1Schema.safeParse(result);
+  if (!saved.success) return failure('invalid_action_output');
+  return saved.data.kind === 'saved'
+    ? { kind: 'captured' as const, presetId: saved.data.preset.id, revision: saved.data.preset.revision }
+    : saved.data;
+}
+
 /** The author captures native source effects into the exact carrier reviewed by Save. */
 export async function prepareManagedMachinePresetAuthoringV1(
   request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
@@ -49,7 +109,7 @@ export async function prepareManagedMachinePresetAuthoringV1(
 ): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure | null> {
   if (request.actionId !== 'machines.presets.create' && request.actionId !== 'machines.presets.update') return null;
   const input = MachinePresetActionInputSchemasV1[request.actionId].parse(request.input);
-  if (request.approvalReplay === true) return null;
+  if (request.approvalReplay === true || 'capture' in input) return null;
   const value = 'patch' in input ? input.patch : input;
   if (!value.content) {
     if ('patch' in input && input.patch.configurationRevision !== undefined) {

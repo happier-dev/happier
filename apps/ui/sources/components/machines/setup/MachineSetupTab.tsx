@@ -212,9 +212,10 @@ function MachineSetupRoot(
   const apps = readMachineSetupApps(openedSources);
   const appRetries = new Map(setup.plan?.review?.apps?.flatMap(app =>
     app.kind === 'failed' && app.retry ? [[`${app.sourceIndex}.${app.itemIndex}`, app.retry] as const] : []));
-  const allSourcesOpened = setup.plan !== null
+  const capturePlan = setup.plan;
+  const allSourcesOpened = capturePlan !== null
     && setup.sourcePresentations !== null
-    && setup.sourcePresentations.length === setup.plan.sources.length
+    && setup.sourcePresentations.length === capturePlan.sources.length
     && setup.sourcePresentations.every((source) => source.kind === 'opened');
   const capturable = allSourcesOpened
     && openedSources.some(({ source }) => describeMachineSetup(source.setup).length > 0);
@@ -512,7 +513,7 @@ function MachineSetupRoot(
               })}
             </ItemGroup>
           ) : null}
-          {capturable && saveScope && homeId ? (
+          {capturable && capturePlan && saveScope && homeId ? (
             <ItemGroup testID="machine-setup-save">
               <Item
                 testID="machine-setup-save-preset"
@@ -525,6 +526,8 @@ function MachineSetupRoot(
                     homeId,
                     scope: saveScope,
                     machineName: machine,
+                    machineId: props.machineId,
+                    desiredRevision: capturePlan.desiredRevision,
                     sources: openedSources.map(({ source }) => source),
                     presetNames: new Map(attached.map(source => [source.sourceKey, nameOf(source)])),
                     onSaved: (presetId) => router.push(machinePresetCollectionHref({ serverId: props.serverId, presetId }) as never),

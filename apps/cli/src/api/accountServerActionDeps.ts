@@ -57,7 +57,8 @@ import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/acti
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
-import { MachinePresetActionInputSchemasV1, MachinePresetActionOutputSchemasV1, machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { MachinePresetWireInputSchemasV1, MachinePresetWireOutputSchemasV1, machinePresetActionEndpointPathV1,
+  type MachinePresetWireInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { executeCliManagedAccountPower } from '@/machines/managed/accountPower';
@@ -1615,36 +1616,49 @@ export function createAccountServerActionDeps(input: Readonly<{
       presets, context: actionContext, token: input.token, credentials: input.credentials, serverUrl: serverHttpBaseUrl,
       ...(signal ? { signal } : {}) }),
     machinePresetAction: async ({ actionId, input: actionInput, context: actionContext, signal }) => {
-      const body = MachinePresetActionInputSchemasV1[actionId].parse(actionInput);
-      const unavailable = await qualifiedHomeActionFailure({ actionId, homeId: body.homeId, context: actionContext, signal });
+      const unavailable = await qualifiedHomeActionFailure({ actionId, homeId: actionInput.homeId, context: actionContext, signal });
       if (unavailable) return unavailable;
-      const path = machinePresetActionEndpointPathV1(actionId);
-      const root = actionContext.externalActionExecutionAuthorization?.binding.actionId;
-      const requestHeaders = resolveRequestHeaders({ context: actionContext,
-        effectActionId: root === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 ? root : actionId, method: 'POST', path, body });
-      if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
-      const sideEffectClass = getActionSpec(actionId).sideEffectClass;
-      const dispatch = await dispatchAccountServerActionHttpRequest({
-        headers: requestHeaders.headers, method: 'POST', path, body, sideEffectClass,
-        ...(signal ? { signal } : {}),
-      });
-      if (!dispatch.ok) return dispatch;
-      const { response } = dispatch;
-      if (sideEffectClass === 'read' && input.isCredentialCurrent && !await input.isCredentialCurrent()) {
-        return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-      }
-      if (response.status < 200 || response.status >= 300) {
-        const output = MachinePresetActionOutputSchemasV1[actionId].safeParse(response.data);
-        if (output.success && (output.data.kind === 'conflict' || output.data.kind === 'refused')) return output.data;
-        if (isAuthenticationStatus(response.status)) {
-          throw createAuthenticationHttpStatusError(response.status, 'Machine preset Action authentication failed', response.data);
+      const send = async (value: MachinePresetWireInputV1) => {
+        const body = MachinePresetWireInputSchemasV1[actionId].parse(value);
+        const path = machinePresetActionEndpointPathV1(actionId);
+        const root = actionContext.externalActionExecutionAuthorization?.binding.actionId;
+        const requestHeaders = resolveRequestHeaders({ context: actionContext,
+          effectActionId: root === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 ? root : actionId, method: 'POST', path, body });
+        if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
+        const sideEffectClass = getActionSpec(actionId).sideEffectClass;
+        const dispatch = await dispatchAccountServerActionHttpRequest({
+          headers: requestHeaders.headers, method: 'POST', path, body, sideEffectClass,
+          ...(signal ? { signal } : {}),
+        });
+        if (!dispatch.ok) return dispatch;
+        const { response } = dispatch;
+        if (sideEffectClass === 'read' && input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+          return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
-        if ([404, 405, 501].includes(response.status)) {
-          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        if (response.status < 200 || response.status >= 300) {
+          const output = MachinePresetWireOutputSchemasV1[actionId].safeParse(response.data);
+          if (output.success && (output.data.kind === 'conflict' || output.data.kind === 'refused')) return output.data;
+          if (isAuthenticationStatus(response.status)) {
+            throw createAuthenticationHttpStatusError(response.status, 'Machine preset Action authentication failed', response.data);
+          }
+          if ([404, 405, 501].includes(response.status)) {
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          }
+          throw createHttpStatusError(response.status, 'Machine preset Action request failed');
         }
-        throw createHttpStatusError(response.status, 'Machine preset Action request failed');
+        return settleAccountServerActionHttpOutput({ data: response.data, outputSchema: MachinePresetWireOutputSchemasV1[actionId], sideEffectClass });
+      };
+      if ('capture' in actionInput) {
+        if (actionContext.externalActionCredential && !actionContext.externalActionExecutionAuthorization) {
+          return externalTransportUnsupported(actionContext);
+        }
+        const { executeCliManagedMachinePresetCapture } = await import('@/machines/managed/presetAuthoring');
+        return executeCliManagedMachinePresetCapture(actionInput, actionContext, {
+          credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
+          serverUrl: serverHttpBaseUrl, create: send,
+        });
       }
-      return settleAccountServerActionHttpOutput({ data: response.data, outputSchema: MachinePresetActionOutputSchemasV1[actionId], sideEffectClass });
+      return send(actionInput);
     },
     machinePoolAction: async ({ actionId, input: actionInput, context: actionContext, signal }) => {
       const mismatch = await accountServerTargetMismatch(actionContext);

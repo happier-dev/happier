@@ -13241,7 +13241,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `machines.presets.create`
 
-**Create Machine preset** — Create Machine preset on the exact authenticated Home. Preset changes affect future machines only.
+**Create Machine preset** — Create Machine preset on the exact authenticated Home. Save retained Setup as a new preset from a signed-in Account. API tokens cannot use retained Setup capture. Pass the Machine and desiredRevision from Setup Plan, and the selected source references without setup or presetContentOverride.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
@@ -13254,6 +13254,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `homeId` (text, required): Home
 - `id` (text, required): Preset id
 - `owner` (json, required): Owner
+- `capture.machineId` (text): Source Machine
+- `capture.desiredRevision` (number): Setup revision
+- `capture.name` (text): New preset name
+- `capture.sources` (json): Retained Setup source references
+- `capture.omittedItems` (json): Items to omit
 - `contentEncryptionMode` (text): Content encryption mode
 - `content.t` (text): Content
 - `content.v` (json, required): Preset configuration
@@ -13265,9 +13270,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `stopWhenQuiet` (boolean): Stop when quiet
 - `teamAcquireDelegated` (boolean): Team acquisition delegated
 - `simultaneousLimit` (json): Simultaneous machine limit
-- `configurationRevision` (integer): Configuration revision
-- `setupRevision` (integer): Setup revision
-- `lastUsedAt` (number): Last used at
+- `configurationRevision` (json): Configuration revision
+- `setupRevision` (json): Setup revision
+- `lastUsedAt` (json): Last used at
 
 ## `machines.presets.get`
 

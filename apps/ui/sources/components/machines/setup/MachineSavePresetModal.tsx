@@ -32,6 +32,8 @@ export type MachineSavePresetProps = Readonly<{
   homeId: string;
   scope: ServerAccountScope;
   machineName: string;
+  machineId: string;
+  desiredRevision: number;
   sources: MachineSetupSourceV1;
   presetNames: ReadonlyMap<string, string>;
   /** The preset exists: the Machine has not changed. Opens its editor. */
@@ -72,19 +74,23 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
 
   const approval = useActionApprovalContinuation({ serverId, scopeKey: JSON.stringify([serverId, scope.accountId, 'machine-save-preset']), onExecuted: () => {} });
   const client = React.useMemo(() => createMachinePresetCollectionClient(scope, homeId), [homeId, scope]);
-  const settle = (value: Readonly<{ kind: string; preset?: { id: string }; code?: string }>) => {
+  const settle = (value: Readonly<{ kind: string; presetId?: string; code?: string }>) => {
     setBusy(false);
-    if (value.kind === 'saved' && value.preset) { onClose(); onSaved(value.preset.id); }
+    if (value.kind === 'captured' && value.presetId) { onClose(); onSaved(value.presetId); }
     else setFailure(value.code ?? value.kind);
   };
   const facts = (source: MachineSetupSourceEntryV1) => describeMachineSetup(source.setup).filter((fact) => fact.id !== 'setup-items');
   const capturedFacts = capture.sources.flatMap((source) => facts(source).map((fact) => ({ ...fact, source })));
-  const hasContent = capture.rows.length > unticked.size || capturedFacts.length > 0;
+  const hasContent = capture.rows.length > capture.omittedItems.length || capturedFacts.length > 0;
   const trimmed = name.trim();
   const save = async () => {
     setBusy(true);
     setFailure(null);
-    const result = await client.capture({ homeId, id: randomUUID(), name: trimmed, owner: { kind: 'account', accountId: scope.accountId } }, capture.sources, {
+    const result = await client.execute('machines.presets.create', {
+      homeId, id: randomUUID(), owner: { kind: 'account', accountId: scope.accountId },
+      capture: { machineId: props.machineId, desiredRevision: props.desiredRevision, name: trimmed, sources: capture.references,
+        ...(capture.omittedItems.length > 0 ? { omittedItems: capture.omittedItems } : {}) },
+    }, {
       onApprovalPending: approval.requestApproval,
       onApprovalSucceeded: settle,
       onApprovalFailed: (code) => { setBusy(false); setFailure(code); },

@@ -362,7 +362,8 @@ import { createMachinePresetActionClient, MachinePresetActionError } from '@/syn
 import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createManagedMachineActionClient, ManagedMachineActionError, type ManagedMachineGetBatchMember } from '@/sync/api/machines/managedMachineActions';
 import { executeManagedMachineNativeAction, isManagedMachineRetainedControlAction, prepareUiManagedPresetAcquire } from '@/sync/api/machines/managedMachineOrigination';
-import { executeUiManagedProvisionerList, prepareUiManagedProvisionerAdmission } from './managedProvisionerAction';
+import { executeUiManagedMachinePresetCapture, executeUiManagedProvisionerList, prepareUiManagedProvisionerAdmission } from './managedProvisionerAction';
+import { readMachinePresetCaptureSetupV1 } from '@happier-dev/cli-common/machines/managed';
 import { prepareUiManagedMachineWake } from './managedMachineWakePreparation';
 import { executeUiMachinePresetArchive, resolveUiMachinePresetArchiveExecutionTarget } from './machinePresetArchive';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
@@ -4568,9 +4569,18 @@ function deferActionPort<T>(create: () => T): () => T {
         return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       }
       try {
-        return await createMachinePresetActionClient({ request: accountContext.request }).execute(args.actionId, args.input, {
-          ...(args.signal ? { signal: args.signal } : {}),
-        });
+        const client = createMachinePresetActionClient({ request: accountContext.request });
+        const options = args.signal ? { signal: args.signal } : {};
+        if ('capture' in args.input) {
+          return await executeUiManagedMachinePresetCapture(args.input, args.context, accountContext, {
+            readCaptureMachineSetup: async machineId => {
+              const rows = await readActionMachineRows(accountContext, [machineId], args.signal);
+              return readMachinePresetCaptureSetupV1(rows.find(machine => machine.id === machineId) ?? null);
+            },
+            create: body => client.execute('machines.presets.create', body, options),
+          });
+        }
+        return await client.execute(args.actionId, args.input, options);
       } catch (error) {
         if (error instanceof MachinePresetActionError) {
           return { ok: false, errorCode: error.errorCode, error: error.message, details: { httpStatus: error.status } };
