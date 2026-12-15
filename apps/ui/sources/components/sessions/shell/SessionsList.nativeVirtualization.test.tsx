@@ -15,7 +15,6 @@ let platformOs: 'ios' | 'android' | 'web' = 'ios';
 let forbidWholeSettingsSubscription = false;
 let mockPathname = '';
 let isTabletDevice = false;
-let uiFontScale = localSettingsDefaults.uiFontScale;
 let pinnedSessionKeysV1: string[] = [];
 const setPinnedSessionKeysV1 = vi.fn();
 let sessionMruOrderV1: string[] = [];
@@ -507,7 +506,8 @@ installSessionShellCommonModuleMocks({
         return createModalModuleMock().module;
     },
     storage: async (importOriginal) => {
-        const { createStorageModuleMock, createReactiveStorageStoreMock, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
+        const { createStorageModuleMock, createReactiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+        const storage = createReactiveStorageStoreMock({ ...storageState, localSettings: localSettingsDefaults });
         return createStorageModuleMock({
             importOriginal,
             overrides: {
@@ -546,9 +546,9 @@ installSessionShellCommonModuleMocks({
                     return [null, vi.fn()];
                 },
                 useSessionFolderAssignmentsBySessionKey: () => sessionFolderAssignmentsBySessionKey,
-                useLocalSetting: createUseLocalSettingMock({ fallback: (key) => key === 'uiFontScale' ? uiFontScale : undefined }),
+                useLocalSetting: (key) => storage((state) => state.localSettings[key]),
                 useLocalSettingMutable: useLocalSettingMutableMock,
-                storage: createReactiveStorageStoreMock(storageState),
+                storage,
             },
         });
     },
@@ -828,7 +828,6 @@ describe('SessionsList (native virtualization)', () => {
         platformOs = 'ios';
         mockPathname = '';
         isTabletDevice = false;
-        uiFontScale = localSettingsDefaults.uiFontScale;
         pinnedSessionKeysV1 = [];
         sessionMruOrderV1 = [];
         sessionTagsV1 = {};
@@ -1550,8 +1549,8 @@ describe('SessionsList (native virtualization)', () => {
     });
 
     it('refreshes session recycling pools when the text scale changes row height', async () => {
-        const { SessionsList } = await import('./SessionsList');
-        const screen = await renderScreen(<SessionsList />);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const screen = await renderSessionsList();
         const list = () => expectPresent(
             screen.root.findAll((node) => String(node.type) === 'FlashListCompat')[0],
             'expected native FlashListCompat',
@@ -1562,14 +1561,18 @@ describe('SessionsList (native virtualization)', () => {
         const tailType = list().props.getItemType(data[2], 2);
         const initialExtraData = list().props.extraData;
 
-        uiFontScale = 1.7;
-        await screen.update(<SessionsList />);
+        const originalSettings = storage.getState().localSettings;
+        try {
+            await act(async () => storage.setState({ localSettings: { ...originalSettings, uiFontScale: 1.7 } }));
 
-        expect(list().props.extraData).not.toBe(initialExtraData);
-        expect(list().props.getItemType(data[0], 0)).toBe(headerType);
-        expect(list().props.getItemType(data[1], 1)).not.toBe(bodyType);
-        expect(list().props.getItemType(data[2], 2)).not.toBe(tailType);
-        expect(list().props.getItemType(data[1], 1)).not.toBe(list().props.getItemType(data[2], 2));
+            expect(list().props.extraData).not.toBe(initialExtraData);
+            expect(list().props.getItemType(data[0], 0)).toBe(headerType);
+            expect(list().props.getItemType(data[1], 1)).not.toBe(bodyType);
+            expect(list().props.getItemType(data[2], 2)).not.toBe(tailType);
+            expect(list().props.getItemType(data[1], 1)).not.toBe(list().props.getItemType(data[2], 2));
+        } finally {
+            await act(async () => storage.setState({ localSettings: originalSettings }));
+        }
     });
 
     it('uses the shared virtualized surface for first-page-sized web lists', async () => {
