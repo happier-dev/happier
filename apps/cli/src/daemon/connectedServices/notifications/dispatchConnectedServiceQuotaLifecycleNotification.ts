@@ -2,7 +2,7 @@ import type { AccountSettings } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { isUsageQuotaNotificationEnabled, type UsageQuotaNotificationsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import { deriveProviderAccountUsagePace, hasProviderAccountUsageWitnessedReset,
-  providerAccountUsagePaceWindowIdentityKey, resolveProviderAccountUsagePaceWindow, type ProviderAccountUsagePaceV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+  providerAccountUsagePaceWindowIdentityKey, resolveProviderAccountUsagePaceWindow, sameProviderAccountUsagePaceWindow, type ProviderAccountUsagePaceV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { projectProviderAccountSubscriptionPeriodEvent } from '@happier-dev/protocol/connect/accountSubscription';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { ConnectedServiceUsageNotificationV1Schema, type ConnectedServiceUsageNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
@@ -90,7 +90,7 @@ async function deriveUsageNotifications(transition: ConnectedServiceUsageSnapsho
           sampleCount: prior.sampleCount } }));
       continue;
     }
-    if (remainingThreshold === null || prior.status !== 'available' || windowIdentity !== providerAccountUsagePaceWindowIdentityKey(priorWindow)) continue;
+    if (remainingThreshold === null || prior.status !== 'available' || !sameProviderAccountUsagePaceWindow(priorWindow, nextWindow)) continue;
     const next = deriveProviderAccountUsagePace({ snapshot, meterId: meter.meterId, nowMs, history: [previous] });
     if (next.status === 'available' && 1 - prior.usedFraction > remainingThreshold && 1 - next.usedFraction <= remainingThreshold) {
       emitPaceEvidence('almost_out', next);

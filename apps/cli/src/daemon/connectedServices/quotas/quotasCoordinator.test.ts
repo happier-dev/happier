@@ -9529,7 +9529,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledTimes(2);
   });
 
-  it('does not coalesce same-account exhaustion fanout across independent groups', async () => {
+  it('coalesces same-account fanout across a minute edge while preserving independent groups', async () => {
     let now = 1_000_000;
     const credentials: Credentials = {
       token: 'happy-token',
@@ -9617,17 +9617,26 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       });
     }
 
-    await recordAccountExhaustionAndFanoutForTest(coordinator, {
+    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
       sourceSessionId: 'source-a',
       serviceId: 'openai-codex',
       groupId: 'team-a',
       exhaustedProfileId: 'primary',
       providerAccountId: 'acct-a',
-      resetAtMs: 1_200_000,
+      resetAtMs: 1_199_999,
       reason: 'usage_limit',
-    });
+    })).resolves.toMatchObject({ fanoutCandidates: 1 });
     now += 10_000;
-    await recordAccountExhaustionAndFanoutForTest(coordinator, {
+    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
+      sourceSessionId: 'source-a',
+      serviceId: 'openai-codex',
+      groupId: 'team-a',
+      exhaustedProfileId: 'primary',
+      providerAccountId: 'acct-a',
+      resetAtMs: 1_200_001,
+      reason: 'usage_limit',
+    })).resolves.toMatchObject({ fanoutCandidates: 0 });
+    await expect(recordAccountExhaustionAndFanoutForTest(coordinator, {
       sourceSessionId: 'source-b',
       serviceId: 'openai-codex',
       groupId: 'team-b',
@@ -9635,10 +9644,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       providerAccountId: 'acct-a',
       resetAtMs: 1_200_001,
       reason: 'usage_limit',
-    });
+    })).resolves.toMatchObject({ fanoutCandidates: 1 });
 
     expect(switchBeforeTurn).not.toHaveBeenCalled();
-    expect(readRuntimeAccountIdentityForFanout).toHaveBeenCalledTimes(2);
   });
 
   it.each([

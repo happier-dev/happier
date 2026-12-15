@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { SessionUsageLimitRecoveryResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { readUsageLimitIssueFailureIdentity, SessionUsageLimitRecoveryResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { sameProviderAccountUsageResetClock } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import type { SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol';
 
 import { notifyDaemonConnectedServiceRuntimeAuthFailure } from '@/daemon/controlClient';
@@ -16,6 +17,7 @@ import {
   type ConnectedServiceRuntimeAuthRecoveryProjection,
 } from './projection/connectedServiceRuntimeAuthRecoveryProjection';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
+import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
 
 type RuntimeAuthFailureNotifyBody = Readonly<{
@@ -64,7 +66,11 @@ export const CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_REPORT_TIMEOUT_MS = null;
 
 // Join concurrent observations only. A settled report must never suppress a new
 // failed Retry, even when the provider returns the same failure classification.
-const inFlightRuntimeAuthFailureReportsByStableKey = new Map<string, Promise<ConnectedServiceRuntimeAuthFailureDaemonReport>>();
+type InFlightRuntimeAuthReport = Readonly<{
+  resetAtMs: number | null;
+  result: Promise<ConnectedServiceRuntimeAuthFailureDaemonReport>;
+}>;
+const inFlightRuntimeAuthFailureReportsByStableKey = new Map<string, Set<InFlightRuntimeAuthReport>>();
 
 export function resetConnectedServiceRuntimeAuthFailureReportDedupeForTests(): void {
   inFlightRuntimeAuthFailureReportsByStableKey.clear();
@@ -101,32 +107,27 @@ function readRuntimeAuthRecoveryReceipt(value: unknown): Readonly<{
   return { reportId, attemptId };
 }
 
-// Stable failure fingerprint: identity + failure kind + provider-declared reset horizon
-// (bucketed to absorb parse jitter). Volatile per-trigger fields (`retryAfterMs`,
-// `statusMessage`, rate-limit telemetry) are deliberately excluded — they are recomputed
-// from Date.now() per trigger and would make every key unique.
+// Prefer the recorded failure. Older reports without it can only compare clocks
+// within the existing coalescing scope and while the first report is in flight.
 function buildStableRuntimeAuthFailureReportDedupeKey(input: Readonly<{
   sessionId: string;
   switchesThisTurn: number;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
-  classification: unknown;
-}>): string | null {
-  const classification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification);
-  if (!classification) return null;
-  const resetsAtMsBucket = typeof classification.resetsAtMs === 'number' && Number.isFinite(classification.resetsAtMs)
-    ? Math.floor(classification.resetsAtMs / 60_000)
-    : null;
+  classification: ConnectedServiceRuntimeFailureClassification;
+}>): string {
+  const { classification } = input;
+  const { runtimeIssueFingerprint, ...source } = readRuntimeAuthFailureReportSourceIdentity(classification);
   return JSON.stringify({
     sessionId: input.sessionId,
     switchesThisTurn: input.switchesThisTurn,
     kind: classification.kind ?? null,
-    ...readRuntimeAuthFailureReportSourceIdentity(classification),
+    ...source,
+    failure: runtimeIssueFingerprint ? readUsageLimitIssueFailureIdentity(runtimeIssueFingerprint) : null,
     limitCategory: classification.limitCategory ?? null,
     providerLimitId: classification.providerLimitId ?? null,
     failingAccessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
     recoveryActionKind: classification.recoveryAction?.kind ?? null,
     resumePromptMode: input.resumePromptMode ?? null,
-    resetsAtMsBucket,
   });
 }
 
@@ -206,20 +207,21 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     ...(resumePromptMode ? { resumePromptMode } : {}),
     classification: sanitizedClassification,
   });
-  if (!stableDedupeKey) {
-    return await performReport();
-  }
-  const inFlight = inFlightRuntimeAuthFailureReportsByStableKey.get(stableDedupeKey);
+  const resetAtMs = sanitizedClassification.runtimeIssueFingerprint ? null : sanitizedClassification.resetsAtMs ?? null;
+  const reports = inFlightRuntimeAuthFailureReportsByStableKey.get(stableDedupeKey) ?? new Set<InFlightRuntimeAuthReport>();
+  const inFlight = [...reports].find(report => sameProviderAccountUsageResetClock(report.resetAtMs, resetAtMs));
   if (inFlight) {
     logger.debug(`${logPrefix} Joined in-flight connected-service runtime auth failure report`);
-    return await inFlight;
+    return await inFlight.result;
   }
-  const result = performReport();
-  inFlightRuntimeAuthFailureReportsByStableKey.set(stableDedupeKey, result);
+  const report = { resetAtMs, result: performReport() };
+  reports.add(report);
+  inFlightRuntimeAuthFailureReportsByStableKey.set(stableDedupeKey, reports);
   try {
-    return await result;
+    return await report.result;
   } finally {
-    if (inFlightRuntimeAuthFailureReportsByStableKey.get(stableDedupeKey) === result) {
+    reports.delete(report);
+    if (reports.size === 0 && inFlightRuntimeAuthFailureReportsByStableKey.get(stableDedupeKey) === reports) {
       inFlightRuntimeAuthFailureReportsByStableKey.delete(stableDedupeKey);
     }
   }

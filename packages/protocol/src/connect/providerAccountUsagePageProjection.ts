@@ -6,7 +6,7 @@ import { deriveProviderAccountUsageDayQuotaHistoryV1, type ProviderAccountUsageD
 import { ConnectedServiceQuotaMeterV1Schema, ConnectedServiceQuotaMeterDetailsV1Schema } from './connectedServiceSchemas.js';
 import type { ConnectedServiceQuotaGetResultV1 } from './providerAccountUsageHistorySchemasV1.js';
 import { deriveProviderAccountUsageEarlierWindowCurves, hasProviderAccountUsageWitnessedReset,
-  ProviderAccountUsageDerivationOperands, providerAccountUsagePaceWindowIdentityKey, resolveProviderAccountUsagePaceWindow } from './deriveProviderAccountUsagePace.js';
+  ProviderAccountUsageDerivationOperands, ProviderAccountUsageWindowGroups, providerAccountUsagePaceWindowScopeKey, resolveProviderAccountUsagePaceWindow } from './deriveProviderAccountUsagePace.js';
 
 const RangeSchema = lazyZodSchema(() => z.strictObject({ startAtMs: z.number().check(z.int(), z.nonnegative()), endAtMs: z.number().check(z.int(), z.nonnegative()) }).check(z.refine(value => value.endAtMs > value.startAtMs)));
 const EntrySchema = lazyZodSchema(() => z.strictObject({ id: z.string().check(z.minLength(1)), observedAtMs: z.number().check(z.int(), z.nonnegative()), snapshot: ProviderAccountUsageSnapshotV1Schema }));
@@ -281,11 +281,11 @@ export function getProviderAccountUsageQuotaPageFactsV1(read: ConnectedServiceQu
     .filter(snapshot => snapshot.state === 'loaded_data' && snapshot.recordId === current?.recordId)
     .sort((left, right) => left.observedAtMs - right.observedAtMs);
   const witnessedResets: NonNullable<ConnectedServiceQuotaGetResultV1['pageFacts']>['witnessedResets'] = [];
-  const resetKeys = new Set<string>();
+  const resetGroups = new ProviderAccountUsageWindowGroups<typeof witnessedResets[number]>();
   const addReset = (window: typeof witnessedResets[number]) => {
-    const key = providerAccountUsagePaceWindowIdentityKey(window);
-    if (resetKeys.has(key)) return;
-    resetKeys.add(key);
+    const key = providerAccountUsagePaceWindowScopeKey(window);
+    if (resetGroups.find(key, window.resetAtMs, window.windowDurationMs)) return;
+    resetGroups.add(key, window.resetAtMs, window.windowDurationMs, window);
     witnessedResets.push(window);
   };
   for (const meter of current?.meters ?? []) {

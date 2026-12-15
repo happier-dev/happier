@@ -1,4 +1,5 @@
 import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
+import { sameProviderAccountUsageResetClock } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { normalizeAcquiredProviderAccountUsageSnapshot, type AcquiredProviderAccountUsageSnapshot } from '../accountUsage/acquiredSnapshot';
@@ -887,7 +888,6 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly groupSwitchCheckMinIntervalMs: number;
   private readonly groupSwitchCheckJitterMs: number;
   private readonly sameAccountFanoutMinIntervalMs: number;
-  private readonly sameAccountFanoutResetBucketMs: number;
   private readonly readRuntimeAccountIdentityForFanout: RuntimeAccountIdentityFanoutReader | null;
   private readonly readPersistedSessionAccountIdentity: PersistedSessionAccountIdentityReader | null;
   private readonly quotaWorkGate: DaemonServerWorkGate | null;
@@ -928,7 +928,7 @@ export class ConnectedServiceQuotasCoordinator {
   }>>();
   private qualifiedGroupContextInvalidationRevision = 0;
   private readonly groupSwitchCheckAtByKey = new Map<string, number>();
-  private readonly sameAccountFanoutAtByKey = new Map<string, number>();
+  private readonly sameAccountFanoutAtByKey = new Map<string, { firstResetAtMs: number | null; lastFanoutAtMs: number }[]>();
   private readonly quotaLifecycleStateByGroupKey = new Map<string, ConnectedServiceAuthGroupQuotaLifecycleState>();
   private readonly onQuotaLifecycleTransition: ConnectedServiceQuotaLifecycleListener | null;
   private readonly readUsageQuotaNotifications: (() => UsageQuotaNotificationsV1 | undefined) | undefined;
@@ -982,7 +982,6 @@ export class ConnectedServiceQuotasCoordinator {
      */
     readPersistedSessionAccountIdentity?: PersistedSessionAccountIdentityReader | null;
     sameAccountFanoutMinIntervalMs?: number;
-    sameAccountFanoutResetBucketMs?: number;
     groupSwitchCheckMinIntervalMs?: number;
     groupSwitchCheckJitterMs?: number;
     quotaWorkGate?: DaemonServerWorkGate | null;
@@ -1046,10 +1045,6 @@ export class ConnectedServiceQuotasCoordinator {
     this.sameAccountFanoutMinIntervalMs =
       typeof params.sameAccountFanoutMinIntervalMs === 'number' && Number.isFinite(params.sameAccountFanoutMinIntervalMs)
         ? Math.max(0, Math.trunc(params.sameAccountFanoutMinIntervalMs))
-        : 60_000;
-    this.sameAccountFanoutResetBucketMs =
-      typeof params.sameAccountFanoutResetBucketMs === 'number' && Number.isFinite(params.sameAccountFanoutResetBucketMs)
-        ? Math.max(1, Math.trunc(params.sameAccountFanoutResetBucketMs))
         : 60_000;
     this.quotaWorkGate = params.quotaWorkGate ?? null;
     this.recordDiagnostic = params.recordDiagnostic ?? ((event) => {
@@ -2368,37 +2363,30 @@ export class ConnectedServiceQuotasCoordinator {
     return matches;
   }
 
-  private makeSameAccountFanoutKey(input: Readonly<{
+  private shouldCoalesceSameAccountFanout(input: Readonly<{
     serviceId: ConnectedAccountServiceKey;
     groupId: string;
     providerAccountId: string;
     resetAtMs: number | null;
-  }>): string {
-    const groupId = input.groupId.trim();
-    const resetBucket = typeof input.resetAtMs === 'number' && Number.isFinite(input.resetAtMs)
-      ? String(Math.trunc(input.resetAtMs / this.sameAccountFanoutResetBucketMs))
-      : 'none';
-    return `${input.serviceId}\u0000${groupId}\u0000${input.providerAccountId}\u0000${resetBucket}`;
-  }
-
-  private shouldCoalesceSameAccountFanout(input: Readonly<{
-    key: string;
     now: number;
   }>): boolean {
-    const previousAt = this.sameAccountFanoutAtByKey.get(input.key);
-    if (
-      typeof previousAt === 'number'
-      && Number.isFinite(previousAt)
-      && input.now - previousAt < this.sameAccountFanoutMinIntervalMs
-    ) {
-      this.recordDiagnostic?.({
-        event: 'quota_work_suppressed',
-        phase: 'same_account_fanout',
-        reason: 'same_provider_account_exhaustion_coalesced',
-      });
-      return true;
+    const key = JSON.stringify([input.serviceId, input.groupId.trim(), input.providerAccountId]);
+    const windows = this.sameAccountFanoutAtByKey.get(key) ?? [];
+    const retained = windows.find(window => sameProviderAccountUsageResetClock(window.firstResetAtMs, input.resetAtMs));
+    if (retained) {
+      if (input.now - retained.lastFanoutAtMs < this.sameAccountFanoutMinIntervalMs) {
+        this.recordDiagnostic?.({
+          event: 'quota_work_suppressed',
+          phase: 'same_account_fanout',
+          reason: 'same_provider_account_exhaustion_coalesced',
+        });
+        return true;
+      }
+      retained.lastFanoutAtMs = input.now;
+    } else {
+      windows.push({ firstResetAtMs: input.resetAtMs, lastFanoutAtMs: input.now });
+      this.sameAccountFanoutAtByKey.set(key, windows);
     }
-    this.sameAccountFanoutAtByKey.set(input.key, input.now);
     return false;
   }
 
@@ -2512,15 +2500,15 @@ export class ConnectedServiceQuotasCoordinator {
     }
 
     const now = Math.max(0, Math.trunc(this.now()));
-    const fanoutKey = this.makeSameAccountFanoutKey({
+    if (this.shouldCoalesceSameAccountFanout({
       serviceId,
       groupId,
       providerAccountId: strategy === 'provider_account_id'
         ? providerAccountId
         : `shared_group_auth_surface:${groupId}`,
       resetAtMs: input.resetAtMs,
-    });
-    if (this.shouldCoalesceSameAccountFanout({ key: fanoutKey, now })) {
+      now,
+    })) {
       return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: await applyCommittedGeneration() };
     }
 

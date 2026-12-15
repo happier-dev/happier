@@ -3,6 +3,8 @@ import type {
   ProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol';
 
+import { sameProviderAccountUsageResetClock } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+
 import { buildQuotaLifecycleCycleId } from '../../quotas/quotaLifecycleEventIdentity';
 import {
   canDisplayAccountUsageForQuota,
@@ -164,12 +166,12 @@ export function evaluateConnectedServiceAuthGroupQuotaLifecycle(input: Readonly<
       .map((exclusion) => exclusion.retryAtMs)
       .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value > input.nowMs)
       .sort((left, right) => left - right)[0] ?? null;
+    if (input.previousState.status === 'blocked' && sameProviderAccountUsageResetClock(input.previousState.resetAtMs, resetAtMs)) {
+      return noEdge(input.previousState);
+    }
     const cycleId = buildQuotaLifecycleCycleId({ resetAtMs });
     const nextState: ConnectedServiceAuthGroupQuotaLifecycleState = { status: 'blocked', cycleId, resetAtMs };
     if (input.mode === 'cold_reconstruction') return noEdge(nextState);
-    if (input.previousState.status === 'blocked' && input.previousState.cycleId === cycleId) {
-      return noEdge(input.previousState);
-    }
     return {
       edge: {
         phase: 'blocked',

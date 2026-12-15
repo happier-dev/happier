@@ -31,6 +31,31 @@ describe('Pending reset start readiness', () => {
     expect(evaluatePendingResetStartReadinessV1({ ...input, witness, current: snapshot(1_100, 1_200), nowMs: 1_100 }))
       .toEqual({ status: 'waiting', reason: 'window_changed' });
   });
+  it('keeps an old hold pinned through jitter, but distinguishes an early reset and the next five-hour window', () => {
+    const input = readinessInput();
+    const duration = 18_000_000;
+    const resetAtMs = 2 * duration;
+    const at = resetAtMs - 10_000;
+    const read = (observedAtMs: number, resetsAt: number): ProviderAccountUsageSnapshotV1 => {
+      const reading = snapshot(observedAtMs, resetsAt);
+      return { ...reading, meters: reading.meters.map(meter => ({ ...meter, windowDurationMs: duration })) };
+    };
+    const witness = read(at, resetAtMs);
+    const held = { ...input, witness, reset: { ...input.reset, witness: { ...input.reset.witness, observedAtMs: at } } };
+    expect(evaluatePendingResetStartReadinessV1({ ...held, nowMs: resetAtMs - 1_000,
+      current: read(resetAtMs - 1_000, resetAtMs + 4_000) }))
+      .toEqual({ status: 'waiting', reason: 'before_reset', nextCheckAtMs: resetAtMs });
+    expect(evaluatePendingResetStartReadinessV1({ ...held, nowMs: resetAtMs,
+      current: read(resetAtMs, resetAtMs + 4_000) })).toEqual({ status: 'waiting', reason: 'window_changed' });
+    const early = read(resetAtMs - 4_000, resetAtMs - 4_000 + duration);
+    expect(evaluatePendingResetStartAdmissionV1({ ...held, nowMs: early.observedAtMs, current: early }))
+      .toEqual({ status: 'unavailable', reason: 'window_changed' });
+    expect(evaluatePendingResetStartReadinessV1({ ...held, nowMs: resetAtMs,
+      current: read(resetAtMs, resetAtMs - 4_000 + duration) })).toEqual({ status: 'ready' });
+    expect(evaluatePendingResetStartReadinessV1({ ...held, nowMs: resetAtMs + 1_000,
+      current: read(resetAtMs + 1_000, resetAtMs + 1_000 + duration) })).toEqual({ status: 'ready' });
+  });
+
   it('admits a new hold only for a current witnessed future window, never stale or elapsed input', () => {
     const input = readinessInput();
     expect(evaluatePendingResetStartAdmissionV1({ ...input, current: input.witness, nowMs: 750 })).toEqual({ status: 'available' });

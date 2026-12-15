@@ -1,7 +1,7 @@
 import { projectQualifiedConnectedAccountGroupSelectorMembersV4, type QualifiedConnectedAccountGroupMemberV4 } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { resolveComparableConnectedServiceQuotaAmount } from '../connect/connectedServiceComparableQuota.js';
 import { resolveConnectedServiceQuotaMeterLimitIdentity } from '../connect/connectedServiceQuotaLimitSelection.js';
-import { providerAccountUsageResetIdentityAtMs, readProviderAccountUsageMeterWindow } from '../connect/deriveProviderAccountUsagePace.js';
+import { ProviderAccountUsageWindowGroups, readProviderAccountUsageMeterWindow } from '../connect/deriveProviderAccountUsagePace.js';
 import { readFreshConnectedServiceQuotaObservationUntilMs } from '../connect/quotaObservationTime.js';
 import type { ConnectedServiceQuotaGetResultV1 } from '../connect/providerAccountUsageHistorySchemasV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -62,7 +62,7 @@ export function qualifyUsagePoolHeadline(
   const stateByKey = new Map(sources.map(source => [source.source, source.status]));
   if (stateByKey.get('quota') === 'stale') return fallback;
   const readsByAccount = new Map((reads ?? []).map(read => [accountKey(read.source.ref.service, read.source.ref.accountId), read]));
-  const cohorts = new Map<string, Cohort>();
+  const cohorts = new ProviderAccountUsageWindowGroups<Cohort>();
   let expiresAtMs = Infinity;
   for (const member of members) {
     const read = readsByAccount.get(member);
@@ -84,15 +84,16 @@ export function qualifyUsagePoolHeadline(
       if (!amount) continue;
       const key = JSON.stringify([service, amount.family, resolveConnectedServiceQuotaMeterLimitIdentity(meter),
         meter.scope ?? meter.details?.scope, meter.limitScope, meter.modelId,
-        meter.currency, window.windowDurationMs, providerAccountUsageResetIdentityAtMs(window.resetAtMs)]);
-      const cohort = cohorts.get(key) ?? { duration: window.windowDurationMs, resetAtMs: window.resetAtMs, service, windowLabel: meter.label,
-        segments: new Map(), remainingUnits: 0, totalUnits: 0 };
+        meter.currency]);
+      const cohort = cohorts.find(key, window.resetAtMs, window.windowDurationMs)
+        ?? cohorts.add(key, window.resetAtMs, window.windowDurationMs,
+          { duration: window.windowDurationMs, resetAtMs: window.resetAtMs, service, windowLabel: meter.label,
+            segments: new Map(), remainingUnits: 0, totalUnits: 0 });
       if (cohort.segments.has(member)) continue;
       cohort.segments.set(member, { accountId, meterId: meter.meterId });
       cohort.resetAtMs = Math.min(cohort.resetAtMs, window.resetAtMs);
       cohort.remainingUnits += amount.remaining;
       cohort.totalUnits += amount.limit;
-      cohorts.set(key, cohort);
     }
   }
   let best: Cohort | undefined;

@@ -646,8 +646,10 @@ claiming delivery, independently of the connected runner's version.
 
 The existing admitted Machine recovery scheduler opens the exact witness and current
 B observation. Its shared readiness evaluator requires current authority, a fresh
-usable observation, and the witnessed actual window transition. Unknown, stale,
-changed, or unavailable facts leave the same input held with an explicit reason.
+usable observation, and the witnessed actual window transition. Small provider-clock
+revisions within the same qualified window keep the original hold and its reset
+boundary. A distinct, comparable window must be observed before release. Unknown,
+stale, changed, or unavailable facts leave the same input held with an explicit reason.
 Existing Pending updates, reconnect, and settled quota-loop ticks wake this owner;
 the hold has no arbitrary expiry or separate durable queue.
 

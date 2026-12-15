@@ -212,6 +212,17 @@ describe('reportConnectedServiceRuntimeAuthFailureToDaemon', () => {
       expect(second).toEqual(first);
     });
 
+    it.each([false, true])('coalesces a reset clock crossing the minute edge with an accepted failure: %s', async hasFingerprint => {
+      const notify = vi.fn(async () => ({ ok: true, result: { status: 'noop' } }));
+      await Promise.all([119_000, 120_000].map(resetsAtMs => reportConnectedServiceRuntimeAuthFailureToDaemon({
+        sessionId: 'clock-edge-failure-report',
+        classification: { ...limitClassification, resetsAtMs,
+          ...(hasFingerprint ? { runtimeIssueFingerprint: `usage-limit:codex:failed-turn:1000:${resetsAtMs}` } : {}) },
+        notify,
+      })));
+      expect(notify).toHaveBeenCalledOnce();
+    });
+
     it('does not suppress reports with a different stable identity', async () => {
       const notify = vi.fn(async () => ({ ok: true, result: { status: 'noop' } }));
 

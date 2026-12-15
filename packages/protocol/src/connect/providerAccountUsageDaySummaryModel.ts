@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
 
-import { findProviderAccountUsageCounterDropWitnesses, resolveProviderAccountUsagePaceWindow, hasProviderAccountUsageWitnessedReset, providerAccountUsagePaceWindowIdentityKey } from './deriveProviderAccountUsagePace.js';
+import { findProviderAccountUsageCounterDropWitnesses, resolveProviderAccountUsagePaceWindow, hasProviderAccountUsageWitnessedReset, ProviderAccountUsageDerivationOperands, ProviderAccountUsageWindowGroups, readProviderAccountUsageWindowComparabilityReason, sameProviderAccountUsageResetClock } from './deriveProviderAccountUsagePace.js';
 import type { PackedProviderAccountUsageDaySummaryV1Schema } from './providerAccountUsageDaySummaryEncoding.js';
 
 const Time = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
@@ -36,7 +36,7 @@ export function matchesProviderAccountUsageDaySummaryIdentityV1(
     : value.lastSnapshot.recordId === identity.recordId && value.windows.every(window => window.lastSnapshot.recordId === identity.recordId
       && (window.counterDropWitnesses?.every(snapshot => snapshot.recordId === identity.recordId) ?? true));
 }
-/** Quota counters describe distinct canonical windows; same-second reset jitter shares one identity. */
+/** Quota counters describe distinct windows with a fixed first observation. */
 export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
   recordId: string; dayStartAtMs: number; snapshots: readonly ProviderAccountUsageSnapshotV1[];
   previous?: ProviderAccountUsageDaySummaryV1; precedingSnapshot?: ProviderAccountUsageSnapshotV1;
@@ -53,16 +53,21 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
   if (!lastSnapshot) throw new Error('provider_account_usage_summary_empty');
   const windows = new Map<string, ProviderAccountUsageDaySummaryV1['windows'][number]>();
   const paceSamples = new Map<string, ProviderAccountUsageSnapshotV1[]>();
-  const key = (meterId: string, start: number | null, reset: number | null) => {
-    if (start === null || reset === null) return JSON.stringify([meterId, start, reset]);
-    return providerAccountUsagePaceWindowIdentityKey({ recordId: input.recordId, meterId, windowStartAtMs: start, resetAtMs: reset,
-      windowDurationMs: reset - start });
+  const operands = new ProviderAccountUsageDerivationOperands();
+  const groups = new ProviderAccountUsageWindowGroups<{ key: string; reading: ProviderAccountUsageSnapshotV1 }>();
+  const key = (meterId: string, start: number | null, reset: number | null, reading: ProviderAccountUsageSnapshotV1) => {
+    const duration = start === null || reset === null ? undefined : reset - start;
+    const group = groups.find(meterId, reset, duration, anchor => readProviderAccountUsageWindowComparabilityReason({
+      previous: anchor.reading, current: reading, meterId,
+    }, operands) === null);
+    if (group) return group.key;
+    return groups.add(meterId, reset, duration, { key: JSON.stringify([meterId, start, reset, groups.values().length]), reading }).key;
   };
-  const resetKey = (window: ProviderAccountUsageDaySummaryV1['windows'][number], at: number) =>
-    window.windowStartAtMs === null || window.resetAtMs === null
-      ? String(at) : key(window.meterId, at - (window.resetAtMs - window.windowStartAtMs), at);
-  for (const window of previous?.windows ?? []) {
-    const identity = key(window.meterId, window.windowStartAtMs, window.resetAtMs);
+  const sameReset = (window: ProviderAccountUsageDaySummaryV1['windows'][number], left: number, right: number) =>
+    window.windowStartAtMs === null || window.resetAtMs === null ? left === right
+      : sameProviderAccountUsageResetClock(left, right, window.resetAtMs - window.windowStartAtMs);
+  for (const window of [...(previous?.windows ?? [])].sort((a, b) => a.firstObservedAtMs - b.firstObservedAtMs)) {
+    const identity = key(window.meterId, window.windowStartAtMs, window.resetAtMs, window.lastSnapshot);
     if (window.counterDropWitnesses) {
       paceSamples.set(identity, [...(paceSamples.get(identity) ?? []), ...window.counterDropWitnesses]);
     }
@@ -74,15 +79,17 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
     // Legacy summaries could retain two jittered clocks for one window. Their
     // terminal samples cannot reconstruct an earlier peak after compaction.
     const [older, newer] = window.lastObservedAtMs >= retained.lastObservedAtMs ? [retained, window] : [window, retained];
-    const resets = new Map(older.resets.map(reset => [resetKey(older, reset.resetAtMs), { ...reset }]));
-    for (const reset of newer.resets) {
-      const id = resetKey(newer, reset.resetAtMs);
-      const prior = resets.get(id);
-      resets.set(id, { ...reset, usedBeforeReset: reset.usedBeforeReset ?? prior?.usedBeforeReset ?? null });
+    const resetGroups = new ProviderAccountUsageWindowGroups<{ resetAtMs: number; usedBeforeReset: number | null }>();
+    const duration = retained.resetAtMs !== null && retained.windowStartAtMs !== null ? retained.resetAtMs - retained.windowStartAtMs : undefined;
+    for (const reset of [...older.resets, ...newer.resets]) {
+      const prior = resetGroups.find(window.meterId, reset.resetAtMs, duration);
+      if (prior) prior.usedBeforeReset = reset.usedBeforeReset ?? prior.usedBeforeReset;
+      else resetGroups.add(window.meterId, reset.resetAtMs, duration, { ...reset });
     }
     const peaks = [older.peakUsed, newer.peakUsed].filter(peak => peak !== null);
     const counterDropWitnesses = newer.counterDropWitnesses ?? older.counterDropWitnesses;
-    windows.set(identity, { ...newer, resets: [...resets.values()],
+    windows.set(identity, { ...newer, windowStartAtMs: retained.windowStartAtMs, resetAtMs: retained.resetAtMs,
+      resets: [...resetGroups.values()],
       firstObservedAtMs: Math.min(older.firstObservedAtMs, newer.firstObservedAtMs),
       peakUsed: peaks.length ? Math.max(...peaks) : null, ...(counterDropWitnesses ? { counterDropWitnesses } : {}) });
   }
@@ -91,21 +98,21 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
   const observations = [...(input.precedingSnapshot ? [input.precedingSnapshot] : []),
     ...(previous?.windows.map(window => window.lastSnapshot) ?? []), ...snapshots]
     .sort((left, right) => left.fetchedAtMs - right.fetchedAtMs);
-  const lastByMeter = new Map<string, ProviderAccountUsageSnapshotV1>();
+  const lastByMeter = new Map<string, { snapshot: ProviderAccountUsageSnapshotV1; groupKey: string }>();
   const inDay = (snapshot: ProviderAccountUsageSnapshotV1) => snapshot.fetchedAtMs >= input.dayStartAtMs
     && snapshot.fetchedAtMs < input.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS;
   for (const snapshot of observations) for (const meter of snapshot.meters) {
-    const window = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId);
-    const id = window ? providerAccountUsagePaceWindowIdentityKey(window) : key(meter.meterId, null, null);
+    const window = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId, operands);
+    const id = key(meter.meterId, window?.windowStartAtMs ?? null, window?.resetAtMs ?? null, snapshot);
     if (window) {
       const samples = paceSamples.get(id);
       if (samples) samples.push(snapshot);
       else paceSamples.set(id, [snapshot]);
     }
     const before = lastByMeter.get(meter.meterId);
-    const reset = before && window && hasProviderAccountUsageWitnessedReset({ previous: before, current: snapshot, meterId: meter.meterId, nowMs: snapshot.observedAtMs })
-      ? resolveProviderAccountUsagePaceWindow(before, meter.meterId) : null;
-    lastByMeter.set(meter.meterId, snapshot);
+    const reset = before && window && hasProviderAccountUsageWitnessedReset({ previous: before.snapshot, current: snapshot, meterId: meter.meterId, nowMs: snapshot.observedAtMs }, operands)
+      ? resolveProviderAccountUsagePaceWindow(before.snapshot, meter.meterId, operands) : null;
+    lastByMeter.set(meter.meterId, { snapshot, groupKey: id });
     if (!inDay(snapshot)) continue;
     const retained = windows.get(id);
     const used = meter.used;
@@ -118,15 +125,14 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
       }
       if (used !== null) retained.peakUsed = retained.peakUsed === null ? used : Math.max(retained.peakUsed, used);
     }
-    if (reset) {
-      const owner = windows.get(key(meter.meterId, reset.windowStartAtMs, reset.resetAtMs)) ?? windows.get(id)!;
-      const boundary = resetKey(owner, reset.resetAtMs);
-      if (!owner.resets.some(value => resetKey(owner, value.resetAtMs) === boundary)) owner.resets.push({ resetAtMs: reset.resetAtMs,
-        usedBeforeReset: before?.meters.find(value => value.meterId === meter.meterId)?.used ?? null });
+    if (reset && before) {
+      const owner = windows.get(before.groupKey) ?? windows.get(id)!;
+      if (!owner.resets.some(value => sameReset(owner, value.resetAtMs, reset.resetAtMs))) owner.resets.push({ resetAtMs: reset.resetAtMs,
+        usedBeforeReset: before.snapshot.meters.find(value => value.meterId === meter.meterId)?.used ?? null });
     }
   }
   for (const [id, window] of windows) {
-    const basis = resolveProviderAccountUsagePaceWindow(window.lastSnapshot, window.meterId);
+    const basis = resolveProviderAccountUsagePaceWindow(window.lastSnapshot, window.meterId, operands);
     if (basis) {
       const retained = findProviderAccountUsageCounterDropWitnesses(basis, paceSamples.get(id) ?? []).filter(inDay);
       if (retained.length) window.counterDropWitnesses = retained.map(snapshot => ({ ...snapshot,
@@ -136,7 +142,7 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
     for (const reset of window.resets) {
       // The terminal used value follows the latest witnessed pre-reset sample,
       // including a newly backfilled sample earlier than the next window.
-      if (window.resetAtMs !== null && resetKey(window, reset.resetAtMs) === resetKey(window, window.resetAtMs)) {
+      if (window.resetAtMs !== null && sameReset(window, reset.resetAtMs, window.resetAtMs)) {
         reset.usedBeforeReset = window.lastSnapshot.meters[0]?.used ?? reset.usedBeforeReset;
       }
     }

@@ -14,6 +14,25 @@ function sample(at: number, used: number, resetAtMs: number): ProviderAccountUsa
       resetsAt: resetAtMs, windowDurationMs: 1000, unit: 'requests', status: 'ok', details: {} }] };
 }
 describe('provider quota daily summary', () => {
+  it('keeps the first reset clock across compaction without chaining later observations', () => {
+    const duration = 18_000_000;
+    const reset = day + duration;
+    const read = (offset: number, used: number): ProviderAccountUsageSnapshotV1 => {
+      const reading = sample(day + 100_000 + offset, used, reset + offset);
+      return { ...reading, meters: reading.meters.map(meter => ({ ...meter, windowDurationMs: duration })) };
+    };
+    const first = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day,
+      snapshots: [{ ...read(0, 20), source: 'runtimeSignal' }, read(40_000, 30)] });
+    const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
+    const content = sealProviderAccountUsageDaySummaryV1({
+      summary: first, material: root, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      randomBytes: length => new Uint8Array(length).fill(3),
+    });
+    const previous = openProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, accountMode: 'e2ee', material: root, content })!;
+    const merged = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, previous, snapshots: [read(80_000, 40)] });
+    expect(merged.windows.map(window => [window.resetAtMs, window.peakUsed])).toEqual([[reset, 30], [reset + 80_000, 40]]);
+  });
+
   it('seals and opens retained quota summaries using the admitted Account root', () => {
     const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
     const [summary] = deriveProviderAccountUsageDayQuotaHistoryV1({ recordId, snapshots: [sample(day, 20, day + 1000)] });
@@ -53,8 +72,8 @@ describe('provider quota daily summary', () => {
     expect(rows([first, middle, nextFirst, nextMiddle, nextLatest])).toEqual([day1, day3, day8, day10, day13]);
   });
   it('losslessly encodes the Claude 13-day shape within its distinct-fact budget despite reset-clock revisions', () => {
-    // Loaded census: 4,211 seven_day entries / 2,486 exact clocks. Each
-    // revision remains distinct; neither second rounding nor a window cap is valid.
+    // Loaded census: 4,211 seven_day entries / 2,486 exact clocks. Revisions
+    // within each synthetic weekly cycle share its first reading on that day.
     const snapshots = Array.from({ length: 4211 }, (_, index) => {
       const at = day * (1 + Math.floor(index / 324)) + (index % 324 + 1) * 100;
       const clock = index % 2486;
@@ -66,10 +85,18 @@ describe('provider quota daily summary', () => {
     });
     const summaries = deriveProviderAccountUsageDayQuotaHistoryV1({ recordId, snapshots });
     expect(summaries).toHaveLength(13);
-    const identityKeys = summaries.flatMap(summary => summary.windows.map(window => JSON.stringify([window.meterId,
-      Math.round((window.resetAtMs ?? 0) / 1000), window.resetAtMs === null || window.windowStartAtMs === null ? null
-        : window.resetAtMs - window.windowStartAtMs])));
-    expect(new Set(identityKeys)).toHaveLength(6);
+    const expectedFirstResetByDayAndCycle = new Map<number, Map<number, number>>();
+    for (const snapshot of snapshots) {
+      const observedDay = Math.floor(snapshot.fetchedAtMs / day) * day;
+      const reset = snapshot.meters[0]!.resetsAt!;
+      const cycle = Math.floor((reset - 10 * day) / (7 * day));
+      const firstResetByCycle = expectedFirstResetByDayAndCycle.get(observedDay) ?? new Map<number, number>();
+      if (!firstResetByCycle.has(cycle)) firstResetByCycle.set(cycle, reset);
+      expectedFirstResetByDayAndCycle.set(observedDay, firstResetByCycle);
+    }
+    expect(summaries.map(summary => summary.windows.map(window => window.resetAtMs).sort())).toEqual(
+      [...expectedFirstResetByDayAndCycle.values()].map(firstResetByCycle => [...firstResetByCycle.values()].sort()),
+    );
     expect(summaries.flatMap(summary => summary.windows).some(window => (window.resetAtMs ?? 0) % 1000 !== 0)).toBe(true);
     const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
     // Budget from distinct facts, independent of encoding: each distinct meter,
@@ -86,9 +113,8 @@ describe('provider quota daily summary', () => {
       accountMode: 'e2ee', material, content })).toEqual(summaries[index]));
     const encodedBytes = contents.reduce((bytes, content) => bytes + size(content), 0);
     const materializedWindows = summaries.reduce((count, summary) => count + summary.windows.length, 0);
-    const distinctWindowIdentities = new Set(identityKeys).size;
     console.info(JSON.stringify({ fixture: 'claude-reset-revisions', days: summaries.length, rawObservations: 4211,
-      materializedWindows, distinctWindowIdentities, distinctClocks: 2486,
+      materializedWindows, distinctClocks: 2486,
       decodedBytes: size(summaries), encodedBytes, distinctFactBudget: budget }));
     expect(encodedBytes).toBeLessThanOrEqual(Math.ceil(budget * 4 / 3) + summaries.length * 128);
   });
@@ -191,8 +217,9 @@ describe('provider quota daily summary', () => {
     ] };
     const rebuilt = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, previous, snapshots: [] });
     expect(rebuilt.windows).toEqual([{ ...second.windows[0]!, peakUsed: 90,
+      windowStartAtMs: day + 1000, resetAtMs: day + 2000,
       firstObservedAtMs: day + 1000, lastObservedAtMs: day + 1800, resets: [
-        { resetAtMs: day + 1000, usedBeforeReset: 85 }, { resetAtMs: day + 2400, usedBeforeReset: 30 },
+        { resetAtMs: day + 1000, usedBeforeReset: 85 }, { resetAtMs: day + 2000, usedBeforeReset: 30 },
       ] }]);
     expect(previous.windows[0]?.peakUsed).toBe(90);
   });

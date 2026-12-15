@@ -1,7 +1,7 @@
 import { accountSettingsParse, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import {
-  buildUsageLimitIssueFingerprint, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema,
+  isSessionUsageLimitRecoveryForIssue, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema,
   type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -75,8 +75,8 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
       const latest = readLatestUsageLimitFailureIssue(context.rawSession);
       const current = read();
       if (!current || !isPendingUsageLimitRecoveryStatus(current.status) || !hasSameUsageLimitRecoveryIdentity(current, intent)) return { status: 'superseded' };
-      if (!latest || buildUsageLimitIssueFingerprint(latest) !== intent.issueFingerprint) {
-        const awaitingAcceptedFailure = acceptedFailure && buildUsageLimitIssueFingerprint(acceptedFailure) === intent.issueFingerprint
+      if (!latest || !isSessionUsageLimitRecoveryForIssue(latest, intent)) {
+        const awaitingAcceptedFailure = acceptedFailure && isSessionUsageLimitRecoveryForIssue(acceptedFailure, intent)
           && (latest?.occurredAt ?? 0) < acceptedFailure.occurredAt
           && (context.rawSession.latestTurnStatusObservedAt ?? 0) < acceptedFailure.occurredAt;
         return awaitingAcceptedFailure ? { status: 'wait', nextCheckAtMs: null,
@@ -213,7 +213,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
       acceptedFailure = issue.source === 'usage_limit' ? issue : null;
       if (disposed) return;
       const existing = read();
-      if (existing?.issueFingerprint === buildUsageLimitIssueFingerprint(issue)) {
+      if (existing && isSessionUsageLimitRecoveryForIssue(issue, existing)) {
         if (!existing.runtimeAuthRecoveryAttemptId && isPendingUsageLimitRecoveryStatus(existing.status)) {
           await scheduler.upsertScheduled({ sessionId: deps.sessionId, intent: existing });
           if (existing.nextCheckAtMs === null || existing.nextCheckAtMs <= nowMs()) {

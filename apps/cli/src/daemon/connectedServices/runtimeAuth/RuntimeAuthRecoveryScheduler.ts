@@ -9,6 +9,8 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
 
+import { sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+
 import { buildConnectedServiceUxDiagnostic } from '../diagnostics/connectedServiceUxDiagnostics';
 import {
   DurableBackoffRecoveryScheduler,
@@ -905,7 +907,9 @@ function mergeRuntimeAuthRecoveryIntent(
     readRuntimeAuthFailureReportSourceIdentity({ ...next.classification, runtimeIssueFingerprint: undefined }),
   )) return next;
   if (next.classification.runtimeIssueFingerprint
-    && next.classification.runtimeIssueFingerprint !== previous.classification.runtimeIssueFingerprint) return next;
+    && (!previous.classification.runtimeIssueFingerprint || !sameUsageLimitIssueFingerprint(
+      previous.classification.runtimeIssueFingerprint, next.classification.runtimeIssueFingerprint,
+    ))) return next;
   const classification = previous.classification.runtimeIssueFingerprint
     && !next.classification.runtimeIssueFingerprint
     && isDeepStrictEqual(
@@ -1722,6 +1726,15 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   readForSession(sessionId: string): ReadonlyArray<RuntimeAuthRecoveryIntent> {
     return this.#readForSession(sessionId);
+  }
+
+  isCurrentUsageLimitContinuation(intent: RuntimeAuthRecoveryIntent): boolean {
+    const current = this.readForSession(intent.sessionId).find(candidate => candidate.attemptId === intent.attemptId);
+    if (!current || (current.status !== 'checking' && current.status !== 'waiting')
+      || current.resumePromptMode !== intent.resumePromptMode) return false;
+    const admittedFailure = intent.classification.runtimeIssueFingerprint;
+    const currentFailure = current.classification.runtimeIssueFingerprint;
+    return !admittedFailure || !currentFailure || sameUsageLimitIssueFingerprint(admittedFailure, currentFailure);
   }
 
   async wakeMatchingQuotaRecoveries(input: Readonly<{

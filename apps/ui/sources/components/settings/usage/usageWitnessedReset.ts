@@ -2,7 +2,8 @@ import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/conne
 import {
     hasProviderAccountUsageWitnessedReset,
     ProviderAccountUsageDerivationOperands,
-    providerAccountUsageResetIdentityAtMs,
+    ProviderAccountUsageWindowGroups,
+    resolveProviderAccountUsagePaceWindow,
 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 
 /**
@@ -47,7 +48,7 @@ export function detectWitnessedResets<T extends UsageWindowReading>(
  */
 export function createWitnessedResetWatch() {
     let previous: readonly UsageWindowReading[] | null = null;
-    const reported = new Set<string>();
+    const reported = new ProviderAccountUsageWindowGroups<true>();
     return {
         observe<T extends UsageWindowReading>(next: readonly T[], viewed: boolean, nowMs: number): readonly T[] {
             if (!viewed) {
@@ -55,9 +56,9 @@ export function createWitnessedResetWatch() {
                 return [];
             }
             const witnessed = detectWitnessedResets(previous, next, nowMs).filter((entry) => {
-                const id = `${entry.key}\u0000${providerAccountUsageResetIdentityAtMs(entry.resetAtMs!)}`;
-                if (reported.has(id)) return false;
-                reported.add(id);
+                const window = resolveProviderAccountUsagePaceWindow(entry.snapshot, entry.meterId);
+                if (!window || reported.find(entry.key, window.resetAtMs, window.windowDurationMs)) return false;
+                reported.add(entry.key, window.resetAtMs, window.windowDurationMs, true);
                 return true;
             });
             previous = next;

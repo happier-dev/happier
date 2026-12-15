@@ -25,15 +25,16 @@ import { createCliActionDeps } from './createCliActionDeps';
 
 afterEach(() => vi.restoreAllMocks());
 
-function fixture(protocolVersion = 4) {
+function fixture(protocolVersion = 4, weeklyClock?: { observedAtMs: number; resetAtMs: number }) {
+  const observedAtMs = weeklyClock?.observedAtMs ?? 250;
   const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'account' } };
   const recordKey = { providerId: 'test', accountSubjectId: 'subject', subjectKind: 'account' as const, quotaScope: 'account' as const };
   const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
-    providerId: 'test', accountSubject: { kind: 'providerSubject', id: 'subject' }, observedAtMs: 250, fetchedAtMs: 250,
+    providerId: 'test', accountSubject: { kind: 'providerSubject', id: 'subject' }, observedAtMs, fetchedAtMs: observedAtMs,
     staleAfterMs: 1000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
     meters: [{ meterId: 'weekly', label: 'Weekly', used: 50, limit: 100, utilizationPct: 50, unit: 'requests',
-      resetsAt: 1000, windowDurationMs: 1000, status: 'ok', details: {} }] });
-  const reset = { source, recordId: snapshot.recordId, meterId: 'weekly', witness: { id: 'accepted', observedAtMs: 250 } };
+      resetsAt: weeklyClock?.resetAtMs ?? 1000, windowDurationMs: weeklyClock ? 7 * 24 * 60 * 60 * 1000 : 1000, status: 'ok', details: {} }] });
+  const reset = { source, recordId: snapshot.recordId, meterId: 'weekly', witness: { id: 'accepted', observedAtMs } };
   const requestedAction = { v: 1 as const, kind: 'reset_start' as const, reset };
   const record = (value = snapshot) => ({ content: { t: 'plain', v: value }, metadata: {
     fetchedAt: value.fetchedAtMs, staleAfterMs: value.staleAfterMs, status: 'ok' }, sources: [source] });
@@ -87,14 +88,19 @@ describe('CLI reset start admission', () => {
         expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer account-token' }) }));
     });
 
-  it.each([false, true])('admits the exact witnessed future window through one pending mutation (initial %s)', async initial => {
-    const { source, snapshot, reset, requestedAction, record, deps } = fixture();
-    vi.spyOn(Date, 'now').mockReturnValue(500);
+  it.each([[false, 0], [true, 0], [true, 1_000], [true, 4_000]] as const)(
+    'admits the witnessed future window through one pending mutation (initial %s, reset-clock change %i ms)', async (initial, driftMs) => {
+    const resetAtMs = 1_800_000_120_000;
+    const observedAtMs = resetAtMs - 20_000;
+    const { source, snapshot, reset, requestedAction, record, deps } = fixture(4, { observedAtMs, resetAtMs });
+    const current = { ...snapshot, observedAtMs: observedAtMs + 500, fetchedAtMs: observedAtMs + 500,
+      meters: snapshot.meters.map(meter => ({ ...meter, resetsAt: resetAtMs + driftMs })) };
+    vi.spyOn(Date, 'now').mockReturnValue(current.observedAtMs);
     vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/encryption/currentness')
       ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
-      : String(url).includes('/sources/resolve') ? { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000 }
-      : String(url).includes('/history') ? { entries: [{ id: 'accepted', observedAtMs: 250, record: record() }], nextCursor: null }
-      : record() }));
+      : String(url).includes('/sources/resolve') ? { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: current.fetchedAtMs, staleAfterMs: 1000 }
+      : String(url).includes('/history') ? { entries: [{ id: 'accepted', observedAtMs, record: record() }], nextCursor: null }
+      : record(current) }));
     const post = vi.spyOn(axios, 'post').mockImplementation(async url => ({ status: 200,
       data: String(url).endsWith('/reset-starts/read') ? { entries: [] } : { ok: true, didWrite: true } }));
     const patch = vi.spyOn(axios, 'patch').mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true, requestedAction } });
@@ -105,7 +111,8 @@ describe('CLI reset start admission', () => {
     const inputs = post.mock.calls.filter(([url]) => String(url).endsWith('/sessions/session/pending'));
     expect(inputs).toHaveLength(initial ? 1 : 0);
     if (initial) {
-      expect(inputs[0]?.[1]).toEqual({ localId: 'one-input', content, messageRole: 'user', targetMachineId: 'machine', requestedAction });
+      expect(inputs[0]?.[1]).toEqual({ localId: 'one-input', content, messageRole: 'user', targetMachineId: 'machine',
+        requestedAction, automatedInput: true });
       expect(patch).not.toHaveBeenCalled();
     } else expect(patch).toHaveBeenCalledOnce();
   });

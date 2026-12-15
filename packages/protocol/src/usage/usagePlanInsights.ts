@@ -4,7 +4,7 @@ import type { UsageQuery } from '../inputs/usageQuery.js';
 import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetResultV1 } from '../connect/providerAccountUsageHistorySchemasV1.js';
 import { projectProviderAccountSubscriptionMonetaryFacts } from '../connect/accountSubscription.js';
 import { sameQualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
-import { deriveProviderAccountUsageHeadroom, resolveProviderAccountUsagePaceWindow } from '../connect/deriveProviderAccountUsagePace.js';
+import { deriveProviderAccountUsageHeadroom, resolveProviderAccountUsagePaceWindow, sameProviderAccountUsagePaceWindow } from '../connect/deriveProviderAccountUsagePace.js';
 import { isConnectedServiceQuotaObservationFresh } from '../connect/quotaObservationTime.js';
 import { getProviderAccountUsageQuotaPageFactsV1 } from '../connect/providerAccountUsagePageProjection.js';
 import type { UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
@@ -132,8 +132,7 @@ function accountInsights(read: ConnectedServiceQuotaGetResultV1, input: Paramete
     const base = { meterId: meter.meterId, label: meter.label, asOfMs: current!.observedAtMs };
     const pace = read.pace.find(entry => entry.meterId === meter.meterId)?.value;
     const window = resolveProviderAccountUsagePaceWindow(current!, meter.meterId);
-    const validPace = fresh && pace?.status === 'available' && window && window.resetAtMs === pace.window.resetAtMs
-      && window.windowStartAtMs === pace.window.windowStartAtMs && nowMs! < window.resetAtMs;
+    const validPace = fresh && pace?.status === 'available' && window && sameProviderAccountUsagePaceWindow(pace.window, window) && nowMs! < window.resetAtMs;
     weather.push(validPace ? { ...base, status: 'available', outlook: pace.projectedResetUtilizationFraction > 1 ? 'ahead_of_even_pace' : 'within_even_pace',
       projectedUsedFraction: pace.projectedResetUtilizationFraction, sampleCount: pace.sampleCount, resetAtMs: window.resetAtMs,
       method: 'witnessed_linear_pace', coverage: 'observed_samples', qualification: pace.qualification }

@@ -84,29 +84,55 @@ export function resolveProviderAccountUsagePaceWindow(snapshot: ProviderAccountU
     windowStartAtMs: window.windowStartAtMs, windowDurationMs: window.windowDurationMs } : null;
 }
 
-/** The clock component of quota-window identity, also used by reset-only readings. */
-export function providerAccountUsageResetIdentityAtMs(resetAtMs: number): number {
-  return Math.round(resetAtMs / 1000) * 1000;
+// Retained Codex five-hour clocks moved up to 24 s on a continuous usage curve.
+// The smallest confirmed rollover moved 18,000 s and the nearest early-reset-shaped
+// change moved 1,648 s with an uncertain Account. A 60 s tolerance separates these.
+const PROVIDER_RESET_DRIFT_MS = 60_000;
+
+/** Clock comparison for an already qualified scope. A short meter still has distinct cycles. */
+export function sameProviderAccountUsageResetClock(left: number | null, right: number | null, durationMs?: number): boolean {
+  if (left === null || right === null) return left === right;
+  const driftMs = Math.abs(left - right);
+  return driftMs <= PROVIDER_RESET_DRIFT_MS && (durationMs === undefined || driftMs < durationMs / 2);
 }
 
-/**
- * Canonical quota-window identity. Providers commonly vary reset clocks by
- * milliseconds while referring to the same second-level window. Keep the
- * exact window returned above for Details, but use this identity for grouping
- * and comparability everywhere else.
- */
-export function deriveProviderAccountUsagePaceWindowIdentity(window: ProviderAccountUsagePaceWindowV1): ProviderAccountUsagePaceWindowV1 {
-  const resetAtMs = providerAccountUsageResetIdentityAtMs(window.resetAtMs);
-  return { ...window, resetAtMs, windowStartAtMs: resetAtMs - window.windowDurationMs };
-}
-
+/** A serialized observation identifier for transport. Compare window identity with its first reading. */
 export function providerAccountUsagePaceWindowIdentityKey(window: ProviderAccountUsagePaceWindowV1): string {
-  const identity = deriveProviderAccountUsagePaceWindowIdentity(window);
-  return JSON.stringify([identity.recordId, identity.meterId, identity.windowStartAtMs, identity.resetAtMs, identity.windowDurationMs]);
+  return JSON.stringify([window.recordId, window.meterId, window.windowStartAtMs, window.resetAtMs, window.windowDurationMs]);
 }
 
-export function sameProviderAccountUsagePaceWindow(left: ProviderAccountUsagePaceWindowV1, right: ProviderAccountUsagePaceWindowV1): boolean {
-  return providerAccountUsagePaceWindowIdentityKey(left) === providerAccountUsagePaceWindowIdentityKey(right);
+export function sameProviderAccountUsagePaceWindow(anchor: ProviderAccountUsagePaceWindowV1, candidate: ProviderAccountUsagePaceWindowV1): boolean {
+  return anchor.recordId === candidate.recordId && anchor.meterId === candidate.meterId
+    && anchor.windowDurationMs === candidate.windowDurationMs
+    && sameProviderAccountUsageResetClock(anchor.resetAtMs, candidate.resetAtMs, anchor.windowDurationMs);
+}
+
+export function providerAccountUsagePaceWindowScopeKey(window: ProviderAccountUsagePaceWindowV1): string {
+  return JSON.stringify([window.recordId, window.meterId]);
+}
+
+/** Compare within the caller's qualified scope, always with the group's first admitted clock. */
+export class ProviderAccountUsageWindowGroups<T> {
+  private readonly byScope = new Map<string, { anchor: number | null; duration: number | undefined; value: T }[]>();
+  private readonly admitted: T[] = [];
+
+  find(scope: string, resetAtMs: number | null, durationMs?: number, qualifies: (value: T) => boolean = () => true): T | undefined {
+    return this.byScope.get(scope)?.find(group => group.duration === durationMs && qualifies(group.value)
+      && sameProviderAccountUsageResetClock(group.anchor, resetAtMs, durationMs))?.value;
+  }
+
+  add(scope: string, resetAtMs: number | null, durationMs: number | undefined, value: T): T {
+    const group = { anchor: resetAtMs, duration: durationMs, value };
+    const existing = this.byScope.get(scope);
+    if (existing) existing.push(group);
+    else this.byScope.set(scope, [group]);
+    this.admitted.push(value);
+    return value;
+  }
+
+  values(): readonly T[] {
+    return this.admitted;
+  }
 }
 
 export type ProviderAccountUsageRecentHistoryRangesV1 =
@@ -347,10 +373,9 @@ export function hasProviderAccountUsageWitnessedReset(input: Readonly<{ previous
     || !isConnectedServiceQuotaObservationFresh({ observedAtMs: current.observedAtMs, nowMs, maxAgeMs: current.staleAfterMs })) return false;
   const beforeWindow = resolveProviderAccountUsagePaceWindow(previous, meterId, operands);
   const afterWindow = resolveProviderAccountUsagePaceWindow(current, meterId, operands);
-  const beforeIdentity = beforeWindow && deriveProviderAccountUsagePaceWindowIdentity(beforeWindow);
-  const afterIdentity = afterWindow && deriveProviderAccountUsagePaceWindowIdentity(afterWindow);
-  if (!beforeIdentity || !afterIdentity || afterIdentity.windowStartAtMs !== beforeIdentity.resetAtMs
-    || afterIdentity.windowDurationMs !== beforeIdentity.windowDurationMs) return false;
+  if (!beforeWindow || !afterWindow || afterWindow.windowDurationMs !== beforeWindow.windowDurationMs
+    || sameProviderAccountUsagePaceWindow(beforeWindow, afterWindow)
+    || !sameProviderAccountUsageResetClock(beforeWindow.resetAtMs, afterWindow.windowStartAtMs, beforeWindow.windowDurationMs)) return false;
   const before = deriveProviderAccountUsagePace({ snapshot: previous, meterId, nowMs: previous.observedAtMs }, operands);
   const after = deriveProviderAccountUsagePace({ snapshot: current, meterId, nowMs }, operands);
   return (before.status === 'available' || before.reason === 'zero_elapsed'
@@ -377,6 +402,9 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePac
   const rates = new Map<string, number>();
   const observations: UsageCurveObservations = new Map();
   const compare = compareWindowObservations(snapshot, meterId, operands);
+  let first = window;
+  let firstFetchedAtMs = Infinity;
+  const windows: ProviderAccountUsagePaceWindowV1[] = [];
   for (const previous of input.history ?? []) {
     if (previous.recordId !== snapshot.recordId || previous.observedAtMs >= snapshot.observedAtMs || previous.observedAtMs < window.windowStartAtMs) continue;
     const previousMeter = previous.meters.find(value => value.meterId === meterId);
@@ -384,19 +412,27 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePac
     const previousWindow = resolveProviderAccountUsagePaceWindow(previous, meterId, operands);
     // A completed cycle can have its final observation at the next cycle's
     // exact start. It is not a sample of the current actual window.
-    const windowIdentity = deriveProviderAccountUsagePaceWindowIdentity(window);
-    const previousIdentity = previousWindow && deriveProviderAccountUsagePaceWindowIdentity(previousWindow);
-    if (previousIdentity && previousIdentity.resetAtMs <= windowIdentity.windowStartAtMs && previous.observedAtMs <= previousIdentity.resetAtMs) continue;
+    if (previousWindow && previous.observedAtMs <= previousWindow.resetAtMs
+      && (previousWindow.resetAtMs <= window.windowStartAtMs
+        || (previousWindow.windowDurationMs === window.windowDurationMs
+          && sameProviderAccountUsageResetClock(previousWindow.resetAtMs, window.windowStartAtMs, window.windowDurationMs)))) continue;
     const incompatible = compare(previous);
     if (incompatible) return unavailable(incompatible);
     if (!previousWindow) return unavailable('unknown_window');
-    if (!sameProviderAccountUsagePaceWindow(previousWindow, window)) return unavailable('reset_changed');
+    if (previous.fetchedAtMs < firstFetchedAtMs) {
+      first = previousWindow;
+      firstFetchedAtMs = previous.fetchedAtMs;
+    }
+    windows.push(previousWindow);
     if (hasInconsistentCounters(previousMeter)) return unavailable('inconsistent_counters');
     const previousFraction = fraction(previousMeter);
     if (previousFraction == null) continue;
     addUsageCurveObservation(observations, previous.observedAtMs, previousFraction);
     const previousElapsed = (previous.observedAtMs - window.windowStartAtMs) / window.windowDurationMs;
     if (previousElapsed > 0 && previousElapsed <= 1) rates.set(JSON.stringify([previous.observedAtMs, previousFraction]), previousFraction / previousElapsed);
+  }
+  if (!sameProviderAccountUsagePaceWindow(first, window) || windows.some(candidate => !sameProviderAccountUsagePaceWindow(first, candidate))) {
+    return unavailable('reset_changed');
   }
   const pace = usedFraction / elapsedFraction;
   rates.set(JSON.stringify([snapshot.observedAtMs, usedFraction]), pace);
@@ -411,21 +447,28 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePac
   };
 }
 
+function inUsageHistoryAdmissionOrder(history: readonly ProviderAccountUsageSnapshotV1[]): readonly ProviderAccountUsageSnapshotV1[] {
+  const byFetchedAt = (left: ProviderAccountUsageSnapshotV1, right: ProviderAccountUsageSnapshotV1) => left.fetchedAtMs - right.fetchedAtMs;
+  return history.some((snapshot, index) => index > 0 && byFetchedAt(history[index - 1]!, snapshot) > 0)
+    ? [...history].sort(byFetchedAt) : history;
+}
+
 /** Returned accepted history only; a pre-reset projection is never a measured loss. */
 export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ history?: readonly ProviderAccountUsageSnapshotV1[]; partial?: boolean; nowMs: number }>, operands = new ProviderAccountUsageDerivationOperands()): z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema> {
-  const groups = new Map<string, { meterId: string; samples: ProviderAccountUsageSnapshotV1[] }>();
-  const nowResetIdentityAtMs = providerAccountUsageResetIdentityAtMs(input.nowMs);
-  for (const snapshot of input.history ?? []) for (const meter of snapshot.meters) {
+  const groups = new ProviderAccountUsageWindowGroups<{ meterId: string; samples: ProviderAccountUsageSnapshotV1[] }>();
+  for (const snapshot of inUsageHistoryAdmissionOrder(input.history ?? [])) for (const meter of snapshot.meters) {
     const window = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId, operands);
-    if (!window || providerAccountUsageResetIdentityAtMs(window.resetAtMs) > nowResetIdentityAtMs) continue;
-    const key = providerAccountUsagePaceWindowIdentityKey(window);
-    const group = groups.get(key) ?? { meterId: meter.meterId, samples: [] };
-    group.samples.push(snapshot); groups.set(key, group);
+    if (!window) continue;
+    const key = providerAccountUsagePaceWindowScopeKey(window);
+    const group = groups.find(key, window.resetAtMs, window.windowDurationMs, ({ samples }) =>
+      readProviderAccountUsageWindowComparabilityReason({ previous: samples[0]!, current: snapshot, meterId: meter.meterId }, operands) === null)
+      ?? groups.add(key, window.resetAtMs, window.windowDurationMs, { meterId: meter.meterId, samples: [] });
+    group.samples.push(snapshot);
   }
   return { historyStatus: input.history === undefined ? 'not_loaded' : input.partial ? 'partial' : 'returned_page', windows: [...groups.values()].flatMap<z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema>['windows'][number]>(({ meterId, samples }) => {
     const sorted = [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs);
     const latest = sorted[sorted.length - 1]!;
-    // Group by the rounded identity, then use the latest observation's exact reset for closure and output.
+    // Close and report the window with the latest exact provider reading.
     const window = resolveProviderAccountUsagePaceWindow(latest, meterId, operands)!;
     if (window.resetAtMs > input.nowMs) return [];
     const insufficient = (reason: string) => [{ window, value: { status: 'insufficient_basis' as const, reason } }];
@@ -465,14 +508,18 @@ export function deriveProviderAccountUsageEarlierWindowCurves(input: Readonly<{ 
   if (input.history === undefined) return { status: 'unavailable', reason: 'not_loaded' };
   const currentWindow = resolveProviderAccountUsagePaceWindow(input.current, input.meterId, operands);
   if (!currentWindow) return { status: 'unavailable', reason: 'unknown_window' };
-  const groups = new Map<string, { window: ProviderAccountUsagePaceWindowV1; samples: ProviderAccountUsageSnapshotV1[] }>();
-  for (const snapshot of input.history) {
+  const groups = new ProviderAccountUsageWindowGroups<{ window: ProviderAccountUsagePaceWindowV1; samples: ProviderAccountUsageSnapshotV1[] }>();
+  for (const snapshot of inUsageHistoryAdmissionOrder(input.history)) {
     if (snapshot.recordId !== input.current.recordId || !snapshot.meters.some(meter => meter.meterId === input.meterId)) continue;
     const window = resolveProviderAccountUsagePaceWindow(snapshot, input.meterId, operands);
-    if (!window || deriveProviderAccountUsagePaceWindowIdentity(window).resetAtMs > deriveProviderAccountUsagePaceWindowIdentity(currentWindow).windowStartAtMs) continue;
-    const key = providerAccountUsagePaceWindowIdentityKey(window);
-    const group = groups.get(key) ?? { window, samples: [] };
-    group.samples.push(snapshot); groups.set(key, group);
+    if (!window || (window.resetAtMs > currentWindow.windowStartAtMs
+      && (window.windowDurationMs !== currentWindow.windowDurationMs
+        || !sameProviderAccountUsageResetClock(window.resetAtMs, currentWindow.windowStartAtMs, currentWindow.windowDurationMs)))) continue;
+    const key = providerAccountUsagePaceWindowScopeKey(window);
+    const group = groups.find(key, window.resetAtMs, window.windowDurationMs, ({ samples }) =>
+      readProviderAccountUsageWindowComparabilityReason({ previous: samples[0]!, current: snapshot, meterId: input.meterId }, operands) === null)
+      ?? groups.add(key, window.resetAtMs, window.windowDurationMs, { window, samples: [] });
+    group.samples.push(snapshot);
   }
   const curves: { window: ProviderAccountUsagePaceWindowV1; points: { elapsedFraction: number; usedFraction: number }[] }[] = [];
   const excluded: { window: ProviderAccountUsagePaceWindowV1; reason: Extract<ProviderAccountUsageEarlierWindowCurvesV1, { status: 'available' }>['excluded'][number]['reason'] }[] = [];

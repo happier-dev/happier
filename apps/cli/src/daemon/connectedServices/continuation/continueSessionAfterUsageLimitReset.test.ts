@@ -29,7 +29,10 @@ import { USAGE_LIMIT_CONTINUATION_RESUME_PROMPT } from './continuationResumeProm
 // HTTP is the process boundary. Keep issue validation, continuation identity,
 // Session authoring, envelopes and ordinary Pending transport real.
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock('axios', () => ({ default: { ...http, defaults: {}, isAxiosError: () => false } }));
+vi.mock('axios', async importOriginal => {
+  const axios = await importOriginal<typeof import('axios')>();
+  return { ...axios, default: Object.assign(axios.default, http) };
+});
 
 const sessionId = 'c123456789012345678901234';
 const serviceId = 'happier.agent.claude/claude-subscription';
@@ -333,6 +336,81 @@ describe('continueSessionAfterUsageLimitReset', () => {
         } }) },
       }), expect.anything());
     expect(http.post).toHaveBeenCalledOnce();
+  });
+
+  it.each([0, 1_000, 4_000])('continues the same failed turn after a %i ms reset-clock change', async driftMs => {
+    const resetAtMs = 1_800_000_120_000;
+    const failedIssue = {
+      ...issue, occurredAt: resetAtMs - 20_000,
+      usageLimit: { ...issue.usageLimit!, resetAtMs: resetAtMs + driftMs },
+    };
+    const input = fixture({ lastRuntimeIssue: failedIssue });
+    const armed = { ...recovery, armedAtMs: resetAtMs - 10_000, resetAtMs, nextCheckAtMs: resetAtMs };
+    Object.assign(input.metadata.sessionUsageLimitRecoveryV1, armed);
+    input.rawSession.metadata = JSON.stringify(input.metadata);
+
+    expect(await continueSessionAfterUsageLimitReset({
+      ...input, recovery: armed, nowMs: resetAtMs + 4_000, readiness: 'provider_ready',
+    })).toEqual({ status: 'continued' });
+    expect(http.post).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
+      expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' }, deliveryMode: 'continuation_if_no_queued_user_input' }),
+      expect.anything(),
+    );
+  });
+
+  it('uses the stored failure fingerprint when the reset changes again before Pending enqueue', async () => {
+    const input = fixture({ lastRuntimeIssue: { ...issue, usageLimit: { ...issue.usageLimit!, resetAtMs: 1_200 } } });
+    const armed = { ...recovery, runtimeAuthRecoveryAttemptId: undefined,
+      issueFingerprint: 'usage-limit:claude:interrupted-turn:100:200' };
+    Object.assign(input.metadata.sessionUsageLimitRecoveryV1, armed);
+    input.rawSession.metadata = JSON.stringify(input.metadata);
+    const get = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.includes(`/v2/sessions/${sessionId}`)) {
+        return { status: 200, data: { session: { ...input.rawSession,
+          lastRuntimeIssue: { ...issue, usageLimit: { ...issue.usageLimit!, resetAtMs: 4_200 } },
+        } } };
+      }
+      return get(url);
+    });
+
+    expect(await continueSessionAfterUsageLimitReset({
+      ...input, recovery: armed, nowMs: 4_200, readiness: 'provider_ready',
+    })).toEqual({ status: 'continued' });
+    expect(http.post).toHaveBeenCalledOnce();
+  });
+
+  it('enqueues the connected Runtime Auth continuation when its admitted failure keeps a refreshed reset clock', async () => {
+    const input = fixture({ lastRuntimeIssue: { ...issue, usageLimit: { ...issue.usageLimit!, resetAtMs: 1_200 } } });
+    const firstFingerprint = 'usage-limit:claude:interrupted-turn:100:200';
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+      resetsAtMs: 200, retryAfterMs: null, quotaScope: 'account', providerLimitId: null,
+      action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+      sourceProviderAccountId: 'quota-subject', runtimeIssueFingerprint: firstFingerprint,
+    };
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 110, recover: async () => ({}) });
+    try {
+      await scheduler.beginClassifiedFailure({ sessionId, classification, reportId: 'first-clock' });
+      const stored = scheduler.readForSession(sessionId)[0]!;
+      const armed = { ...recovery, issueFingerprint: firstFingerprint, runtimeAuthRecoveryAttemptId: stored.attemptId };
+      Object.assign(input.metadata.sessionUsageLimitRecoveryV1, armed);
+      input.rawSession.metadata = JSON.stringify(input.metadata);
+      await scheduler.beginClassifiedFailure({ sessionId, reportId: 'refreshed-clock', classification: {
+        ...classification, resetsAtMs: 1_200, runtimeIssueFingerprint: 'usage-limit:claude:interrupted-turn:100:1200',
+      } });
+      const result = await continueAccountQualifiedSessionAfterUsageLimitReset({
+        continuation: { ...input, recovery: armed, nowMs: 1_200, readiness: 'provider_ready',
+          isCurrent: () => scheduler.isCurrentUsageLimitContinuation(stored) },
+        classification: stored.classification, readActiveBinding: () => undefined,
+        readAccount: async () => ({ providerAccountId: 'quota-subject', credentialRevision: null }),
+      });
+      expect(result).toEqual({ status: 'continuation_enqueued', credentialRevision: null });
+      expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ attemptId: stored.attemptId,
+        classification: { resetsAtMs: 1_200 } });
+      expect(http.post).toHaveBeenCalledOnce();
+    } finally { scheduler.dispose(); }
   });
 
   it.each([true, false])('settles an accepted auth refresh during Pending admission only for the same known quota subject (known=%s)', async (knownSubject) => {

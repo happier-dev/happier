@@ -9254,11 +9254,7 @@ export async function startDaemonSessionControlRuntime(
             const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
             const isCurrent = async () => {
               await assertSessionAccountCurrent(intent.sessionId, accountContext);
-              const current = runtimeAuthRecoveryScheduler.readForSession(intent.sessionId)
-                .find((candidate) => candidate.attemptId === intent.attemptId);
-              if (!current || (current.status !== 'checking' && current.status !== 'waiting')
-                || current.classification.resetsAtMs !== intent.classification.resetsAtMs
-                || current.resumePromptMode !== intent.resumePromptMode) return false;
+              if (!runtimeAuthRecoveryScheduler.isCurrentUsageLimitContinuation(intent)) return false;
               const runtime = connectedServiceRuntimeRegistry.getBySessionId(intent.sessionId);
               if (!runtime) return true;
               const binding = runtime.activeBindings.find((candidate) => candidate.serviceId === intent.serviceId);

@@ -977,15 +977,16 @@ describe('dispatchActivityNotificationAsync', () => {
         observedAtMs: 600, previousObservedAtMs: 500, usedFraction: 0.7, elapsedFraction: 0.6, pace: 7 / 6,
         projectedResetUtilizationFraction: 7 / 6, qualification: 'confirmed' as const, sampleCount: 1 } };
     const delivered: string[] = [];
-    const emit = (accountId: string) => dispatchActivityNotification({ settings, notificationChannelCatalog,
-      pluginNotifications: null, event, nowMs: () => 600,
+    const emit = (accountId: string, driftMs = 0) => dispatchActivityNotification({ settings, notificationChannelCatalog,
+      pluginNotifications: null, event: driftMs ? { ...event, issueFingerprint: `clock-${driftMs}`,
+        evidence: { ...event.evidence, windowStartAtMs: driftMs, resetAtMs: event.evidence.resetAtMs + driftMs } } : event, nowMs: () => 600,
       usageNoticeArtifactStore: { accountId, store: createAccountArtifactStore({
         credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null },
         getAccountEncryptionMode: async () => 'plain' }) },
       expoPushSender: { sendToAllDevicesAsync: async () => { delivered.push(accountId); return true; } } });
     await emit('usage-account-alice');
-    await emit('usage-account-alice');
-    await emit('usage-account-bob');
+    await emit('usage-account-alice', 100);
+    await emit('usage-account-bob', 100);
     expect(delivered).toEqual(['usage-account-alice', 'usage-account-bob']);
   });
   it('refuses an unsigned plugin effect when its Account retires even while its request remains current', async () => {

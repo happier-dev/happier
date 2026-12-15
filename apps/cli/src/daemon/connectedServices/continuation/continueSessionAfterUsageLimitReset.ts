@@ -7,7 +7,7 @@ import {
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
@@ -121,7 +121,6 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
     ? readLatestUsageLimitFailureIssue(input.rawSession) : null;
   if (!issue?.usageLimit || input.rawSession.id !== input.sessionId || input.rawSession.archivedAt != null
     || issue.usageLimit.recoverability === 'manual' || issue.usageLimit.recoverability === 'switch_account'
-    || (issue.usageLimit.resetAtMs !== null && issue.usageLimit.resetAtMs !== recovery.resetAtMs)
     || !matchesCurrentBinding(input.metadata, recovery.selectedAuth)) return { status: 'superseded' };
   const failedAuth = resolveUsageLimitRecoverySelectedAuthFromIssue({ issue, connectedServices: input.metadata.connectedServices ?? null });
   if (!failedAuth || !matchesAuth(failedAuth, recovery.selectedAuth)) return { status: 'superseded' };
@@ -129,10 +128,12 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   const fallbackAgentId = readUsageLimitIssueFingerprintAgentId(recovery.issueFingerprint);
   const fingerprint = buildUsageLimitIssueFingerprint(issue, fallbackAgentId);
   const owned = Boolean(recovery.runtimeAuthRecoveryAttemptId);
-  if (issue.occurredAt > recovery.armedAtMs || (!owned && fingerprint !== recovery.issueFingerprint)) return { status: 'superseded' };
+  const sameFailure = isSessionUsageLimitRecoveryForIssue(issue, recovery, fallbackAgentId);
+  const legacyOwnedAttempt = owned && recovery.issueFingerprint === recovery.runtimeAuthRecoveryAttemptId;
+  if (issue.occurredAt > recovery.armedAtMs || (!sameFailure && !legacyOwnedAttempt)) return { status: 'superseded' };
   const interruptedOriginId = issue.agentTurnId
     ?? input.rawSession.latestTurnId
-    ?? (fingerprint === recovery.issueFingerprint ? fingerprint : null);
+    ?? (sameFailure ? recovery.issueFingerprint : null);
   if (!interruptedOriginId) return { status: 'superseded' };
   const dueAtMs = owned ? recovery.resetAtMs : recovery.nextCheckAtMs ?? recovery.resetAtMs
     ?? (recovery.status === 'paused' ? input.nowMs : null);
@@ -155,7 +156,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
       if (!(await input.isCurrent()) || rawSession.id !== input.sessionId || rawSession.latestTurnStatus !== 'failed'
         || rawSession.archivedAt != null || !metadata || rawSession.latestTurnId !== input.rawSession.latestTurnId) return false;
       const freshIssue = readLatestUsageLimitFailureIssue(rawSession);
-      if (!freshIssue || buildUsageLimitIssueFingerprint(freshIssue, fallbackAgentId) !== fingerprint
+      if (!freshIssue || !isSessionUsageLimitRecoveryForIssue(freshIssue, { issueFingerprint: fingerprint }, fallbackAgentId)
         || !matchesCurrentBinding(metadata, recovery.selectedAuth)) return false;
       const source = issue.usageLimit?.connectedService;
       const freshSource = freshIssue.usageLimit?.connectedService;

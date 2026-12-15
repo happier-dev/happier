@@ -6,6 +6,7 @@ import { deriveSessionFollowOriginalOccurrenceKeyV1 } from '@happier-dev/protoco
 import { readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { sameProviderAccountUsagePaceWindow, type ProviderAccountUsagePaceWindowV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { guardStopWarningNotificationIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1, isUsageQuotaNotificationEnabled } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import { AccountNoticeArtifactHeaderV1Schema, AccountNoticeArtifactBodyV1Schema, ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
@@ -85,7 +86,11 @@ function isTopicEnabled(channel: {
 }
 
 const DEFAULT_ACTIVITY_DEDUPE_WINDOW_MS = 60_000;
-const recentDispatchesByKey = new Map<string, Readonly<{ dispatchedAtMs: number; expiresAtMs: number }>>();
+const recentDispatchesByKey = new Map<string, Readonly<{
+  dispatchedAtMs: number;
+  expiresAtMs: number;
+  window?: Readonly<{ scope: string; anchor: ProviderAccountUsagePaceWindowV1 }>;
+}>>();
 let nextDedupeSweepAtMs = Number.NEGATIVE_INFINITY;
 
 function pruneExpiredDedupeRecords(nowMs: number): void {
@@ -158,6 +163,11 @@ function notificationDedupeKey(event: ActivityNotificationEvent, accountId?: str
   return null;
 }
 
+function readUsageWindowDedupeScope(event: ActivityNotificationEvent, accountId: string | undefined) {
+  if (event.topic !== 'connected_service_usage' || !accountId || !('windowDurationMs' in event.evidence)) return undefined;
+  return { scope: JSON.stringify([accountId, event.kind, event.serviceId, event.profileId]), anchor: event.evidence };
+}
+
 function isSuppressedDuplicate(input: Readonly<{
   event: ActivityNotificationEvent;
   accountId?: string;
@@ -168,7 +178,14 @@ function isSuppressedDuplicate(input: Readonly<{
   const key = notificationDedupeKey(input.event, input.accountId);
   if (!key) return false;
   const lastDispatch = recentDispatchesByKey.get(key);
-  return lastDispatch !== undefined && input.nowMs - lastDispatch.dispatchedAtMs < input.dedupeWindowMs;
+  if (lastDispatch && input.nowMs - lastDispatch.dispatchedAtMs < input.dedupeWindowMs) return true;
+  const window = readUsageWindowDedupeScope(input.event, input.accountId);
+  if (!window) return false;
+  for (const record of recentDispatchesByKey.values()) {
+    if (record.window?.scope === window.scope && input.nowMs - record.dispatchedAtMs < input.dedupeWindowMs
+      && sameProviderAccountUsagePaceWindow(record.window.anchor, window.anchor)) return true;
+  }
+  return false;
 }
 
 function recordDeliveredNotificationForDedupe(input: Readonly<{
@@ -180,7 +197,8 @@ function recordDeliveredNotificationForDedupe(input: Readonly<{
   if (input.dedupeWindowMs <= 0) return;
   const key = notificationDedupeKey(input.event, input.accountId);
   if (!key) return;
-  recentDispatchesByKey.set(key, { dispatchedAtMs: input.nowMs, expiresAtMs: input.nowMs + input.dedupeWindowMs });
+  const window = readUsageWindowDedupeScope(input.event, input.accountId);
+  recentDispatchesByKey.set(key, { dispatchedAtMs: input.nowMs, expiresAtMs: input.nowMs + input.dedupeWindowMs, ...(window ? { window } : {}) });
 }
 
 export function resolveActivityNotificationPolicyEvent(

@@ -130,10 +130,23 @@ export function projectSessionUsageLimitRecoveryDisplayV1(
   };
 }
 
-/** Stable issue identity shared by recovery producers, controls, and presentation. */
+/** Persisted recovery fingerprint, including the clock for exact attempt and Cancel identity. */
 export function buildUsageLimitIssueFingerprint(issue: SessionRuntimeIssueV1, fallbackAgentId = 'unknown-agent'): string {
   return ['usage-limit', issue.agentId ?? fallbackAgentId, issue.agentTurnId ?? 'unknown-turn',
     String(issue.occurredAt), String(issue.usageLimit?.resetAtMs ?? 'no-reset')].join(':');
+}
+
+/** Remove the clock from a failure fingerprint. Legacy opaque IDs retain exact identity. */
+export function readUsageLimitIssueFailureIdentity(fingerprint: string): string {
+  if (!/^usage-limit:.+:.+:[0-9]+:(?:[0-9]+|no-reset)$/.test(fingerprint)) return fingerprint;
+  return fingerprint.slice(0, fingerprint.lastIndexOf(':'));
+}
+
+export function sameUsageLimitIssueFingerprint(left: string, right: string): boolean {
+  if (left === right) return true;
+  const leftFailure = readUsageLimitIssueFailureIdentity(left);
+  const rightFailure = readUsageLimitIssueFailureIdentity(right);
+  return leftFailure !== left && rightFailure !== right && leftFailure === rightFailure;
 }
 
 export function isSessionUsageLimitRecoveryForIssue(
@@ -141,10 +154,10 @@ export function isSessionUsageLimitRecoveryForIssue(
   recovery: Pick<SessionUsageLimitRecoveryV1, 'issueFingerprint'>,
   fallbackAgentId?: string,
 ): boolean {
-  return recovery.issueFingerprint === buildUsageLimitIssueFingerprint(issue, fallbackAgentId)
+  return sameUsageLimitIssueFingerprint(recovery.issueFingerprint, buildUsageLimitIssueFingerprint(issue, fallbackAgentId))
     // 0.2 used this sentinel when the issue carried no provider identity. The issue ingress
     // already translates provider/providerTurnId; this preserves only the absent-id spelling.
-    || (!issue.agentId && recovery.issueFingerprint === buildUsageLimitIssueFingerprint(issue, 'unknown-provider'));
+    || (!issue.agentId && sameUsageLimitIssueFingerprint(recovery.issueFingerprint, buildUsageLimitIssueFingerprint(issue, 'unknown-provider')));
 }
 
 /** A different observed failure cannot inherit an earlier recovery's authority. */

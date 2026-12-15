@@ -197,9 +197,30 @@ describe('evaluateConnectedServiceAuthGroupQuotaLifecycle', () => {
     expect(cold.edge).toEqual({ phase: 'no_edge' });
     expect(cold.nextState).toEqual({
       status: 'blocked',
-      cycleId: `reset_at_${Math.floor(resetAtMs / 60_000) * 60_000}`,
+      cycleId: `reset_at_${resetAtMs}`,
       resetAtMs,
     });
+  });
+
+  it('retains the original blocked cycle across a minute edge without letting it drift', () => {
+    const nowMs = 1_000_000;
+    const group = createGroup();
+    const snapshots = (resetAtMs: number) => snapshotMap(
+      createUsageSnapshot({ profileId: 'primary', nowMs, remainingPct: 0, resetAtMs }),
+      createUsageSnapshot({ profileId: 'backup', nowMs, remainingPct: 0, resetAtMs }),
+    );
+    const options = { mode: 'live_account_usage_change' as const, group, changedProfileId: 'primary',
+      changedGroupGeneration: group.generation, activeSessionIds: ['session-1'], nowMs };
+    const first = evaluateConnectedServiceAuthGroupQuotaLifecycle({ ...options,
+      previousState: { status: 'unblocked' }, snapshotsByProfileId: snapshots(1_199_000) });
+    expect(first.edge.phase).toBe('blocked');
+    const jittered = evaluateConnectedServiceAuthGroupQuotaLifecycle({ ...options,
+      previousState: first.nextState, snapshotsByProfileId: snapshots(1_201_000) });
+    expect(jittered.edge.phase).toBe('no_edge');
+    expect(jittered.nextState).toBe(first.nextState);
+    const next = evaluateConnectedServiceAuthGroupQuotaLifecycle({ ...options,
+      previousState: jittered.nextState, snapshotsByProfileId: snapshots(19_199_000) });
+    expect(next.edge.phase).toBe('blocked');
   });
 
   it('does not infer blocked or recovered edges from partial group evidence', () => {

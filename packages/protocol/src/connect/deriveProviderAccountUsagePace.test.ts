@@ -303,13 +303,30 @@ describe('earlier comparable window curves', () => {
       excluded: [] });
   });
 
-  it('leaves out an earlier window the comparability owner rejects, with its reason, and needs two readings for a curve', () => {
-    const changedLimit = at(400, 30, 1000); changedLimit.meters[0]!.limit = 200;
-    const lone = at(-500 + 1000, 10, 1000); // a single reading of an otherwise comparable window
-    const result = deriveProviderAccountUsageEarlierWindowCurves({ current, meterId: 'weekly', history: [changedLimit, at(600, 70, 1000)] });
-    expect(result).toMatchObject({ status: 'available', curves: [], excluded: [{ window: expect.objectContaining({ resetAtMs: 1000 }), reason: 'denominator_changed' }] });
-    expect(deriveProviderAccountUsageEarlierWindowCurves({ current, meterId: 'weekly', history: [lone] }))
-      .toMatchObject({ status: 'available', curves: [], excluded: [{ reason: 'single_reading' }] });
+  it('excludes changed-denominator history and needs two comparable readings for a curve', () => {
+    const changedLimit = at(400, 30, 1000);
+    changedLimit.meters[0]!.limit = 200;
+    const comparable = at(600, 70, 1000);
+    const window = expect.objectContaining({ resetAtMs: 1000 });
+
+    expect(deriveProviderAccountUsageEarlierWindowCurves({ current, meterId: 'weekly', history: [changedLimit, comparable] }))
+      .toEqual({
+        status: 'available',
+        curves: [],
+        excluded: [
+          { window, reason: 'denominator_changed' },
+          { window, reason: 'single_reading' },
+        ],
+      });
+    expect(deriveProviderAccountUsageEarlierWindowCurves({ current, meterId: 'weekly', history: [changedLimit, comparable, at(800, 90, 1000)] }))
+      .toEqual({
+        status: 'available',
+        curves: [{ window, points: [
+          { elapsedFraction: 0.6, usedFraction: 0.7 },
+          { elapsedFraction: 0.8, usedFraction: 0.9 },
+        ] }],
+        excluded: [{ window, reason: 'denominator_changed' }],
+      });
   });
 
   it('has no curve without a known current window or any history', () => {
