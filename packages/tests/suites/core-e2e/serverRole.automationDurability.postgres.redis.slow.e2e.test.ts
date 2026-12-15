@@ -25,6 +25,7 @@ import { AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol/aut
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 
 import { createTestAuth } from '../../src/testkit/auth';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import {
   buildMachineInstallationProof,
   createMachineInstallationIdentityFixture,
@@ -88,6 +89,7 @@ async function startConnectionAndRuntimeWorker(params: Readonly<{
   authKeyring: string;
   apiSockets: readonly string[];
   voiceSocket: string;
+  voiceBridgeInternalPort: number;
   voiceBridgeInternalSecret?: string;
 }>): Promise<SpawnedProcess> {
   const workerDataDir = resolve(params.testDir, `worker-${randomUUID()}`);
@@ -110,7 +112,8 @@ async function startConnectionAndRuntimeWorker(params: Readonly<{
     HAPPIER_SOCKET_ADAPTER_SCOPE: params.socketScope,
     HAPPIER_AUTOMATION_WORKER_API_SOCKETS: params.apiSockets.join(','),
     HAPPIER_VOICE_WORKER_SOCKET: params.voiceSocket,
-    VOICE_BRIDGE_INTERNAL_PORT: '0',
+    VOICE_BRIDGE_INTERNAL_HOST: '127.0.0.1',
+    VOICE_BRIDGE_INTERNAL_PORT: String(params.voiceBridgeInternalPort),
     VOICE_BRIDGE_INTERNAL_SECRET: params.voiceBridgeInternalSecret,
     HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
     HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
@@ -352,6 +355,12 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
     const masterSecret = `u4-split-role-${randomUUID()}`;
     const authKeyring = JSON.stringify({ active: { id: 'u4', secret: randomUUID() }, previous: [] });
     const voiceBridgeInternalSecret = randomUUID();
+    const voiceBridgeInternalPort = await reserveAvailablePort();
+    const { createVoiceLeaseHttpCallbacks } = await import('../../../voice-realtime-bridge/src/serve');
+    const callbacks = createVoiceLeaseHttpCallbacks(
+      `http://127.0.0.1:${voiceBridgeInternalPort}`,
+      voiceBridgeInternalSecret,
+    );
     const socketScope = `u4-${randomUUID()}`;
     // The retained log path can exceed the platform's Unix socket path limit.
     socketDir = await mkdtemp(join(tmpdir(), 'happier-u4-'));
@@ -502,10 +511,16 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       authKeyring,
       apiSockets: [apiOneSocket, apiTwoSocket],
       voiceSocket,
+      voiceBridgeInternalPort,
       voiceBridgeInternalSecret,
     });
     const admission = await mintVoiceLease(apiOne.baseUrl, auth.token);
     expect(admission.status, `Voice admission reason: ${admission.body.reason ?? 'none'}`).toBe(200);
+    if (typeof admission.body.leaseId !== 'string') throw new Error('Expected the minted Voice lease id');
+    expect(await callbacks.claimLease({
+      leaseId: admission.body.leaseId,
+      sessionId: randomUUID(),
+    })).toMatchObject({ ok: true, reservedSeconds: admission.body.reservedSeconds });
 
     await worker.stop();
     worker = null;
@@ -520,6 +535,7 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       authKeyring,
       apiSockets: [apiOneSocket, apiTwoSocket],
       voiceSocket,
+      voiceBridgeInternalPort,
     });
     const leaseCount = await database.voiceSessionLease.count({ where: { accountId } });
     const missingWorkerSecret = await mintVoiceLease(apiOne.baseUrl, auth.token);
@@ -565,6 +581,7 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       authKeyring,
       apiSockets: [apiOneSocket, apiTwoSocket],
       voiceSocket,
+      voiceBridgeInternalPort,
       voiceBridgeInternalSecret,
     });
     await expect.poll(async () => {
@@ -599,7 +616,10 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       if (!blocked) throw error;
       throw new Error(`Durable reply was blocked: ${JSON.stringify(blocked.payload)}`, { cause: error });
     });
-    expect((await mintVoiceLease(apiTwo.baseUrl, auth.token)).status).toBe(200);
+    const replacementAdmission = await mintVoiceLease(apiTwo.baseUrl, auth.token);
+    expect(replacementAdmission.status).toBe(200);
+    const { leaseId, reservedSeconds } = replacementAdmission.body;
+    if (typeof leaseId !== 'string') throw new Error('Expected the minted Voice lease id');
 
     // Drain the first API while the worker and the registered Machine stay up.
     await apiOne.stop();
@@ -608,6 +628,13 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       .readMachinePresence({ accountId, machineIds: [registered.machineId] })).toMatchObject({
       state: 'known', machineIds: new Set([registered.machineId]),
     });
+
+    const callbackSessionId = randomUUID();
+    expect(await callbacks.claimLease({ leaseId, sessionId: callbackSessionId })).toMatchObject({ ok: true, reservedSeconds });
+    expect(await database.voiceSessionLease.findUnique({
+      where: { id: leaseId },
+      select: { claimedAt: true, providerConversationId: true },
+    })).toEqual({ claimedAt: expect.any(Date), providerConversationId: callbackSessionId });
 
     const wakeAutomationId = randomUUID();
     const wakeTriggerId = randomUUID();
