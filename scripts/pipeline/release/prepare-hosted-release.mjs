@@ -89,7 +89,8 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
       && ['queued', 'in_progress', 'pending', 'requested', 'waiting'].includes(run.status))
       .sort((a, b) => b.id - a.id);
     if (active) {
-      await awaitHostedRun({ id: active.id, url: `https://github.com/${repository}/actions/runs/${active.id}` }, { repository, env });
+      await awaitHostedRun({ id: active.id, url: `https://github.com/${repository}/actions/runs/${active.id}`,
+        sourceSha: head }, { repository, env });
       sourceSha = head;
       ciRunId = String(active.id);
     }

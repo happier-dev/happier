@@ -30,6 +30,7 @@ function watchRun(args, env) {
 export class HostedRunFailedError extends Error {
   constructor(run, conclusion) {
     super(`Hosted run ${run.url} ended ${conclusion}`);
+    this.run = run;
     this.conclusion = conclusion;
   }
 }

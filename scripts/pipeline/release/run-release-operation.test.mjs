@@ -120,12 +120,23 @@ else if (route.includes('/workflows/tests.yml/runs?')) {
     assert.equal(prepared.skip, undefined);
     assert.equal(await readFile(watched, 'utf8'), '21');
   });
-  await t.test('running CI fails', async () => {
+  await t.test('running CI fails and the coordinator records the watched run', async () => {
     await rm(watched, { force: true });
-    await assert.rejects(prepareHostedRelease(request, { repoRoot: dir,
-      env: { ...env, CI_STATUS: 'in_progress', CI_CONCLUSION: 'failure' },
-    }), { conclusion: 'failure', message: /Hosted run .*\/21 ended failure/u });
+    const operationDir = join(dir, 'operation');
+    const result = spawnSync(process.execPath, ['scripts/pipeline/run.mjs', 'release', '--run', 'hosted', '--out', operationDir], {
+      cwd: repoRoot, encoding: 'utf8',
+      env: { ...env, INPUTS: '{}', GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1', HAPPIER_PIPELINE_REPO_ROOT: dir,
+        CI_STATUS: 'in_progress', CI_CONCLUSION: 'failure' },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Hosted run .*\/21 ended failure/u);
     assert.equal(await readFile(watched, 'utf8'), '21');
+    const status = JSON.parse(await readFile(join(operationDir, 'public', 'release-status.json'), 'utf8'));
+    assert.equal(status.sourceSha, sha);
+    assert.equal(status.run.id, 42);
+    assert.equal(status.terminal, 'failed');
+    assert.deepEqual(status.surfaces.map(({ id, result, identity }) => [id, result, identity.ciRunId]),
+      [['source_ci_admission', 'failed', '21']]);
   });
 });
 

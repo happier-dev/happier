@@ -240,7 +240,8 @@ function hostedAdmissionStatus(request, env, id, result) {
     channel: request.environment,
     sourceSha: request.sourceSha,
     requestedSurfaces: [{ id, required: true, evidence: 'verified' }],
-    surfaces: [{ id, result, identity: { sourceSha: request.sourceSha, verified: result === 'success' } }],
+    surfaces: [{ id, result, identity: { sourceSha: request.sourceSha, verified: result === 'success',
+      ...(request.ciRunId && { ciRunId: request.ciRunId }) } }],
   });
 }
 
@@ -325,7 +326,20 @@ export async function runReleaseOperation(input, {
     }
   }
   if (mode === 'hosted' && input.inputs) {
-    ({ devPlanningRefs, ...input } = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy }));
+    try {
+      ({ devPlanningRefs, ...input } = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy }));
+    } catch (error) {
+      if (error instanceof HostedRunFailedError && error.run.sourceSha && operationDir && !input.dryRun) {
+        try {
+          await writePublicReleaseStatus(operationDir, hostedAdmissionStatus({
+            ...input, sourceSha: error.run.sourceSha, ciRunId: String(error.run.id),
+          }, process.env, 'source_ci_admission', 'failed'));
+        } catch (statusError) {
+          console.error('[release] Failed to record source CI admission status:', statusError);
+        }
+      }
+      throw error;
+    }
     if (input.skip) {
       console.log(input.skip);
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, input.skip + '\n');
