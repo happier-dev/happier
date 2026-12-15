@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { SessionListMoveSheet } from './SessionListMoveSheet';
 
@@ -11,6 +12,48 @@ vi.mock('react-native', async () => {
 });
 
 describe('SessionListMoveSheet runtime destinations', () => {
+    it('holds the open sheet at its measured height while search hides and restores destinations', async () => {
+        const runtime = createEntityDragDropRuntime();
+        const scope = { serverId: 'home', accountId: 'account' };
+        runtime.registerSource({ id: 'source', scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'session-folder', scope, folderId: 'source-folder' }) });
+        const folders = ['Release', 'Follow-ups'];
+        runtime.registerTarget({ id: 'tree', scope, acceptedKinds: ['session-folder'], getBounds: () => null,
+            listDestinations: () => folders.map(folderId => ({ destination: { folderId }, label: folderId })),
+            resolve: () => ({ status: 'allowed', effect: { actionId: 'session.folders.update', input: {},
+                preview: { verb: 'Move', target: 'Folder' } } }),
+            execute: async () => ({ status: 'applied' }) });
+        const screen = await renderScreen(<SessionListMoveSheet sourceLabel="Hotfixes" runtime={runtime} sourceId="source"
+            onCancel={vi.fn()} folderChoices={{ serverId: 'home', projectTitle: null, currentSectionIds: [null], canCreate: false,
+                sections: folders.map(name => ({ address: { serverId: 'home', sectionId: name }, sortKey: null,
+                    display: { status: 'available', value: { name, icon: null } } })),
+                readDestination: entry => ({ folderId: (entry.destination as { folderId: string }).folderId }) }} />);
+
+        vi.useFakeTimers();
+        try {
+            const sheet = () => screen.findByTestId('session-list-move-sheet');
+            const input = 'session-list-move-sheet:header:input';
+            const measureSheet = (height: number) => act(() => {
+                invokeTestInstanceHandler(sheet(), 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 480, height } } });
+            });
+            expect(screen.getTextContent()).toContain('Follow-ups');
+            measureSheet(240);
+            await act(async () => screen.changeTextByTestId(input, 'Release'));
+            expect(screen.getTextContent()).toContain('Release');
+            expect(screen.getTextContent()).not.toContain('Follow-ups');
+            measureSheet(120);
+            await act(async () => vi.runOnlyPendingTimers());
+            expect(flattenTestStyle(sheet()?.props.style).minHeight).toBe(240);
+
+            await act(async () => screen.changeTextByTestId(input, ''));
+            expect(screen.getTextContent()).toContain('Follow-ups');
+            expect(flattenTestStyle(sheet()?.props.style).minHeight).toBe(240);
+        } finally {
+            vi.useRealTimers();
+            await screen.unmount();
+        }
+    });
+
     it('shows the shared Folder tree for a staged folder move and executes the real admitted destination', async () => {
         const runtime = createEntityDragDropRuntime();
         const scope = { serverId: 'home', accountId: 'account' };

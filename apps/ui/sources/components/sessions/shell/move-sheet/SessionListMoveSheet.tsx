@@ -134,6 +134,7 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
         onCancel.current();
     }, [onOpenChange]);
     return <SelectionList rootStep={rootStep} optionPresentation={folderChoices ? 'menu' : undefined}
+        heightBehavior="heldContentHeight"
         autoFocusInputOnWeb={!touchPrimary}
         onSelect={handleSelect}
         onRequestClose={handleRequestClose}
