@@ -4732,18 +4732,35 @@ function isAnalyticsWorkbenchHttpRead(binding: ExternalActionExecutionAuthorizat
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, get.data));
 }
 
-/** Ordinary Artifact children retain their own grant and the Artifact route's access and revision checks. */
-function isInvokedPluginArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
+/**
+ * Token Artifact effects: an invoked plugin's ordinary Artifact child, or the token's own admitted
+ * create root, held or approved (a remote assistant's OAuth grant is restricted). Both keep the
+ * token's target scope; Artifact routes retain access and revision checks.
+ */
+function isTokenArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
     const { binding, effectActionId } = verified;
-    if (binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || 'authentication' in binding || !binding.contributedActionId
-        || (effectActionId !== 'artifact.get' && effectActionId !== 'artifact.create' && effectActionId !== 'artifact.update')) return null;
+    if ('authentication' in binding) return null;
+    const invokedChild = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && !!binding.contributedActionId
+        && (effectActionId === 'artifact.get' || effectActionId === 'artifact.create' || effectActionId === 'artifact.update');
+    // An unrestricted PAT keeps its Account route rights below.
+    const ownCreate = binding.actionId === 'artifact.create' && effectActionId === 'artifact.create'
+        && isApiTokenGrantRestrictedV1(binding.grant);
+    if (!invokedChild && !ownCreate) return null;
     if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+    // Mint already evaluated this root's grant, so no second grant check. Home holds only the
+    // envelope digest (E2EE bodies are ciphertext): the installed daemon executes the create it admitted.
+    if (ownCreate) return isOrdinaryArtifactCreateHttpPurpose(proof);
     const admission = evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId });
     if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);
     if (effectActionId === 'artifact.get') return isReadOnlyArtifactHttpPurpose(proof);
     if (verified.reviewedChildAdmission?.role !== 'actions.execute') return false;
     if (effectActionId === 'artifact.update') return proof.method.toUpperCase() === 'GET' && isArtifactRecipientKeyPreparationHttpPurpose(proof)
         || isArtifactJsonUpdateHttpPurpose(proof, true);
+    return isOrdinaryArtifactCreateHttpPurpose(proof);
+}
+
+/** One ordinary Artifact create: never a Review round or an approval Ask. */
+function isOrdinaryArtifactCreateHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts') return false;
     const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
@@ -4896,8 +4913,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (invokedTaskCreate !== null) return invokedTaskCreate;
     const invokedPluginData = isInvokedPluginDataHttpPurpose(verified, proof);
     if (invokedPluginData !== null) return invokedPluginData;
-    const invokedPluginArtifact = isInvokedPluginArtifactHttpPurpose(verified, proof);
-    if (invokedPluginArtifact !== null) return invokedPluginArtifact;
+    const tokenArtifact = isTokenArtifactHttpPurpose(verified, proof);
+    if (tokenArtifact !== null) return tokenArtifact;
     const scopedSettingsRead = readTargetRestrictedTokenSettingsReadRefusal(verified, proof);
     if (scopedSettingsRead !== null) return scopedSettingsRead;
     if (verified.signedChildPurpose.sibling.projectSetupSet) {

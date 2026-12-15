@@ -80,6 +80,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
@@ -366,6 +367,96 @@ describe('signed Account Action transport purpose', () => {
     expect.soft(await verify('GET', `/v1/artifacts/${boardId}/access/recipients`)).toBeNull();
     expect.soft(await verify('POST', '/v1/artifacts', { ...report, kind: deriveArtifactStoredKindV1({ kind: 'bot_template.v1' }) })).toBeNull();
     expect.soft(await verify('DELETE', `/v1/artifacts/${boardId}`)).toBeNull();
+  });
+
+  // A remote assistant's OAuth grant is restricted. Its admitted Artifact create
+  // runs on the person's own Machine, held or approved, and spends only that create.
+  it('creates an OAuth assistant’s admitted Artifact under its own signed root and refuses other roots and signers', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const installMachine = async (accountId: string) => {
+      const keys = tweetnacl.sign.keyPair();
+      const installationId = crypto.randomUUID();
+      const machine = await db.machine.create({ data: {
+        id: crypto.randomUUID(), accountId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+          homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      return { keys, installationId, machineId: machine.id };
+    };
+    const own = await installMachine(account.id);
+    const foreign = await installMachine(other.id);
+    const target = { kind: 'machine', machineId: own.machineId } as const;
+    const oauth = { resource: 'https://home.happier.example/mcp', scope: 'mcp:tools' };
+    const minter = async (grant: typeof API_TOKEN_FULL_GRANT_V1) => {
+      const token = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+        label: plainPrivateLabel('Remote assistant'), grant });
+      const principal = await auth.verifyPat(token.token);
+      if (!principal.ok) throw new Error('Expected admitted OAuth token');
+      return async (actionId: string, input: unknown) => auth.mintExternalActionExecutionAuthorization({
+        accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+        principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+        actionId, machineId: own.machineId, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+      }, { input });
+    };
+    const mint = await minter({ ...API_TOKEN_FULL_GRANT_V1, oauth });
+    const mintMachineScoped = await minter({ ...API_TOKEN_FULL_GRANT_V1, oauth, targets: { sessions: [], machines: [own.machineId] } });
+    const createInput = { header: { title: 'Assistant note' }, body: 'held write' };
+    const createRoot = await mint('artifact.create', createInput);
+    const readRoot = await mint('artifact.get', { artifactId: crypto.randomUUID() });
+    const document = (id = crypto.randomUUID()) => ({ id, kind: deriveArtifactStoredKindV1({ kind: 'doc' }),
+      header: encodePlainArtifactStoredContent({ title: 'Assistant note' }),
+      body: encodePlainArtifactStoredContent({ body: 'held write' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+    const signedHeaders = (root: typeof createRoot, effectActionId: string, body: unknown, signer = own) => ({
+      ...currentAccountStoredContentCompatibilityHeaders,
+      [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+      [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+      [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+      [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+        effectActionId, target, installationId: signer.installationId, requestId: root.binding.requestId,
+        method: 'POST', path: '/v1/artifacts', body, privateKey: signer.keys.secretKey }),
+    });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    artifactsRoutes(app);
+    const post = (payload: ReturnType<typeof document> & Record<string, unknown>, headers: Record<string, string>) =>
+      app.inject({ method: 'POST', url: '/v1/artifacts', payload, headers });
+    try {
+      const approved = document();
+      const created = await post(approved, signedHeaders(createRoot, 'artifact.create', approved));
+      expect(created.statusCode, created.body).toBe(200);
+      expect(await db.artifact.findUnique({ where: { id: approved.id }, select: { accountId: true } }))
+        .toEqual({ accountId: account.id });
+      // The create root spends neither an update nor a read of that Artifact.
+      const verify = (method: string, path: string, body?: unknown) => verifyExternalActionDomainExecutionRequest({
+        authorizationToken: createRoot.token, effectActionId: 'artifact.create', encodedTarget: encodeExternalActionResolvedTargetV1(target),
+        machineSignature: signExternalActionMachineRequestV1({ authorizationToken: createRoot.token, effectActionId: 'artifact.create',
+          target, installationId: own.installationId, requestId: createRoot.binding.requestId, method, path, body,
+          privateKey: own.keys.secretKey }),
+        method, path, body,
+      });
+      expect(await verify('POST', `/v1/artifacts/${approved.id}`, { expectedHeaderVersion: 1,
+        header: encodePlainArtifactStoredContent({ title: 'Replaced' }) })).toBeNull();
+      expect(await verify('GET', `/v1/artifacts/${approved.id}`)).toBeNull();
+
+      // Another admitted root cannot spend a create, and the create root cannot forge an approval Ask.
+      const unadmitted = document();
+      expect((await post(unadmitted, signedHeaders(readRoot, 'artifact.get', unadmitted))).statusCode).toBe(401);
+      const forgedAsk = { ...document(), approvalState: 'open' };
+      expect((await post(forgedAsk, signedHeaders(createRoot, 'artifact.create', forgedAsk))).statusCode).toBe(401);
+      // A Machine-scoped token keeps its target scope: no Account-wide Artifact.
+      const scoped = document();
+      const scopedRefusal = await post(scoped, signedHeaders(await mintMachineScoped('artifact.create', createInput), 'artifact.create', scoped));
+      expect(scopedRefusal.statusCode, scopedRefusal.body).toBe(403);
+      expect(scopedRefusal.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+      // Another person's Machine cannot release this person's admitted write.
+      const foreignSigned = document();
+      expect((await post(foreignSigned, signedHeaders(createRoot, 'artifact.create', foreignSigned, foreign))).statusCode).toBe(401);
+      expect(await db.artifact.count({ where: { id: { in: [unadmitted.id, forgedAsk.id, scoped.id, foreignSigned.id] } } })).toBe(0);
+    } finally { await app.close(); }
   });
 
   it('settles the approved Hosted Remove effect under its original scoped Action credential', async () => {
