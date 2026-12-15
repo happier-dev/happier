@@ -1010,6 +1010,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
         'row:assistant-after-abort',
       ]));
     } finally {
+      interrupted.resolve(undefined);
       assistantRowAck.resolve(undefined);
       noticeAck.resolve(undefined);
       lateRowProduced.resolve(undefined);
