@@ -10,7 +10,7 @@ import type { ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import type { createAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import type { createAccountArtifactStore, ArtifactRequestAuthorizationHeaders, ArtifactWriteContent } from '@/api/artifacts/accountArtifactStore';
 import { getRandomBytes } from '@/api/encryption';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile, writeArtifactWorkspaceFile,
@@ -184,7 +184,8 @@ export function createCliArtifactActions(params: Readonly<{
               return result.value ? [projectArtifactHeaderV1(result.value)] : [];
             }) };
           }
-          const page = await params.store.list({ ...artifactActionListSelectionV1({ ...input, ...(signal ? { signal } : {}) }), includeStoredSize: true });
+          const page = await params.store.list({ ...artifactActionListSelectionV1({ ...input, ...(signal ? { signal } : {}) }), includeStoredSize: true },
+            undefined, readAuthorization?.(args.context, args.actionId));
           const items = page.items.map(projectArtifactHeaderV1);
           return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
               ...(input.sharedFolderId === undefined ? {} : { sharedFolder: { id: input.sharedFolderId, coverage: page.coverage } }) };
@@ -246,7 +247,7 @@ export function createCliArtifactActions(params: Readonly<{
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           const retained = args.context.artifactBinaryTransfer?.retained;
           return input.projection === 'headers'
-            ? await params.store.listRevisionHeaders(input.artifactId, signal)
+            ? await params.store.listRevisionHeaders(input.artifactId, signal, readAuthorization?.(args.context, args.actionId))
             : await params.store.revisions.list(input, signal, retained ? {
               retained, ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
             } : undefined);
@@ -261,7 +262,8 @@ export function createCliArtifactActions(params: Readonly<{
           return await params.store.trimRevisions(input.artifactId, signal);
         }
         case STORAGE_INVENTORY_READ_ACTION_ID_V1: {
-          return await params.store.storageInventory(ArtifactActionInputSchemasV1[args.actionId].parse(args.input), signal);
+          return await params.store.storageInventory(ArtifactActionInputSchemasV1[args.actionId].parse(args.input), signal,
+            readAuthorization?.(args.context, args.actionId));
         }
       }
     } catch (error) {

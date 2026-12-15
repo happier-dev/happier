@@ -1766,9 +1766,10 @@ export function createAccountArtifactStore(params: Readonly<{
           : { ok: false, errorCode: 'restore_failed', error: 'artifact_restore_failed' } as const;
       },
     },
-    listRevisionHeaders: async (artifactId: string, signal?: AbortSignal) => {
+    listRevisionHeaders: async (artifactId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
       signal?.throwIfAborted();
-      const response = await axios.get(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(artifactId)}/revisions?projection=headers`, accessConfig(signal));
+      const url = `${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(artifactId)}/revisions?projection=headers`;
+      const response = await axios.get(url, await authorizedArtifactRequestConfig(url, 'GET', signal, authorizationHeaders));
       if (response.status < 200 || response.status >= 300) {
         throw Object.assign(new Error('artifact_revisions_unavailable'), { code: response.status === 404 ? 'not_found' : 'artifact_revisions_unavailable' });
       }
@@ -1786,16 +1787,17 @@ export function createAccountArtifactStore(params: Readonly<{
       }
       return ArtifactRevisionTrimResultV1Schema.parse(response.data);
     },
-    storageInventory: async (input?: StorageInventoryInputV1 | AbortSignal, signal?: AbortSignal) => {
+    storageInventory: async (input?: StorageInventoryInputV1 | AbortSignal, signal?: AbortSignal,
+      authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
       const resolvedSignal = input instanceof AbortSignal ? input : signal;
       const resolvedInput: StorageInventoryInputV1 = input instanceof AbortSignal || input === undefined ? {} : input;
       resolvedSignal?.throwIfAborted();
       const accept = storageInventoryAcceptV1(resolvedInput);
-      const config = accessConfig(resolvedSignal);
       const query = createStorageInventoryQueryV1(resolvedInput);
       const url = query
         ? `${resolveServerHttpBaseUrl()}/v1/artifacts/storage/usage?${query}`
         : `${resolveServerHttpBaseUrl()}/v1/artifacts/storage/usage`;
+      const config = await authorizedArtifactRequestConfig(url, 'GET', resolvedSignal, authorizationHeaders);
       const response = await axios.get(url, {
         ...config, ...(accept ? { headers: { ...config.headers, Accept: accept } } : {}),
       });

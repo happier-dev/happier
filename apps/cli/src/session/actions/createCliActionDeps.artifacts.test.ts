@@ -49,7 +49,7 @@ import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } fro
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -556,6 +556,67 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       context: { ...context, externalActionExecutionAuthorization: rootFor('foreign-actor') } }))
       .resolves.toMatchObject({ ok: false, errorCode: 'artifact_encryption_material_unavailable' });
     expect(daemonBearerReads).toEqual([]);
+  });
+
+  it('lists, reads revision headers and measures storage as the external requester, never as the installed Account', async () => {
+    const requester = 'list-requester';
+    const installed = 'daemon-owner';
+    const serverIdentityId = 'srv_list-home';
+    const serverHttpBaseUrl = 'https://list-home.test';
+    const target = { kind: 'machine' as const, machineId: 'local-machine' };
+    const rootFor = (actionId: string): ExternalActionExecutionAuthorizationV1 => ({ v: 1, token: `${requester}-list-root`, binding: {
+      accountId: requester, principalId: requester, credentialId: '33333333-3333-4333-8333-333333333333', grant: API_TOKEN_FULL_GRANT_V1,
+      accountEncryptionMode: 'plain', serverIdentityId, machineId: target.machineId, custodianAccountId: installed,
+      installationId: 'installation', actionId, requestId: `list-${actionId}`, requestEnvelopeDigest: 'd'.repeat(43), target,
+      workflowActionOrigin: { runId: 'requester-run', requestId: `list-${actionId}` },
+    }, requesterHttpProjection: { accountId: requester, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
+      accountEncryptionMode: 'plain', isCurrent: async () => true,
+      createRequestHeaders: async request => {
+        expect(request.effectActionId).toBe(actionId);
+        return { 'x-test-requester': requester, [requesterAccountEncryptionMode]: 'plain' };
+      } } });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: installed })).toString('base64url')}.signature`;
+    // Each Account holds different Artifacts and storage, so a borrowed installed bearer returns the wrong person's data.
+    const rowFor = (owner: string) => ({ id: `${owner}-artifact`, ownerAccountId: owner, access: 'owner', encryptionMode: 'plain',
+      publicAudience: 'none', header: encodePlainArtifactStoredContent({ kind: 'doc.v1', title: `${owner} document` }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      storedSizeBytes: owner === requester ? 7 : 99 });
+    const bytesFor = (owner: string) => owner === requester ? 7 : 99;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {}, capabilities: {} })));
+    const reads: Array<Readonly<{ path: string; as: string }>> = [];
+    http.get.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      const as = config?.headers?.Authorization === `Bearer ${token}` ? installed
+        : config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === `${requester}-list-root`
+          && config.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ? requester : 'unsigned';
+      const path = new URL(url).pathname;
+      reads.push({ path, as });
+      if (as === 'unsigned') return { status: 401, data: { error: 'unauthorized' } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [rowFor(as)]) };
+      if (path === `/v1/artifacts/${requester}-artifact/revisions`) return { status: 200, data: {
+        revisions: [{ bodyVersion: 1, createdAt: 1, sizeBytes: bytesFor(as) }], retentionCount: 1 } };
+      if (path === '/v1/artifacts/storage/usage') return { status: 200, data: { totalBytes: bytesFor(as), artifactLimitBytes: null,
+        unmeasuredKinds: [], byKind: { artifacts: bytesFor(as), pluginArtifacts: 0, discussionAttachments: 0, accountPets: 0, pluginCollections: 0 } } };
+      return { status: 404, data: { error: 'not_found' } };
+    });
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
+      ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' });
+    const executor = createActionExecutor(host);
+    const run = (actionId: ActionId, input: unknown) => executor.execute(actionId, input, { surface: 'agent' as const,
+      authority: 'account_automation' as const, approvedActionReplay: {},
+      externalActionExecutionAuthorization: rootFor(actionId), externalActionTarget: target });
+    // A plain Workflow root carries no requester store, so the installed Account's store serves it with signed reads.
+    expect(await prepareApiTokenDeploymentAccountProjection(rootFor('artifact.list'))).toBeNull();
+    const listed = await run('artifact.list', {});
+    const revisions = await run('artifact.revisions.list', { artifactId: `${requester}-artifact`, projection: 'headers' });
+    const inventory = await run(STORAGE_INVENTORY_READ_ACTION_ID_V1, {});
+    const results = { listed, revisions, inventory };
+    expect(reads.filter(read => read.as !== requester), JSON.stringify(results)).toEqual([]);
+    expect(listed).toMatchObject({ ok: true, result: { items: [{ artifactId: `${requester}-artifact` }] } });
+    expect(JSON.stringify(listed)).not.toContain(`${installed}-artifact`);
+    expect(revisions).toMatchObject({ ok: true, result: { revisions: [{ sizeBytes: 7 }] } });
+    expect(inventory).toMatchObject({ ok: true, result: { totalBytes: 7 } });
   });
 
   it('projects native Artifact metadata onto the strict get document while preserving content and missing reads', async () => {
