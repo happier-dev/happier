@@ -238,13 +238,14 @@ function lifecycleEnvironmentId(input: Input): string {
   return input.environmentId;
 }
 const happierEnvironmentAnnotation = 'happier.environment';
+const happierPreviewPullRequestAnnotation = 'happier.pullRequest';
 function annotation(input: Input, correlation: Correlation) {
   // P44 creates the child Environment first, with a same-Environment link to
   // the parent branch. Create returns the preview branch for association there;
   // recovery and teardown keep that child's exact Environment annotation.
   return { [happierEnvironmentAnnotation]: lifecycleEnvironmentId(input), 'happier.scm.kind': correlation.repository.kind,
     'happier.scm.deployment': correlation.repository.deployment, 'happier.scm.repository': correlation.repository.repository,
-    'happier.pullRequest': correlation.pullRequestId };
+    [happierPreviewPullRequestAnnotation]: correlation.pullRequestId };
 }
 function matchesEntries(value: unknown, id: string, entries: ReadonlyArray<readonly [string, string]>) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -347,9 +348,9 @@ export async function saveConnections(input: Input & ConnectionInput, context: C
   if (existing.annotation !== undefined && existing.annotation !== null) {
     const branchAnnotation = record(existing.annotation);
     if (record(branchAnnotation.object).id !== selected.branchId) throw new PluginError({ code: 'provider_response_invalid' });
-    if (Object.hasOwn(record(branchAnnotation.value), happierEnvironmentAnnotation)) {
+    if (Object.hasOwn(record(branchAnnotation.value), happierPreviewPullRequestAnnotation)) {
       throw new PluginError({ code: 'neon_preview_connection_requires_create_save', details: {
-        remedy: 'Use the connection saved during Create. If no usable connection was saved, check that the branch is unused, delete the branch in Neon and create it again with Save enabled.',
+        remedy: 'Use the connection saved during Create. If no usable connection was saved and the preview branch contains no data, delete that preview branch in Neon and create it again with Save enabled.',
       } });
     }
   }

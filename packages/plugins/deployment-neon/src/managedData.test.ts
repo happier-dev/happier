@@ -573,8 +573,9 @@ describe('activated Neon managed data target', () => {
       const refusal = await h.kit.invokeAction('connections-save', { ...selectedBranch, ...pair, endpointId })
         .then(() => null, error => error);
       expect(h.saved.length, 'a separate Save wrote copied connection material').toBe(0);
-      expect(refusal).toMatchObject({ code: 'neon_preview_connection_requires_create_save',
-        details: { remedy: expect.stringMatching(/delete.*branch.*create.*Save/isu) } });
+      expect(refusal).toMatchObject({ code: 'neon_preview_connection_requires_create_save', details: {
+        remedy: expect.stringMatching(/^use the connection saved during Create\..*preview branch.*no data.*delete.*preview branch.*create.*Save/isu),
+      } });
       expect(h.requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
         ['POST', branchCollection], ['GET', `${branchCollection}/${branch.id}`],
       ]);
@@ -874,23 +875,48 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('provisions once and captures returned credentials before projecting a pending resource', async () => {
-    const h = await host(request => request.method === 'POST' ? { project, branch: mainBranch,
-      roles: [{ branch_id: 'br-main', name: 'owner', password: 'created-private', created_at: timestamp, updated_at: timestamp }],
-      databases: [{ name: 'neondb', owner_name: 'owner', branch_id: 'br-main', created_at: timestamp, updated_at: timestamp }],
-      endpoints: [endpoint('ep-main', 'br-main')], operations: [nativeOperation(projectOperationId, 'br-main')],
-      connection_uris: [{ connection_uri: 'postgresql://owner:created-private@example/neondb',
-        connection_parameters: { database: 'neondb', role: 'owner', password: 'created-private', host: 'example', pooler_host: 'example-pooler' } }] }
-      : request.url.includes('/regions') ? { regions: [region] }
-      : organization);
+  it('completes a partial connection Save on a project-created main branch', async () => {
+    const projectPath = `/api/v2/projects/${project.id}`;
+    const branchPath = `${projectPath}/branches/${mainBranch.id}`;
+    let recordedAnnotation: Record<string, unknown> | undefined;
+    const h = await host(request => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (request.method === 'POST' && pathname === '/api/v2/projects') {
+        recordedAnnotation = JSON.parse(new TextDecoder().decode(request.body)).project.branch.annotations;
+        return { project, branch: mainBranch,
+          roles: [{ branch_id: mainBranch.id, name: 'owner', password: 'created-private', created_at: timestamp, updated_at: timestamp }],
+          databases: [{ name: 'neondb', owner_name: 'owner', branch_id: mainBranch.id, created_at: timestamp, updated_at: timestamp }],
+          endpoints: [endpoint(pair.endpointId, mainBranch.id)], operations: [nativeOperation(projectOperationId, mainBranch.id)],
+          connection_uris: [{ connection_uri: 'postgresql://owner:created-private@example/neondb',
+            connection_parameters: { database: 'neondb', role: 'owner', password: 'created-private', host: 'example', pooler_host: 'example-pooler' } }] };
+      }
+      if (request.method === 'GET' && pathname === branchPath && recordedAnnotation) {
+        return { branch: mainBranch, annotation: { object: { type: 'console/branch', id: mainBranch.id }, value: recordedAnnotation } };
+      }
+      if (request.method === 'GET' && pathname === `${projectPath}/connection_uri`) {
+        expect(searchParams.get('branch_id')).toBe(mainBranch.id);
+        expect(searchParams.get('pooled')).toBe('true');
+        return { uri: 'postgresql://owner:created-private@example-pooler/neondb' };
+      }
+      if (request.url.includes('/regions')) return { regions: [region] };
+      if (request.url.includes('/organizations/')) return organization;
+      throw new Error('Unexpected Neon request');
+    });
     try {
-      const result = await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent,
-        name: 'Example', regionId: project.region_id, requestKey: 'existing-reviewed-request' });
-      expect(result).toMatchObject({ status: 'provisioned', providerResourceOrigin: 'created', providerProjectId: project.id, branchId: 'br-main', ready: false,
-        operationIds: [projectOperationId], connectionSave: { status: 'partial', connections: { DIRECT_URL: { ref: 'saved:1' } } } });
+      const created = mutationResult.parse(await h.kit.invokeAction('projects-provision', { ...base, ...projectSaveIntent,
+        name: 'Example', regionId: project.region_id, requestKey: 'existing-reviewed-request' }));
+      expect(created).toMatchObject({ status: 'provisioned', providerResourceOrigin: 'created', providerProjectId: project.id, branchId: mainBranch.id,
+        ready: false, operationIds: [projectOperationId], connectionSave: { status: 'partial', connections: { DIRECT_URL: { ref: 'saved:1' } } } });
       expect(h.saved).toHaveLength(1);
+      expect(JSON.stringify(created)).not.toMatch(/created-private|postgresql/u);
+      if (!created.providerIdentity || !created.providerEnvironment || !created.connectionSave) {
+        throw new Error('Project Create did not return branch coordinates and connection custody');
+      }
+      await expect(h.kit.invokeAction('connections-save', { ...linked, ...pair, providerIdentity: created.providerIdentity,
+        providerEnvironment: created.providerEnvironment, previous: created.connectionSave }))
+        .resolves.toMatchObject({ status: 'complete', connections: { DIRECT_URL: { ref: 'saved:1' }, DATABASE_URL: { ref: 'saved:2' } } });
+      expect(h.saved).toHaveLength(2);
       expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
-      expect(JSON.stringify(result)).not.toMatch(/created-private|postgresql/u);
     } finally { await h.kit.dispose(); }
   });
 
