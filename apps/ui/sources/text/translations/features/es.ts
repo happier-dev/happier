@@ -594,6 +594,8 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'La captura cambió mientras estaban en ejecución.',
     waitingTitle: 'Esperando la primera solicitud',
     waitingBody: 'Abre la app para ver aquí sus solicitudes a medida que lleguen.',
+    emptyEndpointsTitle: 'No hay puntos de conexión agrupados',
+    emptyEndpointsBody: 'Las solicitudes sin plantilla de ruta aparecen en Trazas.',
     faultFailedTitle: ({ service }) => `${service} no se está ejecutando`,
     faultUnhealthyTitle: ({ service }) => `${service} no responde`,
     faultBody: 'La captura se reanudará cuando vuelva a funcionar. Los detalles muestran lo que informó.',

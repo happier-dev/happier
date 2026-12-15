@@ -594,6 +594,8 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'A captura mudou enquanto os servidores estavam em execução.',
     waitingTitle: 'Aguardando a primeira requisição',
     waitingBody: 'Abra o app para ver as requisições aparecerem aqui conforme chegam.',
+    emptyEndpointsTitle: 'Nenhum ponto de extremidade agrupado',
+    emptyEndpointsBody: 'As requisições sem modelo de rota aparecem em Rastreamentos.',
     faultFailedTitle: ({ service }) => `${service} não está em execução`,
     faultUnhealthyTitle: ({ service }) => `${service} não está respondendo`,
     faultBody: 'A captura será retomada quando ele voltar a funcionar. Os detalhes mostram o que ele informou.',

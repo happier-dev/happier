@@ -594,6 +594,8 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: '実行中にキャプチャ設定が変更されました。',
     waitingTitle: '最初のリクエストを待機中',
     waitingBody: 'アプリを開くと、リクエストが届くたびにここに表示されます。',
+    emptyEndpointsTitle: 'グループ化されたエンドポイントはありません',
+    emptyEndpointsBody: 'ルートテンプレートのないリクエストは「トレース」に表示されます。',
     faultFailedTitle: ({ service }) => `${service} は実行されていません`,
     faultUnhealthyTitle: ({ service }) => `${service} が応答していません`,
     faultBody: '復旧するとキャプチャが再開されます。詳細には、報告された内容が表示されます。',

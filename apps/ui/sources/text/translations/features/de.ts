@@ -588,6 +588,8 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'Die Aufzeichnung wurde geändert, während sie liefen.',
     waitingTitle: 'Warte auf die erste Anfrage',
     waitingBody: 'Öffne die App. Ihre Anfragen erscheinen hier, sobald sie eingehen.',
+    emptyEndpointsTitle: 'Keine gruppierten Endpunkte',
+    emptyEndpointsBody: 'Anfragen ohne Routenvorlage erscheinen unter „Traces“.',
     faultFailedTitle: ({ service }) => `${service} läuft nicht`,
     faultUnhealthyTitle: ({ service }) => `${service} antwortet nicht`,
     faultBody: 'Die Aufzeichnung setzt wieder ein, sobald der Dienst läuft. Die Details zeigen, was er gemeldet hat.',

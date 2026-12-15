@@ -614,6 +614,8 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: '伺服器運作期間，擷取設定已變更。',
     waitingTitle: '等待第一筆要求',
     waitingBody: '開啟應用程式，要求抵達時就會顯示在這裡。',
+    emptyEndpointsTitle: '沒有分組的端點',
+    emptyEndpointsBody: '沒有路由範本的要求會顯示在「追蹤」中。',
     faultFailedTitle: ({ service }) => `${service} 未在執行`,
     faultUnhealthyTitle: ({ service }) => `${service} 沒有回應`,
     faultBody: '恢復執行後將繼續擷取。詳細資料會顯示它回報的內容。',

@@ -594,6 +594,8 @@ const it: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'L’acquisizione è cambiata mentre erano in esecuzione.',
     waitingTitle: 'In attesa della prima richiesta',
     waitingBody: 'Apri l’app per vedere qui le sue richieste mentre arrivano.',
+    emptyEndpointsTitle: 'Nessun endpoint raggruppato',
+    emptyEndpointsBody: 'Le richieste senza un modello di route vengono mostrate in Tracce.',
     faultFailedTitle: ({ service }) => `${service} non è in esecuzione`,
     faultUnhealthyTitle: ({ service }) => `${service} non risponde`,
     faultBody: 'L’acquisizione riprenderà quando sarà di nuovo attivo. I dettagli mostrano cosa ha segnalato.',

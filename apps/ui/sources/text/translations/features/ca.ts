@@ -594,6 +594,8 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'La captura ha canviat mentre estaven en funcionament.',
     waitingTitle: 'Esperant la primera sol·licitud',
     waitingBody: 'Obre l’aplicació per veure com hi apareixen les sol·licituds a mesura que arriben.',
+    emptyEndpointsTitle: 'No hi ha punts finals agrupats',
+    emptyEndpointsBody: 'Les sol·licituds sense plantilla de ruta apareixen a Traces.',
     faultFailedTitle: ({ service }) => `${service} no s’està executant`,
     faultUnhealthyTitle: ({ service }) => `${service} no respon`,
     faultBody: 'La captura es reprendrà quan torni a funcionar. Els detalls mostren què ha informat.',

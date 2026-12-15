@@ -594,6 +594,8 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: '服务器运行期间，采集设置发生了变化。',
     waitingTitle: '等待首个请求',
     waitingBody: '打开应用，请求到达时会显示在这里。',
+    emptyEndpointsTitle: '没有分组的端点',
+    emptyEndpointsBody: '没有路由模板的请求会显示在「链路追踪」中。',
     faultFailedTitle: ({ service }) => `${service} 未在运行`,
     faultUnhealthyTitle: ({ service }) => `${service} 没有响应`,
     faultBody: '恢复运行后将继续采集。详情会显示它报告的内容。',

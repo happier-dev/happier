@@ -594,6 +594,8 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'Ustawienia rejestrowania zmieniły się w trakcie działania serwerów.',
     waitingTitle: 'Oczekiwanie na pierwsze żądanie',
     waitingBody: 'Otwórz aplikację, aby zobaczyć tutaj jej żądania w miarę ich napływania.',
+    emptyEndpointsTitle: 'Brak pogrupowanych punktów końcowych',
+    emptyEndpointsBody: 'Żądania bez szablonu trasy pojawiają się w widoku „Ślady”.',
     faultFailedTitle: ({ service }) => `${service} nie działa`,
     faultUnhealthyTitle: ({ service }) => `${service} nie odpowiada`,
     faultBody: 'Rejestrowanie wznowi się, gdy usługa znów zadziała. Szczegóły pokazują, co zgłosiła.',

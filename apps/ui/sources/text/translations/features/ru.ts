@@ -601,6 +601,8 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'Настройки записи изменились во время работы серверов.',
     waitingTitle: 'Ожидание первого запроса',
     waitingBody: 'Откройте приложение. Его запросы будут появляться здесь по мере поступления.',
+    emptyEndpointsTitle: 'Нет сгруппированных конечных точек',
+    emptyEndpointsBody: 'Запросы без шаблона маршрута появляются в разделе «Трассировки».',
     faultFailedTitle: ({ service }) => `${service} не запущен`,
     faultUnhealthyTitle: ({ service }) => `${service} не отвечает`,
     faultBody: 'Запись возобновится, когда он снова заработает. В подробностях то, о чём он сообщил.',

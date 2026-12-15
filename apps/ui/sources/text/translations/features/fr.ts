@@ -613,6 +613,8 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'La capture a changé pendant leur exécution.',
     waitingTitle: 'En attente de la première requête',
     waitingBody: 'Ouvrez l’app pour voir ses requêtes apparaître ici au fur et à mesure.',
+    emptyEndpointsTitle: 'Aucun point de terminaison groupé',
+    emptyEndpointsBody: 'Les requêtes sans modèle de route apparaissent dans Traces.',
     faultFailedTitle: ({ service }) => `${service} ne tourne pas`,
     faultUnhealthyTitle: ({ service }) => `${service} ne répond pas`,
     faultBody: 'La capture reprendra dès qu’il fonctionnera de nouveau. Les détails montrent ce qu’il a signalé.',
