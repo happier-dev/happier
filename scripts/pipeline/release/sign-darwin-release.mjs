@@ -83,8 +83,7 @@ export async function releaseSignDarwin(argv, { env = process.env, runNode = run
   const selectedTargets = targets.filter((value) => !target || value === target);
   await mkdir(join(out, 'notary'), { recursive: true });
   const results = await Promise.allSettled(selectedTargets.map(async (architecture) => {
-    const files = [];
-    for (const binary of products[product]) {
+    const binaries = await Promise.allSettled(products[product].map(async (binary) => {
       const payload = `${binary}-v${version}-${architecture}`;
       const archive = join(input, `${payload}.tar.gz`);
       const suffix = binary === 'happier' ? 'cli' : binary === 'happier-server' ? 'server' : binary;
@@ -101,9 +100,12 @@ export async function releaseSignDarwin(argv, { env = process.env, runNode = run
           archive,
         ], buildEnv);
       }
-      files.push(archive, evidence);
-      if (product !== 'server') files.push(`${evidence}.notary-log.json`);
-    }
+      return [archive, evidence, ...(product === 'server' ? [] : [`${evidence}.notary-log.json`])];
+    }));
+    const files = binaries.flatMap((result) => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
     return { architecture, files };
   }));
   const leaves = results.map((result) => {

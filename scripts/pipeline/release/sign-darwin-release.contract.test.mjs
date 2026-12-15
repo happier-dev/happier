@@ -52,7 +52,7 @@ test('CLI signing emits the exact verified archive and diagnostic handoff withou
     notarized.push(basename(archive));
   } });
   assert.equal(notarized.length, 3);
-  assert.deepEqual(smoked, notarized);
+  assert.deepEqual(smoked.sort(), notarized.sort());
   const files = await readdir(join(out, 'darwin-arm64'));
   for (const [index, product] of products.entries()) {
     const evidence = `darwin-arm64.${index === 0 ? 'cli' : product}.json`;
@@ -60,6 +60,39 @@ test('CLI signing emits the exact verified archive and diagnostic handoff withou
     assert.ok(files.includes(`${evidence}.notary-log.json`));
     assert.equal(await readFile(join(out, 'darwin-arm64', `${product}-v1.2.3-darwin-arm64.tar.gz`), 'utf8'), 'signed');
   }
+});
+
+test('CLI signing drains concurrent notarizations before reporting the first failure', async (t) => {
+  const { releaseSignDarwin } = await import('./sign-darwin-release.mjs');
+  const { input, out, env } = await fixture(t);
+  const started = [];
+  const failed = new Error('notarization refused');
+  const firstStarted = Promise.withResolvers();
+  const finishOthers = Promise.withResolvers();
+  let settled = false;
+  const signing = releaseSignDarwin([
+    '--product', 'cli', '--version', '1.2.3', '--in', input, '--out', out,
+    '--target', 'darwin-arm64', '--identity', 'Fixture',
+  ], { env, runNode: async (argv) => {
+    if (argv[0] === '--input-type=module') return;
+    started.push(argv[argv.indexOf('--expected-payload') + 1]);
+    if (started.length === 1) {
+      firstStarted.resolve();
+      throw failed;
+    }
+    await finishOthers.promise;
+  } }).finally(() => { settled = true; });
+  const result = assert.rejects(signing, (error) => error === failed);
+  await firstStarted.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    assert.equal(started.length, 3);
+    assert.equal(settled, false);
+  } finally {
+    finishOthers.resolve();
+    await result;
+  }
+  await assert.rejects(readdir(join(out, 'darwin-arm64')), { code: 'ENOENT' });
 });
 
 test('real CLI signing leaves supply the finalizer with archives and evidence while diagnostics stay on the leaf', async (t) => {
