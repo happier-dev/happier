@@ -129,9 +129,6 @@ run_heavyweight_admission() {
   set -- -- "$launcher_path" --heavyweight-admitted-exec -- "$@"
   [ "${heavyweight_no_wait-0}" != 1 ] || set -- --no-wait "$@"
   [ "${heavyweight_require_inherited-0}" != 1 ] || set -- --require-inherited "$@"
-  case "${HAPPIER_DEV_TARGET_EXECUTION-}:${HAPPIER_SOURCE_RELOAD_QUEUE_FIRST-}:$heavyweight_admission_class" in
-    1:1:source-reload|1:1:source-bundle) set -- --queue-first "$@" ;;
-  esac
   [ -z "${heavyweight_forwarded_options-}" ] || eval "set -- $heavyweight_forwarded_options \"\$@\""
   # The client's own dispatch scope makes its payload's kernel peak readable at
   # completion, which sizes this identity's next reservation (native_process_priority.sh).

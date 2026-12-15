@@ -159,21 +159,39 @@ test('finite source preparation uses the native memory queue and releases it on 
     await assertIdle();
   });
 
-for (const [admissionClass, priorityEnvironment, queueFirst] of [
-  ['source-reload', 'HAPPIER_SOURCE_RELOAD_QUEUE_FIRST', true],
-  ['dependency-install', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', true],
-  ['package-dist', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', true],
-  ['native-custody', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', true],
-  ['source-asset', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', true],
-  ['validation', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', false],
-]) test(`queue priority for ${admissionClass} reaches only the relevant native broker request`, { skip: process.platform !== 'linux', timeout: 10000 }, async t => {
+const preparationPriority = { HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
+const sourceReloadPriority = { HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1' };
+for (const [admissionClass, priorityEnvironment, queueFirst, route = 'native'] of [
+  ['source-reload', sourceReloadPriority, true],
+  ['source-bundle', sourceReloadPriority, true],
+  ['dependency-install', preparationPriority, true],
+  ['package-dist', preparationPriority, true],
+  ['native-custody', preparationPriority, true],
+  ['source-asset', preparationPriority, true],
+  ['validation', preparationPriority, false],
+  ['source-reload', { ...sourceReloadPriority, ...preparationPriority }, true, 'in-process'],
+  ['source-reload', preparationPriority, false, 'in-process'],
+  ['validation', { ...sourceReloadPriority, ...preparationPriority }, false, 'in-process'],
+]) test(`queue priority for ${admissionClass} is ${queueFirst ? 'enabled' : 'absent'} on the ${route} broker request`, { skip: process.platform !== 'linux', timeout: 10000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-source-reload-priority-' });
-  const native = await installNativeAdmissionFixture({ root: fixture.root });
-  await native.setMemoryObservation({ totalMemoryKiB: 32 * 1024 * 1024, availableMemoryKiB: 1 });
+  const native = await installNativeAdmissionFixture({ root: fixture.root, totalCpuCores: 32 });
+  await holdNativeAdmissionFixtureMemory(t, native, { totalKiB: 64 * 1024 * 1024, availableKiB: 1 });
   const controller = new AbortController();
-  const child = spawn(native.launcher, ['--heavyweight-admission', `--admission-root=${native.admissionRoot}`,
-    `--class=${admissionClass}`, '--machine=worker', '--', process.execPath, '-e', 'process.exit(0)'], {
-    env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1', [priorityEnvironment]: '1' },
+  const arrivalAgeMs = 60_000;
+  const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
+    HAPPIER_COMMIT_GATE_ARRIVED_AT: String(Date.now() - arrivalAgeMs),
+    HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '', HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '', ...priorityEnvironment };
+  const nativeArgs = ['--heavyweight-admission', `--admission-root=${native.admissionRoot}`,
+    `--class=${admissionClass}`, '--machine=worker', '--', process.execPath, '-e', 'process.exit(0)'];
+  const processSource = `
+    import {runHostAdmittedTask} from ${JSON.stringify(pathToFileURL(native.admissionClientPath).href)};
+    await runHostAdmittedTask({className: ${JSON.stringify(admissionClass)}, repoDir: ${JSON.stringify(fixture.root)}},
+      () => { throw new Error('Memory pressure must keep this task queued'); });
+  `;
+  const child = spawn(route === 'native' ? native.launcher : process.execPath,
+    route === 'native' ? nativeArgs : ['--input-type=module', '-e', processSource], {
+    env: route === 'native' ? env : { ...env, HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
+      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'worker' },
     signal: AbortSignal.any([controller.signal, t.signal]), stdio: ['ignore', 'ignore', 'pipe'],
   });
   const exited = new Promise(resolve => child.once('close', resolve));
@@ -188,6 +206,7 @@ for (const [admissionClass, priorityEnvironment, queueFirst] of [
       snapshot = await native.brokerStatus();
     } while (snapshot.waitingCount === 0);
     assert.equal(snapshot.head?.queueFirst === true, queueFirst);
+    assert.ok(snapshot.head.ageMs >= arrivalAgeMs, 'the request must retain the original arrival');
   } finally {
     controller.abort();
     await exited;
