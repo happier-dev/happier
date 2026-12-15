@@ -50,6 +50,7 @@ import {
     TriageRunConfiguredActionInputV1Schema,
     TriageRunConfiguredActionResultV1Schema,
     type TriageRunConfiguredActionInputV1,
+    type TriageHandoffStartRecoveryV1,
 } from '../actions/configuredActionRunProtocol.js';
 import {
     listTriageEntries,
@@ -299,6 +300,7 @@ function createHarness(options: Readonly<{
     comparisonRead?: () => Promise<unknown>;
     comparisonOpen?: () => Promise<unknown>;
     sendResult?: Extract<TriageSessionHandoffAuthoredResultV1, { kind: 'sendResult' }>['result'];
+    executeConfigured?: (action: unknown, input: TriageRunConfiguredActionInputV1) => unknown;
     sessionBoundary?: Pick<TriageEntrySessionDepsV1, 'execute' | 'prepareReviewWorkspace'>;
 }> = {}): Harness {
     const descriptor = options.issue === true
@@ -470,6 +472,7 @@ function createHarness(options: Readonly<{
             if (selection.kind !== 'existing' || typeof selection.session === 'string' || selection.session.selector !== 'sessions'
                 || selection.session.addresses.length !== 1 || selection.session.addresses[0]?.sessionId !== pickedSession?.sessionId
                 || selection.session.addresses[0]?.serverId !== pickedSession?.serverId) throw new Error('Expected picked Session handoff');
+            if (options.executeConfigured !== undefined) return TriageRunConfiguredActionResultV1Schema.parse(options.executeConfigured(request.action, input));
             return TriageRunConfiguredActionResultV1Schema.parse({
                 v: 1,
                 handoff: { kind: 'sendResult', session: pickedSession,
@@ -1638,6 +1641,48 @@ describe('the entry action controls on the mounted detail header', () => {
             await pressAction(shell, 'Details');
             expect(document.body.textContent).toMatch(details);
         }
+    }, 60_000);
+
+    it('repeats an uncertain mounted Fix through its original Action contribution', async () => {
+        const session = { serverId: 'server-a', sessionId: 'session-picked' };
+        const actions: unknown[] = [];
+        let recovery: TriageHandoffStartRecoveryV1 | undefined;
+        const harness = oneClickHarness({ executeConfigured: (action, input) => {
+            actions.push(action);
+            if (recovery !== undefined) return { v: 1, handoff: {
+                kind: 'sendResult', session, result: { status: 'accepted', localId: 'original-fix-input' },
+            } };
+            recovery = {
+                entries: [{ entryRef: ENTRY_REF, sourceInstanceId: INSTANCE }],
+                state: { kind: 'handoff', handoff: input.handoff, serverId: session.serverId,
+                    input: { workspaceMode: 'repository', destination: { kind: 'existing', sessionId: session.sessionId },
+                        delivery: { kind: 'send', text: 'Fix this.', attachments: [], idempotencyKey: 'original-fix-input' } },
+                    pending: { phase: 'openPending', sessionId: session.sessionId, disposition: 'existing' },
+                    uncertainPhase: 'send', configuredFixWatchBindingId: null,
+                },
+            };
+            return { v: 1, handoff: { kind: 'uncertain', phase: 'send', session }, recovery };
+        } });
+        pickedSession = session;
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+        const sendMenuItem = 'Send to a Session…';
+        const pressFix = async () => {
+            // An unconfirmed host action can leave the same menu presentation open.
+            const alreadyOpen = Array.from(document.querySelectorAll('[role="menuitem"]'))
+                .some(item => item.textContent?.trim() === sendMenuItem);
+            if (!alreadyOpen) await pressAction(shell, 'Direct fix options');
+            await pressMenuItem(shell, sendMenuItem);
+        };
+
+        await pressFix();
+        await vi.waitFor(() => expect(harness.configuredRequests).toHaveLength(1));
+        await pressFix();
+        await vi.waitFor(() => expect(harness.configuredRequests).toHaveLength(2));
+
+        expect(actions[0]).toEqual({ pluginId: 'happier.triage', localId: TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 });
+        expect(actions[1]).toEqual(actions[0]);
+        expect(harness.configuredRequests[1]?.resumeStart).toEqual(recovery);
     }, 60_000);
 
     it('opens Send while the configured action read is held, without executing after the chooser closes', async () => {

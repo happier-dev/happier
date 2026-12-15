@@ -165,7 +165,7 @@ async function createLinkedPrFixFixture() {
             }, { surface: 'plugin', services }));
             expect(result.kind).toBe('attached');
         },
-        async configure(mode: 'notify' | 'address', paused: boolean) {
+        async configure(mode: 'off' | 'notify' | 'address', paused: boolean) {
             const result = SessionPullRequestWatchReadResultV1Schema.parse(await watch({ kind: 'get', sessionId: 'session-a' }));
             const binding = result.kind === 'ready' ? result.bindings[0] : undefined;
             if (!binding) throw new Error('Missing attached pull request');
@@ -1872,6 +1872,7 @@ describe('configured action execution through the shared Session owner', () => {
         { delivery: 'compose', exhausted: false, outcome: 'accepted' }, { delivery: 'send', exhausted: false, outcome: 'accepted' },
         { delivery: 'send', exhausted: true, outcome: 'accepted' }, { delivery: 'send', exhausted: false, outcome: 'rejected' },
         { delivery: 'send', exhausted: false, outcome: 'uncertain' }, { delivery: 'send', exhausted: false, outcome: 'outstanding' },
+        { delivery: 'send', exhausted: false, outcome: 'uncertain', repositoryMode: true },
         { delivery: 'send', exhausted: false, outcome: 'accepted', requester: 'agent' },
         { delivery: 'send', exhausted: false, outcome: 'held', requester: 'agent' },
         { delivery: 'send', exhausted: false, outcome: 'accepted', noWatch: true },
@@ -1882,11 +1883,12 @@ describe('configured action execution through the shared Session owner', () => {
         { delivery: 'send', exhausted: false, outcome: 'uncertain', linkedMode: 'off' },
         { delivery: 'send', exhausted: false, outcome: 'uncertain', linkedMode: 'off', repositoryMode: true },
         { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'off', repositoryMode: true },
+        { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'off', repositoryMode: true, verificationRefused: true },
         { delivery: 'send', exhausted: false, outcome: 'uncertain', noWatch: true, sourceWithdrawn: true, repositoryMode: true },
         { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'notify' },
         { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'address' },
-        { delivery: 'send', exhausted: false, outcome: 'held', linkedMode: 'address', paused: true },
-    ] as const)('verifies an existing PR checkout before $delivery ($requester $exhausted $outcome, no Watch: $noWatch, withdrawn source: $sourceWithdrawn, linked mode: $linkedMode, paused: $paused, repository workspace: $repositoryMode)', async (scenario) => {
+        { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'address', paused: true },
+    ] as const)('verifies an existing PR checkout before $delivery ($requester $exhausted $outcome, no Watch: $noWatch, withdrawn source: $sourceWithdrawn, linked mode: $linkedMode, paused: $paused, repository workspace: $repositoryMode, verification refused: $verificationRefused)', async (scenario) => {
         const { delivery, exhausted, outcome } = scenario;
         const fromAgent = 'requester' in scenario;
         const noWatch = 'noWatch' in scenario;
@@ -1904,6 +1906,9 @@ describe('configured action execution through the shared Session owner', () => {
         const directRequests: JsonValue[] = [];
         const linkedMode = 'linkedMode' in scenario ? scenario.linkedMode : undefined;
         const linkedPr = linkedMode === undefined ? undefined : await createLinkedPrFixFixture();
+        let verificationRefused = 'verificationRefused' in scenario;
+        const checkoutFailure = { codes: ['scm_prepared_checkout_revision_mismatch'] };
+        let linkApplied = false;
         const boundaryFailures: unknown[] = [];
         const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
         const contributor = { pluginId: selected.entryRef.source.pluginId, contributionId: selected.entryRef.source.localId,
@@ -1976,12 +1981,14 @@ describe('configured action execution through the shared Session owner', () => {
                 if (triageBoundaryActionId(id) === 'entries/read-detail-v1') return { kind: 'read', instance: testkitConfiguredInstance(), linkedSessions: [] };
                 if (triageBoundaryActionId(id) === TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1) {
                     expect(value).toMatchObject({ session: { serverId: 'server-a', sessionId: 'session-a' }, entryRef: selected.entryRef });
+                    if (verificationRefused) return { kind: 'unavailable', failure: checkoutFailure };
                     return sourceWithdrawn ? { kind: 'unavailable' } : { kind: 'verified', checkout: acceptedWorkspace.checkout };
                 }
                 if (triageBoundaryActionId(id) === 'sessions/link-entry-v1') {
-                    if (linkedPr && linkedMode !== undefined) {
+                    if (linkedPr && !linkApplied && linkedMode !== undefined) {
                         await linkedPr.link();
                         if (linkedMode !== 'off') await linkedPr.configure(linkedMode, 'paused' in scenario);
+                        linkApplied = true;
                     }
                     return { v: 1, status: 'linked' };
                 }
@@ -2062,7 +2069,13 @@ describe('configured action execution through the shared Session owner', () => {
                     kind: 'ready', bindings: [{ link: { repository: repository.repository, number: 17 },
                         watch: { policy: { mode: linkedMode }, reason: 'paused' in scenario ? 'paused' : null } }],
                 });
-                if (linkedMode === 'off' && outcome === 'uncertain') {
+                if (verificationRefused) {
+                    expect(initial).toMatchObject({ handoff: { kind: 'unavailable', reason: 'targetUnavailable', detail: {
+                        reason: 'existing_session_review_verification_failed', cause: checkoutFailure.codes[0],
+                    } }, failure: checkoutFailure });
+                    expect(directRequests).toHaveLength(0);
+                    expect(linkedPr.watchSends).toHaveLength(0);
+                } else if (linkedMode === 'off' && outcome === 'uncertain') {
                     expect(initial).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
                         recovery: { state: { configuredFixWatchBindingId: null } } });
                     expect(directRequests).toHaveLength(1);
@@ -2079,9 +2092,17 @@ describe('configured action execution through the shared Session owner', () => {
                     expect(effects.indexOf(TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1)).toBeLessThan(effects.indexOf('session.message.send'));
                     expect(linkedPr.watchSends).toHaveLength(0);
                 } else if ('paused' in scenario) {
-                    expect(initial).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
-                        recovery: { state: { detail: { errorCode: 'channels_pr_watch_not_fixing' } } } });
+                    expect(initial).toMatchObject({ handoff: { kind: 'unavailable', reason: 'targetUnavailable', detail: {
+                        reason: 'session_start_refused', cause: 'channels_pr_watch_not_fixing',
+                    } } });
+                    expect(initial.recovery?.state ?? {}).not.toHaveProperty('uncertainPhase');
+                    expect(initial.recovery?.state ?? {}).not.toHaveProperty('configuredFixWatchBindingId');
                     expect(directRequests).toHaveLength(0);
+                    expect(linkedPr.watchSends).toHaveLength(0);
+                    await linkedPr.configure('off', false);
+                    const next = initial.recovery ? parseHandoffInput({ ...input, resumeStart: initial.recovery }) : input;
+                    expect(await run(next)).toMatchObject({ handoff: { kind: 'sendResult', result: { status: 'accepted' } } });
+                    expect(directRequests).toHaveLength(1);
                     expect(linkedPr.watchSends).toHaveLength(0);
                 } else {
                     expect(initial).toMatchObject({ handoff: { kind: 'sendResult', result: { status: 'accepted', localId: 'watch-input' } } });
@@ -2137,9 +2158,13 @@ describe('configured action execution through the shared Session owner', () => {
                 expect(watchRequests[3]).toEqual(watchRequests[1]);
 
                 hasWatch = false;
+                const checkoutMoved = 'repositoryMode' in scenario;
+                if (checkoutMoved) verificationRefused = true;
+                const effectsBeforeRemoval = effects.length;
                 const afterRemoval = await createTriageRunConfiguredActionHandler()(parseHandoffInput({ ...input, resumeStart: result.recovery }), {
                     ui: host, signal: new AbortController().signal, sessionTargetsV1: { targets: [address] },
                 } as unknown as TestAccountActionContext);
+                if (checkoutMoved) expect(effects.slice(effectsBeforeRemoval)).toContain(TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1);
                 expect(afterRemoval).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
                     recovery: { state: { configuredFixWatchBindingId: 'bound-pr' } } });
                 expect(effects).not.toContain('session.message.send');

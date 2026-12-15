@@ -95,6 +95,8 @@ export async function runTriageConfiguredHandoffV1(
     const targetUnavailable = (reason: NonNullable<Extract<TriageSessionHandoffResultV1, { kind: 'unavailable' }>['detail']>['reason'],
         cause?: string, recovery = options.resumeStart, failure?: TriageHandoffRunConfiguredActionResultV1['failure']) =>
         finish({ kind: 'unavailable', reason: 'targetUnavailable', detail: { reason, ...(cause === undefined ? {} : { cause }) } }, recovery, failure);
+    const reviewWorkspaceUnavailable = (failure?: TriageHandoffRunConfiguredActionResultV1['failure'], recovery = options.resumeStart) =>
+        targetUnavailable('existing_session_review_verification_failed', failure?.codes[0], recovery, failure);
     const composerUnavailable = (failure: TriageHandoffRunConfiguredActionResultV1['failure']) => {
         const cause = failure?.codes[0];
         return finish({ kind: 'unavailable', reason: 'composerUnavailable',
@@ -428,11 +430,7 @@ export async function runTriageConfiguredHandoffV1(
             if (action.workspaceMode === 'pull_request' && retainedDirectFix === undefined) {
                 if (verifyReviewWorkspace === undefined) return targetUnavailable('existing_session_review_preparation_missing');
                 const verified = await verifyReviewWorkspace();
-                if (verified === undefined) return targetUnavailable('existing_session_review_verification_failed');
-                if (verified.kind !== 'verified') {
-                    return targetUnavailable('existing_session_review_verification_failed', verified.failure?.codes[0],
-                        options.resumeStart, verified.failure);
-                }
+                if (verified?.kind !== 'verified') return reviewWorkspaceUnavailable(verified?.failure);
                 verifiedReviewWorkspace = true;
             }
             existingWorkspace = { kind: 'selectedProject', directory: accepted.checkout.rootPath };
@@ -532,6 +530,7 @@ export async function runTriageConfiguredHandoffV1(
     const invocation = custody.state.input;
     const isConfiguredPullRequestFix = input.task === 'fix' && primary?.workflowSubject === 'pullRequest';
     let deliveryFailure: TriageSessionDeliveryFailureDetailV1 | undefined;
+    let deliveryRefusal: ReturnType<typeof targetUnavailable> | undefined;
     let configuredFixWatchBindingId = retained?.state.configuredFixWatchBindingId;
     let effectPhase: 'create' | 'link' | 'send' = invocation.destination.kind === 'new' ? 'create' : 'link';
     let knownSession: ActionSessionAddressV1 | null = invocation.destination.kind === 'existing'
@@ -575,7 +574,12 @@ export async function runTriageConfiguredHandoffV1(
             if (!binding && !verifiedReviewWorkspace) {
                 const verified = await verifyReviewWorkspace?.();
                 options.signal.throwIfAborted();
-                if (verified?.kind !== 'verified') throw unavailableFix();
+                if (verified?.kind !== 'verified') {
+                    if (retained?.state.uncertainPhase !== 'send') {
+                        deliveryRefusal = reviewWorkspaceUnavailable(verified?.failure, custody);
+                    }
+                    throw unavailableFix();
+                }
             }
             const bindingId = binding?.bindingId ?? null;
             // A retry must stay with the owner that may already have accepted the input.
@@ -590,7 +594,13 @@ export async function runTriageConfiguredHandoffV1(
                     pullRequest: { repository: binding.link.repository, number: binding.link.number }, expectedHeadSha: reviewWorkspacePreparation.observed.headSha,
                     delivery: { idempotencyKey: value.idempotencyKey, text: value.message,
                         ...('attachments' in value && value.attachments ? { attachments: value.attachments } : {}) } });
-                const delivered = SessionPullRequestConfiguredFixResultV1Schema.parse(await host.executeAction(watch, request, watchOptions));
+                const delivered = SessionPullRequestConfiguredFixResultV1Schema.parse(await host.executeAction(watch, request, watchOptions).catch((error: unknown) => {
+                    // This Watch admission refused before dispatch. An older uncertain send still owns its retry.
+                    if (retained?.state.uncertainPhase !== 'send' && isPluginError(error) && error.code === 'channels_pr_watch_not_fixing') {
+                        deliveryRefusal = targetUnavailable('session_start_refused', error.code, custody, projectTriageNewSessionFailureV1(error));
+                    }
+                    throw error;
+                }));
                 if (delivered.kind !== 'configuredFixResult') throw unavailableFix();
                 result = delivered.result;
             }
@@ -642,6 +652,7 @@ export async function runTriageConfiguredHandoffV1(
         return finish({ kind: 'uncertain', phase: effectPhase, session: knownSession }, { ...custody,
             state: { ...custody.state, uncertainPhase: effectPhase } }, projectTriageNewSessionFailureV1(error));
     }
+    if (deliveryRefusal !== undefined) return deliveryRefusal;
     if (result.type === 'creationPending') return finish({ kind: 'uncertain', phase: 'create', session: null }, {
         ...custody, state: { ...custody.state, pending: { phase: 'creationPending' }, uncertainPhase: 'create' } });
     if (result.type === 'creationFailed') {
