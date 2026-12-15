@@ -6,6 +6,8 @@ import { join, matchesGlob } from 'node:path';
 import test from 'node:test';
 import YAML from 'yaml';
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { resolvePreReleaseCheckPlan } from '../pipeline/release/resolve-source-validation-plan.mjs';
+import { requiredReleaseCiLanes, validateCiLaneSummary } from '../pipeline/release/verify-existing-ci.mjs';
 import { CLI_BINARY_TARGETS } from '../../packages/cli-common/src/componentArtifacts/targets.ts';
 
 const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
@@ -47,9 +49,11 @@ test('source CI admits the release-only lanes before publication and on the nigh
 test('packaged CLI CI builds and executes every published target on its native runner', () => {
   const job = workflow.jobs['pre-release-packaged-cli'];
   assert.ok(job, 'the native CLI build matrix must be reachable');
-  assert.deepEqual(job.strategy.matrix.include.map((entry) => entry.target).sort(),
+  const plan = resolvePreReleaseCheckPlan({ eventName: 'schedule', changedPaths: [] });
+  const matrix = evaluate(job.strategy.matrix, {}, { ci_plan: { outputs: plan } });
+  assert.deepEqual(matrix.include.map((entry) => entry.target).sort(),
     CLI_BINARY_TARGETS.map((entry) => `${entry.os}-${entry.arch}`).sort());
-  assert.equal(job.strategy.matrix.include.find((entry) => entry.target === 'linux-arm64').runner, 'ubuntu-24.04-arm');
+  assert.equal(matrix.include.find((entry) => entry.target === 'linux-arm64').runner, 'ubuntu-24.04-arm');
   const commands = job.steps.map((step) => step.run ?? '').join('\n');
   assert.match(commands, /build-cli-binaries/);
   assert.match(commands, /--targets "\$CLI_TARGET"/);
@@ -104,9 +108,8 @@ test('workflow planner command writes the nightly selection through GitHub outpu
       env: { ...process.env, EVENT_NAME: 'schedule', CHANGED_PATHS_JSON: '[]', DEPLOY_TARGETS: '', GITHUB_OUTPUT: output },
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('='))), {
-      run_self_host_schtasks: 'true', run_packaged_cli: 'true', run_mobile_native: 'true',
-    });
+    const actual = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((line) => line.split('=')));
+    for (const lane of ['run_self_host_schtasks', 'run_packaged_cli', 'run_mobile_native']) assert.equal(actual[lane], 'true');
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
 
@@ -143,7 +146,7 @@ test('mobile native CI follows the source workspace graph and keeps shared or un
       ])) },
     };
     const inputs = Object.fromEntries(Object.entries(nativePlan.env)
-      .filter(([key]) => key !== 'EVENT_NAME' && key !== 'CHANGED_PATHS_JSON')
+      .filter(([key]) => !['EVENT_NAME', 'REF_NAME', 'CHANGED_PATHS_JSON'].includes(key))
       .map(([key, value]) => [key, String(evaluate(value, {}, {}, {}, steps))]));
     const result = spawnSync(process.execPath, nativePlan.run.split(' ').slice(1), {
       cwd, encoding: 'utf8',
@@ -151,5 +154,67 @@ test('mobile native CI follows the source workspace graph and keeps shared or un
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).run_mobile_native, expected, path);
+  }
+});
+
+test('hotfix planning skips redundant CLI-only work and keeps other selected evidence mandatory', () => {
+  const planner = workflow.jobs.ci_plan;
+  const selection = planner.steps.find((step) => step.id === 'pre_release');
+  const packagedCli = workflow.jobs['pre-release-packaged-cli'];
+  const filters = YAML.parse(planner.steps.find((step) => step.id === 'changes').with.filters);
+  const cli = 'apps/cli/src/index.ts';
+  const allTargets = CLI_BINARY_TARGETS.map(({ os, arch }) => `${os}-${arch}`);
+  const sha = 'a'.repeat(40);
+  const plans = [
+    ['push', 'dev', [cli], true, allTargets],
+    ['push', 'main', [cli], true, allTargets],
+    ['pull_request', 'hotfix/test', [cli], true, allTargets],
+    ['push', 'hotfix/test', [cli], false, allTargets.filter((target) => !target.startsWith('darwin-'))],
+    ['push', 'hotfix/test', [cli, 'apps/ui/app.config.js'], true, allTargets],
+    ['push', 'hotfix/test', [cli, 'yarn.lock'], true, allTargets],
+  ];
+  for (const [event, ref, paths, runUiE2e, targets] of plans) {
+    const github = { event_name: event, ref_name: ref };
+    const changes = Object.fromEntries(Object.entries(filters).flatMap(([name, globs]) => {
+      const matches = paths.filter((path) => globs.some((glob) => matchesGlob(path, glob)));
+      return [[name, String(matches.length > 0)], [`${name}_files`, JSON.stringify(matches)]];
+    }));
+    const steps = { changes: { outputs: changes }, unmatched: { outputs: {} }, notes: { outputs: {} }, build_smoke: { outputs: { run: 'false' } } };
+    const result = spawnSync(process.execPath, selection.run.split(' ').slice(1), {
+      cwd: new URL('../../', import.meta.url), encoding: 'utf8',
+      env: {
+        ...process.env, GITHUB_OUTPUT: '',
+        ...Object.fromEntries(Object.entries(selection.env).map(([key, value]) => [key, String(evaluate(value, {}, {}, github, steps))])),
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    steps.pre_release = { outputs: Object.fromEntries(Object.entries(JSON.parse(result.stdout)).map(([key, value]) => [key, String(value)])) };
+    const outputs = Object.fromEntries(Object.entries(planner.outputs).map(([key, value]) => [key, String(evaluate(value, {}, {}, github, steps))]));
+    const matrix = typeof packagedCli.strategy.matrix === 'string'
+      ? evaluate(packagedCli.strategy.matrix, {}, { ci_plan: { outputs } })
+      : packagedCli.strategy.matrix;
+    assert.deepEqual(matrix.include.map(({ target }) => target).sort(), targets.slice().sort(), `${event} ${ref} ${paths}`);
+    assert.equal(outputs.run_ui_e2e, String(runUiE2e), `${event} ${ref} ${paths}`);
+
+    if (event !== 'push' || !ref.startsWith('hotfix/')) continue;
+    const collector = workflow.jobs.ci_summary;
+    const needs = Object.fromEntries(dependencies(collector).map((id) => [id, { result: 'success', outputs: {} }]));
+    needs.ci_plan.outputs = outputs;
+    needs['ui-e2e'].result = runUiE2e ? 'success' : 'skipped';
+    const scratch = mkdtempSync(join(tmpdir(), 'hotfix-ci-verdict-'));
+    try {
+      const collected = spawnSync('bash', ['-e', '-c', collector.steps.find(({ id }) => id === 'summary').run], {
+        cwd: scratch, encoding: 'utf8',
+        env: { ...process.env, NEEDS_JSON: JSON.stringify(needs), CI_RUN_ID: '42', CI_SOURCE_SHA: sha, SELECT_JOBS_EXPLICITLY: 'false', GITHUB_OUTPUT: '' },
+      });
+      assert.equal(collected.status, 0, collected.stderr);
+      const summary = JSON.parse(readFileSync(join(scratch, 'ci-summary.json'), 'utf8'));
+      const expected = { runId: '42', sourceSha: sha, requiredLanes: requiredReleaseCiLanes('hotfix') };
+      assert.doesNotThrow(() => validateCiLaneSummary(summary, expected));
+      for (const id of ['cli-unit', 'release-contracts', 'pre-release-packaged-cli', ...(runUiE2e ? ['ui-e2e'] : [])]) {
+        const incomplete = { ...summary, lanes: summary.lanes.filter((lane) => lane.id !== id) };
+        assert.throws(() => validateCiLaneSummary(incomplete, expected), new RegExp(id));
+      }
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
   }
 });

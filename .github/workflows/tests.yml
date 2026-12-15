@@ -237,6 +237,7 @@ jobs:
     outputs:
       run_self_host_schtasks: ${{ steps.pre_release.outputs.run_self_host_schtasks }}
       run_packaged_cli: ${{ steps.pre_release.outputs.run_packaged_cli }}
+      packaged_cli_matrix: ${{ steps.pre_release.outputs.packaged_cli_matrix }}
       run_mobile_native: ${{ steps.pre_release.outputs.run_mobile_native }}
       # The planner alone admits notes/version deltas against an exact full-source
       # baseline. The child still validates note projections and production builds.
@@ -253,7 +254,7 @@ jobs:
       build_smoke_ui_web: ${{ steps.build_smoke.outputs.ui_web }}
       build_smoke_website: ${{ steps.build_smoke.outputs.website }}
       build_smoke_docs: ${{ steps.build_smoke.outputs.docs }}
-      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' ) }}
+      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.pre_release.outputs.ui_e2e == 'true' ) }}
       run_network_transfer: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.network_transfer == 'true'))) }}
       run_server_db_contract: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server_db_contract == 'true' ) }}
       run_release_contracts: ${{ (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')) || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
@@ -510,6 +511,8 @@ jobs:
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          UI_E2E_PATHS_JSON: ${{ steps.changes.outputs.ui_e2e_files || '[]' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
           WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}
           SHARED_OR_UNKNOWN_INPUTS_CHANGED: ${{ steps.changes.outputs.all == 'true' || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_shared == 'true' }}
@@ -3184,18 +3187,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-          - target: darwin-x64
-            runner: macos-15-intel
-          - target: darwin-arm64
-            runner: macos-15
-          - target: windows-x64
-            runner: windows-2022
+      matrix: ${{ fromJSON(needs.ci_plan.outputs.packaged_cli_matrix) }}
     env:
       HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
       HAPPIER_EMBEDDED_POLICY_ENV: preview
@@ -3424,7 +3416,26 @@ jobs:
             outputs: value?.outputs ?? {},
           }));
           // Release admission reads this JSON declaration from the trusted workflow.
-          const splitCliLaneIds = ["cli", "cli-unit"];
+          const classifierLaneGroups = {
+            "run_self_host_schtasks": ["self-host-schtasks-e2e"],
+            "run_packaged_cli": ["pre-release-packaged-cli"],
+            "run_mobile_native": ["pre-release-mobile-native"],
+            "run_ui": ["ui-unit", "ui-integration", "ui"],
+            "run_shared_packages": ["shared-packages-unit", "process-identity-windows"],
+            "run_server": ["server"],
+            "run_cli": ["cli", "cli-unit"],
+            "run_stack": ["stack"],
+            "run_ui_e2e": ["ui-e2e"],
+            "run_network_transfer": ["network-transfer"],
+            "run_server_db_contract": ["server-db-contract"],
+            "run_release_contracts": ["release-contracts"],
+            "run_installers_smoke": ["installers-smoke-linux", "installers-smoke-macos", "installers-smoke-windows"],
+            "run_binary_smoke": ["binary-smoke"],
+            "run_build_smoke": ["build-smoke"],
+            "run_cli_daemon_e2e": ["cli-daemon-e2e"],
+            "run_e2e_core": ["e2e-core"],
+            "run_typecheck": ["typecheck"]
+          };
           const requestedLaneGroups = {
             REQUEST_RUN_UI_E2E: ['ui-e2e'],
             REQUEST_RUN_NETWORK_TRANSFER: ['network-transfer'],
@@ -3434,7 +3445,7 @@ jobs:
             REQUEST_RUN_SHARED_PACKAGES: ['shared-packages-unit', 'process-identity-windows'],
             REQUEST_RUN_SERVER: ['server'],
             REQUEST_RUN_SERVER_DB_CONTRACT: ['server-db-contract'],
-            REQUEST_RUN_CLI: splitCliLaneIds,
+            REQUEST_RUN_CLI: classifierLaneGroups.run_cli,
             REQUEST_RUN_STACK: ['stack'],
             REQUEST_RUN_RELEASE_CONTRACTS: ['release-contracts'],
             REQUEST_RUN_INSTALLERS_SMOKE: ['installers-smoke-linux', 'installers-smoke-macos', 'installers-smoke-windows'],
@@ -3454,26 +3465,6 @@ jobs:
             REQUEST_RUN_E2E_CORE_SLOW: ['e2e-core-slow'],
             REQUEST_RUN_PROVIDERS: ['release_actor_guard', 'providers'],
             REQUEST_RUN_STRESS: ['stress'],
-          };
-          const classifierLaneGroups = {
-            run_self_host_schtasks: ['self-host-schtasks-e2e'],
-            run_packaged_cli: ['pre-release-packaged-cli'],
-            run_mobile_native: ['pre-release-mobile-native'],
-            run_ui: ['ui-unit', 'ui-integration', 'ui'],
-            run_shared_packages: ['shared-packages-unit', 'process-identity-windows'],
-            run_server: ['server'],
-            run_cli: splitCliLaneIds,
-            run_stack: ['stack'],
-            run_ui_e2e: ['ui-e2e'],
-            run_network_transfer: ['network-transfer'],
-            run_server_db_contract: ['server-db-contract'],
-            run_release_contracts: ['release-contracts'],
-            run_installers_smoke: ['installers-smoke-linux', 'installers-smoke-macos', 'installers-smoke-windows'],
-            run_binary_smoke: ['binary-smoke'],
-            run_build_smoke: ['build-smoke'],
-            run_cli_daemon_e2e: ['cli-daemon-e2e'],
-            run_e2e_core: ['e2e-core'],
-            run_typecheck: ['typecheck'],
           };
           const explicitSelection = process.env.SELECT_JOBS_EXPLICITLY === 'true';
           const suiteResults = Object.fromEntries(Object.entries(requestedLaneGroups).map(([input, ids]) => [

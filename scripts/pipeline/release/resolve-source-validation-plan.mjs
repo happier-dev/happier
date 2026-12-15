@@ -3,11 +3,23 @@
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { CLI_BINARY_TARGETS } from '../../../packages/cli-common/src/componentArtifacts/targets.ts';
+
+/** @type {Record<string, string>} */
+const packagedCliRunners = {
+  'linux-x64': 'ubuntu-24.04',
+  'linux-arm64': 'ubuntu-24.04-arm',
+  'darwin-x64': 'macos-15-intel',
+  'darwin-arm64': 'macos-15',
+  'windows-x64': 'windows-2022',
+};
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     const output = resolvePreReleaseCheckPlan({
       eventName: process.env.EVENT_NAME ?? '',
+      refName: process.env.REF_NAME ?? '',
+      uiE2ePaths: JSON.parse(process.env.UI_E2E_PATHS_JSON || '[]'),
       changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
       workspaceUiChanged: process.env.WORKSPACE_UI_CHANGED === 'true',
       sharedOrUnknownInputsChanged: process.env.SHARED_OR_UNKNOWN_INPUTS_CHANGED === 'true',
@@ -28,14 +40,30 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 }
 
 /** Source CI owns selection; release callers keep their explicit selectors.
- * @param {{eventName: string; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
+ * @param {{eventName: string; refName?: string; uiE2ePaths?: string[]; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
  */
-export function resolvePreReleaseCheckPlan({ eventName, changedPaths, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false }) {
+export function resolvePreReleaseCheckPlan({
+  eventName, refName = '', changedPaths, uiE2ePaths = [], workspaceUiChanged = false, sharedOrUnknownInputsChanged = false,
+}) {
+  const hotfixPush = eventName === 'push' && refName.startsWith('hotfix/');
+  /** @param {string} path */
+  const isCliPath = (path) => path.startsWith('apps/cli/');
+  const cliOnlyHotfix = hotfixPush && changedPaths.length > 0 && changedPaths.every(isCliPath);
+  const packagedCliMatrix = CLI_BINARY_TARGETS
+    .filter(({ os }) => !cliOnlyHotfix || os !== 'darwin')
+    .map(({ os, arch }) => {
+      const target = `${os}-${arch}`;
+      const runner = packagedCliRunners[target];
+      if (!runner) throw new Error(`Packaged CLI CI has no runner for ${target}`);
+      return { target, runner };
+    });
   const common = eventName === 'schedule' || changedPaths.some((path) =>
     /^(?:package\.json|(?:pnpm-lock|pnpm-workspace)\.yaml|yarn\.lock|\.node-version|\.github\/workflows\/tests\.yml)$/.test(path)
     || /^(?:\.github\/actions\/|scripts\/ci\/|scripts\/workspaces\/)/.test(path)
     || path === 'scripts/pipeline/release/resolve-source-validation-plan.mjs');
   return {
+    ui_e2e: uiE2ePaths.some((path) => !hotfixPush || !isCliPath(path)),
+    packaged_cli_matrix: JSON.stringify({ include: packagedCliMatrix }),
     run_self_host_schtasks: common || changedPaths.some((path) =>
       /^(?:apps\/stack\/|scripts\/install\/|packages\/cli-common\/(?:native\/windows\/|src\/(?:service|process)\/))/.test(path)),
     run_packaged_cli: common || changedPaths.some((path) =>

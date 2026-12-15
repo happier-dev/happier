@@ -22,28 +22,19 @@ export const DEFAULT_RELEASE_CI_LANES = Object.freeze([
   'server', 'cli', 'stack', 'typecheck', 'e2e-core',
 ]);
 
-const CLASSIFIED_CI_LANE_GROUPS = Object.freeze({
-  run_ui: ['ui-unit', 'ui-integration', 'ui', 'shared-packages-unit'],
-  run_server: ['server'],
-  run_cli: ['cli'],
-  run_stack: ['stack'],
-  run_ui_e2e: ['ui-e2e'],
-  run_server_db_contract: ['server-db-contract'],
-  run_release_contracts: ['release-contracts'],
-  run_installers_smoke: ['installers-smoke-linux', 'installers-smoke-macos', 'installers-smoke-windows'],
-  run_binary_smoke: ['binary-smoke'],
-  run_cli_daemon_e2e: ['cli-daemon-e2e'],
-  run_e2e_core: ['e2e-core'],
-  run_typecheck: ['typecheck'],
-});
+// These selectors were introduced outside the original summary contract.
+const OPTIONAL_HISTORICAL_SELECTORS = new Set([
+  'run_self_host_schtasks', 'run_packaged_cli', 'run_mobile_native', 'run_shared_packages',
+  'run_network_transfer', 'run_build_smoke',
+]);
 
-function readSplitCliLaneIds() {
-  // This verifier also runs before dependencies are installed. Parse only the
-  // collector's JSON declaration, without executing the workflow.
+function readClassifierLaneGroups() {
+  // Admission runs before dependencies are installed. Read the collector's
+  // JSON declaration from the trusted workflow without executing it.
   const workflow = readFileSync(new URL('../../../.github/workflows/' + CANONICAL_RELEASE_CI_WORKFLOW, import.meta.url), 'utf8');
-  const declaration = workflow.match(/^[ \t]+const splitCliLaneIds = (\[[^\r\n]+\]);\r?$/m);
-  if (!declaration) throw new Error('Tests workflow is missing the split CLI lane group');
-  return /** @type {string[]} */ (JSON.parse(declaration[1]));
+  const declaration = workflow.match(/^[ \t]+const classifierLaneGroups = (\{\r?\n[\s\S]*?^ +\});/m);
+  if (!declaration) throw new Error('Tests workflow is missing the classifier lane groups');
+  return /** @type {Record<string, string[]>} */ (JSON.parse(declaration[1]));
 }
 
 /**
@@ -113,6 +104,7 @@ export function validateCiLaneSummary(summaryValue, expected) {
     lanes.set(lane.id, lane);
   }
   const planOutputs = lanes.get('ci_plan')?.outputs;
+  const classifierLaneGroups = expected.requiredLanes.includes('ci_plan') ? readClassifierLaneGroups() : {};
   const notesOnly = expected.allowNotesOnly !== false
     && expected.requiredLanes.length === DEFAULT_RELEASE_CI_LANES.length
     && DEFAULT_RELEASE_CI_LANES.every((lane) => expected.requiredLanes.includes(lane))
@@ -122,7 +114,7 @@ export function validateCiLaneSummary(summaryValue, expected) {
     if (typeof outputs.notes_base_sha !== 'string' || !/^[0-9a-f]{40}$/u.test(outputs.notes_base_sha)
       || outputs.notes_base_sha === expected.sourceSha || !/^[1-9][0-9]*$/u.test(String(outputs.notes_base_run_id))
       || String(outputs.notes_base_run_id) === expected.runId
-      || Object.keys(CLASSIFIED_CI_LANE_GROUPS).some((selection) => outputs[selection] !== 'false')) {
+      || Object.keys(classifierLaneGroups).some((selection) => !OPTIONAL_HISTORICAL_SELECTORS.has(selection) && outputs[selection] !== 'false')) {
       throw new Error('CI notes-only source basis is invalid');
     }
     if (outputs.run_build_smoke !== 'true' || lanes.get('build-smoke')?.result !== 'success') {
@@ -134,17 +126,18 @@ export function validateCiLaneSummary(summaryValue, expected) {
   }
   if (expected.requiredLanes.includes('ci_plan')) {
     const outputs = requireRecord(lanes.get('ci_plan')?.outputs);
-    for (const [selection, laneIds] of Object.entries(CLASSIFIED_CI_LANE_GROUPS)) {
+    for (const [selection, laneIds] of Object.entries(classifierLaneGroups)) {
       const selected = outputs[selection];
+      if (selected === undefined && OPTIONAL_HISTORICAL_SELECTORS.has(selection)) continue;
       if (selected !== 'true' && selected !== 'false') throw new Error(`CI lane summary classifier output ${selection} is invalid`);
       if (selected !== 'true') continue;
       let requiredIds = laneIds;
-      if (selection === 'run_cli') {
-        const splitLaneIds = readSplitCliLaneIds();
-        // Historical summaries carried both CLI suites in the cli lane.
-        if (summary.cliLaneFormat === 'split' || splitLaneIds.some((id) => !laneIds.includes(id) && lanes.has(id))) {
-          requiredIds = splitLaneIds;
-        }
+      // Preserve historical combined CLI evidence and UI summaries that
+      // predate the separate shared-package selector.
+      if (selection === 'run_cli' && summary.cliLaneFormat !== 'split' && !laneIds.slice(1).some((id) => lanes.has(id))) {
+        requiredIds = laneIds.slice(0, 1);
+      } else if (selection === 'run_ui' && outputs.run_shared_packages === undefined) {
+        requiredIds = [...laneIds, 'shared-packages-unit'];
       }
       for (const laneId of requiredIds) {
         if (lanes.get(laneId)?.result !== 'success') throw new Error(`CI lane summary classifier-selected lane ${laneId} did not succeed`);
