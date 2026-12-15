@@ -12,6 +12,7 @@ import { restoreApprovalAutomaticContextV1 } from '@happier-dev/protocol/actions
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { projectTargetActionApprovalInvocationV1, StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { isApprovalPersonReviewedV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { createTargetActionApprovalDecision, buildTargetActionApprovalDecisionResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ActionOperationCredentialUseV1Schema, projectActionFailureCauseV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -397,8 +398,11 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               ...(context?.executeHostReviewedChildAction ? { executeHostReviewedChildAction: context.executeHostReviewedChildAction } : {}),
               ...(externalActionContext ?? {}),
             };
+            // Replay consumes the admitted review: a check-only pass never admits host effects.
+            const personReviewed = isApprovalPersonReviewedV1(approved);
             replayContext.hostReviewedChild = createHostReviewedChildPortV1({
-              actionId: 'action.invoke', input: { action, input: approved.input }, context: replayContext, reviewAdmitted: true,
+              actionId: 'action.invoke', input: { action, input: approved.input }, context: replayContext,
+              ...(personReviewed ? { reviewAdmitted: true as const } : {}),
             });
             const approvalContext = restoreApprovalAutomaticContextV1(approved, approved.qualifiedActionId,
               replayContext, context?.actionAutomationPort);
@@ -430,7 +434,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               // The decision owner already claimed this Ask. The gate binds
               // its stored fingerprint to the operands about to execute.
               requestCurrentIntent: async () => ({
-                status: 'approved', fingerprint: approved.subjectFingerprint, artifactId,
+                status: 'approved', fingerprint: approved.subjectFingerprint, artifactId, personReviewed,
               }),
               approvalContext: { ...approvalContext,
                 ...(input.createFileDownloadPublisher ? { prepareFileDownload: input.createFileDownloadPublisher(approvalContext) } : {}),

@@ -3,7 +3,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { logExternalActionCurrentIntentMismatch } from '@/daemon/externalActions/externalActionPhase';
 import { createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createApprovalAutomaticChecksV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
-import type { ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
+import { isApprovalPersonReviewedV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readCurrentIntentMismatchFieldV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, projectApprovalExecutionOutcomeUnknownV1, type ActionFailureCauseV1, type ActionOperationCredentialUseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -139,6 +139,8 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
     artifactId?: string;
     /** Witnessed approval identity; null preserves an anonymous historical decision. */
     actor?: ActionActorV1 | null;
+    /** A durable replay's admitted review fact; live approvals leave it to this invocation's checks. */
+    personReviewed?: boolean;
     /** Captured host writer for the caller-visible outcome. */
     settleExecution?: (args: Readonly<{
       artifactId: string;
@@ -508,7 +510,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               automationNotices = intent.automationNotices;
               if (intent.status === 'approved' && intent.fingerprint === request.fingerprint) {
                 // Automatic checks alone never stand in for the person's approval.
-                currentIntentAdmitted = automaticChecks?.humanApprovalRequired !== false;
+                currentIntentAdmitted = intent.personReviewed ?? isApprovalPersonReviewedV1({ automaticChecks });
                 approvalArtifactId = intent.artifactId;
                 actor = intent.actor;
                 settleExecution = intent.settleExecution;

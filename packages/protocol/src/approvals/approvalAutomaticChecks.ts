@@ -126,6 +126,16 @@ export const ApprovalAutomaticChecksV1Schema = lazyZodSchema(() => z.strictObjec
 })));
 export type ApprovalAutomaticChecksV1 = z.infer<typeof ApprovalAutomaticChecksV1Schema>;
 
+/**
+ * Only a person's review admits the approved Action's own host effects. A
+ * check-only pass admits execution alone, live and on durable replay.
+ */
+export function isApprovalPersonReviewedV1(request: Readonly<{
+  automaticChecks?: Readonly<{ humanApprovalRequired: boolean }> | undefined;
+}>): boolean {
+  return request.automaticChecks?.humanApprovalRequired !== false;
+}
+
 /** A check-only pass is execution admission, never a forged person decision. */
 export function isApprovalRequestExecutionApproved(request: Readonly<{
   decision?: Readonly<{ kind: string }>;

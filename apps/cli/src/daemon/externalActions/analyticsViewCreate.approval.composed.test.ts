@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { createApprovalAutomaticChecksV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -173,6 +174,81 @@ it.each(['agent', 'mcp'] as const)('saves the Analytics View from the one approv
         expect(writes).toEqual([encodeAnalyticsViewArtifact(input)]);
     } finally {
         controller.abort();
+        await runtime.dispose();
+        await services.dispose();
+    }
+});
+
+it('keeps a check-only approval from standing in for a review when its durable replay saves a View', async () => {
+    const approvalId = 'analytics-view-check-only-approval';
+    const artifactId = '801966f3-d5b5-48ed-ac17-4bdfb457dd53';
+    const write = {
+        header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Recent orders' },
+        body: JSON.stringify({ v: 1, source: { kind: 'database-query' }, presentation: { kind: 'table' } }),
+    };
+    const writes: unknown[] = [];
+    const childAsks: unknown[] = [];
+    const services = createProductionPluginInvocationServiceOwners({
+        invokeContributedAction: async () => { throw new Error('Unexpected nested plugin Action'); },
+        // The person set the document write to Require; only their review may admit it.
+        actionExecutor: createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                'artifact.create': { approvalRequiredSurfaces: ['cli', 'agent', 'mcp', 'api'] } } }),
+            approvalsCreate: async request => { childAsks.push(request); return { artifactId: 'second-approval' }; },
+            artifactAction: async ({ input }) => {
+                writes.push(input);
+                return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+            },
+        }),
+    });
+    const runtime = createExternalActionRuntime('global', ANALYTICS_VIEWS_PLUGIN_ID,
+        async context => { await context.services.actions.execute('artifact.create', write); },
+        undefined, undefined, undefined, services, 'writesRemote', undefined,
+        { localId: ANALYTICS_VIEW_ACTION_IDS.create, sourceCustody: { kind: 'development', registeredRootId: 'analytics-views-fixture' } });
+    const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({
+        registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {},
+    });
+    let stored: TargetActionApprovalRequestV1 | null = null;
+    const read = async () => stored;
+    const replay = createDaemonExternalActionContributedApprovalReplay({
+        credentials: { token: 'fixture', encryption: null }, acquireRuntimeRegistryLease,
+        isApprovalExecutionOriginCurrent: async () => true,
+        targetActionApprovals: {
+            targetActionApprovalsGet: read,
+            targetActionApprovalsUpdate: async ({ request }) => {
+                stored = TargetActionApprovalRequestV1Schema.parse(request);
+                return { ok: true };
+            },
+        },
+    });
+    const executor = createActionExecutor({
+        invokeContributedAction: createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
+            requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+                create: async request => { stored = request; return { artifactId: approvalId }; }, read,
+            }) }),
+        approvalsGet: read, targetActionApprovalReplay: replay,
+    });
+    try {
+        await expect(executor.execute('action.invoke', {
+            action: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.create },
+            input: { title: 'Recent orders', source: { kind: 'database-query' }, presentation: { kind: 'table' } },
+        }, {
+            surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+            serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: 'account-1',
+            executionRunTargetMachineId: 'machine-local',
+        })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: approvalId } });
+        // The automatic checks passed without asking the person: execution is admitted, review is not.
+        stored = TargetActionApprovalRequestV1Schema.parse({ ...stored, status: 'approved', automaticChecks: {
+            ...createApprovalAutomaticChecksV1({ status: 'ready', subjects: [], before: [], after: [] }, false), phase: 'passed' } });
+        const result = await executor.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'account-1',
+        });
+        const evidence = JSON.stringify({ result, execution: (await read())?.execution, childAsks });
+        expect(writes, evidence).toEqual([]);
+        // The person's Require preference still decides: the write asks or refuses, never runs silently.
+        expect(childAsks.length > 0 || (await read())?.execution?.ok === false, evidence).toBe(true);
+    } finally {
         await runtime.dispose();
         await services.dispose();
     }
