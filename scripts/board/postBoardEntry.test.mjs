@@ -605,6 +605,27 @@ test('daily rotation is the default only for the canonical board of the posting 
   assert.ok(!(await fs.readFile(canonical, 'utf8')).includes(old));
 });
 
+test('screening stops at proven senders but follows unresolved actions into the rotation archive', async t => {
+  const stamp = utcHeading(Date.now() - 60_000);
+  const heading = sender => `### ${stamp} UTC — ${sender} → P03 ORCH — CLAIM — handoff\n\n`;
+  const f = await fixture(t, header + heading('WRITER') + heading('LIVE') + '<!--\n' + heading('ARCHIVED') + '-->\n');
+  const archive = path.join(f.directory, 'board-archive', `HANDOFF-before-${stamp.slice(0, 10)}.md`);
+  await seed(f.directory, { [path.relative(f.directory, archive)]: heading('ARCHIVED') });
+  const readFile = fs.readFile.bind(fs);
+  let archiveReads = 0;
+  t.mock.method(fs, 'readFile', (target, ...args) => {
+    if (path.resolve(String(target)) === archive) archiveReads++;
+    return readFile(target, ...args);
+  });
+  for (const recipient of ['LIVE', 'ARCHIVED']) {
+    const entry = `### ${stamp} UTC — WRITER → ${recipient} (act) — ASK — refresh\nBody\n`;
+    await fs.writeFile(f.entryFile, entry);
+    await postBoardEntry(f.board, f.entryFile);
+    assert.ok((await fs.readFile(f.board, 'utf8')).includes(entry));
+    assert.equal(archiveReads, recipient === 'LIVE' ? 0 : 1);
+  }
+});
+
 test('a board that covers the live window screens (act) addressees without reading rotation archives', async t => {
   const now = Date.now();
   const heading = (time, sender) => `### ${utcHeading(time)} UTC — ${sender} → P03 ORCH — CLAIM — handoff\n\n`;

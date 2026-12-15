@@ -48,8 +48,7 @@ export function parseBoardHeading(heading) {
   return { sender: sender.trim(), to, entries: addresseeEntries(to), kind, subject };
 }
 
-export function readBoardEntries(content, continuation = {}) {
-  const posts = [];
+function* boardEntries(content, continuation = {}) {
   let entry;
   let { fence, comment = false } = continuation;
   for (const line of content.split(/\r?\n/u)) {
@@ -65,17 +64,21 @@ export function readBoardEntries(content, continuation = {}) {
     fence = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
     if (fence) continue;
     if (line.startsWith('### ')) {
+      if (entry) yield entry;
       const parsed = parseBoardHeading(line);
       entry = parsed ? { heading: line, ...parsed, body: [] } : undefined;
-      if (entry) posts.push(entry);
     } else entry?.body.push(line);
   }
   Object.assign(continuation, { fence, comment });
-  return posts;
+  if (entry) yield entry;
+}
+
+export function readBoardEntries(content, continuation) {
+  return [...boardEntries(content, continuation)];
 }
 
 export function readBoardHeadings(content, continuation) {
-  return readBoardEntries(content, continuation).map(({ body, ...heading }) => heading);
+  return Array.from(boardEntries(content, continuation), ({ body, ...heading }) => heading);
 }
 
 /** The owning lane marks a full cut explicitly. Board prose is advisory. */
@@ -204,7 +207,8 @@ export async function liveBoardArchives(board, cutoff) {
 /** Known names come from existing sources only: report and lane-folder names on the report
  * surfaces above, plan brief names, board senders (the board posted to and the archive), and
  * CHARTER leads. Action routing uses recent authorship or the active roster. */
-async function inspectNames(board, exactNames, needsLive) {
+async function inspectNames(board, headings, entries, actions) {
+  const exactNames = new Set(entries.map(item => actionAddressee(item) ? item.base : item.raw));
   const known = new Set();
   const suggestions = new Set();
   const ended = new Map();
@@ -236,25 +240,38 @@ async function inspectNames(board, exactNames, needsLive) {
   const live = new Map();
   const now = Date.now();
   const cutoff = now - LIVE_LOOKBACK_MS;
+  // Only unresolved names and ended-lane successor suggestions need older history.
+  const missing = new Set(headings.map(({ sender }) => nameKey(sender)));
+  for (const item of entries) {
+    if (!isAllLeads(item)) for (const name of item.names) missing.add(nameKey(name));
+  }
+  for (const name of missing) if (known.has(name)) missing.delete(name);
+  const missingLive = new Set(actions.map(item => liveNameKey(item.base)));
   // Rotation moves only posts older than its cutoff, so once the live board holds a post from
   // before the lookback, every archive is older still: archives are read only when it does not.
   let covered = false;
   const files = async function* () {
     yield board;
-    if (needsLive && !covered) yield* await liveBoardArchives(board, cutoff);
+    if (actions.length && !covered) yield* await liveBoardArchives(board, cutoff);
     yield ARCHIVED_BOARD_PATH;
   };
-  for await (const file of files()) {
+  history: for await (const file of files()) {
     // The main board precedes the rotation archive for successor suggestions.
-    for (const parsed of readBoardHeadings(await read(file))) {
-      known.add(nameKey(parsed.sender));
+    for (const parsed of boardEntries(await read(file))) {
+      const name = nameKey(parsed.sender);
+      known.add(name);
+      missing.delete(name);
       suggestions.add(parsed.sender);
       if (parsed.kind === 'CLAIM') claims.push(parsed.sender);
       const stamp = /^### (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/u.exec(parsed.heading);
       const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
       const key = liveNameKey(parsed.sender);
       if (file === board && when < cutoff) covered = true;
-      if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) live.set(key, parsed.sender);
+      if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) {
+        live.set(key, parsed.sender);
+        missingLive.delete(key);
+      }
+      if (!ended.size && !missing.size && !missingLive.size) break history;
     }
   }
   const tables = /^(?:\|\s*\*\*(.+?)\*\*\s*\|)/gmu;
@@ -308,7 +325,7 @@ async function screenEntry(board, entry) {
   const actions = entriesToScreen.filter(actionAddressee);
   let names;
   try {
-    names = await inspectNames(board, new Set(entriesToScreen.map(item => actionAddressee(item) ? item.base : item.raw)), actions.length > 0);
+    names = await inspectNames(board, headings, entriesToScreen, actions);
   } catch (error) {
     if (actions.length) throw new Error(`Cannot verify (act) addressees against the board and active roster: ${error.message}`, { cause: error });
     console.error(`Warning: could not inspect lane names and reports (${error.code ?? error.name}); name and ended-lane checks skipped.`);
@@ -325,13 +342,12 @@ async function screenEntry(board, entry) {
         return `${name} has ended (${report.file}: ${report.line})${successor ? `; its successor is ${successor}` : ''}`;
       };
       for (const item of entries.filter(actionAddressee)) {
+        if (!endedEntries.includes(item) && names.live.has(liveNameKey(item.base))) continue;
         const live = [...names.live.values()];
         const closest = closestNames(item.base, live, false);
         const suggestions = closest.length ? ` Closest live names: ${closest.join(', ')}.` : '';
         if (endedEntries.includes(item)) throw new Error(`${describe(item)}.${suggestions}`);
-        if (!names.live.has(liveNameKey(item.base))) {
-          throw new Error(`Refusing (act) for ${item.base}: no board post in the last 24 hours and no active-leads roster entry.${suggestions}`);
-        }
+        throw new Error(`Refusing (act) for ${item.base}: no board post in the last 24 hours and no active-leads roster entry.${suggestions}`);
       }
       if (endedEntries.length && endedEntries.length === entries.length) {
         throw new Error(`Refusing a post whose addressees have all ended: ${endedEntries.map(describe).join('; ')}. Address the successor or route to a live owner.`);
