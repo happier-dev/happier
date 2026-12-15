@@ -410,6 +410,7 @@ export async function runDevTargetCommand(
     ? await resolveAdmissionCheckoutTree(sourceDir, { env, signal }) : '';
   const remoteCommand = buildRemoteExecCommand(target, {
     executionId,
+    arrivedAt: env.HAPPIER_COMMIT_GATE_ARRIVED_AT,
     cwd,
     toolingRepoDir,
     commandArgs,

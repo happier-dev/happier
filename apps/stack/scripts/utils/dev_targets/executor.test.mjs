@@ -133,6 +133,38 @@ test('placed reload uses its admitted tooling while mirror reload prepares its w
   assert.doesNotMatch(command, /remote_(?:dependency_bootstrap|validation_preparation)\.mjs/);
 });
 
+test('placed reload carries the original arrival through the SSH environment', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-arrival-' });
+  const queuedAt = '1797232500000';
+  const authoredAt = '1797232501000';
+  const arrival = async (carried, environment) => {
+    let remoteCommand;
+    const result = await runDevTargetCommand({
+      target, stackBaseDir: fixture.root, toolingRepoDir: '/home/dev/committed-stack-tooling',
+      commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
+        './apps/stack/scripts/runtime/launch/prepareSourceRuntimeReload.mjs', '--worker',
+        JSON.stringify({ args: ['--queue-first'] })],
+      syncAlreadyVerified: true, dependencyAdmission: 'skip', provenance: 'skip', controlStdin: true,
+      env: { HAPPIER_COMMIT_GATE_ARRIVED_AT: carried }, environment,
+    }, {
+      spawnProcess: ({ args }) => {
+        remoteCommand = args.at(-1);
+        return { completion: Promise.resolve({ code: 0, signal: null }) };
+      },
+    });
+    assert.equal(result.code, 0);
+    assert.match(remoteCommand, /--queue-first/u);
+    // The exported assignment is nested inside SSH's shell quoting.
+    return /export HAPPIER_COMMIT_GATE_ARRIVED_AT=\D{0,200}?(\d+)/u.exec(remoteCommand)?.[1];
+  };
+
+  assert.equal(await arrival(queuedAt), queuedAt);
+  assert.equal(await arrival(queuedAt, { HAPPIER_COMMIT_GATE_ARRIVED_AT: authoredAt }), authoredAt);
+  const started = Date.now();
+  const fresh = Number(await arrival('invalid'));
+  assert.ok(fresh >= started && fresh <= Date.now(), 'the dispatch gives the run one fresh arrival');
+});
+
 test('remote preparation retries refused multiplex admission but never an ambiguous command disconnect', async () => {
   for (const refused of [true, false]) {
     const calls = [];

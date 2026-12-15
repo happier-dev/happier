@@ -1978,7 +1978,8 @@ const RUN_ADMISSION_DURATION_KEYS = ['HAPPIER_ADMISSION_DURATION_CLASS', 'HAPPIE
 
 export function buildRemoteExecCommand(
   target,
-  { executionId, cwd = '.', commandArgs, environment = {}, preparation = null, commandPolicy = null, admissionClass = '', admissionMode = 'wait', lifetimeStdin = false, controlStdin = false, toolingRepoDir } = {},
+  { executionId, arrivedAt, cwd = '.', commandArgs, environment = {}, preparation = null, commandPolicy = null,
+    admissionClass = '', admissionMode = 'wait', lifetimeStdin = false, controlStdin = false, toolingRepoDir } = {},
 ) {
   if (toolingRepoDir) target = { ...target, repoDir: toolingRepoDir };
   let args = Array.isArray(commandArgs) ? commandArgs.map(String) : [];
@@ -2004,7 +2005,8 @@ export function buildRemoteExecCommand(
       args = [args[0], args[1], policy.admissionScript];
     }
     // The run's one arrival covers its preparation and its payload admission.
-    const runArrival = environment.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now());
+    const carriedArrival = Number(environment.HAPPIER_COMMIT_GATE_ARRIVED_AT ?? arrivedAt);
+    const runArrival = Number.isSafeInteger(carriedArrival) && carriedArrival > 0 ? carriedArrival : Date.now();
     const body = ['set -euo pipefail', `cd -- ${posixQuote(repoDir)}`,
       `export HAPPIER_COMMIT_GATE_ARRIVED_AT=${posixQuote(runArrival)}`];
     const defaultBuildMode = environment.HAPPIER_WORKSPACE_BUILD_MODE ?? preparation?.defaultBuildMode
