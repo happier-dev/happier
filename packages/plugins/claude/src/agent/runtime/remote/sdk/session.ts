@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
 import { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createClaudeMcpUsageWitness } from './mcpUsage.js';
+import { createClaudeMcpUsageWitness, type ClaudeMcpNativeInventory } from './mcpUsage.js';
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
 import { CLAUDE_MCP_CONFIG_UNAVAILABLE_CODE, readClaudeMcpStartupFailure } from '../../../mcp/managedPolicy.js';
 import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -876,7 +876,12 @@ export function createClaudeAgentSdkTurnOperations(
     let adoptedQuery: ClaudeSdkQuery | null = null;
     let disposeQuery: ClaudeSdkQuery | null = null;
     // `startedAtOpen`: launched ahead of the Session's first prompt and not yet prompted.
-    let retainedIdleQuery: Readonly<{ query: ClaudeSdkQuery; unpublishedLaunchEffort: string | null; startedAtOpen?: true }> | null = null;
+    let retainedIdleQuery: Readonly<{
+        query: ClaudeSdkQuery;
+        unpublishedLaunchEffort: string | null;
+        startedAtOpen?: true;
+        mcpInventory?: ClaudeMcpNativeInventory;
+    }> | null = null;
     let activeProviderTask: Readonly<{ taskId: string; ownerScope?: object }> | null = null;
     const cancelledQueries = new WeakMap<ClaudeSdkQuery, string>();
     let activeCompletion: DeferredCompletion | null = null;
@@ -901,11 +906,15 @@ export function createClaudeAgentSdkTurnOperations(
     let currentOutputSchema: Parameters<AgentSessionRuntime['send']>[0]['input']['outputSchema'];
 
     /** Keeps a settled query's live process for the next prompt; only the newest live query qualifies. */
-    function retainIdleQueryForNextTurn(query: ClaudeSdkQuery, unpublishedLaunchEffort: string | null): boolean {
+    function retainIdleQueryForNextTurn(
+        query: ClaudeSdkQuery,
+        unpublishedLaunchEffort: string | null,
+        mcpInventory: ClaudeMcpNativeInventory | undefined,
+    ): boolean {
         if (runtimeDisposed || disposeQuery !== query || query.readExitResult() !== null) return false;
         // A cancellation belonged to the settled turn; the next turn on this process starts clean.
         cancelledQueries.delete(query);
-        retainedIdleQuery = { query, unpublishedLaunchEffort };
+        retainedIdleQuery = { query, unpublishedLaunchEffort, mcpInventory };
         return true;
     }
 
@@ -2005,8 +2014,11 @@ export function createClaudeAgentSdkTurnOperations(
         completion: DeferredCompletion,
         turnId: string | null,
         launchEffort?: string | null,
+        mcpInventory?: ClaudeMcpNativeInventory,
     ): Promise<void> {
-        const mcpUsage = createClaudeMcpUsageWitness(Object.keys(params.mcpServers ?? {}).filter(name => name !== 'happier'), Date.now());
+        const mcpUsage = createClaudeMcpUsageWitness(
+            Object.keys(params.mcpServers ?? {}).filter(name => name !== 'happier'), Date.now(), mcpInventory,
+        );
         const skillUsage = createClaudeSkillUsageWitness();
         let sawResult = false;
         let retainQueryForNextTurn = false;
@@ -2381,7 +2393,7 @@ export function createClaudeAgentSdkTurnOperations(
                     // query superseded it or a launch-only setting change invalidates it
                     // (`invalidateRetainedQueryReuse`).
                     if (!shouldContinueForBackgroundTasks) {
-                        retainQueryForNextTurn = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort);
+                        retainQueryForNextTurn = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort, mcpUsage.readReusableInventory());
                     }
                     const assistantMessageId = readForegroundTurnId() && completedMessageCandidate
                         && message.isSynthetic !== true
@@ -2412,7 +2424,7 @@ export function createClaudeAgentSdkTurnOperations(
                         // The local cancellation already ended this turn, so a next prompt may have
                         // opened a newer query before this trailing result landed. Only the newest
                         // query may be retained; an already-superseded one is disposed below.
-                        retainQueryForNextTurn = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort);
+                        retainQueryForNextTurn = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort, mcpUsage.readReusableInventory());
                         return;
                     }
                     if (activeQuery === turnQuery) activeQuery = null;
@@ -2979,7 +2991,9 @@ export function createClaudeAgentSdkTurnOperations(
                         providerActivityLedger.resumeQueryObservation(retainedQuery);
                         if (pendingSubmission === submission) pendingSubmission = null;
                         disposeQuery = retainedQuery;
-                        void consumeTurnMessages(retainedQuery, completion, submittedTurnId, retained.unpublishedLaunchEffort);
+                        void consumeTurnMessages(
+                            retainedQuery, completion, submittedTurnId, retained.unpublishedLaunchEffort, retained.mcpInventory,
+                        );
                         // A retained process emits no new SessionStart, which is where a relaunch
                         // retried an unacquired ordered-source baseline; retry it at this prompt instead.
                         const pendingSource = orderedSourceBinding;

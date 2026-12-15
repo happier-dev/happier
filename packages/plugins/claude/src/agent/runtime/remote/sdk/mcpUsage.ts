@@ -3,12 +3,24 @@ import type { SDKMessage } from '../../../sdk/types.js';
 import { readClaudeTaskLifecycleEnvelope } from '../../../transcripts/taskNotification.js';
 import { isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
 
-/** Native init and the successful foreground stream witness this window only. */
-export function createClaudeMcpUsageWitness(serverNames: readonly string[], startMs: number) {
-    let inventory: Set<string> | null = null;
-    let toolInventory: Set<string> | null = null;
-    let deferredServers = new Set<string>();
-    let nativeServerNames = new Set(serverNames);
+export type ClaudeMcpNativeInventory = Readonly<{
+    servers: ReadonlySet<string>;
+    tools: ReadonlySet<string>;
+    deferredServers: ReadonlySet<string>;
+    nativeServerNames: ReadonlySet<string>;
+}>;
+
+/** A live query advertises native inventory at init. Tool use is observed per foreground turn. */
+export function createClaudeMcpUsageWitness(
+    serverNames: readonly string[],
+    startMs: number,
+    initialInventory?: ClaudeMcpNativeInventory,
+) {
+    let reusableInventory = initialInventory;
+    let inventory = initialInventory?.servers ?? null;
+    let toolInventory = initialInventory?.tools ?? null;
+    let deferredServers = initialInventory?.deferredServers ?? new Set<string>();
+    let nativeServerNames = initialInventory?.nativeServerNames ?? new Set(serverNames);
     let incomplete = false;
     let queuedTurnCount: number | null = null;
     const calls = new Map<string, string>();
@@ -28,6 +40,7 @@ export function createClaudeMcpUsageWitness(serverNames: readonly string[], star
             }
             if (readClaudeTaskLifecycleEnvelope(message)) incomplete = true;
             if (message.type === 'system' && message.subtype === 'init') {
+                reusableInventory = undefined;
                 if (!Array.isArray(message.tools) || !message.tools.every(tool => typeof tool === 'string')) { incomplete = true; return; }
                 const next = new Set<string>();
                 const nextTools = new Set<string>();
@@ -61,6 +74,9 @@ export function createClaudeMcpUsageWitness(serverNames: readonly string[], star
                 inventory = next;
                 toolInventory = nextTools;
                 deferredServers = nextDeferred;
+                if (!incomplete && serverNames.every(name => next.has(name))) {
+                    reusableInventory = { servers: next, tools: nextTools, deferredServers: nextDeferred, nativeServerNames };
+                }
             }
             if (message.type !== 'assistant') return;
             if (message.parent_tool_use_id != null) incomplete = true;
@@ -82,6 +98,7 @@ export function createClaudeMcpUsageWitness(serverNames: readonly string[], star
                 counts.set(server, (counts.get(server) ?? 0) + 1);
             }
         },
+        readReusableInventory() { return reusableInventory; },
         finish(endMs: number, settled: boolean) {
             const witnessedInventory = inventory;
             return { window: { startMs, endMs }, queuedTurnCount,

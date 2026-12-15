@@ -69,13 +69,30 @@ describe('Claude native MCP witness → retained evidence → Coach remedy', () 
                     ...(shape === 'queue-observed' ? { queued_turn_count: 0 } : {}),
                     session_id: 'native-session', usage: {}, modelUsage: {} });
                 await operations.waitForProviderTurnCompletion();
+                if (shape === 'native-connectors') {
+                    const [native] = exec.processes;
+                    expect(native).toBeDefined();
+                    vi.setSystemTime(Date.now() + 1);
+                    operations.beginProviderTurn('host-turn-continued');
+                    await operations.sendProviderTurnPrompt('Reply again without tools.');
+                    expect(native!.written).toContainEqual(expect.objectContaining({ type: 'user',
+                        message: expect.objectContaining({ content: 'Reply again without tools.' }) }));
+                    // The same native query emits its tool inventory once, at init.
+                    await native!.emit({ type: 'result', subtype: 'success', is_error: false, result: 'ready again',
+                        session_id: 'native-session', usage: {}, modelUsage: {} });
+                    await operations.waitForProviderTurnCompletion();
+                }
                 await Promise.all(writes);
                 const detail = projectSessionUsageWorkEvidence({ id: 'mcp-session', metadata: null, agentState: null }, retained);
                 const usage = detail.coach?.detail?.mcpUsage;
                 const complete = shape === 'native-connectors' || shape === 'deferred' || shape === 'queue-observed';
-                expect(usage).toMatchObject([{ v: 2, coverage: complete ? 'complete' : 'partial', turnId: 'host-turn',
+                expect(usage?.[0]).toMatchObject({ v: 2, coverage: complete ? 'complete' : 'partial', turnId: 'host-turn',
                     queuedTurnCount: shape === 'queue-observed' ? 0 : null,
-                    bindings: [{ bindingId: 'binding', catalogRevision: 40, toolCallCount: 0, schemaBytes: null }] }]);
+                    bindings: [{ bindingId: 'binding', catalogRevision: 40, toolCallCount: 0, schemaBytes: null }] });
+                if (shape === 'native-connectors') {
+                    expect(usage?.[1]).toMatchObject({ turnId: 'host-turn-continued',
+                        bindings: [{ bindingId: 'binding', toolCallCount: 0 }] });
+                }
                 expect(JSON.stringify(retained)).not.toContain('native_connector');
                 // The period ends exclusively. Include evidence retained at the observation clock.
                 const asOfMs = Date.now();
