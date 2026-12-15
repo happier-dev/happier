@@ -461,6 +461,85 @@ test('writer and watcher deliver tagged recipients once and wake every action re
   }
 });
 
+test('action-only watch records an informational post silently, then delivers a new action', { timeout: 15000 }, async (t) => {
+  const f = await fixture(t);
+  const backlog = heading('Programme (act)', 'ASK', 'already on the board');
+  const info = heading('Programme (info), Other (act)', 'CLAIM', 'informational progress');
+  const moreInfo = heading('Programme (info)', 'CLAIM', 'informational progress in the action batch');
+  const action = heading('Programme (act)', 'ASK', 'next action');
+  await fs.writeFile(f.board, backlog + '\n');
+
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const changes = fs.watch(f.root, { signal: controller.signal });
+  const waitForRecord = async (item) => {
+    for (;;) {
+      const { value: { filename } } = await changes.next();
+      if (filename === path.basename(f.seen) && (await fs.readFile(f.seen, 'utf8')).includes(JSON.stringify(item) + '\n')) return;
+    }
+  };
+  const initialized = waitForRecord({ baseline: true });
+  const running = start(t, f, ['--action-only'], 10000, false);
+  const earlyExit = running.done.then(() => assert.fail('watch exited before an actionable post arrived'));
+  await Promise.race([initialized, earlyExit]);
+  const recordedInfo = waitForRecord({ heading: info });
+  await fs.appendFile(f.board, info + '\n');
+  await Promise.race([recordedInfo, earlyExit]);
+  await fs.appendFile(f.board, `${moreInfo}\n${action}\n`);
+  assert.deepEqual(await running.done, [action]);
+  const seen = (await fs.readFile(f.seen, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(seen.flatMap(item => item.heading ? [item.heading] : []), [backlog, info, moreInfo, action]);
+  // Re-arm the same cursor. An entirely quiet expiry emits zero lines.
+  assert.deepEqual(await start(t, f, ['--action-only'], 120).done, []);
+});
+
+test('action-only watch distinguishes legacy asks, addressed urgent and ruling posts, and relevant broadcasts', async (t) => {
+  const f = await fixture(t);
+  const foreignBroadcast = heading('ALL leads', 'URGENT', 'nl1 outage');
+  const urgentBroadcast = heading('ALL leads', 'URGENT', 'nl3 outage');
+  const rulingBroadcast = heading('ALL leads', 'RULING', 'nl3 decision');
+  const urgent = heading('Programme (info)', 'URGENT', 'addressed emergency');
+  const ruling = heading('Other, Programme', 'RULING', 'authoritative decision');
+  const infoRuling = heading('Other (act), Programme (info)', 'RULING', 'decision for someone else');
+  const unrelated = heading('Other (info)', 'RULING', 'unrelated decision');
+  const self = heading('Programme (act)', 'ASK', 'own post').replace('— Writer →', '— Programme →');
+  const ask = heading('Programme, Other', 'ASK', 'legacy first recipient');
+  const cc = heading('Other, Programme', 'ASK', 'legacy cc recipient');
+  const claim = heading('Programme', 'CLAIM', 'ordinary claim');
+  await fs.writeFile(f.board, [
+    foreignBroadcast, 'affects: nl1', urgentBroadcast, 'affects: nl3', rulingBroadcast, 'affects: nl3',
+    urgent, ruling, infoRuling, unrelated, self, ask, cc, claim, '',
+  ].join('\n'));
+
+  assert.deepEqual(await start(t, f, ['--action-only', '--affects', 'nl3', '--wake-regex', 'ordinary claim']).done,
+    [urgentBroadcast, rulingBroadcast, urgent, ruling, ask]);
+});
+
+test('action-only watch exposes a terminal lane report and a watcher failure', async (t) => {
+  const f = await fixture(t);
+  const report = path.join(f.root, 'lanes', 'LANE.md');
+  await fs.writeFile(report, 'STATUS: DONE — completed\n');
+  assert.deepEqual(await start(t, f, ['--action-only']).done, [`${report}: STATUS: DONE — completed`]);
+  await fs.writeFile(report, 'STATUS: BLOCKED — prerequisite missing\n');
+  assert.deepEqual(await start(t, f, ['--action-only']).done, [`${report}: STATUS: BLOCKED — prerequisite missing`]);
+
+  const missingBoard = path.join(f.root, 'missing', 'BOARD.md');
+  await assert.rejects(start(t, { ...f, board: missingBoard }, ['--action-only']).done, /exit 1: .*ENOENT/);
+});
+
+test('action-only watch delivers relevant broadcasts and first-addressed untagged HOLDs', async (t) => {
+  const f = await fixture(t);
+  const relevant = heading('ALL leads', 'HOLD', 'nl3 maintenance');
+  const foreign = heading('ALL leads', 'HOLD', 'nl1 maintenance');
+  const first = heading('Programme, Other', 'HOLD', 'direct pause');
+  const cc = heading('Other, Programme', 'HOLD', 'cc-only pause');
+  const info = heading('Programme (info)', 'HOLD', 'informational copy');
+  const action = heading('Other (info), Programme (act)', 'HOLD', 'tagged pause');
+  await fs.writeFile(f.board, [relevant, 'affects: nl3', foreign, 'affects: nl1', first, cc, info, action, ''].join('\n'));
+
+  assert.deepEqual(await start(t, f, ['--action-only', '--affects', 'nl3'], 120).done, [relevant, first, action]);
+});
+
 test('writer refuses a semicolon between role-tagged recipients', async (t) => {
   const f = await fixture(t);
   const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));

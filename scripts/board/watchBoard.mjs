@@ -5,7 +5,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { defaultBoard, readBoardHeadings } from './postBoardEntry.mjs';
 
-const usage = 'Usage: node scripts/board/watchBoard.mjs [--board <path> (default: the canonical BOARD.md; the archived handoff board only when named)] --name <caller> [--name <watched-lane>] [--self-name <sender-alias>] --seen <caller.jsonl> --heartbeat-ms <ms> [--reports <directory-or-*.md>] [--wake-regex <regex>] [--wake-on-backlog] [--affects <host|resource> ...]';
+const usage = 'Usage: node scripts/board/watchBoard.mjs [--board <path> (default: the canonical BOARD.md; the archived handoff board only when named)] --name <caller> [--name <watched-lane>] [--self-name <sender-alias>] --seen <caller.jsonl> --heartbeat-ms <ms> [--reports <directory-or-*.md>] [--action-only] [--wake-regex <regex>] [--wake-on-backlog] [--affects <host|resource> ...]';
 
 const reportVerdict = line => line.replace(/^#+\s*/, '').replaceAll('**', '').replace(/^status:?\s*/i, '');
 const markdownCells = line => line.trim().slice(1).replace(/\|$/, '').split('|')
@@ -43,9 +43,11 @@ async function main() {
     'self-name': { type: 'string', multiple: true },
     seen: { type: 'string' }, reports: { type: 'string', multiple: true },
     'heartbeat-ms': { type: 'string' }, 'wake-regex': { type: 'string' },
+    'action-only': { type: 'boolean' },
     'wake-on-backlog': { type: 'boolean' }, affects: { type: 'string', multiple: true },
   } });
   const heartbeat = Number(values['heartbeat-ms']);
+  const actionOnly = values['action-only'];
   if (!values.name?.length || !values.seen || !Number.isSafeInteger(heartbeat) || heartbeat <= 0) throw new Error(usage);
   const boards = [...new Set((values.board ?? [defaultBoard]).map((board) => path.resolve(board)))];
   const roots = [...new Set((values.reports ?? ['lanes/*.md']).map((root) => path.resolve(root.replace(/[\\/]\*\.md$/, ''))))];
@@ -214,21 +216,33 @@ async function main() {
       for (const { heading, sender, entries, kind } of headings) {
         // Exact names only: a post that merely mentions a lane never reaches it.
         const addressed = (entry) => entry !== undefined && [...entry.names].some((name) => names.has(name));
+        const directlyAddressed = entries.some(addressed);
         const broadcast = entries.some((entry) => entry.raw.toLowerCase() === 'all leads') && ['URGENT', 'RULING', 'HOLD'].includes(kind);
-        if (!broadcast && !entries.some(addressed)) continue;
+        if (!broadcast && !directlyAddressed) continue;
         if (seen.has(heading)) continue;
         await record({ heading });
         seen.add(heading);
         if (silent) continue;
-        process.stdout.write(heading + '\n');
         const isRoleTagged = entries.some((entry) => entry.role);
-        const elsewhere = broadcast && !entries.some(addressed) && !concerns(content, heading);
-        // Keep legacy untagged delivery and resource broadcasts on their existing rules.
-        const wakesNow = isRoleTagged && (!broadcast || entries.some(addressed))
-          ? entries.some((entry) => entry.role === 'act' && addressed(entry))
-          : !(!addressed(entries[0]) && ['RESULT', 'CLAIM'].includes(kind)) && (addressed(entries[0])
+        const actionAddressed = entries.some((entry) => entry.role === 'act' && addressed(entry));
+        const firstAddressed = addressed(entries[0]);
+        let wakesNow;
+        if (actionOnly) {
+          wakesNow = actionAddressed
+            || (['ASK', 'HOLD'].includes(kind) && !isRoleTagged && firstAddressed)
+            || (kind === 'URGENT' && directlyAddressed)
+            || (kind === 'RULING' && entries.some((entry) => entry.role !== 'info' && addressed(entry)))
+            || (broadcast && concerns(content, heading));
+        } else if (isRoleTagged && (!broadcast || directlyAddressed)) {
+          wakesNow = actionAddressed;
+        } else {
+          const elsewhere = broadcast && !directlyAddressed && !concerns(content, heading);
+          wakesNow = !(!firstAddressed && ['RESULT', 'CLAIM'].includes(kind)) && (firstAddressed
             || (!elsewhere && ['ASK', 'URGENT', 'HOLD', 'LIFTED', 'RULING'].includes(kind)) || wakeRegex?.test(heading));
-        if (!selfNames.has(sender) && wakesNow) wake = true;
+        }
+        const shouldWake = !selfNames.has(sender) && wakesNow;
+        if (!actionOnly || shouldWake) process.stdout.write(heading + '\n');
+        if (shouldWake) wake = true;
       }
     }
     // Persist initialization even when there were no current items to record.
@@ -246,7 +260,10 @@ async function main() {
     if (await scan(true)) return;
     for (;;) {
       if (watchError) throw watchError;
-      if (expired) { process.stdout.write('HEARTBEAT\n'); return; }
+      if (expired) {
+        if (!actionOnly) process.stdout.write('HEARTBEAT\n');
+        return;
+      }
       if (pending.size === 0) await new Promise((resolve) => { notify = resolve; });
       notify = undefined;
       const changed = pending;
