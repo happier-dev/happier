@@ -190,12 +190,12 @@ describe('featureLocalPolicy', () => {
         })).toBe(true);
     });
 
-    it('keeps pets.companion disabled by default even when experiments are on', () => {
+    it('offers pets.companion by default without experiments', () => {
         expect(resolveLocalFeaturePolicyEnabled('pets.companion', {
             ...settingsDefaults,
-            experiments: true,
+            experiments: false,
             featureToggles: {},
-        })).toBe(false);
+        })).toBe(true);
     });
 
     it('enables pets.companion when explicitly enabled', () => {

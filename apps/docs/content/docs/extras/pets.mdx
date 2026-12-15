@@ -5,7 +5,7 @@ description: Enable Happier pet companions, choose built-in or Codex-compatible 
 
 Happier pets are optional animated companions for the authenticated app experience. They can sit in the web app shell and, on desktop, join the native activity overlay that appears outside the main window.
 
-Pets are a user opt-in feature. A server can allow the feature while each person still keeps pets disabled until they turn them on from **Settings -> Pets**.
+Pets are available by default: you can pick one as a bot's face and find them in **Settings -> Pets**. The animated companion stays off until you turn it on there. To hide pets completely, turn off **Pets** in **Settings -> Features**.
 
 ## What pets do
 
@@ -165,7 +165,7 @@ Pet companion display and pet account sync are separate server features.
 - `pets.companion` controls whether the pet companion feature is available at all.
 - `pets.sync` controls account pet library sync.
 
-The server allows `pets.companion` by default so users can see the setting, but the account-level pet setting is off by default. `pets.sync` is off by default unless the server enables it.
+`pets.companion` is on by default, on the server and for each account. The animated companion itself (**Enable pets**) is off by default. `pets.sync` is off by default unless the server enables it.
 
 When sync is disabled, built-in and local managed pets still work on the device that owns them. Account-library pet import and account pet selection require `pets.sync`.
 
@@ -199,7 +199,7 @@ When only `pets.sync` is disabled:
 Check these in order:
 
 1. You are signed in and inside the app shell.
-2. The selected server allows `pets.companion`.
+2. The selected server allows `pets.companion`, and **Settings -> Features -> Pets** is on.
 3. **Settings -> Pets -> Enable pets** is on.
 4. This device has not forced the pet setting to **Disabled**.
 5. On desktop, the desktop activity overlay is enabled or the web app-shell pet is allowed to render.

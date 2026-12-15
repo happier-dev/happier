@@ -7,15 +7,15 @@ import {
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 
 describe('UI pets feature registry', () => {
-    it('registers pets.companion as an opt-in settings toggle', () => {
+    it('registers pets.companion as a standard toggle, on by default (owner 2026-12-15)', () => {
         const petsCompanion = listUiFeatureToggleDefinitions().find((definition) => (
             definition.featureId === 'pets.companion'
         ));
 
         expect(petsCompanion).toMatchObject({
             featureId: 'pets.companion',
-            isExperimental: true,
-            defaultEnabled: false,
+            isExperimental: false,
+            defaultEnabled: true,
             serverVisibilityScope: 'main_selection',
         });
     });
@@ -29,14 +29,14 @@ describe('UI pets feature registry', () => {
     it('resolves pets.companion through the account feature toggle map', () => {
         expect(resolveUiFeatureToggleEnabled({
             ...settingsDefaults,
-            experiments: true,
+            experiments: false,
             featureToggles: {},
-        }, 'pets.companion')).toBe(false);
+        }, 'pets.companion')).toBe(true);
 
         expect(resolveUiFeatureToggleEnabled({
             ...settingsDefaults,
-            experiments: true,
-            featureToggles: { 'pets.companion': true },
-        }, 'pets.companion')).toBe(true);
+            experiments: false,
+            featureToggles: { 'pets.companion': false },
+        }, 'pets.companion')).toBe(false);
     });
 });

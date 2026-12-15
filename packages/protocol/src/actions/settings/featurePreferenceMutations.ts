@@ -76,8 +76,8 @@ export const UI_FEATURE_REGISTRY = {
     'pets.companion': {
         settingsToggle: {
             showInSettings: true,
-            isExperimental: true,
-            defaultEnabled: false,
+            isExperimental: false,
+            defaultEnabled: true,
             serverVisibilityScope: 'main_selection',
             titleKey: 'settingsFeatures.expPetsCompanion',
             subtitleKey: 'settingsFeatures.expPetsCompanionSubtitle',

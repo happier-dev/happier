@@ -158,7 +158,7 @@ describe('BotFacePicker', () => {
       <BotFacePickerPanel seed="bot-a" face={null} onChange={() => {}} />,
     );
     expect(tileIds(screen.root, 'bot-face-style')).toEqual(
-      ['account-default', ...BotFaceStyleSchema.options],
+      ['account-default', ...BotFaceStyleSchema.options, 'pet'],
     );
     expect(tileIds(screen.root, 'bot-face-style')[1]).toBe('dither');
     // Every roster body, then Surprise me and Custom (R8: the two shape tiles end the row).
