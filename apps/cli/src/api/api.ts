@@ -214,6 +214,7 @@ import type {
   SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
+import { createSessionContentRootUpgradePendingError, resolveRotatedSessionBirthCredentials } from '@/api/session/rotatedSessionBirth';
 import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
@@ -704,22 +705,25 @@ export class ApiClient {
       && accountWritePolicy.writeRule === 'current';
     const usesLocalMachineAccountRoot = this.localMachineId != null && localBirthMachineId === this.localMachineId
       && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization;
-    const writesSessionSelf = desiredSessionEncryptionMode === 'e2ee'
+    const rotatedCredentials = desiredSessionEncryptionMode === 'e2ee' && !managedCreation
+      ? await resolveRotatedSessionBirthCredentials({
+          credentials: this.credential, currentness: accountEncryptionCurrentness, serverId: birthServerId, signal: opts.signal,
+        })
+      : null;
+    const writesSessionSelf = rotatedCredentials !== null || (desiredSessionEncryptionMode === 'e2ee'
       && accountEncryptionCurrentness.pqEnrollmentAvailable === true
-      && !managedCreation && (usesLocalMachineAccountRoot || usesRequesterAccountRoot);
+      && !managedCreation && (usesLocalMachineAccountRoot || usesRequesterAccountRoot));
     const launchInstallationId = writesSessionSelf ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
-    if (writesSessionSelf && !launchInstallationId) {
-      throw createHttpStatusError(409, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
-    }
-    if (writesSessionSelf && usesRequesterAccountRoot) {
+    if (writesSessionSelf && (!localBirthMachineId || !launchInstallationId)) throw createSessionContentRootUpgradePendingError();
+    if (writesSessionSelf && !rotatedCredentials && usesRequesterAccountRoot) {
       const admitted = await resolveCliAccountContentStorageForIdentity({
         currentness: accountEncryptionCurrentness, credentials: this.credential, signal: opts.signal,
       });
       if (!admitted.material?.contentRoot) throw new AccountEncryptionMaterialUnavailableError();
     }
-    const resourceCredentials = writesSessionSelf && !usesRequesterAccountRoot
+    const resourceCredentials = rotatedCredentials ?? (writesSessionSelf && !usesRequesterAccountRoot
       ? await readCurrentMachineContentRootCredential(birthServerId, this.credential)
-      : this.credential;
+      : this.credential);
     const sessionOwnerAccountId = managedCreation ? readAccountIdFromToken(this.credential.token) : null;
     const writesManagedOwnerEnvelope = managedCreation && desiredSessionEncryptionMode === 'e2ee'
       && accountEncryptionCurrentness.pqEnrollmentAvailable === true;

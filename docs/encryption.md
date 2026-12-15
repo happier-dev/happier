@@ -9078,9 +9078,10 @@ primary Team in that transaction. For a direct Account grant, the creator reads
 that eligible recipient's signed current binding before birth and seals the
 Session DEK as OTHER. Home rechecks eligibility and the binding fingerprint in
 the birth transaction. A changed binding refuses the whole birth with
-`recipient_changed`, so the creator can prepare again. Seeded and replay
-births, foreign-Machine creators, and non-rotated CLI requester births still
-use the predecessor envelope where they previously used it.
+`recipient_changed`, so the creator can prepare again. While an Account's
+recovery key has not been rotated, seeded and replay births, foreign-Machine
+creators, and non-rotated CLI requester births still use the predecessor
+envelope where they previously used it.
 
 A managed Session with a PQ-enrolled owner seals its fresh DEK to the
 owner's verified current Account recipient as OTHER before Home allocates
@@ -9100,6 +9101,17 @@ Account content root from its own persisted credential to seal an own-Machine
 Session DEK as SELF. The requester verifies the current Account write rule and
 credential binding before sealing. Home uses the same Machine installation
 admission to decide readiness for both the app and CLI requester.
+
+After that rotation every CLI birth uses this path: an ordinary start, a replay
+Fork, Continue with replay, a start with another Session's context, and an
+external Session link. `resolveRotatedSessionBirthCredentials` selects the
+credential and proves its content root against the binding Home publishes, so a
+CLI without the current root refuses instead of writing a Session the person's
+other devices cannot open. Home enforces the same rule for every client in
+`assertSessionOwnerKeyNotRetired`: a new encrypted Session on a rotated Account
+with a missing or predecessor owner envelope is refused with
+`metadata_privacy_upgrade_required`, and no Session is written. Sessions created
+before the rotation keep their envelope and can still be rejoined and read.
 
 For browser-prepared onboarding, the existing private Pending admission has an
 `own_content_root_v1` descriptor carrying only the installation id. The admitted

@@ -20,7 +20,7 @@ import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { createLegacyLayout0SessionInTx } from "@/app/session/create/createLegacyLayout0Session";
-import { isSessionOwnerEnvelopeError } from "@/app/session/create/layout1SessionRowWrite";
+import { isSessionOwnerEnvelopeError, SessionOwnerKeyRetiredError } from "@/app/session/create/layout1SessionRowWrite";
 import {
     createSessionDataKeyEnvelopeViewerSelect,
     projectViewerSessionDataKey,
@@ -412,6 +412,9 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(401).send({ error: 'invalid_token' });
                 if (error instanceof InactiveAccountError) {
                     return sendSessionCreateRejection({ reason: "account-disabled" });
+                }
+                if (error instanceof SessionOwnerKeyRetiredError) {
+                    return sendSessionCreateRejection({ reason: "privacy-upgrade-required" });
                 }
                 if (isSessionOwnerEnvelopeError(error)) {
                     return sendSessionCreateRejection({ reason: "invalid-params" });

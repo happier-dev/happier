@@ -11,6 +11,7 @@ import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbac
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import type { AccountEncryptionCurrentnessResponse, SessionInitialAccessDraftV1, SessionManagerV1, SessionOrganizationPlacementV1, SessionTeamCredentialBindingIntentListV1, V2SessionByIdResponse } from '@happier-dev/protocol';
 
+import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { readSessionCreationInitialTriggerError } from '@/api/session/sessionCreationInitialTriggerError';
@@ -24,6 +25,7 @@ import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
 import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { encodeBase64 } from '@/api/encryption';
+import { resolveRotatedSessionBirthCredentials, resolveSessionLaunchInstallation } from '@/api/session/rotatedSessionBirth';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { deriveRestrictedSpawnSessionCreationTagV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -216,9 +218,19 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
 
   const initialAccessFields = buildSessionInitialAccessCreateFields(params, serverFeaturesSnapshot);
   const creationMetadata = addSessionInitialAccessTeamShareStatement(params.metadata, initialAccessFields, desiredSessionEncryptionMode);
+  const birthServerId = configuration.activeServerId;
+  const rotatedCredentials = desiredSessionEncryptionMode === 'e2ee'
+    ? await resolveRotatedSessionBirthCredentials({
+        credentials: params.credentials, currentness: accountEncryptionCurrentness, serverId: birthServerId, signal: params.signal,
+      })
+    : null;
+  const credentials = rotatedCredentials ?? params.credentials;
+  const rotatedLaunch = rotatedCredentials ? await resolveSessionLaunchInstallation({
+    credentials, serverId: birthServerId, launchMachineId: params.launchMachineId, signal: params.signal,
+  }) : undefined;
   const sessionEncryptionContext =
     desiredSessionEncryptionMode === 'e2ee'
-      ? await resolveSessionEncryptionContext(params.credentials)
+      ? await resolveSessionEncryptionContext(credentials, rotatedCredentials ? 'session' : undefined)
       : null;
   const metadataEnvelopeFields =
     desiredSessionEncryptionMode === 'plain'
@@ -235,7 +247,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
             throw new Error('Session encryption context is unavailable');
           }
           return buildSessionMetadataEnvelopeCreateFields({
-            credentials: params.credentials,
+            credentials,
             accountEncryptionMode: accountEncryptionCurrentness.mode,
             writePolicy: accountWritePolicy,
             metadata: creationMetadata,
@@ -290,6 +302,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     ...('sharedMetadata' in body ? {
       launchMachineId: params.launchMachineId,
       launchProfileId: params.launchProfileId,
+      ...rotatedLaunch,
     } : {}),
     ...(params.creationAuthorizationToken ? { creationAuthorizationToken: params.creationAuthorizationToken } : {}),
     ...(params.prepareCreationAuthorizationProof ? { prepareCreationAuthorizationProof: params.prepareCreationAuthorizationProof } : {}),
@@ -342,7 +355,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     fields: initialAccessFields,
     sessionId: parsed.session.id,
     sessionEncryptionMode: returnedMode,
-    credentials: params.credentials,
+    credentials,
     session: parsed.session,
     token: params.credentials.token,
     serverHttpBaseUrl: serverUrl,

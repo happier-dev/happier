@@ -10,6 +10,8 @@ import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/acc
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { computeMachineContentRootRequestIdV1, createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
+    type MachineContentRootUpgradeSlotV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import type { XWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingBoxV1";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 
@@ -97,4 +99,23 @@ export async function createRotatedE2eeAccount(options: Readonly<{
         },
     } });
     return { accountId: account.id, tokenEpoch: account.tokenEpoch, retiredContent, rotatedRoot, currentRecipient };
+}
+
+/** The durable acknowledgement an own Machine stores once it holds the Account's current content root. */
+export async function createReadyMachineContentRootSlot(input: Readonly<{
+    accountId: string;
+    machineId: string;
+    installationId: string;
+    installation: tweetnacl.SignKeyPair;
+    currentRecipient: RotatedE2eeAccountFixture["currentRecipient"];
+}>): Promise<MachineContentRootUpgradeSlotV1> {
+    const { accountId, machineId, installationId, installation, currentRecipient } = input;
+    const request = { v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId, machineId, installationId, signInId: null,
+        installationEd25519Pk: encode(installation.publicKey), xwingPk: encode(currentRecipient.publicKey) };
+    const acknowledgement = { v: 1 as const, requestId: computeMachineContentRootRequestIdV1(request),
+        accountXWingPk: encode(currentRecipient.publicKey), source: "local-recovery" as const };
+    return { phase: "ready", request: { op: "request", request,
+        installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) }, acknowledgement,
+        installationSignature: encode(tweetnacl.sign.detached(
+            createMachineContentRootDirectAcknowledgementInputV1(acknowledgement), installation.secretKey)) };
 }

@@ -10,7 +10,8 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { RunnerBirthRecipientAdmission } from '@/app/ephemeralRunner/materializeEphemeralRunner';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { isAccountClassicalSealRetired } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 
@@ -121,6 +122,30 @@ export class SessionOwnerEnvelopeError extends Error {
     }
 }
 
+/** The creating client still writes the Session key format this Account's recovery rotation retired. */
+export class SessionOwnerKeyRetiredError extends Error {
+    constructor() {
+        super("session-owner-key-retired");
+        this.name = "SessionOwnerKeyRetiredError";
+    }
+}
+
+/**
+ * Only the retired recovery key opens an older envelope, or a Session that names no key at all, so the
+ * owner's other devices could never read it. This judges fresh rows only: an existing tag still rejoins
+ * its Session, whatever format it was written in.
+ */
+export function assertSessionOwnerKeyNotRetired(
+    account: Parameters<typeof isAccountClassicalSealRetired>[0],
+    sessionMode: "e2ee" | "plain",
+    dataEncryptionKey: Uint8Array | null,
+): void {
+    if (sessionMode === "plain" || !isAccountClassicalSealRetired(account)) return;
+    if (!dataEncryptionKey || readEncryptedDataKeyEnvelopeV1Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+        throw new SessionOwnerKeyRetiredError();
+    }
+}
+
 export class SessionContentRootUpgradePendingError extends Error {
     constructor() {
         super('session-content-root-upgrade-pending');
@@ -200,6 +225,7 @@ export async function insertLayout1SessionRowInTx(
     }>,
 ): Promise<Readonly<{ session: CreatedSessionRow; ownerDataEncryptionKey: string | null; machineAccessBindingCommittedFor?: string }>> {
     const { prepared, effectiveEncryptionMode } = params;
+    assertSessionOwnerKeyNotRetired(params.ownerAccount, effectiveEncryptionMode, prepared.dataEncryptionKey);
     const display = prepared.displayProjectionV1 == null ? null
         : validateSessionDisplayProjectionV1({ projection: prepared.displayProjectionV1,
             sessionMode: effectiveEncryptionMode, accountMode: params.ownerAccountMode,

@@ -26,6 +26,18 @@ retain their existing admission. No stored credentials or encryption formats
 change. Matching 0.3 readers recognize the new bounded refusal code; earlier
 strict readers still fail closed but cannot present its specific recovery copy.
 
+## New Sessions after recovery rotation (unreleased 0.3)
+
+Once an encrypted Account's recovery key has been rotated, Home refuses a new
+Session whose owner key is missing or uses the predecessor envelope. Both create
+layouts answer 409 with the existing `metadata_privacy_upgrade_required` code, so
+no new wire value is added. A released 0.2 CLI cannot write the current envelope:
+it reports that the Session could not be created with status 409 and writes
+nothing. A released app that started it through that computer only shows its
+generic startup failure. Updating that client and signing it in again restores Session starts.
+Existing Sessions stay readable and can be rejoined. Plain Accounts and Accounts
+that were never rotated keep their existing admission.
+
 ## Environment-linked Workflow trigger readback (unreleased 0.3)
 
 The existing Workflow trigger Action result carries the Automation definition's

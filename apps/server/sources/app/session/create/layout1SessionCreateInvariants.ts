@@ -22,6 +22,7 @@ const ACCOUNT_ENCRYPTION_CURRENTNESS_SELECTION = {
     contentPublicKey: true,
     contentPublicKeySig: true,
     accountScopedWriteV2At: true,
+    pqRecoveryRotationProofV1: true,
 } as const;
 
 export type SessionCreatorOwnerAccountRow = Prisma.AccountGetPayload<{

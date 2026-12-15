@@ -17,26 +17,9 @@ import { eventRouter } from "@/app/events/eventRouter";
 
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { inTx } from "@/storage/inTx";
-import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
-import { computeMachineContentRootRequestIdV1, createMachineContentRootDirectAcknowledgementInputV1,
-    signMachineContentRootRequestV1, type MachineContentRootUpgradeSlotV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
-
-async function readyContentRoot(accountId: string, machineId: string, installationId: string,
-    installation: tweetnacl.SignKeyPair, currentRecipient: Awaited<ReturnType<typeof createRotatedE2eeAccount>>['currentRecipient']) {
-    const homeId = await getOrCreateServerIdentityId();
-    const encode = (value: Uint8Array) => Buffer.from(value).toString('base64url');
-        const request = { v: 1 as const, homeId, accountId, machineId, installationId, signInId: null,
-            installationEd25519Pk: encode(installation.publicKey), xwingPk: encode(currentRecipient.publicKey) };
-        const acknowledgement = { v: 1 as const, requestId: computeMachineContentRootRequestIdV1(request),
-            accountXWingPk: encode(currentRecipient.publicKey), source: "local-recovery" as const };
-        const ready = { phase: "ready", request: { op: "request", request,
-            installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) }, acknowledgement,
-            installationSignature: encode(tweetnacl.sign.detached(createMachineContentRootDirectAcknowledgementInputV1(acknowledgement),
-                installation.secretKey)) } satisfies MachineContentRootUpgradeSlotV1;
-    return ready;
-}
 
 const writer = vi.hoisted(() => ({ active: false }));
 
@@ -66,7 +49,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
             daemonState: encode(daemonState, oldKey), daemonStateVersion: 3, dataEncryptionKey: seal(oldKey),
         } });
         await db.machine.update({ where: { id: machine.id }, data: {
-            contentRootUpgradeV1: await readyContentRoot(accountId, machine.id, installationId, installation, currentRecipient),
+            contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId, machineId: machine.id, installationId, installation, currentRecipient }),
         } });
         const proposal = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: nextKey,
             recipient: { kind: 'other', recipient: target.recipient }, randomBytes });
@@ -117,7 +100,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
         const metadata = Buffer.from(encryptWithDataKey({ host: "machine" }, key)).toString("base64");
         const machine = await db.machine.create({ data: { id: machineId, accountId, metadata,
             dataEncryptionKey: Buffer.from(oldEnvelope), installationId, installationPublicKey: installation.publicKey } });
-        const ready = await readyContentRoot(accountId, machineId, installationId, installation, currentRecipient);
+        const ready = await createReadyMachineContentRootSlot({ accountId, machineId, installationId, installation, currentRecipient });
         const path = `/v1/machines/${machineId}/content-key/transition`;
         const headers = { "x-test-user-id": accountId };
         await withAuthenticatedTestApp(machinesRoutes, async app => {
@@ -313,7 +296,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null,
         } });
         await db.machine.update({ where: { id: machine.id }, data: {
-            contentRootUpgradeV1: await readyContentRoot(accountId, machine.id, installationId, installation, currentRecipient),
+            contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId, machineId: machine.id, installationId, installation, currentRecipient }),
         } });
         const proposal = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: key,
             recipient: { kind: 'other', recipient: target.recipient }, randomBytes });

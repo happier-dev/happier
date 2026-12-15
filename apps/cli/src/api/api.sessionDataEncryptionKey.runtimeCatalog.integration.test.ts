@@ -158,7 +158,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     expect(session).toMatchObject({ projectKey: 'accepted-project' });
   });
 
-  it.each(['recovery', 'paired', 'rotated requester', 'non-rotated requester'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
+  it.each(['recovery', 'paired', 'rotated requester', 'non-rotated requester', 'rotated owner with an admitted start'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
     const secret = new Uint8Array(32).fill(17);
     const contentRoot = deriveAccountContentRootV2(secret);
     const publicKey = kind === 'non-rotated requester'
@@ -167,6 +167,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
         ? libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret))
         : libsodiumPublicKeyFromSecretKey(secret);
     const requester = kind === 'rotated requester' || kind === 'non-rotated requester';
+    const rotatedOwner = kind === 'rotated owner with an admitted start';
     const token = 'token-test';
     testHome.directory = await mkdtemp(join(tmpdir(), 'happier-session-self-birth-'));
     try {
@@ -182,7 +183,8 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       } else if (kind === 'non-rotated requester') {
         api = await ApiClient.create({ token, encryption: { type: 'dataKey', contentRoot, publicKey, machineKey: secret } });
       } else {
-        api = await ApiClient.create({ token, encryption: { type: 'legacy', secret } });
+        api = await ApiClient.create({ token, encryption: { type: 'legacy', secret,
+          ...(rotatedOwner ? { recoveryLocator: new Uint8Array(32) } : {}) } });
       }
       if (!requester) api.setLocalMachineId('installed-machine');
       mockGet.mockResolvedValue({ status: 200, data: {
@@ -190,7 +192,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
         contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey), updatedAt: 1,
         recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true,
         accountScopedWriteV2At: 1,
-        ...(kind === 'rotated requester' ? { rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+        ...(kind === 'rotated requester' || rotatedOwner ? { rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
           await deriveAccountXWingDraft11PublicKey(contentRoot)) } : {}),
       } });
       const metadata = {
@@ -219,7 +221,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       });
       await expect(api.getOrCreateSession({
         tag: 'self-without-id', metadata, state: null,
-        ...(requester ? { localBirthMachineId: 'installed-machine', creationAuthorization: { token: 'admitted-birth' } } : {}),
+        ...(requester || rotatedOwner ? { localBirthMachineId: 'installed-machine', creationAuthorization: { token: 'admitted-birth' } } : {}),
       }))
         .resolves.toMatchObject({ id: 'allocated-by-home', metadata, encryptionVariant: 'dataKey' });
       expect(sessionKeyOpener.openServedSessionDataEncryptionKey).toHaveBeenCalledTimes(0);

@@ -5,7 +5,7 @@ import type { Tx } from "@/storage/inTx";
 import { assertAccountActive } from "@/app/auth/accountStatus";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { writeSessionDataKeyEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
-import { SessionOwnerEnvelopeError } from "./layout1SessionRowWrite";
+import { assertSessionOwnerKeyNotRetired, SessionOwnerEnvelopeError } from "./layout1SessionRowWrite";
 import { publishSessionCreationInTx } from "./publishSessionCreationInTx";
 import type { SessionCreationExecutionAuthorization } from './apiTokenSessionCreationAuthorization';
 import { readSessionCreationApiTokenIdInTx } from "./apiTokenSessionCreationAuthorization";
@@ -43,6 +43,7 @@ export async function createLegacyLayout0SessionInTx(
             encryptionMode: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            pqRecoveryRotationProofV1: true,
         },
     });
     assertAccountActive(account.status);
@@ -70,6 +71,8 @@ export async function createLegacyLayout0SessionInTx(
     // Layout-0 owners are recipients of their own Session key through the same
     // canonical tuple. A released legacy-credential Session supplies no
     // per-Session key and correctly writes none.
+    // The insert's unique tag conflict is how this path finds a Session to rejoin, so judge the key after it.
+    assertSessionOwnerKeyNotRetired(account, params.encryptionMode, params.dataEncryptionKey);
     if (params.encryptionMode !== "plain" && params.dataEncryptionKey) {
         const owner = await writeSessionDataKeyEnvelopeInTx(tx, {
             sessionId: session.id,
