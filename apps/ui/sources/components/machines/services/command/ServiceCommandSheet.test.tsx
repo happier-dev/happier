@@ -211,7 +211,7 @@ it("hands the typed words and the person's press to the Machine once, then shows
     );
     expect(received).toHaveLength(1);
     expect(received[0]!.envelope.input).toMatchObject({
-      serverId,
+      serverId: 'srv_service_command',
       machineId: 'machine',
       mode: 'exec',
       target,

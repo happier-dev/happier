@@ -16,6 +16,7 @@ import {
 
 import { createDeferred, findTestInstanceByTypeContainingText, flushHookEffects, invokeTestInstanceHandler, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import type { SurfaceStateContentReport } from '@/components/ui/surfaces/SurfaceStateCard';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { resolveMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
@@ -174,14 +175,18 @@ afterEach(async () => {
   await home.reset();
 });
 
-async function installFleetWatchBoundary(sampledAt: number) {
+async function installVitalsRelayBoundary() {
   const relay = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineLiveStreamRelaySocket');
-  // Model an older daemon's transport. Its relay admission refuses the stream and the real
-  // resource store falls back to watching samples with the incumbent RPC.
-  const connection = vi.spyOn(relay, 'resolveServerScopedMachineLiveStreamRelaySocket').mockImplementation(async ({ machineId }) => ({
+  return vi.spyOn(relay, 'resolveServerScopedMachineLiveStreamRelaySocket').mockImplementation(async ({ machineId }) => ({
     scopeUserId: 'owner', viewerId: 'owner', socketId: 'fleet-widget-viewer', machineId,
     sendEnvelope: () => {}, onEnvelope: () => () => {}, onSocketIdChange: () => () => {}, disconnect: async () => {},
   }));
+}
+
+async function installFleetWatchBoundary(sampledAt: number) {
+  // Model an older daemon's transport. Its relay admission refuses the stream and the real
+  // resource store falls back to watching samples with the incumbent RPC.
+  const connection = await installVitalsRelayBoundary();
   const restarts: string[] = [];
   const watches = new Map<string, AbortSignal>();
   boundary.rpc.mockImplementation(async ({ method, machineId, signal }) => {
@@ -291,6 +296,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
   });
 
   it.each(['24h', '7d'] as const)('publishes zero unchanged %s chart projections for live arrivals and refreshes changed history', async range => {
+    const relay = await installVitalsRelayBoundary();
     const { MachineVitalsHistoryV1Schema } = await import('@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1');
     const { commitPreferredLanguage, getPreferredLanguage } = await import('@/text/preferredLanguage');
     const originalLanguage = getPreferredLanguage();
@@ -306,6 +312,9 @@ describe('Vitals widget (lab rw V, VS)', () => {
       })), today: { rxBytes: 120, txBytes: 30 } });
     let observedAt = at;
     boundary.rpc.mockImplementation(async input => {
+      if (input.method === 'daemon.machines.liveStream.source.admit') return {
+        protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' },
+      };
       if (input.method.includes('watch')) return new Promise(() => {});
       if (input.method.includes('history')) return history;
       return { state: 'reporting', sample: sample(observedAt),
@@ -336,7 +345,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
       const nextLanguage = originalLanguage === 'fr' ? 'en' : 'fr';
       await act(async () => { commitPreferredLanguage(nextLanguage); });
       expect(hook.getCurrent().axis[1]).toBe(`${nextLanguage}:machineVitals.range.now`);
-    } finally { await hook.unmount(); commitPreferredLanguage(originalLanguage); translate.mockRestore(); }
+    } finally { await hook.unmount(); commitPreferredLanguage(originalLanguage); translate.mockRestore(); relay.mockRestore(); }
   });
 
   it('bounds custom disk alerts by this Account’s retained volume rather than treating it as unread', async () => {
@@ -712,6 +721,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
   });
 
   it('says a machine is slow to answer after one failed watch and stopped answering once it errors, keeping its values', async () => {
+    const relay = await installVitalsRelayBoundary();
     const sampledAt = Date.now();
     seed(
       createMachineFixture({
@@ -730,6 +740,9 @@ describe('Vitals widget (lab rw V, VS)', () => {
     let watchFailed = false;
     const parkedWatch = createDeferred<unknown>();
     boundary.rpc.mockImplementation(async ({ method }) => {
+      if (method === 'daemon.machines.liveStream.source.admit') return {
+        protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' },
+      };
       if (method.includes('watch')) {
         if (!watchFailed) {
           watchFailed = true;
@@ -778,6 +791,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
     expect(screen.getTextContent()).not.toContain('machineSummary.slowReason');
     expect(screen.findByTestId('machines.summary.stale-action')).not.toBeNull();
     expectInlineChip(screen);
+    relay.mockRestore();
   });
 
   it('says a machine on an older Happier does not report, never zero', async () => {
@@ -1387,7 +1401,6 @@ describe('Machines widget presentation', () => {
     const { buildUpdateItemId } = await import('@/updates/items/updateItem');
     const prepareUpdate = vi.spyOn(remoteUpdates, 'buildRemoteCliUpdateItem');
     const prepareNames = vi.spyOn(await import('@/utils/sessions/machineDisplayNames'), 'resolveMachineDisplayNames');
-    const rpcMethods = (await import('@happier-dev/protocol/rpc')).RPC_METHODS;
     const observe = vi.spyOn(machineResourceStore, 'observe');
     const at = Date.now();
     const serverId = getActiveServerSnapshot().serverId;
@@ -1395,7 +1408,7 @@ describe('Machines widget presentation', () => {
       const id = `window-${String(index).padStart(3, '0')}`;
       return createMachineFixture({ id, active: true, activeAt: at, daemonStateVersion: 1,
         metadata: { ...createMachineFixture().metadata!, displayName: id, host: id, ...((index === 399 || index === 398) ? { happyCliVersion: index === 399 ? '2.0.0' : '1.0.0', cliUpdate: {
-          currentVersion: null, latestVersion: '2.0.0', channel: 'stable', installSource: 'managed',
+          currentVersion: index === 399 ? '2.0.0' : '1.0.0', latestVersion: '2.0.0', channel: 'stable', installSource: 'managed',
           canUpdateRemotely: true, updateCommand: null, lastUpdate: null,
         } } : {}) },
         daemonState: { resources } });
@@ -1469,25 +1482,20 @@ describe('Machines widget presentation', () => {
       const target = storage.getState().machineRecordsByServerId[serverId]!['window-399']!;
       prepareNames.mockClear();
       await act(async () => storage.getState().applyMachines([{ ...target, metadataVersion: target.metadataVersion + 1,
-        metadata: { ...target.metadata!, happyCliVersion: '1.0.0' },
+        metadata: { ...target.metadata!, happyCliVersion: '1.0.0', cliUpdate: { ...target.metadata!.cliUpdate!, currentVersion: '1.0.0' } },
       }], false, { sourceServerId: serverId, sourceAccountId: scope.accountId }));
       const rowPreparations = prepareNames.mock.calls.reduce((count, [rows]) => count + rows.length, 0);
       expect.soft(rowPreparations, 'unchanged-position CLI version row preparations').toBe(0);
 
-      const transport = boundary.rpc.getMockImplementation()!;
       const finish = new Map<string, ReturnType<typeof createDeferred<unknown>>>();
-      boundary.rpc.mockImplementation(input => {
-        if (input.method !== rpcMethods.CAPABILITIES_INVOKE) return transport(input);
-        return finish.get(input.machineId)!.promise;
-      });
       const startUpdate = (machineId: string) => {
         const subject = { kind: 'happier-cli' } as const;
         finish.set(machineId, createDeferred<unknown>());
-        return updates.runMachineItemUpdate({
-          id: buildUpdateItemId(machineId, subject), machineId, subject, title: 'CLI', currentVersion: '1.0.0',
-          latestVersion: '2.0.0', state: 'available', progressPercent: null, step: null, managedBy: 'happier',
-          action: { kind: 'run', verb: 'update' }, failure: null, skipped: false,
-        }, { scope });
+        // The Updates Action owns dispatch; this boundary holds its reply while the real run observer publishes.
+        return updates.observeRemoteCliUpdate(scope, buildUpdateItemId(machineId, subject), machineId, '', async () => {
+          await finish.get(machineId)!.promise;
+          throw new Error('Remote update refused');
+        }).catch(() => undefined);
       };
       prepareUpdate.mockClear();
       let offscreenRun!: ReturnType<typeof startUpdate>;
@@ -2113,9 +2121,28 @@ describe('Machines widget presentation', () => {
         return stringify(value, ...args);
       });
       const mountObservers = new Set(observe.mock.calls.map(([key]) => key.machineId)).size;
-      const mountedRows = new Set(screen.findAll(node => typeof node.type === 'string'
+      const mountedMachines = screen.findAll(node => typeof node.type === 'string'
         && /^fleet\.(?:machine\.sweep-\d+|card\.sweep-\d+:open)$/.test(String(node.props.testID)))
-        .map(node => node.props.testID)).size;
+      const mountedIds = new Set(mountedMachines.map(node => String(node.props.testID).split('.').at(-1)!));
+      const mountedRows = mountedIds.size;
+      if (size === 'wide' || size === 'full') {
+        const viewport = tracker.getWindow()!;
+        const last = fleet[size === 'wide' ? attentionCount - 1 : fleet.length - 1]!.id;
+        // The virtualizer retains both Tab endpoints. Every other cell must physically meet its viewport.
+        for (const row of mountedMachines) {
+          const id = String(row.props.testID).split('.').at(-1)!;
+          if (id === first || id === last) continue;
+          let cell = row.parent;
+          while (cell && flattenTestStyle(cell.props.style).position !== 'absolute') cell = cell.parent;
+          expect(cell, `positioned cell for ${id}`).not.toBeNull();
+          const top = flattenTestStyle(cell!.props.style).top;
+          expect(typeof top).toBe('number');
+          expect(Number(top), `${id} starts inside the viewport`).toBeLessThanOrEqual(viewport.bottom);
+          expect(Number(top) + rowHeight, `${id} ends inside the viewport`).toBeGreaterThanOrEqual(viewport.top);
+        }
+        expect(mountedIds.has(last)).toBe(true);
+        for (const [key] of observe.mock.calls) expect(mountedIds.has(key.machineId)).toBe(true);
+      }
       const createElement = vi.spyOn(React, 'createElement');
       const countRowElements = () => createElement.mock.calls.filter(([, props]) => {
         const row = props as { entry?: unknown; compact?: boolean; testID?: string } | null | undefined;
@@ -2148,7 +2175,11 @@ describe('Machines widget presentation', () => {
       try {
         await record('reason', first, () => { push(row => ({ ...row, daemonStateVersion: row.daemonStateVersion + 1,
           daemonState: { resources: { ...resources, attention: attention(at - 180_000) } } })); });
-        if (size === 'large' || windowedRows) {
+        if (size === 'wide' || size === 'full') {
+          expect(mountedRows).toBeGreaterThan(0);
+          expect(mountedRows).toBeLessThan(size === 'wide' ? attentionCount : fleet.length);
+          expect(mountObservers).toBeLessThanOrEqual(mountedRows);
+        } else if (size === 'large' || windowedRows) {
           expect(mountObservers).toBeGreaterThan(0);
           expect(mountObservers).toBeLessThan(30);
           expect(mountedRows).toBeGreaterThan(0);

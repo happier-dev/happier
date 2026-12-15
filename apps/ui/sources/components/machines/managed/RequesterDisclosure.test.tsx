@@ -1,19 +1,28 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-installSettingsViewCommonModuleMocks({
-  text: async () => vi.importActual<typeof import('@/text')>('@/text'),
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
+const { storage } = await import('@/sync/domains/state/storageStore');
+const opened = vi.fn();
+beforeEach(async () => {
+  await homes.reset();
+  const serverId = await homes.addHome({ name: 'Disclosure', serverUrl: 'https://disclosure.test', accountId: 'alice', currentAccount: true });
+  await storage.getState().activateSettingsScope({ serverId, accountId: 'alice' });
+  opened.mockClear();
+  vi.stubGlobal('open', opened);
 });
-// Opening a browser or the OS URL handler is the platform boundary.
-const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
-vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: openExternalUrlMock }));
-afterEach(() => { openExternalUrlMock.mockClear(); standardCleanup(); });
+afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); });
 
 const { RequesterDisclosureContent } = await import('./RequesterDisclosure');
 
@@ -26,7 +35,9 @@ describe('RequesterDisclosureContent', () => {
       && typeof node.props.onPress === 'function')[0];
     expect(link).toBeDefined();
     await act(async () => { link!.props.onPress(); });
-    expect(openExternalUrlMock).toHaveBeenCalledWith('https://docs.happier.dev/accounts/session-sharing');
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledExactlyOnceWith(
+      'https://docs.happier.dev/accounts/session-sharing', '_blank', 'noopener,noreferrer',
+    ));
   });
 });
 

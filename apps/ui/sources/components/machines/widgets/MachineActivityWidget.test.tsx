@@ -50,6 +50,7 @@ function machine(id: string, host: string): Machine {
       happyCliVersion: '0.3.0',
       happyHomeDir: '/home/leeroy/.happier',
       homeDir: '/home/leeroy',
+      resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { idleSessions: { enabled: false } } }),
     },
     access: {
       role: 'manage',
@@ -127,8 +128,13 @@ async function mount(
       method: string;
       payload: Record<string, unknown>;
     }) => {
+      // The first live watch returns its finite baseline and revision together.
+      if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && payload.since === undefined) {
+        return { changed: true, since: 0, list: await options.rpc(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, payload) };
+      }
       const answer = options.rpc(method, payload);
       if (answer !== undefined) return answer;
+      if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) return new Promise(() => {});
       throw new Error(`unexpected ${method}`);
     },
   );
@@ -190,7 +196,7 @@ describe('MachineActivityWidget', () => {
       });
       try {
         const activityRequests = () => transport.rpc.mock.calls.filter(
-          ([request]) => request.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST,
+          ([request]) => request.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && request.payload.since === undefined,
         );
         await vi.waitFor(() => expect(activityRequests().length).toBeGreaterThanOrEqual(visibleRows));
         await flushHookEffects({ cycles: 20, turns: 2 });
@@ -239,10 +245,10 @@ describe('MachineActivityWidget', () => {
     const { screen } = await mount({
       bound: true,
       machines: [{ ...shared, isShared: true, access: { ...shared.access!, role },
-        metadata: { ...shared.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1 }) } }],
+        metadata: { ...shared.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { idleSessions: { enabled: false } } }) } }],
       rpc: (method) => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([]) : undefined,
     });
-    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('activity-widget.notSetUp.empty')).not.toBeNull()); });
+    await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('activity-widget.notSetUp.empty'), screen.getTextContent()).not.toBeNull(); });
     expect(screen.findByTestId('activity-widget.notSetUp.empty.action') !== null).toBe(role === 'manage');
   });
 
@@ -373,7 +379,7 @@ describe('MachineActivityWidget', () => {
     );
     // Each machine is its own daemon read; an offline machine is not asked.
     const asked = transport.rpc.mock.calls.map(([call]) => (call as { method: string; payload?: { machineId?: string } }))
-      .filter((call) => call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST).map((call) => call.payload?.machineId);
+      .filter((call) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH).map((call) => call.payload?.machineId);
     expect(new Set(asked)).toEqual(new Set(['m1', 'm2']));
     expect(screen.findByTestId('activity-widget.coverage')).not.toBeNull();
     // It says how many machines its week comes from, never a second count of the fleet: the Machines header owns that (TH MB-2).
@@ -408,7 +414,7 @@ describe('MachineActivityWidget', () => {
         ).not.toBeNull(),
       );
     });
-    // Every rule of this machine is off by default (R29), so it says how to get automatic actions.
+    // This fixture explicitly disables every automatic rule, so it explains how to set them up.
     expect(screen.getTextContent()).toContain('No automatic actions yet');
   });
 });

@@ -11,6 +11,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { useMachineServiceLogsResource } from './useMachineServiceLogsResource';
+import { installHostResourceWatchSocket } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
 
 // Only Home HTTP/credentials are replaced. Original Action admission and Resource continuation remain real.
 const homes = createHomeGovernanceHarness();
@@ -21,7 +22,7 @@ beforeEach(async () => {
     serverId = await homes.addHome({ name: 'Native logs', serverUrl: 'https://native-log-resource.test',
         serverIdentityId: 'srv_native_logs_resource', accountId: 'account', currentAccount: true, active: false });
 });
-afterEach(async () => { standardCleanup(); await homes.reset(); });
+afterEach(async () => { standardCleanup(); vi.restoreAllMocks(); await homes.reset(); });
 
 describe('native Machine logs Resource demand', () => {
     it('retains no stores or Account callbacks for a render that never mounts', async () => {
@@ -65,7 +66,7 @@ describe('native Machine logs Resource demand', () => {
         let value: ManagedServiceNativeLogResultV1 = page;
         const content = () => {
             const bytes = Buffer.from(JSON.stringify(value));
-            return { bytesBase64: bytes.toString('base64'), digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
+            return { bytesBase64: bytes.toString('base64'), digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` as const };
         };
         const methods: string[] = [];
         const row = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }), installationId: 'installation' };
@@ -84,8 +85,7 @@ describe('native Machine logs Resource demand', () => {
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             } } };
         } });
-        let deliver: (() => void) | undefined;
-        homes.answer(serverId, actionPath, { select: async (body, request) => {
+        homes.answer(serverId, actionPath, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
             const continuation = envelope.resourceContinuation;
             if (!continuation) throw new Error('Expected the original logs Resource continuation');
@@ -95,26 +95,18 @@ describe('native Machine logs Resource demand', () => {
             } });
             if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)
                 return reply({ ok: true, resource: reference, contentType: 'application/json', ...content() });
-            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)
-                return reply({ ok: true, subscriptionId: continuation.params.subscriptionId, digest: content().digest });
-            if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE) return reply({ ok: true, closed: true });
-            const subscriptionId = continuation.params.subscriptionId;
-            return new Promise<HomeDomainAnswer>(resolve => {
-                deliver = () => resolve(reply({ ok: true, status: 'event', event: {
-                    version: 1, kind: 'invalidated', subscriptionId, digest: content().digest,
-                } }));
-                const abort = () => resolve(reply({ ok: true, status: 'idle' }));
-                request.signal?.addEventListener('abort', abort, { once: true });
-                if (request.signal?.aborted) abort();
-            });
+            throw new Error(`Unexpected finite logs Resource method: ${continuation.method}`);
         } });
+        let invalidate: ((digest: `sha256:${string}`) => void) | undefined;
+        let disconnected = false;
+        installHostResourceWatchSocket({ actionId, digest: () => content().digest,
+            onOpen: opened => { invalidate = opened.invalidate; }, onDisconnect: () => { disconnected = true; } });
         const hook = await renderHook((props: { active: boolean; follow: boolean }) => useMachineServiceLogsResource({
             reference, accountLifetime, ...props,
         }), { initialProps: { active: false, follow: true } });
         expect(methods).toEqual([]);
         await hook.rerender({ active: true, follow: false });
-        await flushHookEffects();
-        expect(hook.getCurrent().value).toEqual(page);
+        await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().value).toEqual(page)); });
         expect(methods).toEqual([RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ]);
         const shared = await renderHook(() => useMachineServiceLogsResource({
             reference, accountLifetime, active: true, follow: false,
@@ -125,19 +117,17 @@ describe('native Machine logs Resource demand', () => {
         expect(hook.getCurrent().value).toEqual(page);
         await hook.rerender({ active: true, follow: true });
         await flushHookEffects();
-        expect(methods).toContain(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN);
-        expect(methods).toContain(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT);
+        await vi.waitFor(() => expect(invalidate).toBeDefined());
         value = { kind: 'unavailable', reason: 'unavailable' };
-        deliver?.();
+        invalidate!(content().digest);
         await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ value, lastGoodPage: page }));
         value = { kind: 'source-changed', sourceRevision: 'replacement-source' };
-        await vi.waitFor(() => expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT).length).toBeGreaterThan(1));
-        deliver?.();
+        invalidate!(content().digest);
         await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ value }));
         expect(hook.getCurrent()).not.toHaveProperty('lastGoodPage', page);
         await hook.rerender({ active: false, follow: true });
         await flushHookEffects();
-        expect(methods.at(-1)).toBe(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE);
+        expect(disconnected).toBe(true);
         const hiddenMethods = [...methods];
         await hook.rerender({ active: false, follow: true });
         expect(methods).toEqual(hiddenMethods);
@@ -194,7 +184,7 @@ describe('native Machine logs Resource demand', () => {
         const snapshot1 = Buffer.from(JSON.stringify({ kind: 'snapshot', services: [] }));
         const digest1 = `sha256:${createHash('sha256').update(snapshot1).digest('hex')}`;
         const snapshot2 = Buffer.from(JSON.stringify({ kind: 'snapshot', services: [{ serviceId: 'web', name: 'Web', state: 'running', readiness: 'not_reported', endpoint: null }] }));
-        const digest2 = `sha256:${createHash('sha256').update(snapshot2).digest('hex')}`;
+        const digest2: `sha256:${string}` = `sha256:${createHash('sha256').update(snapshot2).digest('hex')}`;
         let disconnect: (() => void) | undefined;
         let openCount = 0;
         let pushPages: ((bytes: Buffer, digest: `sha256:${string}`) => void) | undefined;

@@ -8,7 +8,7 @@ import { useMachineDaemonReadIdentities, useMachineDaemonRevisionObserver } from
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { EMPTY_MACHINE_RESOURCE_STATE, isMachineResourceStateStale, machineResourceStore } from './machineResourceStore';
 import type { MachineResourceKey, MachineVitalsView } from './machineRpc';
-import { readMachineResourceObservation, type MachineVitalsPublication } from './machineResourceAvailability';
+import { readMachineResourceObservation, type MachineResourceObservation, type MachineVitalsPublication } from './machineResourceAvailability';
 import { readMachineMonitoringMode } from './useMachineMonitoringMode';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '../machineDaemonRpcErrors';
@@ -38,7 +38,8 @@ type MachineResourceStoreFacts = Readonly<{
     hasMachine: boolean;
     monitoring: ReturnType<typeof readMachineMonitoringMode>;
     publishedRecovery: ReturnType<typeof readMachineEnrollmentRecovery>;
-    publication: MachineVitalsPublication | null;
+    available: boolean;
+    observation: MachineResourceObservation;
     host: NonNullable<ReturnType<typeof readMachineVitalsResourcesProjectionV1>>['host'] | undefined;
     attention: NonNullable<ReturnType<typeof readMachineVitalsResourcesProjectionV1>>['attention'] | undefined;
 }>;
@@ -56,6 +57,12 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
     const presence = useMachinePresenceSummary(target.key.serverId, input.machineId);
     const serverId = target.key.serverId;
     const machineId = input.machineId;
+    const viewed = target.enabled;
+    const key = React.useMemo(() => ({ ...target.key, view: 'summary' as const }), [target.key]);
+    const subscribe = React.useCallback((listener: () => void) => machineResourceStore.observe(key, listener), [key]);
+    const getSnapshot = React.useCallback(() => target.accountMatches ? machineResourceStore.getState(key) : EMPTY_MACHINE_RESOURCE_STATE, [key, target.accountMatches]);
+    const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    const stale = isMachineResourceStateStale(state, Date.now());
     // Single machine-scoped subscription: never invoked on unrelated chat/session/settings/machine store writes,
     // and decoupled from live vitals ticks so `lastResources` is preserved across sample arrivals.
     const subscribeMachineFacts = React.useCallback((listener: () => void) => (
@@ -68,6 +75,7 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
     ), [machineId, serverId]);
     const getMachineFactsSnapshot = React.useMemo(() => {
         let lastMachine: unknown = Symbol('uninitialized');
+        let lastResourceState: unknown;
         let lastResources: unknown = Symbol('uninitialized');
         let lastParsedResources: Readonly<{
             publication: MachineVitalsPublication | null;
@@ -77,8 +85,10 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
         let lastFacts: MachineResourceStoreFacts | undefined;
         return (): MachineResourceStoreFacts => {
             const machine = resolveServerScopedMachine(storage.getState(), serverId, machineId);
-            if (lastFacts && lastMachine === machine) return lastFacts;
+            const resourceState = getSnapshot();
+            if (lastFacts && lastMachine === machine && lastResourceState === resourceState) return lastFacts;
             lastMachine = machine;
+            lastResourceState = resourceState;
             const daemonState: unknown = machine?.daemonState;
             const resources = isRecord(daemonState) ? daemonState.resources ?? null : null;
             if (lastResources !== resources) {
@@ -101,33 +111,25 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
                 hasMachine: machine !== null,
                 monitoring: readMachineMonitoringMode(machine?.metadata ?? null),
                 publishedRecovery: readMachineEnrollmentRecovery(machine?.operationProtocolCapabilities),
-                publication: lastParsedResources.publication,
+                available: lastParsedResources.publication !== null,
+                // Preserve raw failure ordering privately; readers observe only its derived effect.
+                observation: readMachineResourceObservation({ ...resourceState, stale }, lastParsedResources.publication),
                 host: lastParsedResources.host,
                 attention: lastParsedResources.attention,
             };
             lastFacts = retainDeep(lastFacts, nextFacts);
             return lastFacts;
         };
-    }, [machineId, serverId]);
+    }, [getSnapshot, machineId, serverId, stale]);
     const {
         hasMachine,
         monitoring,
         publishedRecovery,
-        publication,
+        available,
+        observation,
         host: publishedHost,
         attention: publishedAttention,
     } = React.useSyncExternalStore(subscribeMachineFacts, getMachineFactsSnapshot, getMachineFactsSnapshot);
-    const viewed = target.enabled;
-    const key = React.useMemo(() => ({ ...target.key, view: 'summary' as const }), [target.key]);
-    const subscribe = React.useCallback((listener: () => void) => machineResourceStore.observe(key, listener), [key]);
-    const getSnapshot = React.useCallback(() => target.accountMatches ? machineResourceStore.getState(key) : EMPTY_MACHINE_RESOURCE_STATE, [key, target.accountMatches]);
-    const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-    const stale = isMachineResourceStateStale(state, Date.now());
-    const available = publication !== null;
-    const observation = React.useMemo(
-        () => readMachineResourceObservation({ ...state, stale }, publication),
-        [publication, stale, state],
-    );
     React.useEffect(() => {
         if (target.accountMatches) machineResourceStore.setPublishedHost(key, publishedHost);
     }, [key, publishedHost, target.accountMatches]);

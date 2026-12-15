@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/deployment-protocol/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { FleetActivityFilter } from './useFleetActivityPage';
+import { DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 // The daemon RPC transport is the system boundary; the Activity reader and presence owners stay real.
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -122,8 +123,8 @@ it('reads Activity only while presented, and keeps the rows it read once hidden'
   });
   homes.answer(serverId, `${root}/${detail.environment.id}`, { body: { ok: true, environment: detail.environment,
     targetLinks: detail.targetLinks.map((item) => item.targetLink) } });
-  homes.answer(serverId, `${root}/${detail.environment.id}/deployments`, {
-    body: { ok: true, items: [receipt.deployment], nextCursor: null },
+  homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, {
+    body: { ok: true, results: [{ environmentId: detail.environment.id, items: [receipt.deployment], nextCursor: null }] },
   });
   const lifetime: ServerAccountScopeLifetime = {
     scope: { serverId, accountId: 'account-owner' },
@@ -196,13 +197,12 @@ it('narrows Activity to the chosen Machine through the read, never by filtering 
   homes.answer(serverId, root, {
     body: { ok: true, items: [detail.environment], nextCursor: null },
   });
-  let historyQuery = new URLSearchParams();
-  homes.answer(serverId, `${root}/${detail.environment.id}/deployments`, {
-    select: (_input, request) => { historyQuery = new URL(request.url).searchParams; return undefined; },
+  let historyQuery: Record<string, unknown> = {};
+  homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, {
+    select: input => { historyQuery = DeploymentReceiptReadBatchInputV1Schema.parse(input); return undefined; },
     body: {
       ok: true,
-      items: [receipt.deployment],
-      nextCursor: null,
+      results: [{ environmentId: detail.environment.id, items: [receipt.deployment], nextCursor: null }],
     },
   });
   const lifetime: ServerAccountScopeLifetime = {
@@ -231,13 +231,13 @@ it('narrows Activity to the chosen Machine through the read, never by filtering 
   expect(hook.getCurrent().state.items).toMatchObject([
     { kind: 'receipt', receipt: { id: receipt.deployment.id } },
   ]);
-  expect(Object.fromEntries(historyQuery)).toMatchObject({ actorAccountId: 'account-owner',
-    requestedAtFromMs: '1000', requestedAtToMs: '2000' });
+  expect(historyQuery).toMatchObject({ actorAccountId: 'account-owner',
+    requestedAtFromMs: 1000, requestedAtToMs: 2000 });
   await hook.rerender({ machineId: receipt.content.machines[0]!, kind: 'receipt', actorAccountId: 'another-account',
     requestedAtFromMs: 0, requestedAtToMs: 1000 });
   await settle(hook);
-  expect(Object.fromEntries(historyQuery)).toMatchObject({ actorAccountId: 'another-account',
-    requestedAtFromMs: '0', requestedAtToMs: '1000' });
+  expect(historyQuery).toMatchObject({ actorAccountId: 'another-account',
+    requestedAtFromMs: 0, requestedAtToMs: 1000 });
 });
 
 it('opens Activity with one daemon read for one online Machine among ten and refreshes a returning Machine when requested', async () => {
@@ -277,7 +277,7 @@ it('opens Activity with one daemon read for one online Machine among ten and ref
   const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
   const { actionOperationAddressKey } = await import('@/sync/domains/actionOperations/qualifiedActionOperation');
   expect(actionOperationStore.getSnapshot().operationsByKey.get(actionOperationAddressKey({
-    ...scope, machineId: machines[0]!.id, operationId: 'operation-machine-0',
+    ...scope, operationId: 'operation-machine-0',
   }))?.snapshot.operationId).toBe('operation-machine-0');
 
   machineRpc.mockClear();

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
 import { act, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -186,13 +187,13 @@ describe('W31-R live projection and fetch perf cost contracts', () => {
         const hook = await renderHook(() => useVisibleSessionListViewState('all', {
             collapseContextKey: 'w31r-test',
             sessionListSurfaceDataActive: active,
-            workFilter: {
-                v: 1,
-                show: 'all',
+            workFilter: normalizeSessionListFilterV1({
+                scope: 'all_accessible',
+                startedBy: [],
                 source: 'all',
                 homeServerIds: [serverId],
                 ...(filterVersion >= 0 ? {} : {}),
-            },
+            }),
         }));
 
         expect(hook.getCurrent().visibleSessionListIndex?.length).toBeGreaterThan(0);

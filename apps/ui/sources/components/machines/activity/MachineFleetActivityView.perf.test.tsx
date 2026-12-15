@@ -785,8 +785,8 @@ it('loads deployment environment titles once a receipt row is present in fleet a
   homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, {
     body: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map((item) => item.targetLink) },
   });
-  homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}/deployments`, {
-    body: { ok: true, items: [receipt.deployment], nextCursor: null },
+  homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, {
+    body: { ok: true, results: [{ environmentId: detail.environment.id, items: [receipt.deployment], nextCursor: null }] },
   });
   machineRpc.mockResolvedValue({ items: [], nextCursor: null });
 

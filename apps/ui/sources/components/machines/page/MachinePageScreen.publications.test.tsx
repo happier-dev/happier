@@ -181,9 +181,15 @@ it('attributes real page publications, suspends plugin-free hidden bodies, and r
             if (tab === 'overview') expect(screen.findByTestId('machine-vitals-sheet')).not.toBeNull();
         });
     };
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-resources-ask.line')).not.toBeNull());
+    flushSync(() => screen.pressByTestId('machine-resources-ask.line'));
+    await settle();
     await vi.waitFor(() => expect(screen.root.findAllByType(NewSessionEmbeddedHostProvider)).toHaveLength(1));
     const overviewComposerHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
     await selectTab('processes');
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-resources-ask.line')).not.toBeNull());
+    flushSync(() => screen.pressByTestId('machine-resources-ask.line'));
+    await settle();
     await vi.waitFor(() => expect(screen.findHostByTestId('machine-page-tab-footer')!
         .findAllByType(NewSessionEmbeddedHostProvider)).toHaveLength(1));
     const footerComposerHost = screen.findHostByTestId('machine-page-tab-footer')!.findByType(NewSessionEmbeddedHostProvider).props.host;

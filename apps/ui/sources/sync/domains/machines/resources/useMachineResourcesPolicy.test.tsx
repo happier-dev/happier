@@ -1,6 +1,8 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 
 import { createDeferred, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -9,6 +11,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
+// Observe React subscriptions while every hook and store runs for real.
+vi.mock('react', { spy: true });
 installApprovalCommonModuleMocks();
 installDisconnectedServerSocketBoundary();
 
@@ -55,6 +59,57 @@ async function actionHome() {
 }
 
 describe('Machine resources policy synced reads', () => {
+    it('keeps React snapshot reads stable until the presence owner publishes a transition', async () => {
+        const snapshots = new Set<() => unknown>();
+        const { useSyncExternalStore } = await vi.importActual<typeof import('react')>('react');
+        const observe = vi.spyOn(React, 'useSyncExternalStore').mockImplementation((subscribe, getSnapshot, getServerSnapshot) => {
+            snapshots.add(getSnapshot);
+            return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+        });
+        setMachine(machine());
+        const hook = await renderHook(() => useMachineResourcesPolicy({ serverId: HOME, machineId: 'machine' }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().editable).toBe(true));
+            const now = Date.now();
+            const clock = vi.spyOn(Date, 'now');
+            try {
+                for (const getSnapshot of snapshots) {
+                    clock.mockReturnValue(now);
+                    const before = getSnapshot();
+                    clock.mockReturnValue(now + 3_600_000);
+                    expect(getSnapshot()).toBe(before);
+                }
+            } finally { clock.mockRestore(); }
+            await act(async () => setMachine(machine({ active: false, activeAt: 1 })));
+            expect(hook.getCurrent()).toMatchObject({ editable: false, readOnlyReason: 'offline' });
+        } finally { await hook.unmount(); observe.mockRestore(); }
+    });
+
+    it('ignores resource samples that preserve policy support and reacts when support changes', async () => {
+        const current = machine();
+        const resources = MachinePublishedResourceSummaryV1Schema.parse(current.daemonState!.resources);
+        setMachine(current);
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders++;
+            return useMachineResourcesPolicy({ serverId: HOME, machineId: current.id });
+        });
+        try {
+            await act(async () => { await waitForHomeGovernance(() => expect(hook.getCurrent().editable).toBe(true)); });
+            renders = 0;
+            for (let sample = 1; sample <= 3; sample++) {
+                await act(async () => setMachine({ ...current, daemonStateVersion: sample + 1,
+                    daemonState: { resources: { ...resources,
+                        host: { logicalCores: sample + 4, memoryTotalBytes: 100, bootedAt: 1 } } } }));
+            }
+            expect(renders).toBe(0);
+            await act(async () => setMachine({ ...current, daemonState: {} }));
+            expect(hook.getCurrent()).toMatchObject({ editable: false, readOnlyReason: 'older_happier' });
+            await act(async () => setMachine(current));
+            expect(hook.getCurrent()).toMatchObject({ editable: true, readOnlyReason: null });
+        } finally { await hook.unmount(); }
+    });
+
     it('retains policy but refuses writes after exact-Home failure and restores editing on success without a row update', async () => {
         setMachine(machine());
         const hook = await renderHook(() => useMachineResourcesPolicy({ serverId: HOME, machineId: 'machine' }));

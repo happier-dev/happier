@@ -249,7 +249,7 @@ export function MachineWidgetState(
     // The group header carries presence and last-seen time. The body explains what returns when it reconnects.
     if (offlineSaidAbove) {
       return (
-        <SurfaceStateCard testID={`${props.testID}.offline`} kind="unavailable" replacesContent
+        <SurfaceStateCard testID={`${props.testID}.offline`} kind="unavailable" size="line" replacesContent
           title={props.detail || t('machines.widgets.body.common.readingsReturn')} />
       );
     }

@@ -17,7 +17,8 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { buildLocalServiceInventoryState } from '@/dev/testkit/fixtures/localServices';
 import type { ItemRowActionsProps } from '@/components/ui/lists/ItemRowActions';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -45,12 +46,18 @@ const WORKTREE = {
     machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo', projectId: 'accepted-project',
 };
 let serverId: string;
+let installedMachine: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>['machine'];
 beforeEach(async () => {
     await homes.reset();
     await initializeRealAppRuntimeForTests();
     installHomeGovernanceBoundaries(homes);
     serverId = await homes.addHome({ name: 'Service logs', serverUrl: 'https://service-logs.test',
         serverIdentityId: HOME_IDENTITY, accountId: 'account', currentAccount: true, active: true, localServicesEnabled: true });
+    installedMachine = (await createExternalActionAccountHttpBoundary({ serverUrl: 'https://service-logs.test',
+        serverIdentityId: HOME_IDENTITY, accountId: 'account', machineId: 'machine', installationId: 'installation',
+        actionId: 'machines.services.logs.read', tokenEpoch: 0, requesterInvocation: 'none',
+        execute: () => { throw new Error('Tests serve log execution at their HTTP boundary'); },
+    })).machine;
     homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
         body: createPlainProjectAccountRowListFixture({ workspaceRefs: [{
             id: WORKTREE.workspaceId, serverId, machineId: WORKTREE.machineId,
@@ -78,7 +85,7 @@ describe('Machine service shared log viewer', () => {
         const actionId = 'machines.services.logs.read';
         const actionPath = `/v1/actions/${actionId}`;
         let requestId: string | undefined;
-        const row = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }), installationId: 'installation' };
+        const row = installedMachine;
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
@@ -149,7 +156,7 @@ describe('Machine service shared log viewer', () => {
         const bytes = Buffer.from(JSON.stringify(page));
         const content = { contentType: 'application/json' as const, bytesBase64: bytes.toString('base64'),
             digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
-        const row = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }), installationId: 'installation' };
+        const row = installedMachine;
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
@@ -190,7 +197,7 @@ describe('Machine service shared log viewer', () => {
         const actionPath = `/v1/actions/${actionId}`;
         const journalReader = { pluginId: 'happier.machine.recipes', recipeId: 'journal-reader', revision: '1' };
         const refused: ManagedServiceNativeLogResultV1 = { kind: 'unavailable', reason: 'denied', recipeRemedy: journalReader };
-        const row = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }), installationId: 'installation' };
+        const row = installedMachine;
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
@@ -333,6 +340,9 @@ describe('Machine service shared log viewer', () => {
             await vi.waitFor(() => expect(screen.findByTestId('workspace-services-logs-capture-fault')).not.toBeNull());
             expect(screen.getTextContent()).toContain('Worker isn’t running');
             await screen.pressByTestIdAsync('workspace-services-logs-capture-fault-details-toggle');
+            expect(screen.getTextContent()).toContain('process_exit');
+            expect(screen.getTextContent()).not.toContain('worker exited before it was ready (exit 1).');
+            await screen.pressByTestIdAsync('workspace-services-logs-capture-fault-output-toggle');
             expect(screen.getTextContent()).toContain('worker exited before it was ready (exit 1).');
             await showLogs('Web');
             await vi.waitFor(() => expect(screen.findByTestId('workspace-services-logs-capture-fault')).toBeNull());
@@ -367,7 +377,7 @@ describe('Machine service shared log viewer', () => {
                 await flushHookEffects();
             });
         };
-        const row = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }), installationId: 'installation' };
+        const row = installedMachine;
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });

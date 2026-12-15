@@ -3,7 +3,7 @@ import { readMachineResourcesPolicyV1SnapshotFromMetadata, type MachineResources
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
-import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
+import type { MachineReachabilityScope, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 
 export type MachineResourcesPolicyReadOnlyReason = 'offline' | 'unknown' | 'not_custodian' | 'older_happier' | null;
 
@@ -25,19 +25,20 @@ export function readSyncedMachineResourcesPolicy(machine: Machine | null): Machi
     return readMachineResourcesPolicySnapshot(...selectMachineResourcesPolicySnapshotInputs(machine));
 }
 
-export function selectMachineResourcesPolicyEditInputs(machine: Machine | null, scope: MachineReachabilityScope | null) {
-    const presence = machine ? resolveMachinePickerPresence(machine, undefined, scope).status : 'unknown';
+export function selectMachineResourcesPolicyEditInputs(machine: Machine | null, scope: MachineReachabilityScope | null,
+    observedReachability?: ReturnType<typeof resolveMachineReachability>) {
+    const presence = machine ? resolveMachinePickerPresence(machine, undefined, scope, undefined, observedReachability).status : 'unknown';
     const state: unknown = machine?.daemonState;
     const resources = typeof state === 'object' && state !== null && 'resources' in state ? state.resources : null;
-    return [presence, resources, canManageMachine(machine)] as const;
+    return [presence, MachinePublishedResourceSummaryV1Schema.safeParse(resources).success, canManageMachine(machine)] as const;
 }
 
 export function readMachineResourcesPolicyReadOnlyReason(
-    ...[presence, resources, canManage]: ReturnType<typeof selectMachineResourcesPolicyEditInputs>
+    ...[presence, supportsResourcesPolicy, canManage]: ReturnType<typeof selectMachineResourcesPolicyEditInputs>
 ): MachineResourcesPolicyReadOnlyReason {
     if (presence === 'unknown') return 'unknown';
     if (presence !== 'online') return 'offline';
-    if (!MachinePublishedResourceSummaryV1Schema.safeParse(resources).success) return 'older_happier';
+    if (!supportsResourcesPolicy) return 'older_happier';
     if (!canManage) return 'not_custodian';
     return null;
 }

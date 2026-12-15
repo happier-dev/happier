@@ -11,8 +11,9 @@ import type { LogViewerControlsV1 } from '@happier-dev/forge-ci/ui';
 import type { ForgeCiLogLineV1 } from '@happier-dev/forge-ci/runtime';
 import { renderHook, renderScreen, flushHookEffects, standardCleanup, createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installHostResourceWatchSocket } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 
 // The log viewport's recycler depends on native layout; render its rows deterministically at that boundary.
@@ -172,7 +173,12 @@ describe('native log viewer authority withdrawal', () => {
             targetLinkId: 'target', kind: 'runtime' }, sourceRevision: 'deployment' } as const;
         const actionId = 'deployments.logs.read';
         const actionPath = `/v1/actions/${actionId}`;
-        const row = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }), installationId: 'installation' };
+        const { machine: row } = await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://log-viewer-current.test', serverIdentityId: 'srv_log_viewer_current',
+            accountId: 'account', machineId: 'machine', installationId: 'installation',
+            actionId, tokenEpoch: 0, requesterInvocation: 'none',
+            execute: () => { throw new Error('Tests serve log execution at their HTTP boundary'); },
+        });
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
@@ -312,7 +318,12 @@ describe('native log viewer authority withdrawal', () => {
                 return { contentType: 'application/json' as const, bytesBase64: bytes.toString('base64'),
                     digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
             };
-            const row = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'account' }), installationId: 'installation' };
+            const { machine: row } = await createExternalActionAccountHttpBoundary({
+                serverUrl: 'https://log-viewer-current.test', serverIdentityId: 'srv_log_viewer_current',
+                accountId: 'account', machineId: 'machine', installationId: 'installation',
+                actionId, tokenEpoch: 0, requesterInvocation: 'none',
+                execute: () => { throw new Error('Tests serve log execution at their HTTP boundary'); },
+            });
             homes.answer(serverId, '/v1/machines/machine', { body: { machine: row } });
             homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
                 body: await createMachineReadBatchResponseFixture(body, () => row).json(),

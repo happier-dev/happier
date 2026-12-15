@@ -54,6 +54,7 @@ import {
     useOrdinaryNewSessionDraftId,
 } from '@/sync/domains/state/newSessionTargetUiState';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 import { useAccountInventoryDemand, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/store/hooks';
 import {
     ServerCredentialAccountScopeBindingProvider,
@@ -285,9 +286,9 @@ function NewSessionContent(props: Readonly<{
     return (
         <NewSessionScreenPortalScope presentation={props.presentation}>
             {supportsActivityHiding ? (
-                <React.Activity mode={activityHidden ? 'hidden' : 'visible'}>
+                <RetainedActivity visible={!activityHidden}>
                     {body}
-                </React.Activity>
+                </RetainedActivity>
             ) : body}
         </NewSessionScreenPortalScope>
     );

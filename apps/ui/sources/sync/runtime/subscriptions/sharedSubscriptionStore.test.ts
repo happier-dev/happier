@@ -16,6 +16,41 @@ type TestState = Readonly<{
 type TestSnapshot = Readonly<{ value: number }>;
 
 describe('createSharedSubscriptionStore', () => {
+    it.each([
+        { retainState: false, method: 'read' as const },
+        { retainState: true, method: 'read' as const },
+        { retainState: false, method: 'readOnce' as const },
+        { retainState: true, method: 'readOnce' as const },
+    ])('finishes $method started immediately after the final demand releases (retainState=$retainState)', async ({ retainState, method }) => {
+        const answer = createDeferred<number>();
+        const signals: Array<AbortSignal | undefined> = [];
+        const snapshotClient = vi.fn(async (signal?: AbortSignal) => {
+            signals.push(signal);
+            return signals.length === 1 ? 1 : answer.promise;
+        });
+        const store = createSharedSubscriptionStore({
+            emptyState: 0, createState: () => 0,
+            normalizeInput: (input: TestInput) => input,
+            storeKey: (input: TestInput) => input.machineId,
+            retainState, defaultSnapshotClient: snapshotClient,
+            refresh: ({ snapshotClient, signal }) => snapshotClient(signal),
+            applySnapshot: (_state: number, snapshot: number) => snapshot,
+        });
+        const key = { machineId: 'immediate-retry' };
+        const release = store.subscribe(key, () => {});
+        try {
+            await store.read(key);
+            expect(store.getState(key)).toBe(1);
+            release();
+            const retry = store[method](key);
+            await Promise.resolve();
+            expect(signals[1]?.aborted).toBe(false);
+            answer.resolve(2);
+            await retry;
+            expect(store.getState(key)).toBe(2);
+        } finally { release(); store.reset(); }
+    });
+
     it.each([false, true])('adopts a same-commit hand-off and releases abandoned demand (retainState=%s)', async (retainState) => {
         const pending = createDeferred<number>();
         const signals: Array<AbortSignal | undefined> = [];

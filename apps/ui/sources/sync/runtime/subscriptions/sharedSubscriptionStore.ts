@@ -453,6 +453,15 @@ export function createSharedSubscriptionStore<
         }
     };
 
+    const ensureReadEntry = (input: TInput, options?: SharedSubscriptionStoreOptions<TSnapshotClient, TWatchClient>): Entry => {
+        const normalized = config.normalizeInput(input);
+        const key = config.storeKey(normalized);
+        const previous = entries.get(key);
+        // A new explicit read outlives the demand that just ended; retire its queued cleanup first.
+        if (previous?.releasePending) releaseEntry(key, previous);
+        return ensureEntry(key, normalized, options);
+    };
+
     return {
         getState(input) {
             const normalized = config.normalizeInput(input);
@@ -475,12 +484,10 @@ export function createSharedSubscriptionStore<
             return () => { entry.refreshListeners.delete(listener); };
         },
         read(input, options) {
-            const normalized = config.normalizeInput(input);
-            return runRefresh(ensureEntry(config.storeKey(normalized), normalized, options));
+            return runRefresh(ensureReadEntry(input, options));
         },
         readOnce(input, options) {
-            const normalized = config.normalizeInput(input);
-            const entry = ensureEntry(config.storeKey(normalized), normalized, options);
+            const entry = ensureReadEntry(input, options);
             return entry.inFlight ?? (entry.readStarted ? Promise.resolve() : runRefresh(entry));
         },
         acquireReadOnce(input, ownerId, read) {

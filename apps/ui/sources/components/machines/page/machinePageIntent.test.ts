@@ -24,7 +24,7 @@ describe('opening a machine page from an attention entry', () => {
         const serverId = await homes.addHome({ name: 'Page intent', serverUrl: 'https://machine-intent.test',
             serverIdentityId: 'srv_machine_intent', accountId: 'owner', currentAccount: true });
         const target = { serverId, machineId: 'm' };
-        const scoped = { ...target, expectedAccountId: 'owner' };
+        const scoped = { ...target, serverId: 'srv_machine_intent', expectedAccountId: 'owner' };
         const safe = StorageItemV1Schema.parse({ itemId: 'cache', kind: 'suggestion', title: 'Cache', path: '/data/cache',
             evidence: [], verdict: 'safe', reason: { code: 'rebuilds' }, collectable: true,
             size: { allocatedBytes: 64, freesBytes: 64, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false } });

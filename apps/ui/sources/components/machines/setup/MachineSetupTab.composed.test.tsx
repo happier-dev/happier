@@ -304,6 +304,7 @@ it('opens an opaque saved setup source from the exact plan projection without fe
 it('names an attached encrypted preset from the owner’s opened catalog on a bodyless Check', async () => {
   const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
   const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+  const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
   const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
   const { sealManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
   const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
@@ -313,30 +314,38 @@ it('names an attached encrypted preset from the owner’s opened catalog on a bo
   const { readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
   const { getRandomBytes } = await import('@/platform/cryptoRandom');
   const { MachineSetupTab } = await import('./MachineSetupTab');
+  const recoverySecret = new Uint8Array(32).fill(17);
   const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
-    secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
+    secret: encodeBase64(recoverySecret, 'base64url') };
   const encryption = await createEncryptionFromAuthCredentials(credentials);
   const authentication = readOriginalAccountActionAuthentication(credentials.token);
   if (!authentication) throw new Error('Missing owner Action authentication');
   const material = { type: 'dataKey' as const, machineKey: encryption.getContentPrivateKey() };
   const homeId = 'srv_owner_preset';
+  const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId: 'owner', recoverySecret });
   const home = await harness.addHome({ name: 'Private preset', serverUrl: 'https://owner-preset.example',
     serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
   harness.answer(home, '/v1/account/encryption/currentness', {
-    body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+    body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), ...projection },
   });
   const serverId = resolveServerProfileScopeIdForIdentifier(home);
   const machine = await publishManagedDevbox(serverId);
   const presetId = 'owner-preset';
   const name = 'Private build tools';
-  const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee',
+  const sealed = await sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', homeId,
+    actor: { accountId: 'owner', readXWingPublicKey: () => encryption.readOwnAccountXWingPublicKey() },
     content: { v: 1, name, setup: { scripts: [{ body: 'echo private' }] } },
     recipientCensus: [{ account: { kind: 'account', accountId: 'owner', name: null, firstName: null, lastName: null,
       username: null, avatarUrl: null }, readiness: { status: 'available',
       contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
       contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
-    envelopeStatus: 'missing' }], randomBytes: getRandomBytes });
+    envelopeStatus: 'missing', ...projection }], randomBytes: getRandomBytes });
   const identity = createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner', machine });
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [{
+    ...machine, storageMode: 'e2ee', access: { ...identity.access, resourceMode: 'e2ee' },
+    dataEncryptionKey: null, installationId: identity.installationId,
+  }]); });
   harness.answer(home, '/v1/machines/devbox', { body: { machine: {
     ...identity, storageMode: 'e2ee', access: { ...identity.access, resourceMode: 'e2ee' },
     dataEncryptionKey: null, metadata: null, daemonState: null,

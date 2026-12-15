@@ -1004,33 +1004,54 @@ describe('machine resource visibility and demand', () => {
         await hook.unmount();
     });
 
-    it('clears published reader-failed freshness when an authorized live answer recovers', async () => {
+    it('ignores equivalent reader-failed clocks and preserves failure ordering across an authorized live recovery', async () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { machineResourceStore } = await import('./machineResourceStore');
-        const { storage } = await import('@/sync/domains/state/storageStore');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest: publishRecoveryInventory } = await import('@/dev/testkit/harness/machinePresence');
         const sampledAt = Date.now();
         const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: sampledAt, daemonStateVersion: 1, daemonState: {
             resources: { v: 1, vitals: { state: 'unavailable', reason: 'reader_failed', since: sampledAt - 60_000 },
                 attention: { level: 'calm', reasons: [] } },
         } });
-        storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
+        await publishRecoveryInventory({ serverId: homeA, accountId: 'owner' }, [machine]);
         boundary.rpc.mockResolvedValue({ state: 'reporting', sample: {
             v: 1, sampledAt, intervalMs: 15_000, cpu: { reported: true, busyPct: 20 },
             memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
             disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 12, txBps: 3 },
         }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
         const key = { serverId: homeA, machineId: 'machine-a', expectedAccountId: 'owner', view: 'summary' as const };
-        const hook = await renderHook(() => useMachineResourceSummary(key));
+        let renders = 0;
+        const hook = await renderHook(() => { renders++; return useMachineResourceSummary(key); });
         expect(hook.getCurrent()).toMatchObject({ kind: 'reporting', summary: null, freshness: 'stale' });
+        const publishFailure = async (since: number, version: number) => {
+            await act(async () => {
+                await publishRecoveryInventory({ serverId: homeA, accountId: 'owner' }, [{ ...machine,
+                    daemonStateVersion: version, daemonState: {
+                        resources: { v: 1, vitals: { state: 'unavailable', reason: 'reader_failed', since },
+                            attention: { level: 'calm', reasons: [] } },
+                    } }]);
+            });
+        };
+        renders = 0;
+        await publishFailure(sampledAt - 50_000, 2);
+        await publishFailure(sampledAt - 40_000, 3);
+        expect(renders).toBe(0);
         await act(async () => { await machineResourceStore.read(key); });
         expect(hook.getCurrent()).toMatchObject({ kind: 'reporting', freshness: 'live', summary: { sampledAt } });
-        await act(async () => {
-            storage.setState({ machineListByServerId: { [homeA]: [{ ...machine, daemonStateVersion: 2, daemonState: {
-                resources: { v: 1, vitals: { state: 'unavailable', reason: 'reader_failed', since: sampledAt + 1 },
-                    attention: { level: 'calm', reasons: [] } },
-            } }] } });
-        });
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(sampledAt + 30_000);
+        try {
+            await hook.rerender();
+            expect(hook.getCurrent()).toMatchObject({ kind: 'reporting', freshness: 'stale', summary: { sampledAt } });
+        } finally {
+            clock.mockRestore();
+        }
+        await hook.rerender();
+        expect(hook.getCurrent()).toMatchObject({ kind: 'reporting', freshness: 'live', summary: { sampledAt } });
+        renders = 0;
+        await publishFailure(sampledAt - 1, 4);
+        expect(renders).toBe(0);
+        await publishFailure(sampledAt + 1, 5);
         expect(hook.getCurrent()).toMatchObject({ kind: 'reporting', freshness: 'stale', summary: { sampledAt } });
         await hook.unmount();
     });

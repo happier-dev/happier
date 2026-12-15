@@ -184,7 +184,7 @@ it.each([
         ok: true, artifactFamily: 'reactNative', cacheIdentity: { artifactDigest: digest },
         artifact: { artifactKind: 'reactNativeBundle', digest, format: 'plainJs', byteSize: bytes.byteLength },
         files: graph.files.map(file => ({ ...file, bytesBase64: Buffer.from(bytes).toString('base64') })),
-    }));
+    }), { homeId: serverIdentityId, accountId: 'viewer-b' });
     const described: string[] = [];
     const sectionDemands: (readonly string[] | undefined)[] = [];
     boundary.rpc.mockImplementation(async (request: { method: string; machineId: string; payload: unknown }) => {

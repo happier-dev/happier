@@ -15,6 +15,7 @@ import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { createDeferred, createMachineFixture, flattenTestStyle, flushHookEffects, renderHook, renderScreen, standardCleanup, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { Modal } from '@/modal';
@@ -612,12 +613,15 @@ describe('MachineServicesTab rendered production wiring', () => {
     });
 
     it('retains settled Services detail and the open Automation sentence during credential resolution', () => withPopoverWebGlobals(async () => {
+        const { SubjectTriggersSectionContent } = await import('@/components/workflows/triggers/SubjectTriggersSection');
         const row = service('Continuity', { capabilities: { start: true, stop: true, restart: true, logs: false, accounting: false } });
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
         machineTransport.rpc.mockResolvedValue({ kind: 'service', service: row });
         const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('subject-triggers-add')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findByType(SubjectTriggersSectionContent).props.automations
+                .accountLifetime?.isCurrent()).toBe(true));
             await screen.pressByTestIdAsync('subject-triggers-add');
             await act(async () => reportPopoverContentLayout(screen.tree, { width: 500, height: 600 }));
             await vi.waitFor(() => expect(screen.findHostByTestId('workflow-builder-open-editor')).not.toBeNull());
@@ -1099,8 +1103,9 @@ describe('MachineServicesTab rendered production wiring', () => {
                 header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: '{}' });
         } finally { writer.dispose(); }
         homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
-        homes.answer(serverId, '/v1/projects/sources/shop-source', { body: { ok: true, canManage: true,
-            source: { id: 'shop-source', revision: 1, name: 'Storefront', audience: [], createdByAccountId: accountId } } });
+        homes.answer(serverId, '/v1/projects/sources/shop-source', { body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true,
+            source: { id: 'shop-source', revision: 1, name: 'Storefront', owner: { kind: 'account', accountId },
+                audience: [], createdByAccountId: accountId } }) });
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web', {
             authority: 'project', lifecyclePurpose: 'deployment', environmentId: environment.id,
         })] }));
@@ -1140,8 +1145,9 @@ describe('MachineServicesTab rendered production wiring', () => {
                 header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: '{}' });
         } finally { writer.dispose(); }
         homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
-        homes.answer(serverId, '/v1/projects/sources/shop-source', { body: { ok: true, canManage: true,
-            source: { id: 'shop-source', revision: 1, name: 'Storefront', audience: [], createdByAccountId: accountId } } });
+        homes.answer(serverId, '/v1/projects/sources/shop-source', { body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true,
+            source: { id: 'shop-source', revision: 1, name: 'Storefront', owner: { kind: 'account', accountId },
+                audience: [], createdByAccountId: accountId } }) });
         // A memory figure to report, so the wide page has a Memory column at all (an empty column is left out).
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: ['Web', 'Worker'].map(name => service(name, {
             authority: 'project', lifecyclePurpose: 'deployment', environmentId: environment.id,
@@ -1181,8 +1187,9 @@ describe('MachineServicesTab rendered production wiring', () => {
             coverage: 'complete', nextCursor: null,
             references: [{ kind: 'deployment_environment', id: environment.id, name: '', deploymentRoles: ['controller', 'edge'] }] } });
         homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
-        homes.answer(serverId, '/v1/projects/sources/shop-source', { body: { ok: true, canManage: true,
-            source: { id: 'shop-source', revision: 1, name: 'Storefront', audience: [], createdByAccountId: accountId } } });
+        homes.answer(serverId, '/v1/projects/sources/shop-source', { body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true,
+            source: { id: 'shop-source', revision: 1, name: 'Storefront', owner: { kind: 'account', accountId },
+                audience: [], createdByAccountId: accountId } }) });
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
         const { screen } = await mount();
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-empty')).not.toBeNull());

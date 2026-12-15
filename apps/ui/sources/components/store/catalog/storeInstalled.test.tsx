@@ -207,6 +207,15 @@ it('keeps exact-Machine recorded inventory unchanged when a sibling record chang
         expect(hook.getCurrent().snapshot).toBe(before.snapshot);
         expect(hook.getCurrent().machines).toBe(before.machines);
         await act(async () => { storage.getState().applyMachines([{ ...admittedSelected,
+            updatedAt: admittedSelected.updatedAt + 1, daemonStateVersion: admittedSelected.daemonStateVersion + 1,
+            daemonState: { ...admittedSelected.daemonState, resources: { v: 1,
+                vitals: { state: 'unavailable', reason: 'reader_failed', since: 2 },
+                attention: { level: 'calm', reasons: [] } } } }, admittedSibling], false,
+        { sourceServerId: scope.serverId, sourceAccountId: scope.accountId }); });
+        await flushHookEffects();
+        expect(hook.getCurrent().snapshot).toBe(before.snapshot);
+        expect(hook.getCurrent().machines).toBe(before.machines);
+        await act(async () => { storage.getState().applyMachines([{ ...admittedSelected,
             metadataVersion: selected.metadataVersion + 1, metadata: { ...selected.metadata!, displayName: 'Changed selected' } }, admittedSibling], false,
         { sourceServerId: scope.serverId, sourceAccountId: scope.accountId }); });
         await vi.waitFor(() => expect(hook.getCurrent().machines[0]?.metadata?.displayName).toBe('Changed selected'));

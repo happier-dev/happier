@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -32,8 +33,9 @@ it('reads only the visible admitted Source name and releases hidden Services dem
     let name = 'Storefront';
     homes.answer(serverId, `GET ${path}`, { select: () => {
         reads++;
-        return { body: { ok: true, canManage: true, source: { id: sourceId, revision: reads, name,
-            audience: [], createdByAccountId: 'account' } } };
+        return { body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true,
+            source: { id: sourceId, revision: reads, name, owner: { kind: 'account', accountId: 'account' },
+                audience: [], createdByAccountId: 'account' } }) };
     } });
     const readSourceName = ({ active }: { active: boolean }) => useMachineServiceSourceName(serverId, sourceId, active);
     let hook = await renderHook<string | null, { active: boolean }>(readSourceName,

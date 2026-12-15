@@ -59,7 +59,7 @@ it('preserves partial header availability and Retry through the real Environment
         await act(async () => publishHomeAccountChange(serverId, [buildDeploymentAccountChangeV1({
             environmentId: readable.id, revision: 2 }).entityId], { changeKinds: ['account'] }));
         await waitForHomeGovernance(() => {
-            expect(hook.getCurrent().result).toEqual({ status: 'denied', items: [] });
+            expect(hook.getCurrent().result).toEqual({ status: 'denied', reason: 'deployment_access_denied', items: [] });
             expect(hook.getCurrent().headers.size).toBe(0);
         });
         response = { body: { ok: true, items: [readable], nextCursor: null } };

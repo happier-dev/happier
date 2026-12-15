@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { useRetainedActivityEffect } from '@/components/ui/presentation/RetainedActivity';
 
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -20,7 +21,7 @@ export function useNewSessionIntent(input: Readonly<{
     const key = JSON.stringify([binding?.scope, binding?.revision, machineId, enabled]);
     const bindingRef = React.useRef(binding);
     bindingRef.current = binding;
-    React.useEffect(() => {
+    useRetainedActivityEffect(() => {
         const current = bindingRef.current;
         if (!enabled || !machineId || !current) return;
         const controller = new AbortController();

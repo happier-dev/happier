@@ -16,9 +16,9 @@ import { useProviderCatalog } from '@/sync/store/useProviderCatalog';
 import { useMachineDisplaysByServerId } from '@/sync/store/hooks';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { PluginAccountInstalledPluginsAdmission } from '@/sync/domains/plugins/availability/reader';
-import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
+import { useAllProfileMachineInventorySnapshots, type MachineInventoryFactsSelector } from '@/sync/domains/machines/useMachineInventorySnapshots';
 import type { ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
-import { resolvePortableMachineAdministrationTarget, type PortableMachineAdministrationTargetResolution } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { readMachineInventoryRowReadiness, resolvePortableMachineAdministrationTarget, type PortableMachineAdministrationTargetResolution } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -91,8 +91,17 @@ const EMPTY_ROWS = Object.freeze([]);
 /** Held, Home-qualified inventory only. This composition never requests a machine census or probe. */
 export function useInstalledMachines(input: StoreInstalledInput, demand: StoreDemand, scope: ServerAccountScope | null,
     includeMembership = false) {
+    // Installed rows consume display semantics; resource and heartbeat clocks have their own readers.
+    const homes = React.useMemo(() => demand.presented && scope ? [scope.serverId] : [],
+        [demand.presented, scope?.serverId]);
+    const selectedMachineId = input.machine?.machineId;
+    const selectedOnly = React.useMemo(() => selectedMachineId ? { machineIds: [selectedMachineId] } : undefined, [selectedMachineId]);
+    const displays = useMachineDisplaysByServerId(homes, selectedOnly);
+    const inventoryFacts = React.useCallback<MachineInventoryFactsSelector>((machine, _scope, _nowMs, availability) => [
+        scope ? displays[scope.serverId]?.[machine.id] : undefined, readMachineInventoryRowReadiness(machine), availability,
+    ], [displays, scope?.serverId]);
     const snapshots = useAllProfileMachineInventorySnapshots(demand.presented && scope !== null,
-        scope ? { scope, machineId: input.machine?.machineId ?? null } : undefined);
+        scope ? { scope, machineId: input.machine?.machineId ?? null } : undefined, inventoryFacts);
     const snapshot = snapshots.find(candidate => candidate.kind === 'resolved' && scope
         && candidate.accountId === scope.accountId
         && areServerProfileIdentifiersEquivalent(candidate.serverIdentityId, scope.serverId));
@@ -109,22 +118,15 @@ export function useInstalledMachines(input: StoreInstalledInput, demand: StoreDe
         : input.machine ? EMPTY_MACHINES : snapshot?.machines ?? EMPTY_MACHINES,
     [input.machine, machineResolution, snapshot]);
     const failure: MachineFailure | null = machineResolution && machineResolution.kind !== 'resolved' ? machineResolution : null;
-    // Content readers demand only membership from the existing Home display projection;
-    // raw snapshot arrays also change when an unrelated daemon resource sample arrives.
-    const homes = React.useMemo(() => includeMembership && demand.presented && scope ? [scope.serverId] : [],
-    [includeMembership, demand.presented, scope?.serverId]);
-    const selectedMachineId = input.machine?.machineId;
-    // On a Machine's door, only that Machine's membership: other Machines opening redraw nothing here.
-    const selectedOnly = React.useMemo(() => selectedMachineId ? { machineIds: [selectedMachineId] } : undefined, [selectedMachineId]);
-    const displays = useMachineDisplaysByServerId(homes, selectedOnly);
     const machineIds = React.useMemo(() => {
+        if (!includeMembership) return [];
         const records = scope ? displays[scope.serverId] : undefined;
         if (selectedMachineId) {
             const machine = records?.[selectedMachineId];
             return machine ? [machine.id] : [];
         }
         return records ? Object.keys(records) : [];
-    }, [displays, scope?.serverId, selectedMachineId]);
+    }, [includeMembership, displays, scope?.serverId, selectedMachineId]);
     const selectIds = useShallow((ids: readonly string[]) => ids);
     return { machines, machineIds: selectIds(machineIds), snapshot, failure };
 }

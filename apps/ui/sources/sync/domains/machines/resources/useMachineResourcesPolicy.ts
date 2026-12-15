@@ -6,7 +6,7 @@ import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { readSyncedMachineResourcesPolicy, readMachineResourcesPolicyReadOnlyReason, readMachineResourcesPolicySnapshot, selectMachineResourcesPolicyEditInputs, selectMachineResourcesPolicySnapshotInputs, type MachineResourcesPolicyReadOnlyReason } from './machineResourcesPolicy';
 import type { MachineResourceKey } from './machineRpc';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -41,13 +41,17 @@ function withReceipt(view: PolicyView, receipt: PolicyReceipt | null) {
     return { policy: view.snapshot.policy, revision: view.snapshot.revision };
 }
 
+function sameReachability(left: MachinePresenceSummary, right: MachinePresenceSummary): boolean {
+    return left.reachability === right.reachability;
+}
+
 export function useMachineResourcesPolicy(input: MachineResourceKey): MachineResourcesPolicyState {
     const active = useActiveServerSnapshot(!input.serverId);
     const serverId = input.serverId?.trim() || active.serverId;
     const machineId = input.machineId;
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
-    const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined, machineId);
+    const { reachability } = useMachinePresenceSummary(serverId, machineId, binding, sameReachability);
     const subscribePolicyInputs = React.useCallback((listener: () => void) => (
         subscribeServerScopedMachineTargets(storage.getState, [{ serverId, machineId }], listener)
     ), [serverId, machineId]);
@@ -57,23 +61,22 @@ export function useMachineResourcesPolicy(input: MachineResourceKey): MachineRes
             ...ReturnType<typeof selectMachineResourcesPolicyEditInputs>,
         ] | undefined;
         return () => {
-            void reachabilityRevision;
             const machine = resolveServerScopedMachine(storage.getState(), serverId, machineId);
-            const next = [...selectMachineResourcesPolicySnapshotInputs(machine), ...selectMachineResourcesPolicyEditInputs(machine, scope)] as const;
+            const next = [...selectMachineResourcesPolicySnapshotInputs(machine), ...selectMachineResourcesPolicyEditInputs(machine, scope, reachability)] as const;
             if (lastTuple && shallow(lastTuple, next)) return lastTuple;
             lastTuple = next;
             return next;
         };
-    }, [serverId, machineId, scope, reachabilityRevision]);
-    const [metadata, metadataVersion, locked, presence, resources, canManage] = React.useSyncExternalStore(
+    }, [serverId, machineId, scope, reachability]);
+    const [metadata, metadataVersion, locked, presence, supportsResourcesPolicy, canManage] = React.useSyncExternalStore(
         subscribePolicyInputs,
         readPolicyInputs,
         readPolicyInputs,
     );
     const snapshot = React.useMemo(() => readMachineResourcesPolicySnapshot(metadata, metadataVersion, locked),
         [metadata, metadataVersion, locked]);
-    const readOnlyReason = React.useMemo(() => readMachineResourcesPolicyReadOnlyReason(presence, resources, canManage),
-        [presence, resources, canManage]);
+    const readOnlyReason = React.useMemo(() => readMachineResourcesPolicyReadOnlyReason(presence, supportsResourcesPolicy, canManage),
+        [presence, supportsResourcesPolicy, canManage]);
     const accountId = scope?.accountId ?? null;
     const key = React.useMemo(() => JSON.stringify([serverId, machineId, accountId]), [serverId, machineId, accountId]);
     const view = React.useMemo(() => ({ snapshot, readOnlyReason, key }), [snapshot, readOnlyReason, key]);

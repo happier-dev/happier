@@ -416,7 +416,7 @@ describe('Using the most widget', () => {
         ],
       },
     });
-    expect(screen.getTextContent()).toContain('1.2 GB freed');
+    expect(screen.getTextContent()).toContain('1.2 GiB freed');
     const notice = readPresentationNotice();
     expect(notice?.undo?.label).toBe('Undo');
 
@@ -473,7 +473,7 @@ describe('Left behind widget', () => {
       waitFor: 'widget.cleanUp',
     });
     expect(screen.getTextContent()).toContain('3');
-    expect(screen.getTextContent()).toContain('Holding 1.37 GB of memory');
+    expect(screen.getTextContent()).toContain('Holding 1.37 GiB of memory');
     await act(async () => {
       await screen.pressByTestIdAsync('widget.cleanUp');
     });

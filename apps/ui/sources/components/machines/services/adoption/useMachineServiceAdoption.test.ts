@@ -50,7 +50,7 @@ beforeEach(async () => {
   serverId = await homes.addHome({ name: 'Adopt', serverUrl: 'https://adopt.test', serverIdentityId: 'srv_adopt',
     accountId: 'adopt-owner', currentAccount: true });
   await answerExternalActionAccountForHome(homes, serverId, { machineId, actionId: 'machines.services.adopt',
-    tokenEpoch: 0, requesterInvocation: 'none',
+    tokenEpoch: 0, requesterInvocation: 'credentials',
     failure: parseActionExecuteFailure, execute: input => adoptionTransport({ payload: input }) });
 });
 afterEach(async () => { standardCleanup(); await homes.reset(); });
@@ -65,10 +65,16 @@ async function mount() {
 }
 
 it.each(['own', 'shared'] as const)('routes %s Machine adoption to the daemon Action owner rather than native observation RPC', async ownership => {
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const requester = await TokenStorage.getCredentialsForServerUrl('https://adopt.test', { serverId });
+  expect(requester).not.toBeNull();
   const boundary = await answerExternalActionAccountForHome(homes, serverId, { machineId, actionId: 'machines.services.adopt',
-    requesterInvocation: ownership === 'shared' ? 'credentials' : 'none',
+    requesterInvocation: 'credentials',
     tokenEpoch: 0, ...(ownership === 'shared' ? { custodian: { accountId: 'another-owner', displayName: 'Another owner' } } : {}),
-    execute: (input: unknown) => adoptionTransport({ payload: input }) });
+    execute: (input, context) => {
+      expect(context.requesterAccountContext.token).toBe(requester!.token);
+      return adoptionTransport({ payload: input });
+    } });
   const boundaryFailures: string[] = [];
   const handle = boundary.handle.bind(boundary);
   boundary.handle = async (...args) => {
@@ -91,7 +97,7 @@ it('captures a value-free review once, then applies the reviewed digest with con
   const hook = await mount();
   await act(async () => { await hook.getCurrent().review([]); });
   expect(hook.getCurrent().state).toMatchObject({ kind: 'review', review: { services: ['web', 'db'] } });
-  expect(adoptCalls()[0]!.payload).toMatchObject({ serverId, machineId, serviceId: 'analytics', expectedGeneration: 'gen-1',
+  expect(adoptCalls()[0]!.payload).toMatchObject({ serverId: 'srv_adopt', machineId, serviceId: 'analytics', expectedGeneration: 'gen-1',
     mode: 'review', profiles: [] });
   await act(async () => { await hook.getCurrent().apply({ destination, bindings }); });
   expect(hook.getCurrent().state).toMatchObject({ kind: 'adopted', environmentId: 'env-1' });

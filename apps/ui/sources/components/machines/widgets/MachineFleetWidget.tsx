@@ -328,7 +328,7 @@ function FleetBody(props: MachineWidgetBodyProps) {
   if (size === 'small' || size === 'wide') {
     // Small shows the reason in a word. Wide keeps the same subjects in two columns.
     if (listedRows.length === 0 && folded) {
-      return <>{freshness}<MachineWidgetState kind="unavailable" title={folded} testID={props.testID} /></>;
+      return <>{freshness}<MachineWidgetState kind="unavailable" size="line" title={folded} testID={props.testID} /></>;
     }
     return (
       <MachineWidgetColumn testID={props.testID}>
@@ -345,7 +345,7 @@ function FleetBody(props: MachineWidgetBodyProps) {
   // Medium and Full are two rows high: offline machines are one quiet line at the end ("studio is offline",
   // "8 are offline", lab FL Medium), so a long offline list never runs past the card. Tall lists them.
   if (online.length === 0 && size !== 'tall' && folded) {
-    return <>{freshness}<MachineWidgetState kind="unavailable" title={folded} testID={props.testID} /></>;
+    return <>{freshness}<MachineWidgetState kind="unavailable" size="line" title={folded} testID={props.testID} /></>;
   }
   return (
     <MachineWidgetColumn testID={props.testID}>

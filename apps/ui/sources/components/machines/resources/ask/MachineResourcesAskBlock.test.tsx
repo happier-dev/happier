@@ -260,6 +260,7 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
         draftId: String(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host.params.draftId) })?.input).toBe('Check the disk'));
     expect(sessionIntent).toHaveBeenCalledTimes(1);
     const [intentSignal] = sessionIntent.mock.calls[0]!;
+    const draftHost: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
     await screen.update(askSurface(false));
     askCommits = 0;
     for (const size of [7, 6, 5]) {
@@ -275,6 +276,7 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     expect(list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'disk').reason)
         .toBe(t('machineResources.askSuggestions.reasons.disk', { amount: '5\u00A0GB' }));
     await screen.unmount();
+    expect(intentSignal.aborted).toBe(true);
 });
 
 it('recovers the mounted Ask composer from canonical presence without requiring a caller update', async () => {
@@ -509,7 +511,7 @@ it('yields its composer to the New Session dock while the dock is shown, and ret
     await prepareSessionDraftPersistenceStorage();
     // The machine RPC is the transport boundary: an opened draft announces its creation intent and ignores the answer.
     rpc.mockImplementation(async () => ({}));
-    onTestFinished(() => rpc.mockReset());
+    onTestFinished(() => { rpc.mockReset(); });
     const serverId = 'srv_dock_yield';
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://dock-yield.example.test', serverIdentityId: serverId });
     onTestFinished(() => connection.dispose());
