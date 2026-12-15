@@ -5380,3 +5380,15 @@ for (const artifactCase of ['missing', 'malformed']) {
     assert.deepEqual(JSON.parse(await readFile(graph.runtimePath, 'utf8')), graph.runtime);
   });
 }
+
+test('a controller source-bundle build is refused only below its measured need plus the gate emergency level', async () => {
+  const { resolveSourceBundleRequiredFreeBytes } = await import('./build_source_runtime.mjs');
+  const { CONTROLLER_DISK_FLOOR_BYTES } = await import('../../../../scripts/workspaces/commitGateDiskFloor.mjs');
+  const required = need => resolveSourceBundleRequiredFreeBytes({ need });
+  // A daemon-only bundle fits at 20 GB free; a full repo-dev build does not.
+  assert.ok(required('daemon') < 20_000_000_000);
+  assert.ok(required('full') > 20_000_000_000);
+  assert.ok(required('full') < 45_000_000_000, 'the fixed 45 GB reserve is gone');
+  for (const need of ['full', 'daemon', 'server']) assert.ok(required(need) > CONTROLLER_DISK_FLOOR_BYTES);
+  assert.throws(() => required('unknown'), /source-bundle build kind/u);
+});

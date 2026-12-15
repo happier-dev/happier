@@ -50,6 +50,7 @@ import { REVISION_DEPENDENCIES_MISMATCH_CODE, cloneTree, readRevisionServerClien
 // Link before the finite worker's top-level await: the tree owner imports this
 // module too, so importing it during retirement would await our own completion.
 import { sweepSourceRevisionBases } from './source_revision_tree.mjs';
+import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
@@ -461,9 +462,29 @@ export function resolveSourceRuntimeProducerContext({ repoDir, stackBaseDir, env
   return { ...authority, env: producerEnv };
 }
 
-export async function assertSourceBundleWriteBudget(path, env, stackName = env.HAPPIER_STACK_STACK) {
-  // The controller incident ruling sets a 45 GB reserve for local repository
-  // producers. Placed producers use the host floor carried by admission.
+// What a controller source-bundle build physically writes, measured with `df /`
+// before and after on the controller on 2026-12-15: the full repo-dev
+// prepare-before-retire build (install refresh, daemon and server bundles)
+// went 46.0 → 31 GB; the daemon bundle alone 47.5 → 44.0 GB. A server bundle
+// is smaller than a daemon bundle (1.8–1.9 GB on disk), so it uses the daemon figure.
+const SOURCE_BUNDLE_MEASURED_NEED_BYTES = Object.freeze({
+  full: 16_000_000_000,
+  daemon: 3_500_000_000,
+  server: 3_500_000_000,
+});
+
+/** Free space a controller source-bundle build needs: its measured physical
+ * need plus the gate's emergency level, so no fixed reserve stops ordinary work
+ * (owner ruling 2026-12-14 22:05). */
+export function resolveSourceBundleRequiredFreeBytes({ need = 'full' } = {}) {
+  const bytes = SOURCE_BUNDLE_MEASURED_NEED_BYTES[need];
+  if (bytes === undefined) throw new Error(`Unknown source-bundle build kind: ${need}`);
+  return bytes + CONTROLLER_DISK_FLOOR_BYTES;
+}
+
+export async function assertSourceBundleWriteBudget(path, env, stackName = env.HAPPIER_STACK_STACK, { need = 'full' } = {}) {
+  // Local repository producers on the controller need the build's measured
+  // space; placed producers use the host floor carried by admission.
   const phase = 'source-bundle-disk';
   const nextAction = 'Restore free disk space on the producer and retry';
   let budget;
@@ -471,7 +492,7 @@ export async function assertSourceBundleWriteBudget(path, env, stackName = env.H
     let controllerFloor = 0;
     if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1' && isRepoStackIdentityName(stackName)) {
       const { config } = await loadDevTargetExecutionConfig({ stackName, env });
-      if (resolveDevTargetExecutionPolicy(config).commands.mode !== 'local') controllerFloor = 45_000_000_000;
+      if (resolveDevTargetExecutionPolicy(config).commands.mode !== 'local') controllerFloor = resolveSourceBundleRequiredFreeBytes({ need });
     }
     const configuredFloor = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
     budget = await inspectWorkerDiskBudget({ commandClass: 'source-bundle', cacheBaseDir: path,
@@ -483,7 +504,7 @@ export async function assertSourceBundleWriteBudget(path, env, stackName = env.H
   }
   if (budget.admitted) return;
   const freeBytes = budget.filesystems[0].availableBytes;
-  const reason = `${budget.reason}, freeBytes=${freeBytes}`;
+  const reason = `${budget.reason}, freeBytes=${freeBytes}, buildKind=${need}`;
   throw Object.assign(new Error(`[source-bundle] ${reason}`), {
     code: budget.code ?? 'HSTACK_DISK_UNAVAILABLE', phase, reason, nextAction,
   });
@@ -1632,7 +1653,7 @@ async function emitSharedSourceRuntimeBundle({ repoDir, stackBaseDir, component,
   const incumbent = component === 'daemon' ? await withSourceBundlePublicationCustody({ bundleRoot, component, signal,
     operation: 'selection-read' }, () => readSelectedSourceRuntimeBundle({ stackBaseDir, component, required: false })) : null;
   const retainedPluginUiInventoryPath = incumbent && join(incumbent.runtimeDir, 'plugin-ui-inventory.js');
-  await assertSourceBundleWriteBudget(bundleRoot, env, basename(stackBaseDir));
+  await assertSourceBundleWriteBudget(bundleRoot, env, basename(stackBaseDir), { need: component === 'daemon' ? 'daemon' : 'server' });
   await mkdir(bundleRoot, {recursive:true});
   // This allocation is not a claim about checkout bytes. The existing
   // emitted-code identity below describes what this finite build produced.
