@@ -161,9 +161,11 @@ test('mobile native CI follows the source workspace graph and keeps shared or un
 test('hotfix planning skips redundant CLI-only work and keeps other selected evidence mandatory', () => {
   const planner = workflow.jobs.ci_plan;
   const selection = planner.steps.find((step) => step.id === 'pre_release');
+  const classifier = planner.steps.find((step) => step.id === 'unmatched');
+  const cwd = new URL('../../', import.meta.url);
   const packagedCli = workflow.jobs['pre-release-packaged-cli'];
   const filters = YAML.parse(planner.steps.find((step) => step.id === 'changes').with.filters);
-  const cli = 'apps/cli/src/index.ts';
+  const cli = 'apps/cli/src/cli/commands/auth.ts';
   const allTargets = CLI_BINARY_TARGETS.map(({ os, arch }) => `${os}-${arch}`);
   const release = YAML.parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
   assert.equal(release.jobs.release_node_darwin['runs-on'], 'macos-15');
@@ -175,22 +177,32 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
   assert.ok(needsCiSmoke.length < allTargets.length, 'the signing runner must execute the native archive');
   const sha = 'a'.repeat(40);
   const plans = [
-    ['push', 'dev', [cli], true, allTargets],
-    ['push', 'main', [cli], true, allTargets],
-    ['pull_request', 'hotfix/test', [cli], true, allTargets],
-    ['push', 'hotfix/test', [cli], false, needsCiSmoke],
-    ['push', 'hotfix/test', [cli, 'apps/ui/app.config.js'], true, allTargets],
-    ['push', 'hotfix/test', [cli, 'yarn.lock'], true, allTargets],
+    ['push', 'dev', [cli], allTargets],
+    ['push', 'main', [cli], allTargets],
+    ['pull_request', 'hotfix/test', [cli], allTargets],
+    ['push', 'hotfix/test', [cli], needsCiSmoke],
+    ['push', 'hotfix/test', [cli, 'apps/stack/package.json'], allTargets],
+    ['push', 'hotfix/test', [cli, 'apps/ui/app.config.js'], allTargets],
+    ['push', 'hotfix/test', [cli, 'yarn.lock'], allTargets],
   ];
-  for (const [event, ref, paths, runUiE2e, targets] of plans) {
+  for (const [event, ref, paths, targets] of plans) {
     const github = { event_name: event, ref_name: ref };
     const changes = Object.fromEntries(Object.entries(filters).flatMap(([name, globs]) => {
       const matches = paths.filter((path) => globs.some((glob) => matchesGlob(path, glob)));
       return [[name, String(matches.length > 0)], [`${name}_files`, JSON.stringify(matches)]];
     }));
     const steps = { changes: { outputs: changes }, unmatched: { outputs: {} }, notes: { outputs: {} }, build_smoke: { outputs: { run: 'false' } } };
+    const classification = spawnSync(process.execPath, classifier.run.split(' ').slice(1, 2), {
+      cwd, encoding: 'utf8',
+      env: {
+        ...process.env, GITHUB_OUTPUT: '',
+        ...Object.fromEntries(Object.entries(classifier.env).map(([key, value]) => [key, String(evaluate(value, {}, {}, github, steps))])),
+      },
+    });
+    assert.equal(classification.status, 0, classification.stderr);
+    steps.unmatched.outputs = Object.fromEntries(classification.stdout.trim().split('\n').map((line) => line.split('=')));
     const result = spawnSync(process.execPath, selection.run.split(' ').slice(1), {
-      cwd: new URL('../../', import.meta.url), encoding: 'utf8',
+      cwd, encoding: 'utf8',
       env: {
         ...process.env, GITHUB_OUTPUT: '',
         ...Object.fromEntries(Object.entries(selection.env).map(([key, value]) => [key, String(evaluate(value, {}, {}, github, steps))])),
@@ -206,13 +218,12 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
     for (const { target, runner } of matrix.include) {
       if (target === 'darwin-x64') assert.equal(runner, 'macos-15-intel');
     }
-    assert.equal(outputs.run_ui_e2e, String(runUiE2e), `${event} ${ref} ${paths}`);
+    assert.equal(admitted(workflow.jobs['ui-e2e'], outputs, event), true, `${event} ${ref} ${paths}`);
 
     if (event !== 'push' || !ref.startsWith('hotfix/')) continue;
     const collector = workflow.jobs.ci_summary;
     const needs = Object.fromEntries(dependencies(collector).map((id) => [id, { result: 'success', outputs: {} }]));
     needs.ci_plan.outputs = outputs;
-    needs['ui-e2e'].result = runUiE2e ? 'success' : 'skipped';
     const scratch = mkdtempSync(join(tmpdir(), 'hotfix-ci-verdict-'));
     try {
       const collected = spawnSync('bash', ['-e', '-c', collector.steps.find(({ id }) => id === 'summary').run], {
@@ -223,7 +234,7 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
       const summary = JSON.parse(readFileSync(join(scratch, 'ci-summary.json'), 'utf8'));
       const expected = { runId: '42', sourceSha: sha, requiredLanes: requiredReleaseCiLanes('hotfix') };
       assert.doesNotThrow(() => validateCiLaneSummary(summary, expected));
-      for (const id of ['cli-unit', 'release-contracts', 'pre-release-packaged-cli', ...(runUiE2e ? ['ui-e2e'] : [])]) {
+      for (const id of ['cli-unit', 'release-contracts', 'pre-release-packaged-cli', 'ui-e2e']) {
         const incomplete = { ...summary, lanes: summary.lanes.filter((lane) => lane.id !== id) };
         assert.throws(() => validateCiLaneSummary(incomplete, expected), new RegExp(id));
       }

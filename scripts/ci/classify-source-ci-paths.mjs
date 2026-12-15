@@ -292,6 +292,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     `docs_keyboard_reference=${changedKeyboardReferenceInputs.length > 0}`,
     `server=${workspaceImpacts.server}`,
     `cli=${workspaceImpacts.cli}`,
+    `cli_only=${changedPaths.length > 0 && changedPaths.every((path) => path.startsWith('apps/cli/'))}`,
     `stack=${workspaceImpacts.stack}`,
     `shared_packages=${workspaceImpacts.sharedPackages}`,
     `unmatched_paths=${JSON.stringify(failClosedPaths)}`,

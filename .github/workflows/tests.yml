@@ -254,7 +254,7 @@ jobs:
       build_smoke_ui_web: ${{ steps.build_smoke.outputs.ui_web }}
       build_smoke_website: ${{ steps.build_smoke.outputs.website }}
       build_smoke_docs: ${{ steps.build_smoke.outputs.docs }}
-      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.pre_release.outputs.ui_e2e == 'true' ) }}
+      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' ) }}
       run_network_transfer: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.network_transfer == 'true'))) }}
       run_server_db_contract: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server_db_contract == 'true' ) }}
       run_release_contracts: ${{ (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')) || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
@@ -512,8 +512,7 @@ jobs:
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          UI_E2E_PATHS_JSON: ${{ steps.changes.outputs.ui_e2e_files || '[]' }}
+          CLI_ONLY_HOTFIX: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && steps.unmatched.outputs.cli_only == 'true' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
           WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}
           SHARED_OR_UNKNOWN_INPUTS_CHANGED: ${{ steps.changes.outputs.all == 'true' || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_shared == 'true' }}
