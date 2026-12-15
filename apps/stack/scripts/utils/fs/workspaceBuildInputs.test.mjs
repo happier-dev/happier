@@ -1,4 +1,5 @@
 // @happier-test-preparation source
+import '../../../../../packages/cli-common/registerSourceRuntime.mjs';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';

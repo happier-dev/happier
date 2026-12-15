@@ -144,11 +144,11 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         ]),
         hostedStatic.map(({ artifactId, sourceRoot }) => [artifactId, localPath(sourceRoot)]),
       ];
-      // The compiler record includes the graph/resolver policy. Rediscover
-      // per-plugin membership when that policy changes rather than carrying
-      // an older, broader graph into every later source preparation.
+      // When a host import becomes bundled again, its source must re-enter
+      // the graph before computing this and subsequent fingerprints.
       const retainedInputs = candidates.map(root => retainedRecords.get(root))
-        .find(record => record?.compilerInputs?.identity === compilerInputs.identity)?.sourceInputs;
+        .find(record => record?.compilerInputs?.identity === compilerInputs.identity
+          && protocolExternalsMatch(record.protocolExternals))?.sourceInputs;
       const files = await readSourcePluginUiBuildInputs({ repoDir: repoRoot, pluginDirectory: directory, packages, packageInputs,
         resolveSourceImport: buildOptions.resolveSourceImport, retainedInputs, inputOptions: conditions });
       const installedImports = await readSourcePluginUiInstalledImports({ pluginDirectory: directory, packageInputs });

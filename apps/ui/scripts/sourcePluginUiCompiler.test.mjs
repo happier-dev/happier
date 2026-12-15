@@ -306,7 +306,7 @@ test('an unrelated lockfile edit reuses every Plugin UI, while a changed bundled
   assert.equal(module.exports.activateAccount(), 'lib-v2', 'a changed bundled package is never served from a stale bundle');
 });
 
-test('a Protocol host admission change recompiles its importer in either direction', async t => {
+test('a Protocol host admission change recompiles its importer in either direction but host-only edits reuse it', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-ui-protocol-externals-' });
   const repoRoot = fixture.path('repo');
   const write = async (path, bytes) => {
@@ -318,7 +318,6 @@ test('a Protocol host admission change recompiles its importer in either directi
   await write(join(repoRoot, 'packages/protocol/package.json'), JSON.stringify({
     name: '@happier-dev/protocol', exports: { './fixture-wire': './src/wire.ts' },
   }));
-  await write(join(repoRoot, 'packages/protocol/src/wire.ts'), 'export const wire = "bundled";');
   for (const [directory, source] of [
     ['alpha', 'import { wire } from "@happier-dev/protocol/fixture-wire"; export function activateAccount() { return wire; }'],
     ['beta', 'export function activateAccount() { return "independent"; }'],
@@ -354,17 +353,25 @@ test('a Protocol host admission change recompiles its importer in either directi
     if (result.pluginFailures.length) throw new Error(JSON.stringify(result.pluginFailures));
   `);
   const exec = promisify(execFile);
-  for (const { hostSubpaths, count, external } of [
-    { hostSubpaths: [], count: 'compiled=2 reused=0', external: false },
-    { hostSubpaths: ['@happier-dev/protocol/fixture-unused'], count: 'compiled=0 reused=2', external: false },
-    { hostSubpaths: [imported], count: 'compiled=1 reused=1', external: true },
-    { hostSubpaths: [], count: 'compiled=1 reused=1', external: false },
+  const distDir = join(repoRoot, 'packages/plugins/alpha/dist/happier-plugin-ui');
+  for (const { hostSubpaths, count, wire } of [
+    { hostSubpaths: [], count: 'compiled=2 reused=0', wire: 'original' },
+    { hostSubpaths: ['@happier-dev/protocol/fixture-unused'], count: 'compiled=0 reused=2', wire: 'original' },
+    { hostSubpaths: [imported], count: 'compiled=1 reused=1', wire: 'original' },
+    { hostSubpaths: [imported], count: 'compiled=0 reused=2', wire: 'host-edit' },
+    { hostSubpaths: [], count: 'compiled=1 reused=1', wire: 'host-edit' },
+    { hostSubpaths: [], count: 'compiled=1 reused=1', wire: 'bundled-edit' },
   ]) {
+    await write(join(repoRoot, 'packages/protocol/src/wire.ts'), `export const wire = ${JSON.stringify(wire)};`);
     await write(generated, `export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS = ${JSON.stringify(hostSubpaths)};`);
     const { stderr } = await exec(process.execPath, [worker]);
     assert.match(stderr, new RegExp(`phase=plugin-ui-input-reuse .*${count}`));
-    const graph = JSON.parse(await readFile(join(repoRoot,
-      'packages/plugins/alpha/dist/happier-plugin-ui/ui-artifacts.json'), 'utf8'));
-    assert.equal(graph.entries[0].executable.hostModules.includes(imported), external);
+    const graph = JSON.parse(await readFile(join(distDir, 'ui-artifacts.json'), 'utf8'));
+    assert.equal(graph.entries[0].executable.hostModules.includes(imported), hostSubpaths.includes(imported));
+    if (!hostSubpaths.includes(imported)) {
+      const module = { exports: {} };
+      runInNewContext(await readFile(join(distDir, graph.entries[0].entry), 'utf8'), { module, exports: module.exports });
+      assert.equal(module.exports.activateAccount(), wire);
+    }
   }
 });

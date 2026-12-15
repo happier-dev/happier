@@ -4,7 +4,6 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { packageNameOfSpecifier, resolveWorkspaceSource } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { sourcePluginUiBuildOptions } from '../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
 import { listBundledPluginUiArtifactExports } from './generateBundledPluginUiArtifacts.mjs';
-import { PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS } from '../../../packages/protocol/src/plugins/ui/hostRuntimeExternals.ts';
 
 // Ask the source compiler's resolver for its file graph, rather than treating
 // every source file in an SDK dependency as an input of every plugin UI.
@@ -26,7 +25,8 @@ export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirecto
   if (entries.length === 0) return { files: [], installedImports: [] };
   const { build } = await import('esbuild');
   const options = await sourcePluginUiBuildOptions({ repoRoot: repoDir, packages, resolveSourceImport });
-  const hostExternals = new Set(compiler || inventory ? [] : PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS);
+  const isHostExternal = compiler || inventory ? undefined
+    : (await import('@happier-dev/protocol/plugins/ui/hostModuleAdmission')).isPluginUiHostRuntimeExternalSpecifierV1;
   const inputs = new Set();
   const sideEffectFree = new Set();
   const annotationInputs = new Set();
@@ -52,7 +52,7 @@ export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirecto
         builder.onResolve({ filter: /^[^./#]/ }, ({ path, kind, resolveDir, importer }) => {
           // Match the universal compiler before workspace source resolution:
           // the app supplies these modules when it evaluates the artifact.
-          if (hostExternals.has(path)) return { path, external: true };
+          if (isHostExternal?.(path)) return { path, external: true };
           // Hosts are not inputs of portable plugin UI. This is the same
           // exclusion as the containing source-input inventory.
           const dependency = packages.get(packageNameOfSpecifier(path));
