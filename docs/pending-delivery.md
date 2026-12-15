@@ -54,6 +54,16 @@ foreground turn through the shared transcript lifecycle classifier. This release
 a waiting **Send now** prompt through the existing arbiter; the interruption
 itself does not establish provider acceptance of that follow-up.
 
+In a remote Claude Agent SDK session, Abort targets the active foreground turn
+and leaves detached shell work running. Send Now resolves and validates the
+replacement's input context before requesting interruption. If validation rejects
+the replacement, the foreground turn keeps running. After validation succeeds,
+Send Now waits for the selected foreground turn to settle before applying the
+replacement's live SDK settings.
+If Claude rejects the interrupt, the replacement leaves those settings alone.
+If a setting is rejected after the interruption, Pending records the replacement
+as rejected before submission.
+
 ## Composer busy-steer policy (development)
 
 `decideSessionMessageDelivery` owns the requested action for ordinary composer

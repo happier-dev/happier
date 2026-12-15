@@ -764,6 +764,45 @@ describe('ClaudeSdkAgentBackend prompt settlement', () => {
     }
   });
 
+  it('waits for the pending prompt after an autonomous background result with an empty native queue', async () => {
+    const notificationObserved = createDeferred<void>();
+    const finishPrompt = createDeferred<void>();
+    queryMock.mockImplementation((params: { prompt: AsyncIterable<{ uuid: string }> }) => {
+      const input = params.prompt[Symbol.asyncIterator]();
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'system', subtype: 'init', session_id: 'sess_notification' };
+          const prompt = await input.next();
+          yield { type: 'result', subtype: 'success', session_id: 'sess_notification', is_error: false,
+            origin: { kind: 'task-notification', producer: 'session-task' }, queued_turn_count: 0 };
+          notificationObserved.resolve();
+          await finishPrompt.promise;
+          yield { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Prompt answer' }] } };
+          yield { type: 'result', subtype: 'success', session_id: 'sess_notification', is_error: false,
+            user_message_uuids: [prompt.value.uuid], queued_turn_count: 0 };
+          await input.next();
+        },
+      };
+    });
+
+    const { backend, sessionId, outputs } = await startBackend();
+    try {
+      await backend.sendPrompt(sessionId, 'answer the submitted prompt');
+      const completion = backend.waitForResponseComplete();
+      const settled = settles(completion);
+      await notificationObserved.promise;
+      await flush();
+      expect(settled()).toBe(false);
+
+      finishPrompt.resolve();
+      await completion;
+      expect(outputs.at(-1)).toBe('Prompt answer');
+    } finally {
+      finishPrompt.resolve();
+      await backend.dispose();
+    }
+  });
+
   it('answers with the turn Claude runs after its background agents report, not the turn that launched them', async () => {
     const release = { agentDone: createDeferred<void>() };
     queryMock.mockImplementation((params: { prompt: AsyncIterable<any> }) => {

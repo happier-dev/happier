@@ -94,7 +94,7 @@ export type ResolvedProviderPromptForDispatch = Readonly<{
     settleReplaySeedOnProviderAcceptance: () => Promise<ReplaySeedSettlementResultV1>;
 }>;
 
-export async function resolveProviderPromptForDispatch(params: Readonly<{
+type ProviderPromptDispatchParameters = Readonly<{
     session: ProviderPromptDispatchSession;
     userText: string;
     allowSeed: boolean;
@@ -104,7 +104,21 @@ export async function resolveProviderPromptForDispatch(params: Readonly<{
     meta?: unknown;
     catalogs?: StructuredInputCatalogReaders;
     providerContext?: string;
-}>): Promise<ResolvedProviderPromptForDispatch> {
+}>;
+
+type ReplaySeedReadOptions = Pick<ProviderPromptDispatchParameters, 'nowMs' | 'refreshMetadataBeforeRead'>;
+
+export async function resolveProviderPromptForDispatch(
+    params: ProviderPromptDispatchParameters,
+): Promise<ResolvedProviderPromptForDispatch> {
+    const finalize = await prepareProviderPromptForDispatch(params);
+    return await finalize(params);
+}
+
+/** Resolve and validate input context ahead of admission. Read the replay seed at admission time. */
+export async function prepareProviderPromptForDispatch(
+    params: Omit<ProviderPromptDispatchParameters, keyof ReplaySeedReadOptions>,
+): Promise<(options: ReplaySeedReadOptions) => Promise<ResolvedProviderPromptForDispatch>> {
     // Built from the INBOUND metadata, before resolution strips `mentions[]`. It is a text
     // projection, so it reaches every backend family and both directions (send and steer)
     // without a single signature change (D-21a) — including the backends whose prompt call
@@ -159,6 +173,14 @@ export async function resolveProviderPromptForDispatch(params: Readonly<{
         }
     }
 
+    return (options) => finalizeProviderPrompt({ ...params, ...options, messagePrompt, framingChars, meta });
+}
+
+async function finalizeProviderPrompt(params: ProviderPromptDispatchParameters & Readonly<{
+    messagePrompt: string;
+    framingChars: number;
+}>): Promise<ResolvedProviderPromptForDispatch> {
+    const { messagePrompt, framingChars, meta } = params;
     const seedResolution = await resolveProviderPromptWithReplaySeed({
         session: params.session,
         userText: params.userText,

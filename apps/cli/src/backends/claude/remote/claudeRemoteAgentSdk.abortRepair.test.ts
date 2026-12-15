@@ -317,99 +317,6 @@ describe('claudeRemoteAgentSdk abort repair', () => {
         }
     });
 
-    it('uses stopTask(taskId) for active background tasks and does not always fall back to interrupt()', async () => {
-        const dir = await mkdtemp(join(tmpdir(), 'happier-claude-stop-task-'));
-        const transcriptPath = join(dir, 'sess_1.jsonl');
-
-        await writeFile(transcriptPath, '', 'utf8');
-
-        let interruptHandler: (() => Promise<void>) | null = null;
-        const taskStartedYielded = createDeferred<void>();
-        const stopGate = createDeferred<void>();
-        const stopTaskCalled = createDeferred<void>();
-
-        const stopTask = vi.fn(async (_taskId: string) => {
-            stopTaskCalled.resolve(undefined);
-            stopGate.resolve(undefined);
-        });
-        const interrupt = vi.fn(async () => {});
-
-        const createQuery = vi.fn((_params: any) => {
-            return {
-                async *[Symbol.asyncIterator]() {
-                    taskStartedYielded.resolve(undefined);
-                    yield { type: 'system', subtype: 'task_started', task_id: 'task_1' } as any;
-                    yield {
-                        type: 'assistant',
-                        uuid: 'asst_1',
-                        message: {
-                            role: 'assistant',
-                            content: [
-                                {
-                                    type: 'tool_use',
-                                    id: 'toolu_1',
-                                    name: 'Bash',
-                                    input: { command: 'sleep 1000' },
-                                },
-                            ],
-                        },
-                    } as any;
-
-                    await stopGate.promise;
-                    return;
-                },
-                stopTask,
-                interrupt,
-                close: vi.fn(),
-                setPermissionMode: vi.fn(),
-                setModel: vi.fn(),
-                setMaxThinkingTokens: vi.fn(),
-            } as any;
-        });
-
-        let didSendFirst = false;
-        const nextMessage = vi.fn(async () => {
-            if (didSendFirst) return null;
-            didSendFirst = true;
-            return { message: 'hello', mode: makeMode({ permissionMode: 'default' } as any) };
-        });
-
-        const runPromise = claudeRemoteAgentSdk({
-            sessionId: null,
-            transcriptPath,
-            path: dir,
-            claudeArgs: [],
-            claudeExecutablePath: '/tmp/claude',
-            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
-            isAborted: () => false,
-            nextMessage,
-            onReady: () => {},
-            onSessionFound: () => {},
-            onMessage: () => {},
-            setTurnInterrupt: (handler: () => Promise<void>) => {
-                interruptHandler = handler;
-            },
-            createQuery,
-        } as any);
-
-        await taskStartedYielded.promise;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        const handler = await waitForInterruptHandler(() => interruptHandler);
-        await handler();
-        await Promise.race([
-            stopTaskCalled.promise,
-            new Promise<void>((_resolve, reject) => {
-                const timer = setTimeout(() => reject(new Error('stopTask was not called')), 2000);
-                timer.unref?.();
-            }),
-        ]);
-        await runPromise;
-
-        expect(stopTask).toHaveBeenCalledTimes(1);
-        expect(stopTask).toHaveBeenCalledWith('task_1');
-        expect(interrupt).not.toHaveBeenCalled();
-    });
-
     it('replaces a terminal detached target with another active blocker and never reselects the terminal task', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'happier-claude-stop-task-replacement-'));
         const transcriptPath = join(dir, 'sess_1.jsonl');
@@ -498,7 +405,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
         expect(interrupt).not.toHaveBeenCalled();
     });
 
-    it('falls back to interrupt() when stopTask(taskId) throws', async () => {
+    it('keeps a failed detached-task stop scoped to the target', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'happier-claude-stop-task-throws-'));
         const transcriptPath = join(dir, 'sess_1.jsonl');
 
@@ -518,26 +425,10 @@ describe('claudeRemoteAgentSdk abort repair', () => {
         const createQuery = vi.fn((_params: any) => {
             return {
                 async *[Symbol.asyncIterator]() {
+                    yield { type: 'system', subtype: 'task_started', task_id: 'task_1', task_type: 'local_bash', session_id: 'sess_1' };
+                    yield { type: 'result', subtype: 'success', session_id: 'sess_1', result: 'Background task continues', is_error: false };
                     taskStartedYielded.resolve(undefined);
-                    yield { type: 'system', subtype: 'task_started', task_id: 'task_1' } as any;
-                    yield {
-                        type: 'assistant',
-                        uuid: 'asst_1',
-                        message: {
-                            role: 'assistant',
-                            content: [
-                                {
-                                    type: 'tool_use',
-                                    id: 'toolu_1',
-                                    name: 'Bash',
-                                    input: { command: 'sleep 1000' },
-                                },
-                            ],
-                        },
-                    } as any;
-
                     await stopGate.promise;
-                    throw new AbortError('aborted');
                 },
                 stopTask,
                 interrupt,
@@ -586,7 +477,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
 
         expect(stopTask).toHaveBeenCalledTimes(1);
         expect(stopTask).toHaveBeenCalledWith('task_1');
-        expect(interrupt).toHaveBeenCalledTimes(1);
+        expect(interrupt).not.toHaveBeenCalled();
     });
 
     it('repairs missing tool_result on best-effort interrupt even when the Agent SDK does not throw AbortError', async () => {

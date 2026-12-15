@@ -1,7 +1,6 @@
 import { claudeRemote } from '../claudeRemote';
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
 
-import type { EnhancedMode } from '../loop';
 import { resolveClaudeConfigDirOverride } from '@/backends/claude/utils/resolveClaudeConfigDirOverride';
 import { repairClaudeTranscriptAfterInterrupt } from './agentSdk/repairClaudeTranscriptAfterInterrupt';
 import { isFeatureId } from '@happier-dev/protocol';
@@ -9,14 +8,15 @@ import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { normalizeClaudeRemoteMode } from './normalizeClaudeRemoteMode';
 import { resolveClaudeRemoteSessionStartPlan } from './sessionStartPlan';
 import type {
-    ClaudeRemoteProviderAcceptedPrompt,
+    ClaudeRemoteProviderInput,
     ClaudeRemoteProviderPromptAcceptedHandler,
     ClaudeRemoteProviderPromptTransportFailureHandler,
 } from './providerPromptAcceptance';
 import type { ClaudeUnifiedStartupLifecycleIntent } from '../unifiedTerminal/startupLifecycle';
 import { applyClaudeUnifiedTerminalLaunchIntent } from '../unifiedTerminal/launchIntent';
+import type { PendingInputSelection } from '@/agent/runtime/sessionInput/types';
 
-type NextMessage = () => Promise<ClaudeRemoteProviderAcceptedPrompt<EnhancedMode> | null>;
+type NextMessage = (selection?: PendingInputSelection) => Promise<ClaudeRemoteProviderInput | null>;
 type ClaudeUnifiedTerminalFeatureDecision = Readonly<{ state: 'enabled' | 'disabled' | 'unsupported' | 'unknown' }>;
 
 type ClaudeRemoteDispatchDependencies = Readonly<{
@@ -160,13 +160,13 @@ export async function claudeRemoteDispatch<T extends { nextMessage: NextMessage 
     };
     const createNextMessage = (): NextMessage => {
         let usedFirst = false;
-        return async () => {
+        return async (selection) => {
             if (!usedFirst) {
                 usedFirst = true;
                 return first;
             }
             consumedBeyondFirst = true;
-            return opts.nextMessage();
+            return opts.nextMessage(selection);
         };
     };
 

@@ -34,6 +34,18 @@ function readTextOnlyContent(content: unknown): string | null {
     return text.join('\n');
 }
 
+const REQUEST_INTERRUPTED_TEXT = /^\[Request interrupted by user(?: for tool use)?\]$/u;
+
+export function isClaudeRequestInterruptedText(text: unknown): boolean {
+    return typeof text === 'string' && REQUEST_INTERRUPTED_TEXT.test(text);
+}
+
+export function isClaudeRequestInterruptedMessage(body: unknown): boolean {
+    const row = readRecord(body);
+    return row?.type === 'user'
+        && isClaudeRequestInterruptedText(readTextOnlyContent(readRecord(row.message)?.content));
+}
+
 /** Read human prompts without flattening tool results, media, or peer provenance. */
 export function readClaudeUserMessageText(body: RawJSONLines): string | null {
     if (body.type !== 'user' || body.isSidechain === true || isClaudeGeneratedUserMessage(body) || readClaudePeerMessage(body)) {

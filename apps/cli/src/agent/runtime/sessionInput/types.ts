@@ -55,9 +55,16 @@ export type ActiveTurnPendingPumpOptions = Omit<DrainPendingOptions, 'abortSigna
   abortSignal: AbortSignal;
 };
 
+/** Restricts an input wait for the lifetime of a provider admission state. */
+export type PendingInputSelection = Readonly<{
+  signal: AbortSignal;
+  accepts: (action: import('@/agent/runtime/modeMessageQueue').PendingProviderAction | undefined) => boolean;
+}>;
+
 export interface SessionProviderInputConsumer<Mode, Message> {
   waitForNextInput(opts: {
     abortSignal: AbortSignal;
+    selection?: PendingInputSelection;
     /** A supplied wait callback overrides the construction callback; null disables it for this wait. */
     onMetadataUpdate?: ((abortSignal: AbortSignal) => void | Promise<void>) | null | undefined;
   }): Promise<MessageBatch<Mode, Message> | null>;

@@ -1,3 +1,5 @@
+import { readClaudeTaskLifecycleEnvelope } from '../taskNotifications/claudeTaskLifecycleEnvelope';
+
 /** Claude SDK 0.3.243 / Claude Code 2.1.243 result contract, including error results. */
 export function hasClaudeQueuedUserTurns(message: unknown): boolean {
     if (!message || typeof message !== 'object') return false;
@@ -19,4 +21,10 @@ export function readClaudeResultUserMessageUuids(message: unknown): readonly str
     return typeof result.user_message_uuid === 'string' && result.user_message_uuid.length > 0
         ? [result.user_message_uuid]
         : [];
+}
+
+/** Claude Code 2.1.346 can finish a task reaction before starting a queued host prompt. */
+export function isClaudeTaskNotificationResult(message: unknown): boolean {
+    return message != null && typeof message === 'object' && 'type' in message && message.type === 'result'
+        && readClaudeTaskLifecycleEnvelope(message)?.subtype === 'task_notification';
 }

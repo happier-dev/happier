@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as fs from 'node:fs';
 import { ChildProcess, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { Readable } from 'node:stream';
 import psList from 'ps-list';
 
@@ -449,6 +449,130 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
+  it.each(['/clear', '/rewind checkpoint --confirm'] as const)('owns the canonical turn for queued %s on a retained Agent SDK query', async (command) => {
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    const mutations: SessionTurnMutationV1[] = [];
+    const lifecycle = createSessionTurnLifecycle({
+      sessionId: session.client.sessionId,
+      enqueueSessionTurn: async (mutation) => { mutations.push(mutation); },
+    });
+    Object.assign(session.client, {
+      sessionTurnLifecycle: lifecycle,
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const finishQuery = createDeferred<void>();
+    let turnActiveDuringRewind: boolean | undefined;
+    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
+        const first = (await prompt[Symbol.asyncIterator]().next()).value;
+        yield { type: 'system', subtype: 'init', session_id: 'sess_local_command' };
+        yield { type: 'result', subtype: 'success', session_id: 'sess_local_command', result: 'First', is_error: false,
+          user_message_uuid: first?.uuid };
+        await finishQuery.promise;
+      },
+      rewindFiles: async () => {
+        turnActiveDuringRewind = lifecycle.hasActiveTurn();
+        return { canRewind: true };
+      },
+      close: () => finishQuery.resolve(),
+      setPermissionMode: async () => {}, setModel: async () => {}, setMaxThinkingTokens: async () => {},
+      supportedCommands: async () => [], supportedModels: async () => [],
+    } as unknown as Query);
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
+      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
+    ));
+    const mode = {
+      permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false,
+      claudeRemoteEnableFileCheckpointing: command !== '/clear',
+    } as const;
+    const readyCount = () => vi.mocked(session.client.sendSessionEvent).mock.calls.filter(([event]) => event.type === 'ready').length;
+    session.queue.push('first', mode, { userMessageLocalId: 'first' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await vi.waitFor(() => expect(readyCount()).toBe(1));
+      expect(mutations.map(({ action }) => action)).toEqual(['begin', 'complete']);
+      session.queue.push(command, mode, { userMessageLocalId: 'queued-local-command' });
+      await vi.waitFor(() => expect(readyCount()).toBe(2));
+      expect(mutations.map(({ action }) => action)).toEqual(['begin', 'complete', 'begin', 'complete']);
+      expect(mutations[3]?.turnId).toBe(mutations[2]?.turnId);
+      expect(mutations[2]?.turnId).not.toBe(mutations[0]?.turnId);
+      if (command !== '/clear') expect(turnActiveDuringRewind).toBe(true);
+    } finally {
+      finishQuery.resolve();
+      termination.abort('test-finished');
+      await launcher;
+    }
+  });
+
+  it('keeps a submitted prompt open when an earlier task reaction returns without user attribution', async () => {
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    const mutations: SessionTurnMutationV1[] = [];
+    const lifecycle = createSessionTurnLifecycle({
+      sessionId: session.client.sessionId,
+      enqueueSessionTurn: async (mutation) => { mutations.push(mutation); },
+    });
+    Object.assign(session.client, {
+      sessionTurnLifecycle: lifecycle,
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const autonomousResultConsumed = createDeferred<void>();
+    const finishReplacement = createDeferred<void>();
+    const finishQuery = createDeferred<void>();
+    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
+        const input = prompt[Symbol.asyncIterator]();
+        const first = (await input.next()).value;
+        yield { type: 'system', subtype: 'init', session_id: 'sess_autonomous_result' };
+        yield { type: 'result', subtype: 'success', session_id: 'sess_autonomous_result', result: 'First', is_error: false,
+          user_message_uuid: first?.uuid, queued_turn_count: 0 };
+        const replacement = (await input.next()).value;
+        yield { type: 'command_lifecycle', state: 'queued', command_uuid: replacement?.uuid };
+        yield { type: 'stream_event', session_id: 'sess_autonomous_result', parent_tool_use_id: null,
+          event: { type: 'message_start', message: { id: 'autonomous-root', type: 'message', role: 'assistant', content: [] } } };
+        yield { type: 'result', subtype: 'success', session_id: 'sess_autonomous_result', result: 'Autonomous reaction',
+          is_error: false, queued_turn_count: 0, origin: { kind: 'task-notification', producer: 'session-task', runId: 'earlier-task' } };
+        autonomousResultConsumed.resolve();
+        yield { type: 'command_lifecycle', state: 'started', command_uuid: replacement?.uuid };
+        await finishReplacement.promise;
+        yield { type: 'result', subtype: 'success', session_id: 'sess_autonomous_result', result: 'Replacement',
+          is_error: false, user_message_uuid: replacement?.uuid, queued_turn_count: 0 };
+        await finishQuery.promise;
+      },
+      close: () => finishQuery.resolve(),
+      setPermissionMode: async () => {}, setModel: async () => {}, setMaxThinkingTokens: async () => {},
+      supportedCommands: async () => [], supportedModels: async () => [],
+    } as unknown as Query);
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
+      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
+    ));
+    const mode = { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false } as const;
+    const readyCount = () => vi.mocked(session.client.sendSessionEvent).mock.calls.filter(([event]) => event.type === 'ready').length;
+    session.queue.push('first', mode, { userMessageLocalId: 'first' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await vi.waitFor(() => expect(readyCount()).toBe(1));
+      session.queue.push('replacement', mode, { userMessageLocalId: 'replacement' });
+      await autonomousResultConsumed.promise;
+      expect(mutations.map(({ action }) => action)).toEqual(['begin', 'complete', 'begin']);
+      expect(readyCount()).toBe(1);
+      expect(lifecycle.hasActiveTurn()).toBe(true);
+      finishReplacement.resolve();
+      await vi.waitFor(() => expect(readyCount()).toBe(2));
+      expect(lifecycle.hasActiveTurn()).toBe(false);
+    } finally {
+      finishReplacement.resolve();
+      finishQuery.resolve();
+      termination.abort('test-finished');
+      await launcher;
+    }
+  });
+
   it('does not reimport the app prompt after switching from the SDK to the local transcript scanner', async () => {
     const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
     Object.assign(session.client, {
@@ -531,20 +655,16 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
       upsertSessionSystemRecord: async () => {},
     });
-    let metadataWake = createDeferred<boolean>();
+    const metadataUpdates = new EventEmitter();
     Object.assign(session.client, {
-      waitForMetadataUpdate: (signal?: AbortSignal) => {
-        const pending = metadataWake;
-        if (signal?.aborted) return Promise.resolve(false);
-        signal?.addEventListener('abort', () => pending.resolve(false), { once: true });
-        return pending.promise;
-      },
+      // The SessionClient removes only the cancelled listener. A new wait can
+      // still observe broadcasts when the SDK changes foreground input phase.
+      waitForMetadataUpdate: (signal?: AbortSignal) =>
+        once(metadataUpdates, 'updated', { signal }).then(() => true, () => false),
     });
     const updatePermission = (permissionMode: 'yolo' | 'default', permissionModeUpdatedAt: number) => {
       session.client.updateMetadata(current => ({ ...current, permissionMode, permissionModeUpdatedAt }));
-      const pending = metadataWake;
-      metadataWake = createDeferred<boolean>();
-      pending.resolve(true);
+      metadataUpdates.emit('updated');
     };
     const finishQuery = createDeferred<void>();
     let queryIdle = false;
@@ -635,6 +755,182 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     expect(settled).toEqual({ reason: 'exit' });
     expect(providerAbortObserved).toBe(true);
     await expect(session.closeProviderInputAdmissionAndWaitForDispatches()).resolves.toBeUndefined();
+  });
+
+  it('keeps the foreground turn active when Claude rejects Abort (#1211)', async () => {
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    Object.assign(session.client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const handlers = new Map<string, RpcHandler>();
+    vi.mocked(session.client.rpcHandlerManager.registerHandler).mockImplementation((method: string, handler: RpcHandler) => {
+      handlers.set(method, handler);
+    });
+    const turnRunning = createDeferred<void>();
+    const finishQuery = createDeferred<void>();
+    const sendAgentMessage = vi.mocked(session.client.sendAgentMessage);
+    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
+        const input = prompt[Symbol.asyncIterator]();
+        const first = await input.next();
+        yield { type: 'system', subtype: 'init', session_id: 'sess_reopen' };
+        // Streamed text gives the interrupt's transcript flush real work, as in a live turn.
+        for (const event of [
+          { type: 'message_start', message: { id: 'msg_reopen', role: 'assistant', content: [] } },
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Working on it' } },
+        ]) yield { type: 'stream_event', session_id: 'sess_reopen', parent_tool_use_id: null, event };
+        turnRunning.resolve();
+        await finishQuery.promise;
+        yield { type: 'result', subtype: 'success', session_id: 'sess_reopen', result: 'done', is_error: false,
+          user_message_uuid: first.value?.uuid };
+      },
+      // The SDK control channel is the external boundary: its interrupt request fails.
+      interrupt: async () => { throw new Error('interrupt transport failed'); },
+      close: () => {},
+      setPermissionMode: async () => {}, setModel: async () => {}, setMaxThinkingTokens: async () => {},
+      supportedCommands: async () => [], supportedModels: async () => [],
+    } as unknown as Query);
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
+      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
+    ));
+    session.queue.push('hello', { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false },
+      { userMessageLocalId: 'reopened-abort' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await turnRunning.promise;
+      await vi.waitFor(() => expect(handlers.has('abort')).toBe(true));
+      await vi.waitFor(() => expect(session.thinking).toBe(true));
+
+      await handlers.get('abort')?.({});
+
+      await vi.waitFor(() => expect(session.thinking).toBe(true));
+      const lifecycle = sendAgentMessage.mock.calls.map(([, body]) => body.type);
+      expect(lifecycle.filter((type) => type === 'task_started' || type === 'task_complete' || type === 'turn_aborted'))
+        .toEqual(['task_started']);
+    } finally {
+      finishQuery.resolve();
+      termination.abort('test-finished');
+      await launcher;
+    }
+  });
+
+
+  it.each(['locally queued', 'durable'] as const)('settles the turn before sending a %s replacement (#1211)', async (delivery) => {
+    const hasOrdinaryLocalInput = delivery === 'locally queued';
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    Object.assign(session.client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const firstStarted = createDeferred<void>();
+    const finishFirst = createDeferred<void>();
+    const finishReplacement = createDeferred<void>();
+    const finishQuery = createDeferred<void>();
+    const interrupt = vi.fn(async () => {});
+    const received: unknown[] = [];
+    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
+        const input = prompt[Symbol.asyncIterator]();
+        const readPrompt = async (after?: () => void) => {
+          const message = (await input.next()).value;
+          received.push(message?.message.content);
+          after?.();
+          return message;
+        };
+        const first = await readPrompt(() => firstStarted.resolve());
+        yield { type: 'system', subtype: 'init', session_id: 'sess_exact' };
+        yield { type: 'system', subtype: 'task_started', session_id: 'sess_exact', task_id: 'shell', task_type: 'local_bash' };
+        const replacementInput = readPrompt();
+        await finishFirst.promise;
+        yield {
+          type: 'user', session_id: 'sess_exact',
+          message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
+        };
+        yield {
+          type: 'result', subtype: 'error_during_execution', session_id: 'sess_exact', is_error: true,
+          user_message_uuid: first?.uuid, errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'],
+        };
+        const replacement = await replacementInput;
+        const ordinaryInput = hasOrdinaryLocalInput ? readPrompt() : null;
+        await finishReplacement.promise;
+        yield { type: 'result', subtype: 'success', session_id: 'sess_exact', result: 'Replaced', is_error: false,
+          user_message_uuid: replacement?.uuid };
+        await ordinaryInput;
+        await finishQuery.promise;
+      },
+      interrupt,
+      stopTask: vi.fn(),
+      close: () => {},
+      setPermissionMode: async () => {}, setModel: async () => {}, setMaxThinkingTokens: async () => {},
+      supportedCommands: async () => [], supportedModels: async () => [],
+    } as unknown as Query);
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
+      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
+    ));
+    const mode = { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false } as const;
+    const pendingChanges = new EventEmitter();
+    let replacementPending = false;
+    session.client.waitForPendingEligibilityUpdate = async (signal) => {
+      if (signal?.aborted) return false;
+      try {
+        await once(pendingChanges, 'changed', { signal });
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return false;
+        throw error;
+      }
+    };
+    session.client.materializeNextPendingMessageSafely = async () => {
+      if (!replacementPending) return { type: 'no_pending' };
+      replacementPending = false;
+      session.queue.unshift('replacement', mode, {
+        userMessageLocalId: 'replacement', pendingProviderAction: 'interrupt_and_send',
+      });
+      return { type: 'materialized', localId: 'replacement', seq: null, content: { text: 'replacement' } };
+    };
+    session.queue.push('first', mode, { userMessageLocalId: 'first' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await firstStarted.promise;
+      if (hasOrdinaryLocalInput) {
+        session.queue.push('ordinary', mode, { userMessageLocalId: 'ordinary' });
+        session.queue.unshift('replacement', mode, {
+          userMessageLocalId: 'replacement', pendingProviderAction: 'interrupt_and_send',
+        });
+      } else {
+        replacementPending = true;
+        pendingChanges.emit('changed');
+      }
+      await vi.waitFor(() => expect(interrupt).toHaveBeenCalledTimes(1));
+      expect(received).toHaveLength(1);
+      expect(session.queue.size()).toBe(hasOrdinaryLocalInput ? 1 : 0);
+      finishFirst.resolve();
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      expect(received[1]).toEqual([{ type: 'text', text: 'replacement' }]);
+      const lifecycle = vi.mocked(session.client.sendAgentMessage).mock.calls
+        .map(([, body]) => body.type)
+        .filter((type) => type === 'task_started' || type === 'task_complete' || type === 'turn_aborted');
+      expect(lifecycle).toEqual(['task_started', 'turn_aborted', 'task_started']);
+      expect(session.client.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'ready' });
+      finishReplacement.resolve();
+      if (hasOrdinaryLocalInput) {
+        await vi.waitFor(() => expect(received[2]).toEqual([{ type: 'text', text: 'ordinary' }]));
+      } else {
+        await vi.waitFor(() => expect(session.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+      }
+    } finally {
+      finishFirst.resolve();
+      finishReplacement.resolve();
+      finishQuery.resolve();
+      termination.abort('test-finished');
+      await launcher;
+    }
   });
 
   it.each([false, true])('surfaces idle process cleanup failure and exits without replacement when issue publication fails: %s', async (publicationFails) => {

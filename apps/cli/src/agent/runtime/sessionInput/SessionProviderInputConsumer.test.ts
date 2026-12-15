@@ -34,6 +34,144 @@ function createDrainConsumer(
   }) as ConsumerWithDrain;
 }
 
+it('admits an interrupt-and-send past ordinary input and leaves ordinary input queued', async () => {
+  const queue = new MessageQueue2<TestMode>(() => 'hash');
+  const mode = { id: 'foreground' };
+  const firstWaitArmed = createDeferred<void>();
+  const secondWaitArmed = createDeferred<void>();
+  let wakeCount = 0;
+  const consumer = createSessionProviderInputConsumer({
+    messageQueue: queue,
+    session: {
+      materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' }),
+      waitForPendingEligibilityUpdate: async (signal) => await new Promise<boolean>((resolve) => {
+        signal?.addEventListener('abort', () => resolve(false), { once: true });
+        if (wakeCount++ === 0) firstWaitArmed.resolve();
+        else secondWaitArmed.resolve();
+      }),
+    },
+  });
+  const lifetime = new AbortController();
+  const foreground = new AbortController();
+  queue.push('ordinary', mode, { userMessageLocalId: 'ordinary' });
+  const readOptions = {
+    abortSignal: lifetime.signal,
+    selection: {
+      signal: foreground.signal,
+      accepts: (action: unknown) => action === 'interrupt_and_send',
+    },
+  };
+  const exact = consumer.waitForNextInput(readOptions);
+  await firstWaitArmed.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  queue.push('interrupt', mode, { userMessageLocalId: 'exact', pendingProviderAction: 'interrupt_and_send' });
+  try {
+    await expect(exact).resolves.toMatchObject({
+      message: 'interrupt',
+      userMessageLocalIds: ['exact'],
+    });
+    const stillWaiting = consumer.waitForNextInput(readOptions);
+    await secondWaitArmed.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    foreground.abort();
+    await expect(stillWaiting).resolves.toBeNull();
+    await expect(consumer.waitForNextInput({ abortSignal: lifetime.signal })).resolves.toMatchObject({
+      message: 'ordinary',
+      userMessageLocalIds: ['ordinary'],
+    });
+  } finally {
+    lifetime.abort();
+  }
+});
+
+it('releases an obsolete selection during post-dequeue reconciliation and retains the batch', async () => {
+  const queue = new MessageQueue2<TestMode>((mode) => mode.id);
+  const mode = { id: 'foreground' };
+  const reconciledSignal = createDeferred<AbortSignal>();
+  const metadataFinished = createDeferred<void>();
+  const consumer = createSessionProviderInputConsumer({
+    messageQueue: queue,
+    session: {
+      materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' }),
+      waitForPendingEligibilityUpdate: async () => false,
+    },
+  });
+  const lifetime = new AbortController();
+  const foreground = new AbortController();
+  queue.push('interrupt', mode, { userMessageLocalId: 'exact', pendingProviderAction: 'interrupt_and_send' });
+  const selected = consumer.waitForNextInput({
+    abortSignal: lifetime.signal,
+    selection: { signal: foreground.signal, accepts: (action) => action === 'interrupt_and_send' },
+    onMetadataUpdate: (signal) => {
+      reconciledSignal.resolve(signal);
+      return metadataFinished.promise;
+    },
+  });
+  try {
+    const signal = await reconciledSignal.promise;
+    foreground.abort();
+    expect(signal.aborted).toBe(true);
+    await expect(selected).resolves.toBeNull();
+    await expect(consumer.waitForNextInput({ abortSignal: lifetime.signal })).resolves.toMatchObject({
+      message: 'interrupt',
+      userMessageLocalIds: ['exact'],
+    });
+  } finally {
+    lifetime.abort();
+    metadataFinished.resolve();
+    await selected;
+  }
+});
+
+it('keeps an incompatible retained batch in custody while a filtered wait consumes eligible local input', async () => {
+  const queue = new MessageQueue2<TestMode>((mode) => mode.id);
+  const mode = { id: 'foreground' };
+  const metadataStarted = createDeferred<void>();
+  const metadataFinished = createDeferred<void>();
+  const consumer = createSessionProviderInputConsumer({
+    messageQueue: queue,
+    session: {
+      materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' }),
+      waitForPendingEligibilityUpdate: async () => false,
+    },
+  });
+  const idleWait = new AbortController();
+  const foreground = new AbortController();
+  queue.push('ordinary', mode, { userMessageLocalId: 'ordinary', pendingProviderAction: 'send' });
+  const interrupted = consumer.waitForNextInput({
+    abortSignal: idleWait.signal,
+    onMetadataUpdate: () => {
+      metadataStarted.resolve();
+      return metadataFinished.promise;
+    },
+  });
+  try {
+    await metadataStarted.promise;
+    idleWait.abort();
+    await expect(interrupted).resolves.toBeNull();
+    queue.push('interrupt', mode, { userMessageLocalId: 'exact', pendingProviderAction: 'interrupt_and_send' });
+    await expect(consumer.waitForNextInput({
+      abortSignal: foreground.signal,
+      selection: { signal: foreground.signal, accepts: (action) => action === 'interrupt_and_send' },
+    })).resolves.toMatchObject({
+      message: 'interrupt',
+      userMessageLocalIds: ['exact'],
+    });
+    await expect(consumer.drainPending({ reason: 'retained-claim' })).resolves.toEqual({
+      materialized: 0,
+      stoppedReason: 'drain_disallowed',
+    });
+    await expect(consumer.waitForNextInput({ abortSignal: foreground.signal })).resolves.toMatchObject({
+      message: 'ordinary',
+      userMessageLocalIds: ['ordinary'],
+    });
+  } finally {
+    idleWait.abort();
+    foreground.abort();
+    metadataFinished.resolve();
+  }
+});
+
 describe('SessionProviderInputConsumer drainPending', () => {
   it('arms the Pending wake before an active-turn pass and drains once for the wake without polling', async () => {
     const metadataWakes: Array<(updated: boolean) => void> = [];
