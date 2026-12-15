@@ -1619,9 +1619,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const linked = row.deploymentEnvironment;
         const attached = linked !== undefined && linked.previewRole === undefined;
         const placementDiffers = usesInvocationPlacement !== (targetProject === undefined);
-        if (!attached && !isSchedule && placementDiffers) continue;
         const current = await opened(row, false, caller);
         if (current.context.privateProvisionArm) continue;
+        if (!attached && !isSchedule && placementDiffers) refuseInput('workflow_trigger_placement_mismatch');
         if (isSchedule) {
           if (!linked && placementDiffers) {
             incompatibleScheduleSet ||= deploymentEnvironment !== undefined;
@@ -1638,7 +1638,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         const retainedProject = attached ? project(row, current.context) : targetProject;
         if (!attached && subjectProject && (row.assignments[0]?.machineId !== subjectProject.machineId
-          || !sameStrictJsonValue(current.context.workspace, context.workspace))) continue;
+          || !sameStrictJsonValue(current.context.workspace, context.workspace))) refuseInput('workflow_trigger_placement_mismatch');
         const mergedContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...current.context, ...(!attached && context.workspace && { workspace: context.workspace }),
           ...(input.display === undefined ? {} : { display: input.display }),
           ...(input.executionTarget === undefined ? {} : { executionTarget: input.executionTarget }),

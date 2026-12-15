@@ -322,6 +322,15 @@ describe('workflowProblemPresentation', () => {
             message: 'workflows.problem.eventDeclarationNotCurrent', repair: 'none', repairLabel: null });
     });
 
+    it('explains an incompatible trigger placement with the existing trigger repair', () => {
+        const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('private diagnostics'), {
+            code: 'invalid_input', details: { code: 'workflow_trigger_placement_mismatch' },
+        }));
+        const error = new WorkflowActionError({ rawCode: failure.errorCode, message: failure.error, failure });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({ code: 'invalid_input',
+            message: 'workflows.problem.triggerPlacementMismatch', repair: 'none', repairLabel: null });
+    });
+
     it('offers the repair that can actually make progress', () => {
         expect(resolveWorkflowProblemPresentation(actionError('not_authenticated')))
             .toMatchObject({ code: 'not_authenticated', repair: 'none', repairLabel: null });

@@ -1114,6 +1114,10 @@ const workflowProblemCopy = {
     key: 'workflows.problem.eventDeclarationNotCurrent',
     text: 'The plugin declaration for this Event has changed. Update Happier and the plugin on the watcher Machine, then choose the Event again.',
   },
+  triggerPlacementMismatch: {
+    key: 'workflows.problem.triggerPlacementMismatch',
+    text: 'This Workflow already has triggers with a different placement. Choose the same placement, or change the existing triggers first.',
+  },
   armRenewalRequired: { key: 'workflows.triggers.custody.refusals.rearmRequired', text: "This workflow’s unattended access is out of date. Save the trigger again to renew it." },
   armControllerOnlineRequired: { key: 'workflows.triggers.custody.refusals.controllerOnlineRequired', text: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again." },
   hostedEscrowNotEnabled: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', text: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent." },
@@ -1188,6 +1192,10 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
 export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1, details?: unknown) {
+  if (code === 'invalid_input' && details && typeof details === 'object' && 'code' in details
+    && details.code === 'workflow_trigger_placement_mismatch') {
+    return workflowProblemCopy.triggerPlacementMismatch;
+  }
   if (code === 'currentness_conflict' && details && typeof details === 'object' && 'reason' in details
     && details.reason === 'event_contribution_not_current') {
     return workflowProblemCopy.eventDeclarationNotCurrent;
@@ -1263,7 +1271,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
       code: z.optional(z.union([WorkflowDocumentParseFailureV1Schema.shape.code, z.enum(['invalid_input', 'invalid_trigger_target',
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',
-        'workflow_trigger_target_mismatch', 'inline_trigger_team_not_allowed', 'post_summary_source_unsupported',
+        'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed', 'post_summary_source_unsupported',
         'workflow_schedule_sharing_conflict'])])), blockId: zMini.optional(WorkflowBlockIdSchema),
       scheduleSharing: z.optional(z.enum(['personal', 'already_shared', 'another_environment', 'incompatible_placement'])),
       issues: z.optional(z.array(z.union([WorkflowValidationIssueV1Schema, z.strictObject({

@@ -356,10 +356,10 @@ function resolveWorkflowProblemCopy(
         };
     }
     const failure = error instanceof WorkflowActionError ? error.failure : null;
-    if (failure?.errorCode === 'currentness_conflict') {
+    if (failure?.errorCode === 'currentness_conflict' || failure?.errorCode === 'invalid_input') {
         const copy = readWorkflowOperationProblemCopyV1(failure.errorCode, failure.details);
-        if (copy.key !== WORKFLOW_OPERATION_PROBLEM_COPY_V1.currentness_conflict.key) {
-            return present(code, { ...workflowProblemShape('currentness_conflict'), messageKey: copy.key, repair: 'none' });
+        if (copy.key !== WORKFLOW_OPERATION_PROBLEM_COPY_V1[failure.errorCode].key) {
+            return present(code, { ...workflowProblemShape(failure.errorCode), messageKey: copy.key, repair: 'none' });
         }
     }
     const exactTurn = formatExactTurnAutomationError(error);

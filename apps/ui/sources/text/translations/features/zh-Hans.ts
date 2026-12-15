@@ -24049,6 +24049,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         accessDenied: '你没有访问权限。',
         conflict: '它在别处被改动过。刷新以查看当前版本；你的本地修改会保留。',
         githubWebhookHomeUnreachable: 'GitHub 无法访问此 Home。请让 Home 可访问、手动部署，或让代理部署。',
+        triggerPlacementMismatch: '此工作流已有执行位置不同的触发器。请选择相同的位置，或先更改现有触发器。',
         eventDeclarationNotCurrent: '账户的插件声明已与此事件不匹配。请更新监视机器上的 Happier 和插件，在那里重启 Happier，然后重新选择事件。',
         inputTooLarge: '该输入太大，无法发送。没有做任何更改。',
         unresolvedOutcome: 'Happier 还无法确认之前的工作已经停止，因此不能替换它。',

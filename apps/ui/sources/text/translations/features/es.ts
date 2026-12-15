@@ -24113,6 +24113,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         accessDenied: 'No tienes acceso a esto.',
         conflict: 'Esto ha cambiado en otro sitio. Actualiza para ver la versión actual; tu trabajo local se conserva.',
         githubWebhookHomeUnreachable: 'GitHub no puede acceder a este Home. Haz que el Home sea accesible, despliega manualmente o pídele a un agente que lo haga.',
+        triggerPlacementMismatch: 'Este flujo de trabajo ya tiene activadores con otra ubicación de ejecución. Elige la misma ubicación o cambia primero los activadores existentes.',
         eventDeclarationNotCurrent: 'La declaración del plugin de la cuenta ya no coincide con este evento. Actualiza Happier y el plugin en la máquina observadora, reinicia Happier allí y vuelve a elegir el evento.',
         inputTooLarge: 'Esa entrada es demasiado grande para enviarla. No se ha cambiado nada.',
         unresolvedOutcome: 'Happier todavía no puede confirmar que el trabajo anterior se detuvo, así que no se puede reemplazar.',

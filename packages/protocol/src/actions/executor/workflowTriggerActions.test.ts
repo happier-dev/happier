@@ -1,3 +1,4 @@
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../../crypto/accountMlDsa65.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { bundledUsageModelPriceCatalog } from '../../usage/usageModelPriceCatalog.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -453,6 +454,23 @@ function fixture(savedDefinition = definition) {
           triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision: revision, triggerKind: 'sessionLifecycle' }, definition: privateDefinition })),
     });
   };
+  // Both persistence endpoints return the same schema-owned plugin Event detail.
+  const pluginEventDetail = (automationId: string, triggerId: string,
+    value: Extract<AutomationTriggerDefinitionInput, { kind: 'pluginEvent' }>): AutomationTriggerDetail =>
+    AutomationTriggerDetailSchema.parse({ kind: 'pluginEvent', id: triggerId, revision: 0,
+      enabled: value.enabled, createdAt: 1, updatedAt: 1, eventRef: value.eventRef,
+      sourceSelectorId: 'sourceSelectorId' in value ? value.sourceSelectorId : '00000000-0000-4000-8000-000000000001', sourceContractVersion: 1,
+      observation: value.observationTransport.kind === 'durablePush'
+        ? { kind: 'durablePush', webhookEndpointId: value.observationTransport.webhookEndpointId,
+          endpointMaterializationRef: null, observationStartsAt: value.observationTransport.observationStartsAt }
+        : { kind: value.observationTransport.kind, watcher: value.observationTransport.watcherMaterializationRef
+          ? { ...value.observationTransport.watcherMaterializationRef, machineInstallationId: 'fixture-installation' } : null }, sourceStatus: null,
+      sourceCatalogStatus: null, triggerDefinitionEnvelope: JSON.stringify('triggerDefinitionEnvelope' in value
+        ? value.triggerDefinitionEnvelope : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId),
+            triggerRevision: 0, triggerKind: 'pluginEvent', eventRef: value.eventRef,
+            sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001') },
+          definition: createAutomationPluginEventTriggerDefinitionV1(value) })) });
   const deps: WorkflowTriggerActionsDependencies = {
     newId: (kind) => `${kind}-${++nextId}`,
     resolveManagedMachine: async ({ homeId, managedId }) => ({ id: managedId, homeId, custodianAccountId: 'owner',
@@ -526,20 +544,7 @@ function fixture(savedDefinition = definition) {
                   binding: { v: 1, automationId: input.automationId, triggerId: AutomationTriggerIdSchema.parse(value.triggerId), triggerRevision: 0, triggerKind: value.trigger.kind },
                   definition: { kind: value.trigger.kind, pullRequest: value.trigger.pullRequest } })) })
             : value.trigger.kind === 'pluginEvent'
-            ? AutomationTriggerDetailSchema.parse({ kind: 'pluginEvent', id: value.triggerId, revision: 0,
-              enabled: value.trigger.enabled, createdAt: 1, updatedAt: 1, eventRef: value.trigger.eventRef,
-              sourceSelectorId: 'sourceSelectorId' in value.trigger ? value.trigger.sourceSelectorId : '00000000-0000-4000-8000-000000000001', sourceContractVersion: 1,
-              observation: value.trigger.observationTransport.kind === 'durablePush'
-                ? { kind: 'durablePush', webhookEndpointId: value.trigger.observationTransport.webhookEndpointId,
-                  endpointMaterializationRef: null, observationStartsAt: value.trigger.observationTransport.observationStartsAt }
-                : { kind: value.trigger.observationTransport.kind, watcher: value.trigger.observationTransport.watcherMaterializationRef
-                  ? { ...value.trigger.observationTransport.watcherMaterializationRef, machineInstallationId: 'fixture-installation' } : null }, sourceStatus: null,
-              sourceCatalogStatus: null, triggerDefinitionEnvelope: JSON.stringify('triggerDefinitionEnvelope' in value.trigger
-                ? value.trigger.triggerDefinitionEnvelope : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-                  binding: { v: 1, automationId: input.automationId, triggerId: AutomationTriggerIdSchema.parse(value.triggerId),
-                    triggerRevision: 0, triggerKind: 'pluginEvent', eventRef: value.trigger.eventRef,
-                    sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001') },
-                  definition: createAutomationPluginEventTriggerDefinitionV1(value.trigger) })) })
+            ? pluginEventDetail(input.automationId, value.triggerId, value.trigger)
             : value.trigger.kind === 'sessionLifecycle'
             ? lifecycleDetail(input.automationId, value.triggerId, value.trigger)
             : value.trigger.kind === 'action'
@@ -563,6 +568,7 @@ function fixture(savedDefinition = definition) {
                   binding: { v: 1, automationId: id, triggerId: AutomationTriggerIdSchema.parse(item.triggerId), triggerRevision: 0, triggerKind: value.kind },
                   definition: { kind: value.kind, pullRequest: value.pullRequest } })) });
           }
+          if (item.kind === 'new' && item.trigger.kind === 'pluginEvent') return pluginEventDetail(id, item.triggerId, item.trigger);
           if (item.kind === 'new' && item.trigger.kind === 'sessionLifecycle') return lifecycleDetail(id, item.triggerId, item.trigger);
           if (item.kind === 'new' && item.trigger.kind === 'action') return actionDetail(id, item.triggerId, item.trigger);
           if (item.kind === 'new') return toTrigger(item.triggerId, item.trigger.enabled);
@@ -838,20 +844,30 @@ describe('Database Event Link placement', () => {
       ...target, accountId: 'account-one', workspace, installationId: 'database-installation', projectKey: 'database-project',
     } };
     const eventRef = { pluginId: 'happier.database', localId: 'finding-observed' };
-    const prior = await f.actions.add({ workflow, project, trigger });
-    const saved = await f.actions.add({ workflow, trigger: {
+    const prior = await f.actions.add({ workflow, project: { machineId: workspace.machineId,
+      directory: workspace.rootPath, workspaceRefId: workspace.workspaceId }, trigger });
+    const request = { workflow, trigger: {
       kind: 'pluginEvent', enabled: true, subject, eventRef,
       sourceInstanceId: 'database-findings', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Database findings',
       filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull',
         watcherMaterializationRef: { machineId: workspace.machineId, pluginId: eventRef.pluginId, materializationId: 'findings' } },
-    } });
-    expect(saved.set.automationId).not.toBe(prior.set.automationId);
-    expect(f.rows.get(prior.set.automationId)?.assignments).toMatchObject([{ machineId: project.machineId, enabled: true }]);
+    } } satisfies Parameters<typeof f.actions.add>[0];
+    const saved = await f.actions.add(request);
+    expect(saved.set.automationId).toBe(prior.set.automationId);
+    expect(f.rows.get(prior.set.automationId)?.assignments).toMatchObject([{ machineId: workspace.machineId, enabled: true }]);
     expect(saved.set.project).toEqual({ machineId: workspace.machineId, directory: workspace.rootPath, workspaceRefId: workspace.workspaceId });
     expect(f.rows.get(saved.set.automationId)).toMatchObject({
       scopeSessionId: null, assignments: [{ machineId: workspace.machineId, enabled: true }],
-      triggers: [{ id: saved.triggerId, eventRef }],
+      triggers: [{ id: prior.triggerId }, { id: saved.triggerId, eventRef }],
     });
+    const incompatible = { ...request, trigger: { ...request.trigger, subject: { ...subject, target: {
+      ...subject.target, workspace: { ...workspace, machineId: 'other-database-machine' },
+    } } } };
+    expect(await f.executor(f.actions).execute('workflow.trigger.add', incompatible,
+      { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'invalid_input',
+        details: { code: 'workflow_trigger_placement_mismatch' } });
+    expect(f.rows.size).toBe(1);
+    expect(f.rows.get(prior.set.automationId)?.triggers).toHaveLength(2);
   });
 });
 
@@ -2523,9 +2539,83 @@ describe('person-saved deployment trigger consent', () => {
 });
 
 describe('workflow trigger Automation composition', () => {
+  it('keeps broker-owned Workflow trigger sets isolated before comparing ordinary add placement', async () => {
+    const f = fixture();
+    const original = await f.actions.add({ workflow, project, trigger });
+    const row = f.rows.get(original.set.automationId)!;
+    if (row.executionRecipe?.v !== 2 || row.executionRecipe.workflow.t !== 'plain') {
+      throw new Error('Expected the persisted plaintext Workflow recipe');
+    }
+    const executionRecipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ ...row.executionRecipe,
+      workflow: { t: 'plain', v: { ...row.executionRecipe.workflow.v, privateProvisionArm: {
+        v: 1, brokerId: 'private-broker', homeId: 'home-one', accountId: 'owner', armId: 'private-arm',
+        automationId: row.id, templateVersion: row.templateVersion, triggerId: original.triggerId,
+        delegatePublicKey: Buffer.alloc(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES).toString('base64url'),
+      } } },
+    });
+    f.rows.set(row.id, { ...row, executionRecipe });
+    const result = await f.executor(f.actions).execute('workflow.trigger.add', { workflow,
+      trigger: { kind: 'action', enabled: true, phase: 'after', actionIds: ['deployments.deploy'] },
+    }, { surface: 'ui', authority: 'present_user' });
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) throw new Error('Expected an ordinary Workflow trigger outside the broker-owned set');
+    expectDeclaredActionOutput('workflow.trigger.add', result.result);
+    expect(WorkflowTriggerWriteResultV1Schema.parse(result.result).set.automationId).not.toBe(row.id);
+    expect(f.rows.get(row.id)).toEqual({ ...row, executionRecipe });
+  });
+  it('keeps personal schedules separate from invocation-placed Workflow triggers', async () => {
+    const f = fixture();
+    const boundary = f.executor(f.actions);
+    const caller = { surface: 'ui', authority: 'present_user' } as const;
+    const first = await f.actions.add({ workflow, trigger: { kind: 'action', enabled: true, phase: 'after',
+      actionIds: ['deployments.deploy'] } });
+    expect(await boundary.execute('workflow.trigger.add', { workflow, project, trigger,
+      deploymentEnvironment: { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'production' } }, caller))
+      .toMatchObject({ ok: false, errorCode: 'invalid_input', details: {
+        code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'incompatible_placement',
+      } });
+    expect(f.rows.size).toBe(1);
+    const scheduled = await f.actions.add({ workflow, project, trigger });
+    expect(scheduled.set.automationId).not.toBe(first.set.automationId);
+    expect(scheduled.set.deploymentEnvironment).toBeUndefined();
+    expect(await f.actions.list({ workflow })).toMatchObject({ sets: expect.arrayContaining([
+      expect.objectContaining({ automationId: first.set.automationId, triggers: [expect.objectContaining({ id: first.triggerId })] }),
+      expect.objectContaining({ automationId: scheduled.set.automationId, triggers: [expect.objectContaining({ id: scheduled.triggerId })] }),
+    ]) });
+    expect(f.rows.size).toBe(2);
+  });
+  it('refuses a hidden second Workflow trigger set for project-first and retains compatible additions', async () => {
+    const f = fixture();
+    const boundary = f.executor(f.actions);
+    const caller = { surface: 'ui', authority: 'present_user' } as const;
+    const invocation = { workflow, trigger: { kind: 'action' as const, enabled: true, phase: 'after' as const,
+      actionIds: ['deployments.deploy'] } };
+    const placed = { workflow, project, trigger };
+    const original = placed;
+    const incompatible = invocation;
+    const first = await boundary.execute('workflow.trigger.add', original, caller);
+    expect(first).toMatchObject({ ok: true });
+    if (!first.ok) throw new Error('Expected the original Workflow trigger');
+    expectDeclaredActionOutput('workflow.trigger.add', first.result);
+    const saved = WorkflowTriggerWriteResultV1Schema.parse(first.result);
+    expect(await boundary.execute('workflow.trigger.add', incompatible, caller))
+      .toMatchObject({ ok: false, errorCode: 'invalid_input', details: { code: 'workflow_trigger_placement_mismatch' } });
+    const unchanged = await boundary.execute('workflow.trigger.list', { workflow }, caller);
+    expect(unchanged).toEqual({ ok: true, result: { sets: [saved.set] } });
+    if (!unchanged.ok) throw new Error('Expected the retained Workflow trigger set');
+    expectDeclaredActionOutput('workflow.trigger.list', unchanged.result);
+    const appended = await boundary.execute('workflow.trigger.add', original, caller);
+    expect(appended).toMatchObject({ ok: true, result: { set: { automationId: saved.set.automationId } } });
+    if (!appended.ok) throw new Error('Expected a compatible trigger addition');
+    expectDeclaredActionOutput('workflow.trigger.add', appended.result);
+    const listed = await boundary.execute('workflow.trigger.list', { workflow }, caller);
+    expect(listed).toMatchObject({ ok: true, result: { sets: [{ automationId: saved.set.automationId,
+      triggers: [expect.objectContaining({ id: saved.triggerId }), expect.anything()] }] } });
+    expect(f.rows.size).toBe(1);
+    expect([...f.rows.values()][0]?.triggers).toHaveLength(2);
+  });
   it('links a saved Workflow to an Account Action without an authored placement or resource audience', async () => {
     const { actions, rows } = fixture();
-    const scheduled = await actions.add({ workflow, project, trigger });
     const result = await actions.add({
       workflow,
       trigger: { kind: 'action', enabled: true, phase: 'after', actionIds: ['deployments.deploy'] },
@@ -2540,9 +2630,6 @@ describe('workflow trigger Automation composition', () => {
     expect(result.set.project).toBeUndefined();
     expect(result.set.placements).toEqual([]);
     expect(rows.get(result.set.automationId)?.triggers[0]).not.toHaveProperty('subjectKey');
-    expect(rows.get(scheduled.set.automationId)).toMatchObject({
-      assignments: [{ machineId: project.machineId }], triggers: [{ id: scheduled.triggerId, kind: 'schedule' }],
-    });
     const updated = await actions.update({ automationId: result.set.automationId, triggerId: result.triggerId,
       expectedRevision: result.set.revision, patch: { enabled: false } });
     expect(updated.set.triggers).toMatchObject([{ id: result.triggerId, enabled: false }]);

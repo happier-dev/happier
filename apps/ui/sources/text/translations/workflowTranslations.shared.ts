@@ -1262,6 +1262,7 @@ export const en = {
         botPaused: 'This Bot is paused. Resume it in its session before starting new work.',
         generic: 'Happier could not finish that workflow request. Your work is unaffected.',
         needsRepair: 'This workflow has settings that need repairing before it can run.',
+        triggerPlacementMismatch: 'This Workflow already has triggers with a different placement. Choose the same placement, or change the existing triggers first.',
         targetUnavailable: 'The machine or agent this workflow needs is not available right now.',
         requesterCustodyUnavailable: 'Re-save the schedule, or start again, on this Machine.',
         recipientKeyUnavailable: 'Restore Account encryption on the Machine that runs this Automation, then start a new Run.',

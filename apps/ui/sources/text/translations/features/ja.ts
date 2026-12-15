@@ -24109,6 +24109,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         accessDenied: 'これにはアクセスできません。',
         conflict: 'これは別の場所で変更されました。更新して現在のバージョンを確認してください。ローカルの作業は残ります。',
         githubWebhookHomeUnreachable: 'GitHub からこのホームにアクセスできません。ホームをアクセス可能にするか、手動でデプロイするか、エージェントにデプロイを依頼してください。',
+        triggerPlacementMismatch: 'このワークフローには、実行先が異なるトリガーがすでにあります。同じ実行先を選ぶか、既存のトリガーを先に変更してください。',
         eventDeclarationNotCurrent: 'アカウントのプラグイン宣言がこのイベントと一致しなくなりました。監視マシンの Happier とプラグインを更新し、そこで Happier を再起動してから、イベントを選び直してください。',
         inputTooLarge: 'その入力は大きすぎて送信できません。何も変更されていません。',
         unresolvedOutcome: 'Happier は前の作業が止まったことをまだ確認できないため、置き換えられません。',
