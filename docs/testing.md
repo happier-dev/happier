@@ -2211,6 +2211,13 @@ Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the
 recorded base and give test paths relative to the component.
 
+On Linux, if you detach a one-shot test with `systemd-run --user`, keep the
+default `KillMode=control-group` and set `--working-directory="$PWD"` in the
+lane worktree. Run the launcher directly or use `exec` as the shell's final
+command. With `KillMode=process`, stopping a wrapper can leave the launcher
+and SSH client holding a worker slot for hours. Before replacing a cancelled
+run, confirm its ticket or slot has cleared on the worker.
+
 ```bash
 node "$coordinating_checkout/scripts/testing/runExactTree.mjs" --base "$base" --component apps/ui \
   --red-patch /tmp/tests.patch --patch /tmp/tests-and-fix.patch \
