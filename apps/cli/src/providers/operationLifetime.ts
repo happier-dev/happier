@@ -116,12 +116,23 @@ export class ProviderOperationAbandonedError extends Error {
   readonly reason: 'cancelled' | 'deadline';
   readonly phase?: ProviderOperationPhase;
 
-  constructor(reason: 'cancelled' | 'deadline', phase?: ProviderOperationPhase) {
-    super(`Provider operation abandoned: ${reason}`);
+  constructor(reason: 'cancelled' | 'deadline', phase?: ProviderOperationPhase, cause?: unknown) {
+    super(`Provider operation abandoned: ${reason}`, cause === undefined ? undefined : { cause });
     this.name = 'ProviderOperationAbandonedError';
     this.reason = reason;
     this.phase = phase;
   }
+}
+
+function abandonProviderOperation(
+  lifetime: ProviderOperationLifetime,
+  reason: 'cancelled' | 'deadline',
+): ProviderOperationAbandonedError {
+  return new ProviderOperationAbandonedError(
+    reason,
+    lifetime.diagnostics?.abandon(reason),
+    reason === 'cancelled' ? lifetime.signal?.reason : undefined,
+  );
 }
 
 export function providerOperationRemainingMs(
@@ -145,20 +156,18 @@ export async function awaitWithinProviderOperation<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const signal = lifetime.signal;
-  const abandoned = (reason: 'cancelled' | 'deadline') =>
-    new ProviderOperationAbandonedError(reason, lifetime.diagnostics?.abandon(reason));
   try {
-    if (signal?.aborted) throw abandoned('cancelled');
+    if (signal?.aborted) throw abandonProviderOperation(lifetime, 'cancelled');
     const remainingMs = providerOperationRemainingMs(lifetime, now);
-    if (remainingMs <= 0) throw abandoned('deadline');
+    if (remainingMs <= 0) throw abandonProviderOperation(lifetime, 'deadline');
     return await Promise.race([
       work,
       new Promise<never>((_resolve, reject) => {
         if (Number.isFinite(remainingMs)) {
-          timer = setTimeout(() => reject(abandoned('deadline')), remainingMs);
+          timer = setTimeout(() => reject(abandonProviderOperation(lifetime, 'deadline')), remainingMs);
         }
         if (!signal) return;
-        onAbort = () => reject(abandoned('cancelled'));
+        onAbort = () => reject(abandonProviderOperation(lifetime, 'cancelled'));
         signal.addEventListener('abort', onAbort, { once: true });
       }),
     ]);
@@ -185,8 +194,8 @@ export async function awaitAbortableWithinProviderOperation<T>(
     const result = await awaitWithinProviderOperation(work(controller.signal), lifetime, now);
     // Aborting a transport may synchronously settle its promise. Such a
     // withdrawal result cannot outrun the containing operation's cancellation.
-    if (lifetime.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled', lifetime.diagnostics?.abandon('cancelled'));
-    if (providerOperationRemainingMs(lifetime, now) <= 0) throw new ProviderOperationAbandonedError('deadline', lifetime.diagnostics?.abandon('deadline'));
+    if (lifetime.signal?.aborted) throw abandonProviderOperation(lifetime, 'cancelled');
+    if (providerOperationRemainingMs(lifetime, now) <= 0) throw abandonProviderOperation(lifetime, 'deadline');
     return result;
   } finally {
     lifetime.signal?.removeEventListener('abort', cancel);
