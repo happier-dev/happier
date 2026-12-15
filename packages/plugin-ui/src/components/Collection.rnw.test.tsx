@@ -1083,8 +1083,7 @@ describe('Collection table', () => {
         anatomy: {
           ...anatomy,
           peek: undefined,
-          // A title plus the short Age column still fits at 390 without a detail pane.
-          // Keep capacity as the table column and price in the list byline so this catalog recomposes.
+          // Capacity is the table column and price is in the list byline, so this catalog recomposes.
           age: undefined,
           byline: (entry) => `${entry.repo} · ${entry.age}`,
         },
@@ -5675,20 +5674,30 @@ describe('a phone-width page in a pane host', () => {
     view.unmount();
   });
 
-  it('keeps the table and its header from the first paint while later rows fill a narrow column (delta check 41 A5)', async () => {
-    // PRs at 390 first painted with only its pinned row: Where, no Age. Where cannot stand beside the title there,
-    // so the table recomposed into the list; the rest of the window brought Age, the table and its header mounted
-    // and pushed every row down. Which loaded rows happen to fill a column must not choose the composition.
+  it('reads as the two-line list on a phone where only Age would stand beside the title', () => {
+    // Issues at 390 was a table of a cut-off title and its age: nobody could tell which Environment failed.
+    const view = mount({ pane: createPaneHost(), items: entries.map((entry) => ({ ...entry, reason: '' })) });
+    view.measure(1440);
+    expect(headerTitles(view.container)).toContain('Where');
+    view.measure(390);
+    expect(headerTitles(view.container)).toEqual([]);
+    expect(view.query('row:a')?.textContent).toContain('payments-api');
+    expect(view.query('row:a')?.textContent, 'the age stays on the title line').toContain(entries[0]!.age);
+    view.unmount();
+  });
+
+  it('keeps one composition from the first paint while later rows fill a narrow column (delta check 41 A5)', async () => {
+    // PRs at 390 first painted with only its pinned row and no Age, then the rest of the window brought Age and
+    // swapped list for table, pushing every row down. Which loaded rows happen to fill a column must not choose it.
     const pane = createPaneHost();
     const firstWindow = entries.slice(0, 1).map((entry) => ({ ...entry, reason: '', age: '' }));
     const view = mount({ pane, items: firstWindow, grouped: false });
     view.measure(390);
-    const firstPaint = headerTitles(view.container);
-    expect(firstPaint[0], 'the header stands from the first paint').toBe('Entry');
+    expect(headerTitles(view.container)).toEqual([]);
+    expect(view.query('row:a')?.textContent).toContain('payments-api');
     await view.update({ items: entries.map((entry) => ({ ...entry, reason: '' })) });
-    expect(headerTitles(view.container)).toEqual(['Entry', 'Age']);
-    // The rows keep the table's one-line geometry: no byline line comes or goes as the window fills.
-    expect(view.query('row:a')?.textContent).not.toContain('payments-api ·');
+    expect(headerTitles(view.container)).toEqual([]);
+    expect(view.query('row:a')?.textContent).toContain('payments-api');
     view.unmount();
   });
 });

@@ -1258,7 +1258,11 @@ function useCollectionCreateKey(create: CollectionProps<unknown>['create'], root
   }, [enabled, rootRef]);
 }
 
-/** Whether the table at this width shows any admitted column beside the title. */
+/**
+ * Whether the table at this width says anything beside the title that the list row would not. The list row ends with
+ * the same age, so when every other column had to drop, a title and its age alone make a list: its second line keeps
+ * what the dropped columns said (a phone's PRs and Issues say where each row is).
+ */
 function tableShowsBesideTitle<Item>(
   anatomy: CollectionAnatomy<Item>,
   hidden: ReadonlySet<string>,
@@ -1272,7 +1276,10 @@ function tableShowsBesideTitle<Item>(
   // A scrolling grid keeps every declared column and scrolls sideways instead of dropping one, so any column it
   // declares stands beside the title: there is nothing for the drop-to-fit solver to decide.
   if (!hasColumns || anatomy.columnsOverflow === 'scroll') return true;
-  return fitColumns(anatomy, hidden, width, textScale, rowAccessoryWidth, leadingWidth).length > 1;
+  const onlyAgeDeclared = SLOT_KEYS.every(slot => slot === 'age' || anatomy[slot] === undefined || hidden.has(slot))
+    && (anatomy.fields ?? []).every(field => hidden.has(`field:${field.key}`));
+  return fitColumns(anatomy, hidden, width, textScale, rowAccessoryWidth, leadingWidth)
+    .some(column => column.key !== 'title' && (column.key !== 'age' || onlyAgeDeclared));
 }
 
 /** The first fact never shrinks, the last only once the middle is gone, the middle first. */
@@ -3816,7 +3823,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       footerSeated ? seatedFooterLineStyle : footerRuleOnTextEdges ? footerLineOnTextEdgesStyle : null]} testID={props.testID === undefined ? undefined : `${props.testID}:footer`}>
       {hints === null ? null : (
         <View
-          style={[lineStyle, { flexShrink: 0 }]}
+          style={[lineStyle, hintsLineStyle]}
           aria-hidden
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
@@ -4655,4 +4662,8 @@ const footerStyle: HappierPortableStyle = {
 };
 /** The line's content where it stood; only its rule draws in to the text edges. */
 const footerLineOnTextEdgesStyle: HappierPortableStyle = { ...flatSectionTableRuleStyle, paddingLeft: 0, paddingRight: TABLE.insetTrailing - TABLE.insetEnd };
-const hintStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 };
+// One visible line: each hint stands a line tall, so one that does not fit wraps out of sight whole. A narrow window
+// gives hints away from the end, never cuts one at its edge, and the window statement beside them keeps its words.
+const FOOTER_LINE_HEIGHT = TABLE.footerHeight - 1;
+const hintsLineStyle: HappierPortableStyle = { flexShrink: 100, flexWrap: 'wrap', rowGap: 0, maxHeight: FOOTER_LINE_HEIGHT, overflow: 'hidden' };
+const hintStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0, minHeight: FOOTER_LINE_HEIGHT };
