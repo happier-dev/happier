@@ -4,6 +4,7 @@ import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_AGENT_ID_PATTERN, CURSOR_CLO
 const key = (part: string) => 'newSession.cursorCloud.' + part;
 
 export const CURSOR_CLOUD_UI = {
+  cloudResumeById: true,
   destination: { labelKey: key('placement'), titleKey: key('title'), mark: 'agent' },
   environment: {
     requiredKey: key('environmentRequired'),

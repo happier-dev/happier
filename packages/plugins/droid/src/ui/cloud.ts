@@ -4,6 +4,7 @@ import { FACTORY_CLOUD_APP_URL, FACTORY_CLOUD_QUALIFIED_PURPOSE } from '../conne
 const key = (part: string) => 'newSession.factoryCloud.' + part;
 
 export const DROID_CLOUD_UI = {
+  cloudResumeById: true,
   destination: { labelKey: key('title'), titleKey: key('title'), mark: 'agent' },
   environment: {
     requiredKey: key('workspaceRequired'),

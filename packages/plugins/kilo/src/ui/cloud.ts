@@ -2,6 +2,7 @@ import type { AgentUiBehaviorDeclarationV1 } from '@happier-dev/plugin-sdk/manif
 const key = (part: string) => 'newSession.kiloCloud.' + part;
 
 export const KILO_CLOUD_UI = {
+  cloudResumeById: true,
   destination: { labelKey: key('inCloud'), titleKey: key('title'), mark: 'agent' },
   environment: {
     requiredKey: key('repositoryRequired'),

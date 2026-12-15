@@ -1,3 +1,4 @@
+import { DEVIN_CLOUD_UI } from '../../ui/cloud.js';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { expect, it, vi } from 'vitest';
@@ -26,6 +27,8 @@ it('resolves a valid Devin Cloud environment and refuses an invalid saved ID', a
         v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: 'org', repo: 'owner/repo' },
     });
     expect(await resolve({ kind: 'environment', selection: { savedEnvironmentId: 'org/repo' } })).toBeNull();
+    expect(await resolve({ kind: 'resume', providerSessionId: 'devin-existing' })).toBeNull();
+    expect(DEVIN_CLOUD_UI).not.toHaveProperty('cloudResumeById');
 });
 
 it.each(['devin', 'happier.agent.devin/devin'])(

@@ -1,3 +1,4 @@
+import { CODEX_CLOUD_UI } from '../../../ui/cloud.js';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   AgentSessionOpenRequest,
@@ -107,6 +108,12 @@ function createExecFixture(count = 1, gitOrigin?: string) {
 }
 
 describe('Codex Cloud Session Exec boundary', () => {
+  it('declares Cloud Resume by ID when the resolver opens a Cloud descriptor for that ID', async () => {
+    const fixture = createExecFixture();
+    expect(fixture.request.runtimeDescriptorV1).toMatchObject({ agent: { source: 'cloud', providerSessionId: threadId } });
+    expect(CODEX_CLOUD_UI).toHaveProperty('cloudResumeById', true);
+  });
+
   it('starts on the default checkout after the host reasserts the open Cloud policy', async () => {
     const fixture = createExecFixture(1, 'https://github.com/happier-qa/cloud-fixture.git');
     const configuration = {

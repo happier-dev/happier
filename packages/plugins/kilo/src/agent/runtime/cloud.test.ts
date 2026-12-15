@@ -1,3 +1,4 @@
+import { KILO_CLOUD_UI } from '../../ui/cloud.js';
 import assert from 'node:assert/strict';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -174,6 +175,7 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
     assert.ok(runtimeDescriptorV1);
     const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    expect(KILO_CLOUD_UI).toHaveProperty('cloudResumeById', true);
     const events: AgentSessionRuntimeEvent[] = [];
     session.watch(event => events.push(event));
     run.mockRejectedValueOnce(new Error('Lost the process result after sending stdin'));

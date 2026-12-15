@@ -551,7 +551,7 @@ describe('useNewSessionInputPopovers', () => {
             onSelect: onSelectCloud, onSelectMachine,
         };
         const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), {
-            initialProps: createParams({ cloudWhere }),
+            initialProps: createParams({ cloudWhere, resumeCloudWhere: cloudWhere }),
         });
         function Picker({ config }: { config: AgentInputContentPopoverConfig }) {
             const render = config.renderContent;
@@ -562,7 +562,8 @@ describe('useNewSessionInputPopovers', () => {
             expect(screen.getTextContent()).toContain('In Codex Cloud');
             await screen.pressByTestIdAsync('new-session-resume-source:cloud');
             expect(onSelectCloud).toHaveBeenCalledTimes(1);
-            await hook.rerender(createParams({ cloudWhere: { ...cloudWhere, selected: true } }));
+            const selectedCloudWhere = { ...cloudWhere, selected: true };
+            await hook.rerender(createParams({ cloudWhere: selectedCloudWhere, resumeCloudWhere: selectedCloudWhere }));
             await screen.update(<Picker config={hook.getCurrent().resumePopover} />);
             await screen.pressByTestIdAsync('new-session-resume-source:machine');
             expect(onSelectMachine).toHaveBeenCalledTimes(1);

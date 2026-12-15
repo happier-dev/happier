@@ -1677,10 +1677,10 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(hasHostedDetail, `Hosted catalog detail for ${agentId}`).toBe(offersModels);
     });
 
-    it('allows retained Cloud continuation for a projected Agent without fresh authoring metadata', async () => {
+    it('refuses a restored raw Cloud Resume ID when the projected Agent has no Resume declaration', async () => {
         const resume = { kind: 'provider_session.v1', source: 'cloud', providerSessionId: 'review-session-existing' } as const;
         searchParamsState.value = {
-            dataId: 'review-cloud-continuation',
+            dataId: 'review-cloud-resume',
             backendTargetKey: 'agent:acme.review/review',
             backendTarget: JSON.stringify(reviewAgentTarget),
         };
@@ -1699,17 +1699,84 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
 
         const hook = await renderNewSessionScreenModel(() => {});
         await settleNewSessionScreenModel();
-        await waitForModelAssertion(() => {
+        const model = hook.getCurrent();
+        if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+        expect(model.simpleProps.agentType).toBe('acme.review/review');
+        expect(model.simpleProps.resumeSessionId).toBe('');
+        expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({ agentTarget: reviewAgentTarget });
+        expect(useCreateNewSessionArgsRef.current?.authoringDraft).not.toHaveProperty('providerSessionResume');
+        expect(model.simpleProps.canCreate).toBe(false);
+    });
+
+    it('mounts Cloud Resume by ID only for the declaring Agent through placement and Agent switches', async () => {
+        const codex = agentTarget('codex');
+        const devin = agentTarget('devin');
+        const codexKey = 'agent:happier.agent.codex/codex';
+        const devinKey = 'agent:happier.agent.devin/devin';
+        const codexId = '5db9d20b-19f9-41b8-a786-0f42369fd81d';
+        const resume = (providerSessionId: string) => ({
+            kind: 'provider_session.v1' as const, source: 'cloud' as const, providerSessionId,
+        });
+        enabledAgentIdsState.value = ['codex', 'devin'];
+        agentResumeSupportState.supportsVendorResume = true;
+        searchParamsState.value = { dataId: 'cloud-resume-agent-switch', backendTargetKey: codexKey, backendTarget: JSON.stringify(codex) };
+        tempSessionDataState.value = {
+            prompt: 'Continue the work',
+            machineId: 'machine-2',
+            agentTarget: codex,
+            backendNewSessionOptionStateByTargetKey: {
+                [codexKey]: { providerSessionResume: resume(codexId) },
+                [devinKey]: { cloudSelected: true, providerSessionResume: resume('devin-stale-id') },
+            },
+        };
+        const codexProjection = daemonAgentProjection({
+            title: 'Codex', identity: codex.identity, catalogAgentId: 'codex', cloudSession: true,
+        });
+        const devinProjection = daemonAgentProjection({
+            title: 'Devin', identity: devin.identity, catalogAgentId: 'devin', cloudSession: true,
+        });
+        machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
+            supported: true,
+            projection: { ...codexProjection, agentsById: { ...codexProjection.agentsById, ...devinProjection.agentsById } },
+        });
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        await settleNewSessionScreenModel();
+        function currentComposer() {
             const model = hook.getCurrent();
             if (model.variant !== 'simple') throw new Error('Expected the simple composer');
-            expect(model.simpleProps.agentType).toBe('acme.review/review');
-            expect(model.simpleProps.resumeSessionId).toBe('review-session-existing');
-            expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({
-                agentTarget: reviewAgentTarget,
-                providerSessionResume: resume,
-            });
-            expect(model.simpleProps.canCreate, model.simpleProps.connectionStatus?.text).toBe(true);
-        });
+            return model.simpleProps;
+        }
+        async function renderResume() {
+            const content = currentComposer().resumePopover?.renderContent;
+            if (typeof content !== 'function') throw new Error('Expected the composer resume popover');
+            return renderScreen(<>{content({ maxHeight: 460, requestClose: vi.fn() })}</>);
+        }
+
+        expect(currentComposer().agentType).toBe('codex');
+        const codexResume = await renderResume();
+        await codexResume.pressByTestIdAsync('new-session-resume-source:cloud');
+        expect(currentComposer().resumeSessionId).toBe(codexId);
+        expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({ providerSessionResume: resume(codexId) });
+        await codexResume.unmount();
+
+        await act(async () => currentComposer().onAgentPickerSelect?.(devinKey));
+        await settleNewSessionScreenModel();
+        expect(currentComposer().agentType).toBe('devin');
+        expect(currentComposer().showResumePicker).toBe(false);
+        expect(currentComposer().resumeSessionId).toBe('');
+        expect(useCreateNewSessionArgsRef.current?.authoringDraft).not.toHaveProperty('providerSessionResume');
+        expect(currentComposer().canCreate).toBe(false);
+
+        const destination = currentComposer().machinePopover?.renderContent;
+        if (typeof destination !== 'function') throw new Error('Expected the composer Where popover');
+        const where = await renderScreen(<>{destination({ maxHeight: 460, requestClose: vi.fn() })}</>);
+        expect(where.findByTestId('new-session-where-cloud-step')).not.toBeNull();
+        await where.unmount();
+
+        await act(async () => currentComposer().onAgentPickerSelect?.(codexKey));
+        await settleNewSessionScreenModel();
+        expect(currentComposer().resumeSessionId).toBe(codexId);
     });
 
     it('retains an authored absent machine and its Agent display until the machine is explicitly cleared', async () => {

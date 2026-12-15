@@ -1656,11 +1656,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudBehavior = cloudOffered && selectedBackendEntry
         ? resolveAgentUiBehavior(selectedBackendEntry.agentId, selectedMachineId, temporaryComputerTargetScope) : null;
     const cloudUi = cloudBehavior?.cloud;
+    const cloudResumeById = cloudUi?.cloudResumeById === true;
     const translateCloud = React.useMemo(() => translateAgentCloudLabel(cloudBehavior), [cloudBehavior]);
     const hydratedCloudSelection = React.useMemo(() => hydratedTempBackendTarget
         && resolveBackendTargetKeyV2(hydratedTempBackendTarget) === selectedBackendTargetKey
-        ? readAgentSessionCloudLaunchV1(hydratedTempAuthoringDraft)
-        : undefined, [hydratedTempAuthoringDraft?.providerEnvironment, hydratedTempAuthoringDraft?.providerSessionResume, hydratedTempBackendTarget, selectedBackendTargetKey]);
+        ? readAgentSessionCloudLaunchV1({
+            providerEnvironment: hydratedTempAuthoringDraft?.providerEnvironment,
+            providerSessionResume: cloudResumeById ? hydratedTempAuthoringDraft?.providerSessionResume : undefined,
+        })
+        : undefined, [cloudResumeById, hydratedTempAuthoringDraft?.providerEnvironment, hydratedTempAuthoringDraft?.providerSessionResume,
+        hydratedTempBackendTarget, selectedBackendTargetKey]);
     const cloudSelected = Boolean(cloudOffered && (agentOptionState?.cloudSelected === true
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
     const cloudModelsOffered = selectedBackendEntry?.agentCatalogEntry.capabilities?.cloudModels === true;
@@ -1680,13 +1685,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (agentOptionState?.providerSessionResume === undefined && agentOptionState?.providerEnvironment === undefined) {
             return hydratedCloudSelection ?? (supportsDefaultCloudEnvironment ? { kind: 'environment' } : undefined);
         }
-        const resume = AgentSessionProviderResumeV1Schema.safeParse(agentOptionState.providerSessionResume);
+        const resume = cloudResumeById ? AgentSessionProviderResumeV1Schema.safeParse(agentOptionState.providerSessionResume) : undefined;
         const environment = AgentSessionProviderEnvironmentV1Schema.safeParse(agentOptionState.providerEnvironment);
         return readAgentSessionCloudLaunchV1({
-            providerSessionResume: resume.success ? resume.data : undefined,
+            providerSessionResume: resume?.success ? resume.data : undefined,
             providerEnvironment: environment.success ? environment.data : undefined,
         });
-    }, [agentOptionState?.providerSessionResume, agentOptionState?.providerEnvironment, hydratedCloudSelection, supportsDefaultCloudEnvironment]);
+    }, [agentOptionState?.providerSessionResume, agentOptionState?.providerEnvironment, cloudResumeById, hydratedCloudSelection, supportsDefaultCloudEnvironment]);
     const authoredCloudEnvironmentSelection = cloudSelection?.kind === 'environment' ? cloudSelection.selection : undefined;
     const cloudEnvironmentId = authoredCloudEnvironmentSelection && typeof authoredCloudEnvironmentSelection === 'object'
         && 'savedEnvironmentId' in authoredCloudEnvironmentSelection && typeof authoredCloudEnvironmentSelection.savedEnvironmentId === 'string'
@@ -1728,6 +1733,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [setCloudSelection, supportsDefaultCloudEnvironment]);
     // CG-007 resumes the exact vendor thread with its existing environment.
     const cloudResumeSessionId = cloudSelected && cloudSelection?.kind === 'resume' ? cloudSelection.providerSessionId : '';
+    const composerResumeSessionId = cloudSelected ? cloudResumeSessionId : resumeSessionId;
     const setCloudResumeSessionId = React.useCallback((next: React.SetStateAction<string>) => {
         const value = typeof next === 'function' ? next(cloudResumeSessionId) : next;
         const parsed = AgentSessionProviderResumeV1Schema.safeParse({
@@ -3670,6 +3676,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : null;
     const { pathPopover: composerPathPopover, machinePopover, resumePopover } = useNewSessionInputPopovers({
         cloudWhere,
+        resumeCloudWhere: cloudResumeById ? cloudWhere : undefined,
         cloudEnvironment,
         cloudCode: cloudSelected ? undefined : cloudCode,
         remoteWorkspaceWhere: remoteWorkspacePlacement.popover,
@@ -3724,13 +3731,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectTemporaryComputer,
         targetServerId,
         externalSessionsFeatureEnabled,
-        resumeSessionId: cloudSelected ? cloudResumeSessionId : resumeSessionId,
+        resumeSessionId: composerResumeSessionId,
         setResumeSessionId: cloudSelected ? setCloudResumeSessionId : setResumeSessionId,
         agentType: selectedUiAgentType,
         agentLabel,
         agentOptionState,
         pluginProjectionV2: currentProjectionInputs?.pluginProjectionV2 ?? null,
     });
+    const composerResumePopover = cloudSelected && !cloudResumeById ? undefined : resumePopover;
     const newSessionAutomation = useNewSessionAutomationCreation({
         availability: automationAvailability,
         draft: automationDraft,
@@ -5391,8 +5399,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             pathPopover,
             folderChipState,
             onRemoveFolder: removeFolder,
-            resumeSessionId: cloudSelected ? cloudResumeSessionId : resumeSessionId,
-            resumePopover,
+            resumeSessionId: composerResumeSessionId,
+            resumePopover: composerResumePopover,
             isResumeSupportChecking,
             sessionPromptInputMaxHeight,
             agentInputExtraActionChips: composerExtraActionChips,
@@ -5515,9 +5523,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             pathPopover,
             folderChipState,
             onRemoveFolder: removeFolder,
-            showResumePicker,
-            resumeSessionId: cloudSelected ? cloudResumeSessionId : resumeSessionId,
-            resumePopover,
+            showResumePicker: cloudSelected ? cloudResumeById : showResumePicker,
+            resumeSessionId: composerResumeSessionId,
+            resumePopover: composerResumePopover,
             isResumeSupportChecking,
         },
         profile: {

@@ -1,3 +1,4 @@
+import { DROID_CLOUD_UI } from '../../ui/cloud.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
@@ -182,6 +183,7 @@ describe('Factory hosted Droid Session', () => {
     const { purpose } = FACTORY_CLOUD_QUALIFIED_PURPOSE;
     const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: 'factory-session' });
     expect(descriptor).toMatchObject({ agent: { source: 'cloud', providerSessionId: 'factory-session' } });
+    expect(DROID_CLOUD_UI).toHaveProperty('cloudResumeById', true);
     const session = await factory.runtime.sessions.open({ kind: 'resume', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
       providerSessionId: 'factory-session', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose, account }] }, factory.context);
     const events: AgentSessionRuntimeEvent[] = [];

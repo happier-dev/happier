@@ -40,6 +40,7 @@ type ExternalSessionBrowseLockContext = Parameters<typeof resolveExternalSession
 
 export function useNewSessionInputPopovers(params: Readonly<{
     cloudWhere?: CloudWhereChoice;
+    resumeCloudWhere?: CloudWhereChoice;
     cloudEnvironment?: AgentInputContentPopoverConfig;
     cloudCode?: Parameters<typeof useSessionPathChoicePopover>[0]['cloudCode'];
     selectedMachine: Machine | null;
@@ -147,7 +148,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         favoriteDirectories: params.favoriteDirectories,
         setFavoriteDirectories: params.setFavoriteDirectories,
     });
-    const { cloudWhere } = params;
+    const { cloudWhere, resumeCloudWhere } = params;
     const cloudSelected = cloudWhere?.selected === true;
     // The Where picker's step for an Agent with a cloud (providers-gaps r4): the destination list, the cloud's own step,
     // or the Machine list that chooses the Machine starting it. Unset while closed, so it opens on the cloud's step
@@ -314,19 +315,18 @@ export function useNewSessionInputPopovers(params: Readonly<{
                 // id, so resume-only listing sources are in scope here.
                 interaction: 'pickRemoteSessionId',
             });
-        // A Cloud-capable Agent resumes a thread where it ran: the same Where choice, so one state decides both.
-        const resumeSourceTabs = cloudWhere ? [
+        const resumeSourceTabs = resumeCloudWhere ? [
             { id: 'machine', label: t('newSession.cloudWhere.onMachine') },
-            { id: 'cloud', label: cloudWhere.label, icon: cloudWhere.mark },
+            { id: 'cloud', label: resumeCloudWhere.label, icon: resumeCloudWhere.mark },
         ] as const : null;
         return {
             renderContent: ({ requestClose }) => (
                 <>
-                {cloudWhere && resumeSourceTabs ? (
+                {resumeCloudWhere && resumeSourceTabs ? (
                     <View>
                         <SegmentedTabBar tabs={resumeSourceTabs} activeTabId={cloudSelected ? 'cloud' : 'machine'}
                             role="radiogroup" compact iconPlacement="leading" testIDPrefix="new-session-resume-source"
-                            onSelectTab={id => id === 'cloud' ? cloudWhere.onSelect() : cloudWhere.onSelectMachine?.()} />
+                            onSelectTab={id => id === 'cloud' ? resumeCloudWhere.onSelect() : resumeCloudWhere.onSelectMachine?.()} />
                     </View>
                 ) : null}
                 <NewSessionResumeSelectionContent
@@ -399,7 +399,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
     }, [
         accountProfile,
         cloudSelected,
-        cloudWhere,
+        resumeCloudWhere,
         modalPortalTarget,
         params.agentLabel,
         params.agentOptionState,

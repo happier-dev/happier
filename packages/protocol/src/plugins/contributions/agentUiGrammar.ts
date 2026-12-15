@@ -286,6 +286,8 @@ const AgentUiCloudFieldV1Schema = lazyZodSchema(() => z.strictObject({
 const AgentUiCloudHttpsV1Schema = lazyZodSchema(() => z.url({ protocol: /^https$/ }));
 
 export const AgentUiCloudDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
+  // The Cloud resolver can construct a destination from a vendor Session ID alone.
+  cloudResumeById: z.optional(z.boolean()),
   destination: z.strictObject({
     labelKey: AgentUiTranslationKeySchema,
     titleKey: AgentUiTranslationKeySchema,

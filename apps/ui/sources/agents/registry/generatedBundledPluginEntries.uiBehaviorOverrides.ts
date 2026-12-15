@@ -374,6 +374,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     }
   ],
   "cloud": {
+    "cloudResumeById": true,
     "destination": {
       "labelKey": "newSession.codexCloud.inCloud",
       "mark": "agent",
@@ -646,6 +647,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         agentId: 'cursor' as CanonicalAgentId,
         descriptor: Object.freeze({
   "cloud": {
+    "cloudResumeById": true,
     "destination": {
       "labelKey": "newSession.cursorCloud.placement",
       "mark": "agent",
@@ -801,6 +803,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         agentId: 'droid' as CanonicalAgentId,
         descriptor: Object.freeze({
   "cloud": {
+    "cloudResumeById": true,
     "destination": {
       "labelKey": "newSession.factoryCloud.title",
       "mark": "agent",
@@ -891,6 +894,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         agentId: 'kilo' as CanonicalAgentId,
         descriptor: Object.freeze({
   "cloud": {
+    "cloudResumeById": true,
     "destination": {
       "labelKey": "newSession.kiloCloud.inCloud",
       "mark": "agent",

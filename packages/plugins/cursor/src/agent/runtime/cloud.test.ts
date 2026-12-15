@@ -1,3 +1,4 @@
+import { CURSOR_CLOUD_UI } from '../../ui/cloud.js';
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
@@ -14,6 +15,14 @@ const frame = (type: string, data: unknown, id?: string) =>
   (id ? 'id: ' + id + '\r\n' : '') + 'event: ' + type + '\r\n' + 'data: ' + JSON.stringify(data) + '\r\n\r\n';
 
 describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
+  it('declares Cloud Resume by ID when the resolver opens a Cloud descriptor for that ID', async () => {
+    const runtime = createCursorAgentRuntime({ plugin: { id: 'happier.agent.cursor', version: '0.0.0' },
+      agent: { id: 'cursor' }, signal: new AbortController().signal });
+    expect(await runtime.sessions?.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: agentId }))
+      .toMatchObject({ agent: { source: 'cloud', providerSessionId: agentId } });
+    expect(CURSOR_CLOUD_UI).toHaveProperty('cloudResumeById', true);
+  });
+
   async function openFixture(
     outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
     { modelId, modelCatalogStatus = 200 }: { modelId?: string; modelCatalogStatus?: number } = {},

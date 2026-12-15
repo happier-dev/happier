@@ -6,6 +6,7 @@ import { CODEX_CLOUD_THREAD_ID_PATTERN, CODEX_CLOUD_URL } from '../protocol/runt
 const key = (part: string) => 'newSession.codexCloud.' + part;
 
 export const CODEX_CLOUD_UI = {
+  cloudResumeById: true,
   destination: { labelKey: key('inCloud'), titleKey: key('provider'), mark: 'agent' },
   environment: {
     requiredKey: key('provideEnvironmentId'),
