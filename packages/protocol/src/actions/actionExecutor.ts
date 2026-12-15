@@ -8802,6 +8802,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         }
 
+        // Over RPC, automation may withdraw a request or spend one already approved,
+        // never approve an open one. Refuse here, before an owner below forwards it.
+        if (decision === 'approve' && ctx.surface === 'rpc' && !ctx.externalActionCredential
+          && resolveHostStampedAuthority(ctx) !== 'present_user' && deps.approvalsGet) {
+          if (!requesterPreviewWasRead) {
+            try { requesterPreviewRead = await deps.approvalsGet({ artifactId, serverId: null }); }
+            catch (error) { return approvalContextUnavailable(error); }
+            requesterPreviewWasRead = true;
+          }
+          if (readRecord(requesterPreviewRead).status === 'open') {
+            return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+          }
+        }
+
         if (!delegatedHostDecision && data.narrowedInput === undefined && deps.executionRunHostActionApprovalReplay) {
           const decisionResult = await deps.executionRunHostActionApprovalReplay({ artifactId, decision, context: ctx,
             ...(requesterPreviewWasRead ? { initialRead: { request: requesterPreviewRead } } : {}),

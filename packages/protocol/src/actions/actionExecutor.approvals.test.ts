@@ -4997,7 +4997,7 @@ describe('createActionExecutor (approvals)', () => {
     expect(decideApprovalRequestTransition(legacy, marked)).toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
   });
 
-  it('keeps an explicit deferred managed Start decidable by automation even with the policy request ID', async () => {
+  it('does not mark an explicit deferred managed Start as person-only even with the policy request ID', async () => {
     const actionId = 'machines.managed.power.set';
     const actionArgs = { homeId: 'home', managedId: 'guest', expectedRevision: 1, intent: 'start', when: 'now' };
     const actionRequestId = deriveManagedStartApprovalRequestIdV1(actionArgs);
@@ -5030,7 +5030,7 @@ describe('createActionExecutor (approvals)', () => {
     expect(stored?.executionOriginV1.externalActionExecutionAuthorization).toBeUndefined();
     expect(stored).not.toHaveProperty('deciderRequirement');
     expect(await executor.execute('approval.request.decide', { artifactId: 'explicit-start', decision: 'approve' },
-      { surface: 'rpc', authority: 'account_automation', actionCaller: { kind: 'host' },
+      { surface: 'rpc', authority: 'present_user', actionCaller: { kind: 'host' },
         approvalDeciderRequirement: 'person' })).toMatchObject({ ok: true, result: { status: 'executed' } });
   });
 

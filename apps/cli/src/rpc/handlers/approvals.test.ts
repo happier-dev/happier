@@ -10,8 +10,8 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import tweetnacl from 'tweetnacl';
-import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
@@ -118,6 +118,81 @@ describe('approval RPC handlers', () => {
           ...(source ? { decidedVia: 'voice' } : {}) }) } });
     }
   });
+  // Authority at the real Machine ingress, for both request families an Agent can leave open.
+  function openAgentApproval(family: 'built_in' | 'target', status: 'open' | 'approved' = 'open') {
+    const caller = { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 };
+    const actionId = family === 'built_in' ? 'session.message.send' : 'action.invoke';
+    const actionArgs: JsonValue = family === 'built_in' ? { sessionId: 'destination', message: 'agent message' }
+      : { action: { pluginId: 'acme.account', localId: 'write' }, input: { key: 'sample' } };
+    const executionOriginV1 = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: 'destination',
+      context: { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'alice', defaultSessionId: caller.sessionId,
+        defaultSessionMachineId: 'machine-1', serverId: 'home', serverIdentityId: 'srv_home', actionRequestId: 'agent-original', actionCaller: caller,
+        callerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn-1', via: 'action' },
+        externalActionTarget: { kind: 'session', sessionId: 'destination' } } });
+    if (!executionOriginV1) throw new Error('Expected Agent origin');
+    const common = { createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId: caller.sessionId },
+      requestedSurface: 'agent', summary: 'Agent request', executionOriginV1, status,
+      ...(status === 'approved' ? { decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user', decidingAccountId: 'alice' } } : {}) };
+    let stored: ApprovalRequestV2 | TargetActionApprovalRequestV1 = family === 'built_in'
+      ? ApprovalRequestV2Schema.parse({ ...common, v: 2, actionId, actionArgs })
+      : TargetActionApprovalRequestV1Schema.parse({ ...common, v: 1, kind: 'plugin_target_action',
+        qualifiedActionId: 'acme.account/actions/write', input: { key: 'sample' }, secretInputPaths: [], approvalInputCustody: 'live_only',
+        sourceCustody: { kind: 'development', registeredRootId: 'account-root' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64) });
+    // A plugin request keeps its private input in the waiting invocation, so approval needs that waiter.
+    if ('kind' in stored) void getSharedBlockingApprovalCoordinator().waitForDecision({ artifactId: 'agent-request', request: stored });
+    const forwarded = vi.fn();
+    const sent = vi.fn(async () => ({ status: 'accepted', localId: 'agent-effect' }));
+    const targetOwner = createTargetActionApprovalDecision({
+      read: async () => 'kind' in stored ? stored : null,
+      update: async ({ request: next }) => { stored = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(next))); return { ok: true }; },
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {} });
+    registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: createActionExecutor(createActionExecutorBoundaryFixture({
+      // Production reads either family through this one Artifact port.
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request: next }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(next))); return { ok: true }; },
+      targetActionApprovalReplay: async args => { forwarded(args.decision); return await targetOwner(args); },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: sent,
+    })) });
+    return { sent, forwarded, read: () => stored,
+      decide: (decision: 'approve' | 'reject' | 'cancel', callerAuthority: 'present_user' | 'account_automation') =>
+        rpc.handleRequest({ method: `machine-1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`, callerAuthority,
+          params: { artifactId: 'agent-request', decision } }) };
+  }
+
+  it.each(['built_in', 'target'] as const)('lets only a present person approve an open %s request over Machine RPC', async family => {
+    const approval = openAgentApproval(family);
+    expect(await approval.decide('approve', 'account_automation')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(approval.read()).toMatchObject({ status: 'open' });
+    expect(approval.sent).not.toHaveBeenCalled();
+    expect(approval.forwarded).not.toHaveBeenCalled();
+
+    expect(await approval.decide('approve', 'present_user'))
+      .toMatchObject({ status: family === 'target' ? 'approved' : 'executed' });
+    expect(approval.read()).toMatchObject({ status: family === 'target' ? 'approved' : 'executed', decision: { kind: 'approve' } });
+    expect(approval.sent).toHaveBeenCalledTimes(family === 'target' ? 0 : 1);
+  });
+
+  it.each([
+    ['built_in', 'reject', 'rejected'], ['built_in', 'cancel', 'canceled'],
+    ['target', 'reject', 'rejected'], ['target', 'cancel', 'canceled'],
+  ] as const)('still lets automation withdraw an open %s request with %s over Machine RPC', async (family, decision, status) => {
+    const approval = openAgentApproval(family);
+    expect(await approval.decide(decision, 'account_automation')).toMatchObject({ status });
+    expect(approval.read()).toMatchObject({ status });
+    expect(approval.sent).not.toHaveBeenCalled();
+  });
+
+  it('still lets automation spend a request a person already approved over Machine RPC', async () => {
+    const approval = openAgentApproval('built_in', 'approved');
+    expect(await approval.decide('approve', 'account_automation')).toMatchObject({ status: 'executed' });
+    expect(approval.read()).toMatchObject({ status: 'executed', decision: { authority: 'present_user', decidingAccountId: 'alice' } });
+    expect(approval.sent).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a verified requester decision on the original executor even when requester Account custody is attached', async () => {
     const handlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
     const original = vi.fn<RpcActionExecutor['execute']>(async () => ({ ok: true, result: { account: 'alice' } }));
