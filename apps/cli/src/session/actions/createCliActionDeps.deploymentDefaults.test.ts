@@ -18,6 +18,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createCliActionDeps } from './createCliActionDeps';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 afterEach(() => vi.restoreAllMocks());
@@ -44,14 +45,18 @@ it.each(['controller', 'alternate'] as const)('serves Environment alert-defaults
         // Only Home HTTP is replaced: Account admission, opened Environment
         // content preparation and the canonical deployment router remain real.
         const settingsReadCancellation = new AbortController();
+        let settingsReads = 0;
+        let cancelSettingsRead = true;
+        const settings = { deploymentDefaultsV1: { alertChannels: [{ channelId: 'account-channel' }] } };
         let settingsReadSignal: Pick<AbortSignal, 'aborted'> | undefined;
         vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v2/account/settings') {
                 expect(new URL(String(url)).origin).toBe('https://home.test');
                 settingsReadSignal = config?.signal;
-                settingsReadCancellation.abort();
-                return { status: 200, data: { version: 2, content: { t: 'plain', v: {} } } };
+                settingsReads++;
+                if (cancelSettingsRead) settingsReadCancellation.abort();
+                return { status: 200, data: { version: 2, content: { t: 'plain', v: settings } } };
             }
             if (path.endsWith('/account/encryption/currentness')) return { status: 200,
                 data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
@@ -113,6 +118,17 @@ it.each(['controller', 'alternate'] as const)('serves Environment alert-defaults
         expect(await custodian.deploymentAction!('deployments.environments.update', { ...input, mode: 'preview' },
             { ...context, signal: settingsReadCancellation.signal })).toMatchObject({ ok: false });
         expect(settingsReadSignal?.aborted).toBe(true);
+
+        cancelSettingsRead = false;
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(settings),
+            settingsVersion: 1, loadedAtMs: Date.now(), scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] });
+        try {
+            const beforeWarmPreview = settingsReads;
+            const warmPreview = await custodian.deploymentAction!('deployments.environments.update', { ...input, mode: 'preview' }, context);
+            expect(warmPreview).toMatchObject({ ok: true, creationDefaults: {
+                values: { alertChannels: [{ channelId: 'account-channel' }] } } });
+            expect(settingsReads - beforeWarmPreview).toBe(0);
+        } finally { clearActiveAccountSettingsSnapshot(); }
 
         const pluginId = HEALTH_CHECK_EVENT_REFS_V1.status.pluginId;
         const machineId = watcher === 'controller' ? environment.controllerMachineId : 'eadc2422-b42b-478d-97b1-af9b530d5f09';

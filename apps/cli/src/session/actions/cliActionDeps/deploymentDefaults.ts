@@ -6,7 +6,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { prepareDeploymentEnvironmentDefaultsForHost } from '@/deployments/readCreationDefaultsForHost';
+import { prepareDeploymentEnvironmentDefaultsForHost, readDeploymentDefaultsAccountSnapshot } from '@/deployments/readCreationDefaultsForHost';
 
 type DefaultsHost = Parameters<typeof prepareDeploymentEnvironmentDefaultsForHost>[1];
 
@@ -24,19 +24,15 @@ export async function prepareCliDeploymentAlertDefaults(input: DeploymentEnviron
         if (!environment.ok) return environment;
         const accountId = readAccountIdFromToken(host.credentials.token);
         if (!accountId) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+        const expectedScopeKey = resolveAccountSettingsScopeKey(host.credentials);
         return prepareDeploymentEnvironmentDefaultsForHost({ input, environment, context }, {
-            ...host, accountId, expectedScopeKey: resolveAccountSettingsScopeKey(host.credentials),
+            ...host, accountId, expectedScopeKey,
             async assertCurrent(readContext) {
                 await host.assertCurrent(readContext);
                 if (host.savedSecretOperationContext && !await host.savedSecretOperationContext.isCurrent(readContext.signal))
                     throw Object.assign(new Error('action_forbidden'), { code: 'action_forbidden' });
             },
-            async readAccountSnapshot() {
-                if (host.savedSecretOperationContext) return host.savedSecretOperationContext.readSnapshot();
-                const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
-                return bootstrapAccountSettingsContext({ credentials: host.credentials, mode: 'blocking',
-                    publication: 'invocation', refresh: 'force', honorAccountSettingsModeEnv: false, signal: context.signal });
-            },
+            readAccountSnapshot: () => readDeploymentDefaultsAccountSnapshot({ ...host, expectedScopeKey, signal: context.signal }),
         });
     });
 }

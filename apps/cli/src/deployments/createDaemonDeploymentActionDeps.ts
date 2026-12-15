@@ -169,7 +169,7 @@ import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploym
     readOwnServerDeploymentReceiptHistoryForHost, readUnsettledOwnServerDeploymentReceiptHistoryForHost,
     type DeploymentLiveReferencesForHost } from './readReceiptForHost';
 import { readDeploymentCreationDefaultInputsForHost, prepareDeploymentCreationDefaultsForHost, prepareDeploymentEnvironmentDefaultsForHost,
-    type DeploymentCreationDefaultRequestForHost } from './readCreationDefaultsForHost';
+    readDeploymentDefaultsAccountSnapshot, type DeploymentCreationDefaultRequestForHost } from './readCreationDefaultsForHost';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreateCopyForHost,
     resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { COPY_ENVIRONMENT_BINDINGS_ROLE, createEnvironmentWithCopyForHost } from './copyEnvironmentForHost';
@@ -179,7 +179,6 @@ import { readResolvedActionContribution } from '@/plugins/projection/registry/ac
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { prepareServiceAdoptionForHost } from './serviceAdoptionForHost';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { cancelPendingDeploymentForHost, preparePendingDeploymentForHost, waitForPendingDeploymentForHost, validatePendingDeploymentInputForHost,
     waitForPlatformDeploymentReceiptForHost,
     combinePlatformObservationSignals,
@@ -1047,20 +1046,19 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         createCandidate: (environment, content, context) => createReceiptCandidate({ environment, content, context,
             assertCurrent: () => assertCurrent(context) }),
     });
-    const creationDefaultsHost = (context: ActionExecutorContext): Parameters<typeof prepareDeploymentCreationDefaultsForHost>[1] => ({
-        ...host, accountId: readAccountIdFromToken(host.credentials.token) ?? refuseDeploymentAuthorization('local_account_subject_missing'),
-        expectedScopeKey: resolveAccountSettingsScopeKey(host.credentials), open, headers,
-        async assertCurrent(admittedContext) {
-            await assertCurrent(admittedContext);
-            if (host.savedSecretOperationContext && (host.savedSecretOperationContext.credentials.token !== host.credentials.token
-                || !await host.savedSecretOperationContext.isCurrent(admittedContext.signal))) return refuse('action_forbidden');
-        },
-        async readAccountSnapshot() {
-            if (host.savedSecretOperationContext) return host.savedSecretOperationContext.readSnapshot();
-            return bootstrapAccountSettingsContext({ credentials: host.credentials, mode: 'blocking',
-                publication: 'invocation', refresh: 'force', honorAccountSettingsModeEnv: false, signal: context.signal });
-        },
-    });
+    const creationDefaultsHost = (context: ActionExecutorContext): Parameters<typeof prepareDeploymentCreationDefaultsForHost>[1] => {
+        const expectedScopeKey = resolveAccountSettingsScopeKey(host.credentials);
+        return {
+            ...host, accountId: readAccountIdFromToken(host.credentials.token) ?? refuseDeploymentAuthorization('local_account_subject_missing'),
+            expectedScopeKey, open, headers,
+            async assertCurrent(admittedContext) {
+                await assertCurrent(admittedContext);
+                if (host.savedSecretOperationContext && (host.savedSecretOperationContext.credentials.token !== host.credentials.token
+                    || !await host.savedSecretOperationContext.isCurrent(admittedContext.signal))) return refuse('action_forbidden');
+            },
+            readAccountSnapshot: () => readDeploymentDefaultsAccountSnapshot({ ...host, expectedScopeKey, signal: context.signal }),
+        };
+    };
     const readCreationDefaultInputs = (request: DeploymentCreationDefaultRequestForHost) => atHome(() =>
         readDeploymentCreationDefaultInputsForHost(request, creationDefaultsHost(request.context)));
     type CreatePreparation = Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareDeploymentEnvironmentCreate']>>>;

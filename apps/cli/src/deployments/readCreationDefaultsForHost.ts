@@ -7,7 +7,9 @@ import type { DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/proto
 import type { ProjectSourceOwnerV1, ProjectSourcesCreateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resolveDeploymentCreationDefaultsV1, type DeploymentCreationDefaultsInputV1 } from '@happier-dev/deployments';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
-import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { StoredCredentials } from '@/persistence';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -37,6 +39,22 @@ type CreationDefaultsHost = Readonly<{
     open(artifactId: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
     readAccountSnapshot(): ActiveAccountSettingsSnapshot | null | Promise<ActiveAccountSettingsSnapshot | null>;
 }>;
+
+/** Defaults use the captured invocation settings or the active snapshot for this Account and Home. */
+export async function readDeploymentDefaultsAccountSnapshot(params: Readonly<{
+    credentials: StoredCredentials;
+    expectedScopeKey: string;
+    savedSecretOperationContext?: SavedSecretOperationContextV1;
+    signal?: AbortSignal;
+}>): Promise<ActiveAccountSettingsSnapshot | null> {
+    params.signal?.throwIfAborted();
+    if (params.savedSecretOperationContext) return params.savedSecretOperationContext.readSnapshot();
+    const active = getActiveAccountSettingsSnapshot();
+    if (active?.scopeKey === params.expectedScopeKey && active.source === 'network') return active;
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    return bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking',
+        publication: 'invocation', refresh: 'force', honorAccountSettingsModeEnv: false, signal: params.signal });
+}
 
 /** Environment previews resolve private defaults at the same owner as creation. */
 export async function prepareDeploymentEnvironmentDefaultsForHost(request: Readonly<{
