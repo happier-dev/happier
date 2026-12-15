@@ -433,12 +433,17 @@ export function registerSessionClientRuntimeHandlers(
     const resolveOwnerAccountSettings = async (): Promise<AccountSettings | null> => {
         return (await resolveOwnerAccountSettingsSnapshot())?.settings ?? null;
     };
-    const protectedRequesterLaunch = readHostedSessionScope()?.protectedRequesterLaunch;
+    const launch = readHostedSessionScope()?.protectedRequesterLaunch;
+    const protectedRequesterLaunch = launch?.projection.sessionId === params.sessionId ? launch : undefined;
+    // The protected Session's admitted facts belong to its requester. Work another
+    // person requested in this Session, or work without a recorded requester, never reads them.
+    const isProtectedSessionContributor = (requesterAccountId: string | undefined) => Boolean(protectedRequesterLaunch
+        && requesterAccountId !== protectedRequesterLaunch.projection.accountId);
     const readProtectedRunSettings: ExecutionRunRpcHandlerContext['readProtectedRunSettings'] =
-        protectedRequesterLaunch?.projection.sessionId === params.sessionId ? async (context) => {
+        protectedRequesterLaunch ? async (context) => {
             const signal = context?.signal;
             const requesterAccountId = readAdmittedActionRequesterAccountId(context);
-            if (requesterAccountId && requesterAccountId !== protectedRequesterLaunch.projection.accountId) {
+            if (isProtectedSessionContributor(requesterAccountId)) {
                 const authorization = context?.externalActionExecutionAuthorization ?? context?.callerInputAuthorization;
                 const requester = readRequesterAccountActionContext(authorization);
                 const snapshot = requester?.savedSecretOperationContext.readSnapshot();
@@ -596,12 +601,17 @@ export function registerSessionClientRuntimeHandlers(
                     });
                     return { supportedSessionReadActions: [], dispose: (): void => undefined };
                 }
-                const managedMcpExplicitlyEmpty = hasExplicitlyEmptyManagedMcpSelection(parentSessionForTools.getMetadataSnapshot());
+                // A contributor's Run gets this Session's tools without its
+                // requester's selected MCP servers or their saved secrets.
+                const contributorRun = isProtectedSessionContributor(request.requesterAccountId);
+                const managedMcpExplicitlyEmpty = contributorRun
+                    || hasExplicitlyEmptyManagedMcpSelection(parentSessionForTools.getMetadataSnapshot());
                 const agentToolCapabilities = request.agentCatalogEntry;
                 const agentToolsDelivery = resolveAgentToolsDelivery(request.agentId, agentToolCapabilities ?? null);
                 const agentAcceptsUserMcp = agentReceivesUserMcpServersV1(agentToolsDelivery);
                 const readAdmittedFacts = resolveRunAccountSettingsSnapshot.readAdmittedFacts;
                 const usesDaemonAdmittedFacts = readAdmittedFacts !== undefined;
+                const readsRequesterAccount = !contributorRun && !usesDaemonAdmittedFacts;
                 const readAdmittedMcp = usesDaemonAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty;
                 const admittedManagedMcp = readAdmittedMcp
                     ? await readAdmittedFacts!({ kind: 'selected_mcp' }, request.signal)
@@ -609,21 +619,21 @@ export function registerSessionClientRuntimeHandlers(
                 if (readAdmittedMcp && admittedManagedMcp?.kind !== 'selected_mcp') {
                     throw new Error('requester_admitted_facts_unavailable');
                 }
-                const context = ownerCredentials && !managedMcpExplicitlyEmpty && !usesDaemonAdmittedFacts
+                const context = ownerCredentials && !managedMcpExplicitlyEmpty && readsRequesterAccount
                     ? await resolveRunAccountSettingsSnapshot.readAgentExecutionContext?.(request.signal) : null;
-                if (ownerCredentials && !managedMcpExplicitlyEmpty && !usesDaemonAdmittedFacts && !context) {
+                if (ownerCredentials && !managedMcpExplicitlyEmpty && readsRequesterAccount && !context) {
                     return refuseMcpExecutionSource('requester_authority_unavailable');
                 }
-                const readExecutionSource = usesDaemonAdmittedFacts ? undefined : async (signal?: AbortSignal): Promise<McpExecutionSource> => {
+                const readExecutionSource = !readsRequesterAccount ? undefined : async (signal?: AbortSignal): Promise<McpExecutionSource> => {
                     const current = await resolveRunAccountSettingsSnapshot.readAgentExecutionContext?.(signal);
                     if (!current) return refuseMcpExecutionSource('requester_authority_unavailable');
                     return { kind: 'requester', identity: current.requesterIdentity };
                 };
                 const { toAgentSessionMcpLaunchConfigs } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession');
-                const accountSettingsSnapshot = ownerCredentials && !usesDaemonAdmittedFacts
+                const accountSettingsSnapshot = ownerCredentials && readsRequesterAccount
                     ? await resolveRunAccountSettingsSnapshot({ mcpServerCatalog: !managedMcpExplicitlyEmpty, signal: request.signal })
                     : null;
-                const runAccountOperationContext = usesDaemonAdmittedFacts ? undefined
+                const runAccountOperationContext = !readsRequesterAccount ? undefined
                     : resolveRunAccountSettingsSnapshot.readOperationContext?.();
                 const accountSettings = accountSettingsSnapshot?.settings ?? null;
                 // An explicit view, not a spread of the live client: the durable
@@ -666,7 +676,7 @@ export function registerSessionClientRuntimeHandlers(
                     mcpToolCallIdMetaKey: agentToolCapabilities?.mcpToolCallIdMetaKey,
                     session: parentMcpSession,
                     credentials,
-                    accountCredentials: usesDaemonAdmittedFacts ? null : ownerCredentials,
+                    accountCredentials: readsRequesterAccount ? ownerCredentials : null,
                     sessionList,
                     accountSettings,
                     accountSettingsSnapshot,

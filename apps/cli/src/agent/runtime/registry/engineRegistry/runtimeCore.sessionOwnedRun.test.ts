@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -59,6 +61,13 @@ import { parseClaudeScreenState } from '../../../../../../../packages/plugins/cl
 import { createFakeControlPort } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/fakeControlPort';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerSessionClientRuntimeHandlers } from '@/api/session/client/executionRuns/registerSessionClientRuntimeHandlers';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
+import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import type { NativeAgentSessionInteractionHostBinding } from '../engineRegistryTypes';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { applySessionRuntimeControls } from '@/api/session/sessionRuntimeControls';
 import { decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -1370,5 +1379,135 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
 
     // A failed open releases the Run-specific tool binding, never the parent's.
     expect(disposeRunToolBinding).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { requester: 'guest', receivesGuestMcp: true },
+    { requester: 'contributor', receivesGuestMcp: false },
+    { requester: undefined, receivesGuestMcp: false },
+  ] as const)('gives the protected requester\'s selected MCP to an attached Run only when $requester requested it', async ({ requester, receivesGuestMcp }) => {
+    // The owner's Machine hosts guest's protected Session. A third person's attached
+    // Run crosses the real bridge, Run scope, runtime core and Session tool composer,
+    // and must never receive guest's selected MCP servers, whose relay resolves guest's saved secrets.
+    const { agent, backend, contributes, identity } = createContributions(['newTurn'], { primary: 'sessions', localId: 'agent' });
+    const agentId = agent.id;
+    const sessionId = 'protected-guest-session';
+    const guestSelectedMcp = SelectedMcpFactsSchema.parse({
+      kind: 'selected_mcp',
+      mcpServers: { guestDocs: { command: 'guest-docs', args: ['mcp-relay'],
+        env: { HAPPIER_SESSION_MCP_REGISTRATION_ID: 'b'.repeat(64) } } },
+      mcpServerIdentities: { guestDocs: { serverId: 'guest-docs-server', serverTitle: 'Guest docs', managedDispatch: true } },
+      mcpToolApprovalSettings: { guestDocs: { policy: { default: 'ask', overrides: {} }, tools: [] } },
+      mcpToolPolicy: { guestDocs: { unlisted: 'ask', tools: {} } },
+      mcpServersStrictMode: true,
+    });
+    // The daemon's admitted-facts read is the process boundary for guest's facts.
+    const readAdmittedFacts = vi.fn(async () => guestSelectedMcp);
+    const guestSettingsRead = vi.fn(async (): Promise<never> => {
+      throw new Error('An attached Run must not reopen the protected requester settings');
+    });
+    const permissionHandler = { handleToolCall: async () => ({ decision: 'approved' as const }),
+      abortPendingRequestAndFlush: async () => undefined };
+    let realHost: NativeAgentSessionInteractionHostBinding | undefined;
+    const metadata = createTestMetadata({ path: process.cwd(), machineId: 'owner-machine' });
+    const session = createMutableApiSessionClientFixture({ sessionId, metadata, overrides: {
+      setExecutionRunWorkerUpdateSource: source => {
+        realHost = Reflect.get(source, 'sessionInteractionHost') as NativeAgentSessionInteractionHostBinding;
+      },
+      readDaemonPluginToolCatalog: async () => [],
+    } });
+    // The Home is the persistence boundary: guest's plain Account has no Project rows, and this host
+    // runs on guest's own Session credential, as the protected Session launch binds it.
+    const home = createServer((incoming, response) => {
+      const path = new URL(incoming.url!, 'http://localhost').pathname;
+      response.setHeader('Content-Type', 'application/json');
+      if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) response.end(JSON.stringify(
+        ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] })));
+      else if (path === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({ mode: 'plain', version: 1,
+        settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+      else { response.statusCode = 404; response.end('{}'); }
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    onTestFinished(() => new Promise<void>(resolve => { home.closeAllConnections(); home.close(() => resolve()); }));
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Home address');
+    const serverUrl = `http://127.0.0.1:${address.port}`;
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
+    const guestCredentials = bindRequesterSessionCredentialScope({ token, encryption: null }, {
+      serverId: 'owner-home', serverHttpBaseUrl: serverUrl, requesterSession: { sessionId, attribution: {
+        serverId: 'owner-home', accountId: 'guest', machineId: 'owner-machine', installationId: 'installation' } } });
+    const environment = { ...process.env };
+    const registration = hostedSessionScope.run({
+      environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, sessionId,
+      protectedRequesterLaunch: { projection: { accountId: 'guest', serverId: 'owner-home', sessionId, versionFloor: 0 } },
+    }, () => registerSessionClientRuntimeHandlers({
+      rpcHandlerManager: session.rpcHandlerManager, token, serverId: 'owner-home', serverUrl,
+      session, sessionId, metadataPath: process.cwd(), metadata, getSessionMetadata: () => metadata,
+      sessionRuntimeControls: { resolveAccountSettingsSnapshot: Object.assign(guestSettingsRead, { readAdmittedFacts }),
+        readPermissionHandler: () => permissionHandler as never },
+      readOwnerAccountCredentials: async () => guestCredentials,
+      enqueueSessionUserMessage: async () => { throw new Error('Unexpected transcript write'); },
+      enqueueUserTextMessageCommitted: async () => { throw new Error('Unexpected transcript write'); },
+      enqueueAgentMessageCommitted: async () => { throw new Error('Unexpected transcript write'); },
+      enqueueVoiceAgentTranscriptTurnCommitted: async () => { throw new Error('Unexpected transcript write'); },
+      sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+      getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+      persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+    }));
+    if (!realHost?.composeRunToolBinding) throw new Error('Missing production Run tool composer');
+    // The native Agent factory is the external boundary; it records what the Run opened with.
+    const opened = Promise.withResolvers<{ mcpServers?: unknown }>();
+    const executionSurfaces = createEmptyBackendExecutionSurfaces();
+    const runtimeOwner: BackendRuntimeOwnerResolution = { backendId: agentId,
+      selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] };
+    const engineAdapter = await resolveBackendRuntimeCore({
+      backend, agent, executionSurfaces, runtimeOwner,
+      nativeAgentRuntime: { sessions: { open: async (request: { mcpServers?: unknown }) => {
+        opened.resolve(request);
+        throw new Error('stop-after-open-request');
+      } } } as unknown as AgentRuntime,
+      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId,
+        localAgentId: identity.localId, occurrenceId: 'contributor-run', isCurrent: () => true },
+      createNativeAgentInvocationServices: async () => createUnavailablePluginServices(),
+    } as never);
+    if (!engineAdapter) throw new Error('Expected a native Session adapter');
+    const profileCatalog = buildExecutionRunProfileCatalog();
+    const resolution = { backendId: agentId, agentId, provenance: 'external' as const,
+      runtimeOwner, backend, agent, engineAdapter, executionSurfaces, diagnostics: [] };
+    const engineRegistry: ResolvedCliEngineRegistry = {
+      contributions: contributes,
+      resolveExecutionRunProfileCatalog: async () => profileCatalog,
+      resolveForBackendId: async () => resolution,
+      resolveForAgentTarget: async () => resolution,
+      resolveExecutionSurfaces: async () => executionSurfaces,
+    } as never;
+    const bridge = new ExecutionRunHostBridge({ parentProvider: agentId, cwd: process.cwd(), happyHomeDir: process.cwd(),
+      machineId: 'owner-machine', sendAcp: async () => {},
+      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }),
+      resolveAccountSettingsSnapshot: async () => null,
+      sessionInteractionHost: { session, machineId: 'owner-machine', permissionHandler,
+        readAppliedChildSelection: async () => ({ status: 'applied', backendTarget: { kind: 'agent', identity },
+          modelId: null, connectedServices: null }),
+        composeRunToolBinding: realHost.composeRunToolBinding },
+    } as never);
+    try {
+      const started = await bridge.start({ sessionId, cwd: process.cwd(), intent: 'delegate',
+        backendTarget: { kind: 'agent', identity }, modelSelection: null, instructions: 'Summarize the docs.',
+        permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+        ...(requester ? { requesterWorkAttributionV1: { serverId: 'owner-home', accountId: requester, machineId: 'owner-machine', installationId: 'installation' } } : {}),
+      } as never);
+      const request = await Promise.race([opened.promise,
+        bridge.waitForTerminal(started.runId).then(() => { throw new Error(`Run ended before native open: ${JSON.stringify(bridge.get(started.runId)?.error)}`); })]);
+      const servers = (request.mcpServers ?? {}) as Record<string, unknown>;
+      expect(Object.hasOwn(servers, 'guestDocs')).toBe(receivesGuestMcp);
+      expect(readAdmittedFacts.mock.calls.length > 0).toBe(receivesGuestMcp);
+    } finally {
+      await bridge.dispose();
+      await registration.disposeExecutionRuns();
+      await registration.dispose();
+    }
   });
 });

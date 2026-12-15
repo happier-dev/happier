@@ -841,6 +841,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                 mcpPermissionHandler: executionPermissionHandler,
                                                 runId: runScope.runId,
                                                 ...(runScope.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
+                                                ...(runScope.requesterAccountId ? { requesterAccountId: runScope.requesterAccountId } : {}),
                                                 agentId: params.agent.id,
                                                 agentCatalogEntry: params.agent.catalogEntry,
                                                 workDepth: runScope.workDepth,

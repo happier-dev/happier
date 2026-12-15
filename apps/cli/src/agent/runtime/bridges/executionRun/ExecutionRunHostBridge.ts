@@ -740,10 +740,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     const sidechainId = run.sidechainId;
     const parentSession = host.session;
+    const requesterAccountId = resolveExecutionRunRequesterAccountId(run);
     return Object.freeze({
       runId,
       workDepth: run.depth,
       ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
+      ...(requesterAccountId ? { requesterAccountId } : {}),
       sidechainId,
       readCurrentRunOccurrence: (id: string) => (
         this.runOccurrenceWitnesses.reader.readCurrentRunOccurrence(id)
