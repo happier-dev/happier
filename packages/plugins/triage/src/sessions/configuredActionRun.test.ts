@@ -1858,10 +1858,13 @@ describe('configured action execution through the shared Session owner', () => {
         { delivery: 'send', exhausted: false, outcome: 'uncertain', noWatch: true, sourceWithdrawn: true },
         { delivery: 'send', exhausted: false, outcome: 'held', noWatch: true, otherForge: true, requester: 'agent' },
         { delivery: 'send', exhausted: false, outcome: 'uncertain', linkedMode: 'off' },
+        { delivery: 'send', exhausted: false, outcome: 'uncertain', linkedMode: 'off', repositoryMode: true },
+        { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'off', repositoryMode: true },
+        { delivery: 'send', exhausted: false, outcome: 'uncertain', noWatch: true, sourceWithdrawn: true, repositoryMode: true },
         { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'notify' },
         { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'address' },
         { delivery: 'send', exhausted: false, outcome: 'held', linkedMode: 'address', paused: true },
-    ] as const)('verifies an existing PR checkout before $delivery ($requester $exhausted $outcome, no Watch: $noWatch, withdrawn source: $sourceWithdrawn, linked mode: $linkedMode, paused: $paused)', async (scenario) => {
+    ] as const)('verifies an existing PR checkout before $delivery ($requester $exhausted $outcome, no Watch: $noWatch, withdrawn source: $sourceWithdrawn, linked mode: $linkedMode, paused: $paused, repository workspace: $repositoryMode)', async (scenario) => {
         const { delivery, exhausted, outcome } = scenario;
         const fromAgent = 'requester' in scenario;
         const noWatch = 'noWatch' in scenario;
@@ -1939,7 +1942,8 @@ describe('configured action execution through the shared Session owner', () => {
                     throw new Error('Unexpected contributed Action');
                 }
                 effects.push(triageBoundaryActionId(id));
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', appliesTo: ['pullRequest'], workspaceMode: 'pull_request' }] };
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix',
+                    appliesTo: ['pullRequest'], workspaceMode: 'repositoryMode' in scenario ? 'repository' : 'pull_request' }] };
                 if (triageBoundaryActionId(id) === 'entries/reobserve-v1') {
                     if (sourceWithdrawn) return { kind: 'unavailable' };
                     return { kind: 'observed', entryRef: selected.entryRef,
@@ -2036,20 +2040,21 @@ describe('configured action execution through the shared Session owner', () => {
                     kind: 'ready', bindings: [{ link: { repository: repository.repository, number: 17 },
                         watch: { policy: { mode: linkedMode }, reason: 'paused' in scenario ? 'paused' : null } }],
                 });
-                if (linkedMode === 'off') {
+                if (linkedMode === 'off' && outcome === 'uncertain') {
                     expect(initial).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
                         recovery: { state: { configuredFixWatchBindingId: null } } });
                     expect(directRequests).toHaveLength(1);
                     if (!initial.recovery) throw new Error('Missing direct send receipt');
                     const retry = parseHandoffInput({ ...input, resumeStart: initial.recovery });
                     await linkedPr.configure('address', false);
-                    expect(await run(retry)).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
-                        recovery: { state: { configuredFixWatchBindingId: null } } });
-                    expect(directRequests).toHaveLength(1);
+                    expect(await run(retry)).toMatchObject({ handoff: { kind: 'sendResult', result: { status: 'accepted', localId: 'verified-pr-input' } } });
+                    expect(directRequests).toHaveLength(2);
+                    expect(directRequests[1]).toEqual(directRequests[0]);
                     expect(linkedPr.watchSends).toHaveLength(0);
-                } else if (linkedMode === 'notify') {
+                } else if (linkedMode === 'notify' || linkedMode === 'off') {
                     expect(initial).toMatchObject({ handoff: { kind: 'sendResult', result: { status: 'accepted' } } });
                     expect(directRequests).toHaveLength(1);
+                    expect(effects.indexOf(TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1)).toBeLessThan(effects.indexOf('session.message.send'));
                     expect(linkedPr.watchSends).toHaveLength(0);
                 } else if ('paused' in scenario) {
                     expect(initial).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
@@ -2092,8 +2097,9 @@ describe('configured action execution through the shared Session owner', () => {
             expect(directRequests).toHaveLength(2);
             expect(directRequests[1]).toEqual(directRequests[0]);
             hasWatch = true;
-            expect(await retry()).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' } });
-            expect(directRequests).toHaveLength(2);
+            expect(await retry()).toMatchObject({ handoff: { kind: 'sendResult', result: { status: 'accepted', localId: 'verified-pr-input' } } });
+            expect(directRequests).toHaveLength(3);
+            expect(directRequests[2]).toEqual(directRequests[0]);
             expect(effects).not.toContain('channels:deliverConfiguredFix');
             return;
         }
