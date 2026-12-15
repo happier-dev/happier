@@ -12561,6 +12561,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the Duplicate Environment review can carry optional
+`storageNotices` containing a Compose service and setting name for a writable
+mount source that depends on a variable. Matching strict Protocol, SDK and UI
+readers accept those reviews. Omission retains the earlier review shape. The
+review carries no resolved values or host paths, and persisted records and
+ordinary Deploy keep their existing contracts.
+
 In unreleased 0.3, a V1 Happier app catalog entry can carry `unlisted: true`
 beside `itemId` and `app`. The catalog list omits the entry. Exact reads use
 the same descriptor content digest and installed source reference. Older

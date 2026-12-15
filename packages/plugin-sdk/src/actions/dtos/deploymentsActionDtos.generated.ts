@@ -1487,6 +1487,10 @@ export type DeploymentsActionResultById = {
                 sourceRevision: number;
                 omitted: string[];
                 included: string[];
+                storageNotices?: undefined | {
+                    service: string;
+                    setting: string;
+                }[];
             };
             folder?: undefined | ActionDtoShape_6d390f0617c28713;
             previewCreate?: undefined | {

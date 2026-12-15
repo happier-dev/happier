@@ -553,7 +553,8 @@ describe('authored Environment creation through protected preparation and the ex
             .resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
         const isolatedDefinition = source.content.definition;
         const isolatedTemplate = source.content.template;
-        for (const volume of [{ name: 'live-postgres' }, { external: true }]) {
+        for (const volume of [{ name: 'live-postgres' }, { external: true },
+            { driver_opts: { type: 'none', o: 'bind', device: '/fixture/shared' } }]) {
             const document = JSON.stringify({ services: { db: { image: 'postgres:17', volumes: ['pgdata:/var/lib/postgresql/data'] } },
                 volumes: { pgdata: volume } });
             const composeDigest = `sha256:${createHash('sha256').update(document).digest('hex')}`;
@@ -562,6 +563,22 @@ describe('authored Environment creation through protected preparation and the ex
                 definition: { kind: 'stored', composeDigest, contentRevision: source.content.definition.contentRevision } };
             await expect(resolveEnvironmentCreateCopyForHost({ input: restoreInput(), context: requesterContext }, host))
                 .resolves.toMatchObject({ ok: false, errorCode: 'copy_volume_not_isolated', details: { volume: 'pgdata' } });
+        }
+        for (const [mount, outcome] of [
+            ['/fixture/shared:/data', { ok: false, errorCode: 'copy_volume_not_isolated', details: { service: 'db' } }],
+            ['/etc/localtime:/etc/localtime:ro', { review: { included: expect.arrayContaining(['definition:stored']) } }],
+            [{ type: 'bind', source: '/etc/localtime', target: '/etc/localtime', read_only: true },
+                { review: { included: expect.arrayContaining(['definition:stored']) } }],
+            ['${DATA_DIR:-/fixture/default}:/data', { review: { storageNotices: [{ service: 'db', setting: 'DATA_DIR' }] } }],
+        ] as const) {
+            const document = JSON.stringify({ services: { db: { image: 'postgres:17', volumes: [mount] } } });
+            const composeDigest = `sha256:${createHash('sha256').update(document).digest('hex')}`;
+            source.content.definition = { ...isolatedDefinition, document, composeDigest };
+            source.content.template = { ...isolatedTemplate,
+                definition: { kind: 'stored', composeDigest, contentRevision: source.content.definition.contentRevision } };
+            const result = await resolveEnvironmentCreateCopyForHost({ input: restoreInput(), context: requesterContext }, host);
+            expect(result).toMatchObject(outcome);
+            expect(JSON.stringify('errorCode' in result ? result : result.review)).not.toContain('/fixture/');
         }
         source.content.definition = isolatedDefinition;
         source.content.template = isolatedTemplate;

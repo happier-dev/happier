@@ -1,5 +1,5 @@
 /** Compose's escaped $$ is literal; default/required expressions still name an input. */
-function* interpolationReferences(value: string): Generator<Readonly<{ name: string; optional: boolean }>> {
+export function* interpolationReferences(value: string): Generator<Readonly<{ name: string; optional: boolean }>> {
     for (const token of value.matchAll(/\$\$|\$(?:\{([_a-zA-Z][_a-zA-Z0-9]*)(:?[-+])?|([_a-zA-Z][_a-zA-Z0-9]*))/gu)) {
         const name = token[1] ?? token[3];
         // `${NAME:-default}` and `${NAME:+alternative}` say what happens without a value.

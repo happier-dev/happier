@@ -77,5 +77,7 @@ export type DeploymentEnvironmentCopyPlanV1 = z.infer<typeof DeploymentEnvironme
 export const DeploymentEnvironmentCopyReviewV1Schema = lazyZodSchema(() => z.strictObject({
   sourceEnvironmentId: id, sourceRevision: revision,
   omitted: z.array(DeploymentTextV1Schema), included: z.array(DeploymentTextV1Schema),
+  storageNotices: z.optional(z.array(z.strictObject({ service: DeploymentTextV1Schema,
+    setting: z.string().check(z.regex(/^[_a-zA-Z][_a-zA-Z0-9]*$/u)) }))),
 }));
 export type DeploymentEnvironmentCopyReviewV1 = z.infer<typeof DeploymentEnvironmentCopyReviewV1Schema>;

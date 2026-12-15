@@ -2871,10 +2871,14 @@ must reach another installation, `deployments.bindings.set` uses its existing
 `copyRestoreSeal` operation. The restore owner verifies the original repository,
 capture and current destination before replacing data.
 
-Stored Compose definitions with volume `name:` or `external: true` are
-refused before Create because the source and copy would share the physical
-volume. To create a separate Environment, use a copy of the Compose file with
-its own volume. Changing which volume the source uses can detach its data.
+Duplicate reviews the stored Compose document or the selected Compose file from
+the local folder preview. Direct folder Create without a preview skips this review. It refuses writable host-path bind mounts, pinned or
+external volumes, and named volumes backed by a host folder. The host-path
+refusal names the service. Read-only binds are allowed. A variable in a writable
+mount source produces a notice naming the service and setting because the copy
+may share the folder once the setting resolves. A repository definition shows
+that folders and volumes in its setup file are unchecked during review.
+Ordinary Deploy still supports writable host binds.
 
 Preview database, backup and alert selections remain unavailable at this leaf
 until their domain-owned schemas and first-configuration writers are connected.

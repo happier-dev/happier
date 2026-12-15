@@ -779,7 +779,7 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it.each(['partial', 'confirmed', 'refused', 'cancelled', 'pinned-volume'] as const)('settles a reviewed copy (%s)', async outcome => {
+  it.each(['partial', 'confirmed', 'refused', 'cancelled', 'pinned-volume', 'host-bind', 'host-variable', 'repository'] as const)('settles a reviewed copy (%s)', async outcome => {
     const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { createDeploymentSecretVariableBindingV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
@@ -811,6 +811,9 @@ describe('Environment draft Machine Home', () => {
             if (outcome === 'pinned-volume') {
               return { errorCode: 'copy_volume_not_isolated', effectAttempted: false, details: { volume: 'pgdata' } };
             }
+            if (outcome === 'host-bind') {
+              return { errorCode: 'copy_volume_not_isolated', effectAttempted: false, details: { service: 'db' } };
+            }
             const preview = DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview',
               input: { serverId, projectSourceId: 'source-app', requestKey: 'copy-review', protection: 'nonProduction',
                 purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'runtime',
@@ -819,7 +822,8 @@ describe('Environment draft Machine Home', () => {
                 sources: { controllerMachineId: 'explicit', buildMachineId: 'builtin', retainPreviousDeployments: 'builtin' } },
                 creationDefaultsBasis: { projectSourceId: 'source-app', sourceRevision: 3, projectDefaultsRevision: 0, content: null },
                 copy: { sourceEnvironmentId: detail.environment.id, sourceRevision: detail.environment.revision,
-                  included: ['definition:stored', 'retainPreviousDeployments:copy', 'ownServer'], omitted: [] } } });
+                  included: [outcome === 'repository' ? 'definition:repository' : 'definition:stored', 'retainPreviousDeployments:copy', 'ownServer'],
+                  omitted: [], ...(outcome === 'host-variable' ? { storageNotices: [{ service: 'db', setting: 'DATA_DIR' }] } : {}) } } });
             return preview;
           }
           if (outcome !== 'partial') {
@@ -858,8 +862,10 @@ describe('Environment draft Machine Home', () => {
       await waitForHomeGovernance(() => expect(authored,
         `controller received copy preparation; refusal=${JSON.stringify(screen.findAllByType(AttentionBanner)
           .find(row => row.props.testID === 'project-deployments.draft.refused')?.props.details)}`).toBeDefined());
-      if (outcome === 'pinned-volume') {
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('pgdata'));
+      if (outcome === 'pinned-volume' || outcome === 'host-bind') {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+          outcome === 'pinned-volume' ? 'pgdata' : 'Service db uses a host folder',
+        ));
         expect(creates).toBe(0);
         expect(saved).toEqual([]);
         await screen.unmount();
@@ -868,7 +874,11 @@ describe('Environment draft Machine Home', () => {
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(header().props.primaryAction.disabled, 'prepared copy can be created').toBe(false); });
       const copyReview = screen.getTextContent();
-      expect(copyReview).toContain('Runs your Compose file');
+      if (outcome === 'repository') expect(copyReview).toContain('Folders and volumes from the repository');
+      else expect(copyReview).toContain('Runs your Compose file');
+      if (outcome === 'host-variable') {
+        expect(copyReview).toMatch(/db.*DATA_DIR.*may share/);
+      }
       // How it deploys says how many versions it keeps; Include does not say it again (R13-D8).
       expect(copyReview.match(/Keeps .* for rollback/g) ?? []).toHaveLength(1);
       expect(copyReview).not.toContain('Kept for rollback');
@@ -895,7 +905,7 @@ describe('Environment draft Machine Home', () => {
         // The review and its confirmation both say what the press does: Create copy (R13-D8), as Create does.
         expect(header().props.primaryAction.title).toBe(reviewTitle);
         await act(async () => header().props.primaryAction.onPress());
-        if (outcome === 'confirmed') {
+        if (outcome === 'confirmed' || outcome === 'host-variable' || outcome === 'repository') {
           await waitForHomeGovernance(() => expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app' }]]));
           expect(creates).toBe(1);
         } else {

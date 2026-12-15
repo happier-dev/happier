@@ -10,7 +10,7 @@ import type { DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readStoredComposeCopyIsolationFailure } from '@/workspaces/projectSetup/nativeComposeSource';
+import { reviewComposeCopyStorage } from '@/workspaces/projectSetup/nativeComposeSource';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { projectDeploymentException } from './deploymentFailure';
 import type { EnvironmentCreateHost } from './prepareEnvironmentCreateForHost';
@@ -66,8 +66,10 @@ export async function resolveEnvironmentCreateCopyForHost(
                 authorizationHeaders: headers,
             })),
         });
+        const review: DeploymentEnvironmentCopyReviewV1 = { sourceEnvironmentId: source.environment.id,
+            sourceRevision: source.environment.revision, included: [`definition:${source.content.definition.kind}`], omitted: [] };
         if (source.content.definition.kind === 'stored') {
-            const isolationFailure = await readStoredComposeCopyIsolationFailure(source.content.definition);
+            const isolationFailure = await reviewComposeCopyStorage(source.content.definition.document, review);
             if (isolationFailure) return isolationFailure;
         }
         const secretRows = source.content.bindings.filter(binding => binding.source.kind === 'secret');
@@ -77,8 +79,6 @@ export async function resolveEnvironmentCreateCopyForHost(
         const values = exactChoices(copyFrom.choices.values, choice => environmentSecretBindingIdentityV1(choice.binding),
             valueRows.map(environmentSecretBindingIdentityV1));
         const dataLinks = source.targetLinks.filter(link => link.role === 'data');
-        const review: DeploymentEnvironmentCopyReviewV1 = { sourceEnvironmentId: source.environment.id,
-            sourceRevision: source.environment.revision, included: [`definition:${source.content.definition.kind}`], omitted: [] };
         const restores: NonNullable<DeploymentEnvironmentCopyPlanV1['restores']> = [];
         const nativeData = source.content.template?.data ?? [];
         const runtime = source.targetLinks.find(link => link.id === source.environment.runtimeTargetLinkId);

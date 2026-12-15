@@ -9,7 +9,7 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { mockProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
-import { readDeploymentSourceIntentForHost } from './readDeploymentSourceIntentForHost';
+import { previewDeploymentFolderOnHost, readDeploymentSourceIntentForHost } from './readDeploymentSourceIntentForHost';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions';
 import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -397,6 +397,30 @@ async function mountReviewedCheckoutGit() {
         })),
     });
 }
+
+it('refuses a proven writable host folder in Duplicate using the selected Compose captured by folder preview', async () => {
+    const runtime = await mountReviewedCheckoutGit();
+    onTestFinished(() => runtime.dispose());
+    await withTempDir('duplicate-folder-preview-', async rootPath => {
+        await writeFile(join(rootPath, 'selected.yaml'), 'services: { db: { image: postgres, volumes: ["/fixture/shared:/data"] } }');
+        mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'folder', serverId: 'home',
+            machineId: 'controller', rootPath, createdAtMs: 1 })]);
+        const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test', machineId: 'controller', async assertAuthority() {},
+            async resolveRequesterIdentity() {
+                return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
+                    machineId: 'controller', installationId: 'installation' } };
+            } };
+        const selection = { kind: 'folder' as const, workspaceId: 'folder',
+            compose: { path: './selected.yaml', profiles: [], services: [] } };
+        await expect(previewDeploymentFolderOnHost(selection, {}, host)).resolves.toMatchObject({ kind: 'folder' });
+        await expect(previewDeploymentFolderOnHost(selection, {}, host, {
+            sourceEnvironmentId: 'source', sourceRevision: 1, included: ['definition:folder'], omitted: [],
+        }).catch(projectDeploymentException)).resolves.toMatchObject({
+            ok: false, errorCode: 'copy_volume_not_isolated', details: { service: 'db' },
+        });
+    });
+});
 
 it.each([
     ['Upload', 'no checkout row'], ['Upload', 'removed checkout'], ['Upload', 'non-Git checkout'],

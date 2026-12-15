@@ -415,6 +415,11 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
         {defaultsRows}
       </ItemGroup>}
       {review.buildStrategy ? <DeploymentRailpackReviewFacts strategy={review.buildStrategy} testID={`${testID}.railpack`} /> : null}
+      {copyIncluded.includes('definition:repository') ? <AttentionBanner testID={`${testID}.copy.repository-storage`}
+        title={t('projects.deployments.copy.repositoryStorageUnchecked')} /> : null}
+      {review.copy?.storageNotices?.map(({ service, setting }, index) => <AttentionBanner key={`${service}:${setting}`}
+        testID={`${testID}.copy.variable-storage.${index}`}
+        title={t('projects.deployments.copy.variableHostFolder', { service, setting })} />)}
       {copyIncluded.length ? <ItemGroup title={t('projects.deployments.copy.include')}>
         {copyIncluded.map((value, index) => <Item key={`${value}:${index}`} mode="info" title={deploymentCopyReviewLabel(value)} />)}
       </ItemGroup> : null}

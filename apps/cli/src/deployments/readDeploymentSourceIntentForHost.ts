@@ -1,7 +1,10 @@
+import { readFile } from 'node:fs/promises';
+import { normalizeWorkspacePath } from '@/scm/workspace/workspaceExportPackaging/normalizeWorkspacePath';
+import { reviewComposeCopyStorage } from '@/workspaces/projectSetup/nativeComposeSource';
 import { rethrowDeploymentSourceAcquisitionFailure } from './deploymentFailure';
 import { projectDeploymentRailpackComposeSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecutorContext, DeploymentEnvironmentCopyReviewV1 } from '@happier-dev/protocol';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1, type DeploymentBackupActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { suggestProjectOpenCloneDestinationV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -109,7 +112,7 @@ function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder: Folde
 
 /** Create previews may open only the authored WorkspaceRef on this Machine. */
 export async function previewDeploymentFolderOnHost(folder: FolderSelection, context: ActionExecutorContext,
-    host: DeploymentSourceReadInput['host']) {
+    host: DeploymentSourceReadInput['host'], copyReview?: DeploymentEnvironmentCopyReviewV1) {
     await requireWorkspaceRequester(context, host.resolveRequesterIdentity);
     const authorization = context.externalActionExecutionAuthorization;
     const rows = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => readProjectAccountRowsObservation({
@@ -121,6 +124,16 @@ export async function previewDeploymentFolderOnHost(folder: FolderSelection, con
         && ref.serverId === host.serverId && ref.machineId === host.machineId);
     const captured = await captureOwnedFolder(workspace, folder, context.signal);
     try {
+        if (copyReview && folder.compose) {
+            const path = normalizeWorkspacePath(folder.compose.path);
+            const file = captured.captured.workspaceExportArtifacts.manifest.entries
+                .find(entry => entry.relativePath === path);
+            const blob = file?.kind === 'file' ? captured.captured.blobProvider.getBlobFilePath(file.digest) : undefined;
+            if (blob) {
+                const failure = await reviewComposeCopyStorage(await readFile(blob, 'utf8'), copyReview);
+                if (failure) throw createActionExecuteFailureError(failure);
+            }
+        }
         return projectDeploymentReviewRevisionV1(captured.sourceIntent);
     } finally {
         await captured.captured.dispose();

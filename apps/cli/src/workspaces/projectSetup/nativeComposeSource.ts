@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { posix, win32 } from 'node:path';
 import { gte, valid } from 'semver';
 import type { DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentStoredDefinitionInputV1 } from '@happier-dev/protocol';
+import type { DeploymentEnvironmentCopyReviewV1, DeploymentStoredDefinitionInputV1 } from '@happier-dev/protocol';
 import type { DeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { WorkspaceManifestRelativePathSchema } from '@happier-dev/protocol/workspaces/manifestSchema';
+import { interpolationReferences } from './nativeComposeInterpolation';
 import { isNativeDefinitionRecord } from './nativePackageScripts';
 import { expandHomeDirPath, isHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -16,9 +17,20 @@ export type StoredComposeDefinition = Extract<DeploymentSourceIntentV1, { kind: 
 
 const composeVolumeName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
 
-/** A Windows drive prefix is part of the path in either position of a short mount. */
+/** A Windows drive prefix and a Compose expression can both contain colons. */
 function shortComposeMountSeparator(value: string) {
-    return value.indexOf(':', /^[A-Za-z]:[\\/]/u.test(value) ? 2 : 0);
+    const start = /^[A-Za-z]:[\\/]/u.test(value) ? 2 : 0;
+    let depth = 0;
+    for (let index = start; index < value.length; index++) {
+        const character = value[index];
+        if (character === '$' && value[index + 1] === '$') index++;
+        else if (character === '$' && value[index + 1] === '{') {
+            depth++;
+            index++;
+        } else if (character === '}' && depth > 0) depth--;
+        else if (character === ':' && depth === 0) return index;
+    }
+    return -1;
 }
 
 type StoredComposeMountFailure = Readonly<{
@@ -102,15 +114,56 @@ export async function readStoredComposeMoveStorageFailure(document: string, serv
     return null;
 }
 
-/** A copied definition keeps explicit Compose volume identities across projects. */
-export async function readStoredComposeCopyIsolationFailure(definition: StoredComposeDefinition) {
-    const source = await parseNativeComposeSource(definition.document);
-    if (!isNativeDefinitionRecord(source.volumes)) return null;
-    const shared = Object.entries(source.volumes).find(([, volume]) =>
-        isNativeDefinitionRecord(volume) &&
-        (typeof volume.name === 'string' || volume.external === true || isNativeDefinitionRecord(volume.external)));
-    return shared ? { ok: false, errorCode: 'copy_volume_not_isolated', error: 'copy_volume_not_isolated',
-        details: { volume: shared[0] } } as const : null;
+function readWritableComposeMountSource(mount: unknown): string | undefined {
+    if (typeof mount !== 'string') {
+        return isNativeDefinitionRecord(mount) && mount.type === 'bind'
+            && mount.read_only !== true && typeof mount.source === 'string' ? mount.source : undefined;
+    }
+    const separator = shortComposeMountSeparator(mount);
+    if (separator < 0) return;
+    const targetAndMode = mount.slice(separator + 1);
+    const modeSeparator = shortComposeMountSeparator(targetAndMode);
+    const options = modeSeparator < 0 ? [] : targetAndMode.slice(modeSeparator + 1).split(',');
+    if (options.includes('ro') && !options.includes('rw')) return;
+    return mount.slice(0, separator);
+}
+
+function isComposeHostPath(path: string) {
+    return posix.isAbsolute(path) || win32.isAbsolute(path) || isHomeDirPath(path)
+        || /^\.\.[\\/]/u.test(path);
+}
+
+/** Review only the Compose bytes already opened by Duplicate. */
+export async function reviewComposeCopyStorage(document: string, review: DeploymentEnvironmentCopyReviewV1) {
+    const source = await parseNativeComposeSource(document);
+    const refusal = { ok: false, errorCode: 'copy_volume_not_isolated', error: 'copy_volume_not_isolated' } as const;
+    if (isNativeDefinitionRecord(source.volumes)) {
+        for (const [volume, entry] of Object.entries(source.volumes)) {
+            if (!isNativeDefinitionRecord(entry)) continue;
+            const options = entry.driver_opts;
+            const hostBound = isNativeDefinitionRecord(options) && options.type === 'none'
+                && typeof options.o === 'string' && options.o.split(',').some(option => option === 'bind' || option === 'rbind')
+                && typeof options.device === 'string' && isComposeHostPath(options.device)
+                && interpolationReferences(options.device).next().done === true;
+            if (typeof entry.name === 'string' || entry.external === true || isNativeDefinitionRecord(entry.external) || hostBound)
+                return { ...refusal, details: { volume } };
+        }
+    }
+    if (!isNativeDefinitionRecord(source.services)) return;
+    const notices: NonNullable<DeploymentEnvironmentCopyReviewV1['storageNotices']> = [];
+    for (const [service, definition] of Object.entries(source.services)) {
+        if (!isNativeDefinitionRecord(definition) || !Array.isArray(definition.volumes)) continue;
+        const settings = new Set<string>();
+        for (const mount of definition.volumes) {
+            const path = readWritableComposeMountSource(mount);
+            if (path === undefined) continue;
+            const references = [...interpolationReferences(path)];
+            if (references.length === 0 && isComposeHostPath(path)) return { ...refusal, details: { service } };
+            for (const { name } of references) settings.add(name);
+        }
+        for (const setting of settings) notices.push({ service, setting });
+    }
+    if (notices.length) review.storageNotices = notices;
 }
 
 /** Preserve document-only pins while binding declared sidecar bytes to the same approval. */

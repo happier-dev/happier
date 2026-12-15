@@ -19,6 +19,9 @@ export type DeploymentCopyTranslations = Readonly<{
   restoreSkipped: (params: { names: string }) => string;
   restoreSourceChanged: string;
   openSourceEnvironment: string;
+  hostBindNotIsolated: (params: { service: string }) => string;
+  variableHostFolder: (params: { service: string; setting: string }) => string;
+  repositoryStorageUnchecked: string;
   volumeNotIsolated: (params: { volume: string }) => string;
   bindings: string;
   same: string;
@@ -68,6 +71,9 @@ export const deploymentCopyTranslations = {
     restoreSourceChanged: "The source environment changed. Open it to start a new Duplicate review.",
     openSourceEnvironment: "Open source environment",
     volumeNotIsolated: ({ volume }) => `Compose volume ${volume} would be shared with the source. Create a new Environment with a Compose file that uses its own volume.`,
+    hostBindNotIsolated: ({ service }) => `Service ${service} uses a host folder. Create a new Environment with a Compose file that uses its own volume.`,
+    variableHostFolder: ({ service, setting }) => `Service ${service} uses ${setting} for a folder. The copy may share that folder with the original.`,
+    repositoryStorageUnchecked: 'Folders and volumes from the repository’s setup file aren’t checked.',
     reviewRetained: ({ count }) => `Keeps ${count} previous ${count === 1 ? 'version' : 'versions'} for rollback`,
     bindings: "What comes along",
     same: "Same reference",

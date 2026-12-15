@@ -1200,7 +1200,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 || resolved.buildMachineId !== undefined && resolved.buildMachineId !== host.machineId)) return failure('target_mismatch');
             const folder = definition ? await previewDeploymentFolderOnHost({
                 kind: 'folder', workspaceId: definition.workspaceId, includeEnvFiles: definition.includeEnvFiles, compose: definition.compose,
-            }, context, { ...host, assertAuthority: () => assertCurrent(context) }) : undefined;
+            }, context, { ...host, assertAuthority: () => assertCurrent(context) }, copy.review) : undefined;
             if (reviewedCommitment !== undefined && (reviewedCommitment !== plan.definitionCommitment
                 || !sameStrictJsonValue(creationReview?.creationDefaultsBasis ?? null, defaults.reviewBasis ?? null)))
                 return failure('approval_stale');

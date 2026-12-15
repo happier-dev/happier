@@ -733,8 +733,11 @@ export function readDeploymentRefusalRecovery(
   errorCode: string, details?: unknown, request?: DeploymentRefusalRequestV1, causeCode?: string | null,
   context?: { failureCause?: ActionFailureCauseV1; machine?: string | null },
 ) {
-  if (errorCode === 'copy_volume_not_isolated' && isRecord(details) && typeof details.volume === 'string') {
-    return { requiredFact: errorCode, remedy: t('projects.deployments.copy.volumeNotIsolated', { volume: details.volume }),
+  if (errorCode === 'copy_volume_not_isolated' && isRecord(details)) {
+    const remedy = typeof details.volume === 'string'
+      ? t('projects.deployments.copy.volumeNotIsolated', { volume: details.volume })
+      : typeof details.service === 'string' ? t('projects.deployments.copy.hostBindNotIsolated', { service: details.service }) : null;
+    if (remedy) return { requiredFact: errorCode, remedy,
       nextAction: { kind: 'navigate', destination: 'source', label: t('projects.deployments.openComposeFile') },
     } satisfies DeploymentFailureRecoveryPresentationV1;
   }
