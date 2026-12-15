@@ -8,6 +8,7 @@ import { BackendTargetKeyV2Schema, convertBackendTargetRefV2ToV1, readBackendTar
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV1, BackendTargetRefV2Input } from '@happier-dev/protocol';
+import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveContributedAgentRoutingId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
@@ -137,6 +138,18 @@ export function resolveExecutionRunPublicBackendId(
   const runtimeTarget = resolveExecutionRunRuntimeBackendTarget(backendTarget);
   if (!runtimeTarget) throw new Error('Invalid execution run backend target');
   return runtimeTarget.kind === 'configuredAcpBackend' ? runtimeTarget.backendId : runtimeTarget.agentId;
+}
+
+export type ReviewCommentAgentActor = Extract<ReviewCommentPrincipalHeaderV1['actor'], { kind: 'agent' }>;
+/** Read by the Action bridge for each call; an external ingress resolves its admitted Session asynchronously. */
+export type ReviewCommentAgentActorResolver = () => ReviewCommentAgentActor | null | Promise<ReviewCommentAgentActor | null>;
+
+/** The one Review comment Agent identity for a Session running this backend. */
+export function resolveReviewCommentAgentActor(
+  backendTarget: BackendTargetRefV1 | BackendTargetRefV2Input,
+  sessionId: string,
+): ReviewCommentAgentActor {
+  return { kind: 'agent', agentId: resolveExecutionRunPublicBackendId(backendTarget), sessionId };
 }
 
 export function matchesExecutionRunLegacyBackendId(

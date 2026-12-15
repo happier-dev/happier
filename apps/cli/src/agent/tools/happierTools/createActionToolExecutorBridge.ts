@@ -17,6 +17,7 @@ import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { normalizeExecutionRunToolResult } from './executionRunToolResult';
+import type { ReviewCommentAgentActorResolver } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -143,7 +144,7 @@ async function buildActionExecutorContext(params: Readonly<{
   actionsSettings?: ActionsSettingsV1 | null;
   expectedContributorOccurrenceId?: string;
   sessionListAccess?: 'current_session' | 'led_subtree';
-  resolveReviewCommentActor?: (() => Extract<ReviewCommentPrincipalHeaderV1['actor'], { kind: 'agent' }> | null) | null;
+  resolveReviewCommentActor?: ReviewCommentAgentActorResolver | null;
 }>): Promise<Readonly<{
   defaultSessionId?: string;
   defaultSessionMachineId?: string | null;
@@ -168,7 +169,6 @@ async function buildActionExecutorContext(params: Readonly<{
 }>> {
   const shouldReadCallerPermissionMode = (params.surface === 'agent' || params.surface === 'voice')
     && typeof params.resolveCallerPermissionMode === 'function';
-  const reviewActor = params.surface !== 'cli' ? params.resolveReviewCommentActor?.() : null;
   const hasActiveTurnPermissionWitnessResolver =
     params.surface !== 'cli'
     && typeof params.resolveActiveTurnPermissionWitness === 'function';
@@ -180,7 +180,7 @@ async function buildActionExecutorContext(params: Readonly<{
   let activeInputId: string | null = null;
   let nativeRealtimeInput = false;
   let admissionSignal: AbortSignal | undefined;
-  const [resolvedCallerPermissionMode, witnessOutcome] = await Promise.all([
+  const [resolvedCallerPermissionMode, witnessOutcome, reviewActor] = await Promise.all([
     shouldReadCallerPermissionMode ? params.resolveCallerPermissionMode!() : null,
     hasActiveTurnPermissionWitnessResolver
       ? Promise.resolve()
@@ -188,6 +188,7 @@ async function buildActionExecutorContext(params: Readonly<{
           .then((value) => ({ ok: true as const, value }))
           .catch(() => ({ ok: false as const }))
       : null,
+    params.surface !== 'cli' ? params.resolveReviewCommentActor?.() ?? null : null,
   ]);
   callerPermissionMode = resolvedCallerPermissionMode;
   if (witnessOutcome) {
@@ -374,8 +375,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
   getActionsSettings?: (() => ActionsSettingsV1 | null) | null;
   resolveCallerPermissionMode?: (() => Promise<string | null> | string | null) | null;
   resolveActiveTurnPermissionWitness?: (() => Promise<unknown> | unknown) | null;
-  /** Reads identity from the live host Session client, never tool arguments. */
-  resolveReviewCommentActor?: (() => Extract<ReviewCommentPrincipalHeaderV1['actor'], { kind: 'agent' }> | null) | null;
+  /** Reads the caller's admitted Session identity (live host client or ingress binding), never tool arguments. */
+  resolveReviewCommentActor?: ReviewCommentAgentActorResolver | null;
   sessionInputVia?: 'action' | 'mcp';
   sessionAgentSpawnPolicyV1?: unknown;
   getSessionAgentSpawnPolicyV1?: ((signal?: AbortSignal) => unknown) | null;

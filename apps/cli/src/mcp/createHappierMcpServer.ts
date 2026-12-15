@@ -66,7 +66,7 @@ import {
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
-import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { resolveExecutionRunPublicBackendId, resolveReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -997,7 +997,7 @@ function createHappierMcpToolRuntime(
       : resolveLiveClientActiveTurnPermissionWitness(client),
     resolveReviewCommentActor: () => {
       const target = resolveLiveClientBackendTarget(client);
-      return target ? { kind: 'agent', agentId: resolveExecutionRunPublicBackendId(target), sessionId: client.sessionId } : null;
+      return target ? resolveReviewCommentAgentActor(target, client.sessionId) : null;
     },
     sessionInputVia: opts?.sessionInputVia ?? 'mcp',
     resolveRuntimeRunId: () => {

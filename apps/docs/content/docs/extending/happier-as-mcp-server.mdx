@@ -516,6 +516,8 @@ Some tools operate on a **specific session**, and some operate on the **current/
 
 For deterministic automations, prefer passing an explicit `sessionId`.
 
+In unreleased 0.3 development, Review comment tools (`reviews_comments_*`) act as the agent of the `--session` Session. Happier first checks that your account can open that Session. Without `--session`, these tools are refused with `review_comment_permission_denied`. They are also refused when your account can't open the Session, or when you pass a different `sessionId`.
+
 ### Session ids and prefixes
 
 When a tool accepts `sessionId`, it generally accepts either:

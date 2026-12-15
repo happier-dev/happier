@@ -14,6 +14,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { resolveFilesystemTransferCustodyFailure } from '@/session/actions/filesystemTransferCustody';
 import { createPatPublicActionMcpExecutor } from '@/session/actions/patPublicActionExecutor';
+import type { ReviewCommentAgentActorResolver } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
 import { listHappierMcpToolNames, registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
@@ -58,6 +59,8 @@ export function assembleExternalMcpServer(params: Readonly<{
     execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
   }>;
   getDefaultSessionAddress: () => Readonly<{ serverId: string; sessionId: string }> | null;
+  /** The bound Session's admitted Agent identity; absent where this ingress cannot sign one. */
+  resolveReviewCommentActor?: ReviewCommentAgentActorResolver;
   onClose?: () => Promise<void>;
 }>): Readonly<{ mcp: McpServer; toolNames: string[] }> {
   const toolSurface = 'mcp' as const;
@@ -100,6 +103,7 @@ export function assembleExternalMcpServer(params: Readonly<{
     resolveSessionListAccess: (defaultSessionId) => (
       params.getDefaultSessionAddress()?.sessionId === defaultSessionId ? 'current_session' : undefined
     ),
+    ...(params.resolveReviewCommentActor ? { resolveReviewCommentActor: params.resolveReviewCommentActor } : {}),
   });
 
   registerHappierMcpResources(mcp, {

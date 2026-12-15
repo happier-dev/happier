@@ -113,7 +113,7 @@ import type { RegisteredSessionStateFieldMutationV1 } from '@/api/session/client
 import type { VoiceAgentTranscriptTurnCommitParams } from '@/api/session/client/transcript/sessionClientTranscriptApi';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createCommittedExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
-import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { resolveReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -1277,7 +1277,7 @@ export function registerSessionClientRuntimeHandlers(
         serverId: approvalServerId,
         resolveReviewCommentActor: () => {
             const target = params.session?.getBackendTarget?.();
-            return target ? { kind: 'agent', agentId: resolveExecutionRunPublicBackendId(target), sessionId: params.sessionId } : null;
+            return target ? resolveReviewCommentAgentActor(target, params.sessionId) : null;
         },
         sessionList,
         ...(runtimeAccountId ? { runtimeAccountId } : {}),

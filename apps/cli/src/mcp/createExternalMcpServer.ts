@@ -21,7 +21,8 @@ import { readControllerDeploymentDispatch } from '@/session/actions/controllerDe
 import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
+import { resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
+import { resolveReviewCommentAgentActor, type ReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { createDaemonPluginActionExecutor, readsDaemonNotificationCatalog, type PluginActionExecutionRequestOwner } from '@/session/actions/createDaemonPluginActionExecutor';
 import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';
 import {
@@ -103,6 +104,30 @@ export function createExternalMcpServer(params: Readonly<{
     const sessionId = normalizeId(params.defaultSessionId);
     return sessionId ? { serverId, sessionId } : null;
   })();
+  // The stdio caller acts as an Agent of its bound Session. The caller-Session
+  // owner admits that binding once per Session with this Account's credentials;
+  // a Session it cannot open yields no Agent, so Review dispatch refuses.
+  const admittedReviewActors = new Map<string, Promise<ReviewCommentAgentActor | null>>();
+  const resolveReviewCommentActor = () => {
+    const sessionId = defaultSessionAddress?.sessionId;
+    if (!sessionId) return null;
+    const held = admittedReviewActors.get(sessionId);
+    if (held) return held;
+    const admitted = resolveCliActionCallerSession({
+      context: { defaultSessionId: sessionId }, credentials: params.credentials, boundSessionId: sessionId,
+      resolveTransportForSession: (idOrPrefix, signal) => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () =>
+        resolveSessionTransportContext({ reason: 'session-action', credentials: params.credentials, idOrPrefix, exact: true,
+          serverFeaturesSnapshot: await resolveServerFeaturesSnapshot(), ...(signal ? { signal } : {}) })),
+    }).then(session => session?.backendTarget ? resolveReviewCommentAgentActor(session.backendTarget, sessionId) : null, error => {
+      logger.warnLocalFile('[happierMCP] Bound Session admission failed', {
+        sessionId, code: error instanceof Error && 'code' in error ? String(error.code) : 'unknown' });
+      return null;
+    });
+    admittedReviewActors.set(sessionId, admitted);
+    // Only an admitted Agent is held; a refused or failed binding is admitted again on the next call.
+    void admitted.then(actor => { if (!actor) admittedReviewActors.delete(sessionId); });
+    return admitted;
+  };
   const daemonRelayUnavailable = (actionId: string, cause: 'target_absent' | 'request_failed') => {
     logger.warnLocalFile('[happierMCP] Action daemon relay unavailable', {
       actionId,
@@ -396,5 +421,6 @@ export function createExternalMcpServer(params: Readonly<{
     usesApiToken: false,
     executor,
     getDefaultSessionAddress: () => defaultSessionAddress,
+    resolveReviewCommentActor,
   });
 }
