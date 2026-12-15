@@ -267,7 +267,7 @@ export class MessageQueue2<Mode, Message = string> {
   private firstEligibleIndex(accepts?: MessageEligibility): number {
     return accepts
       ? this.queue.findIndex((item) => accepts(item.pendingProviderAction))
-      : this.queue.length > 0 ? 0 : -1;
+      : this.size() > 0 ? 0 : -1;
   }
 
   private settleWaiter(hasMessages: boolean): void {

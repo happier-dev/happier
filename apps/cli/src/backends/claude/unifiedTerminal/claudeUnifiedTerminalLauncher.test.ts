@@ -167,6 +167,14 @@ function createSession(overrides: Readonly<{
   startedBy?: Session['startedBy'];
 }> = {}): Session {
   let metadata: unknown = overrides.metadata ?? {};
+  const messageQueue = overrides.messageQueue ?? new MessageQueue2<EnhancedMode>(() => 'mode');
+  if (!overrides.messageQueue) {
+    // Legacy park/relaunch scenarios script queue reads and observe handback.
+    vi.spyOn(messageQueue, 'size');
+    vi.spyOn(messageQueue, 'waitForMessagesSignal').mockImplementation(waitUntilAborted);
+    vi.spyOn(messageQueue, 'waitForMessagesAndGetAsString');
+    vi.spyOn(messageQueue, 'unshift').mockImplementation(() => {});
+  }
   const fixture = {
     path: overrides.path ?? '/workspace/project',
     client: {
@@ -227,12 +235,6 @@ function createSession(overrides: Readonly<{
     terminalRuntime: overrides.terminalRuntime ?? null,
     hookSettingsPath: undefined,
     hookPluginDir: null,
-    queue: overrides.messageQueue ?? {
-      size: vi.fn(() => 0),
-      waitForMessagesSignal: vi.fn(waitUntilAborted),
-      waitForMessagesAndGetAsString: vi.fn(),
-      unshift: vi.fn(),
-    },
     getOrCreateHappierMcpBridge: vi.fn(async () => ({ mcpConfigJson: '{}' })),
     addClaudeSessionHookCallback: vi.fn(),
     removeClaudeSessionHookCallback: vi.fn(),
@@ -252,7 +254,7 @@ function createSession(overrides: Readonly<{
     path: fixture.path,
     logPath: '/tmp/claude-unified-launcher.log',
     sessionId: overrides.sessionId === undefined ? 'claude-session-id' : overrides.sessionId,
-    messageQueue: overrides.messageQueue ?? new MessageQueue2<EnhancedMode>(() => 'mode'),
+    messageQueue,
     onModeChange: () => {},
     hookSettingsPath: '/tmp/hooks.json',
     startedBy: overrides.startedBy,
