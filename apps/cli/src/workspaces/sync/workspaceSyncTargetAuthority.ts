@@ -562,6 +562,14 @@ function typeConflictStageFailure(error: unknown, step: ConflictStageStep, opera
   return Object.assign(new Error(`Reviewed workspace conflict staging failed during ${step}`), { code, failureCause });
 }
 
+function reportConflictMaterialCleanup(error: unknown, operationId: string, resource: 'stage' | 'export'): void {
+  try {
+    logger.warnLocalFile('[Workspace Sync] Conflict material cleanup failed', {
+      operationId, resource, failureCause: projectActionFailureCauseV1(error, undefined, { allowUnknownErrorCode: true }),
+    });
+  } catch { /* Diagnostics cannot replace the settled outcome. */ }
+}
+
 function authorityError(code: string, message: string, workspaceSyncIngressRefusal?:
   | 'workspace_placement_mismatch' | 'endpoint_unavailable' | 'authority_closing'
   | 'ingress_active' | 'agent_aborted' | 'authorization_expired' | 'identity_incomplete'
@@ -2271,12 +2279,13 @@ export function createWorkspaceSyncTargetAuthority(
     if (stagedResolutions.has(stagedKey)) {
       throw authorityError('conflict_changed', 'Reviewed workspace conflict material is already staged for this endpoint');
     }
-    const directory = await requireResolutionDirectory();
-    const stagingDirectory = await mkdtemp(join(directory, 'stage-'));
+    let stagingDirectory: string | undefined;
     let remote: Awaited<ReturnType<NonNullable<typeof dependencies.requestResolutionExport>>> | null = null;
     let step: ConflictStageStep = 'prepare';
     const payloadSteps = new WeakMap<object, ConflictStageStep>();
     try {
+      const directory = await requireResolutionDirectory();
+      stagingDirectory = await mkdtemp(join(directory, 'stage-'));
       const exported = await dependencies.requestResolutionExport({ ...request, ...(signal ? { signal } : {}) });
       remote = exported;
       step = 'materialize';
@@ -2307,13 +2316,23 @@ export function createWorkspaceSyncTargetAuthority(
       });
     } catch (error) {
       stagedResolutions.delete(stagedKey);
-      await rm(stagingDirectory, { recursive: true, force: true });
-      throw typeConflictStageFailure(error,
+      const failure = typeConflictStageFailure(error,
         (error && typeof error === 'object' ? payloadSteps.get(error) : undefined) ?? step, request.operationId);
+      if (stagingDirectory) {
+        await rm(stagingDirectory, { recursive: true, force: true }).catch((cleanupError: unknown) =>
+          reportConflictMaterialCleanup(cleanupError, request.operationId, 'stage'));
+      }
+      throw failure;
     } finally {
       // The finite-transfer owner also expires an unreleased export. Failure
       // to release it cannot invalidate already verified target material.
-      await remote?.release().catch(() => undefined);
+      if (remote) {
+        try {
+          await remote.release();
+        } catch (cleanupError) {
+          reportConflictMaterialCleanup(cleanupError, request.operationId, 'export');
+        }
+      }
     }
   };
   const applyStagedConflictResolutionHere = async (
@@ -2346,7 +2365,8 @@ export function createWorkspaceSyncTargetAuthority(
     });
     if (outcome.status !== 'recovery_needed') {
       stagedResolutions.delete(stagedKey);
-      await rm(staged.stagingDirectory, { recursive: true, force: true });
+      await rm(staged.stagingDirectory, { recursive: true, force: true }).catch((cleanupError: unknown) =>
+        reportConflictMaterialCleanup(cleanupError, request.operationId, 'stage'));
     }
     return WorkspaceSyncTargetConflictApplyResultV1Schema.parse(outcome);
   };

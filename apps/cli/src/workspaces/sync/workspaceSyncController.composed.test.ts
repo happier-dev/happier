@@ -4,6 +4,7 @@ import { deriveWorkspaceSyncConflictAsidePaths } from '@happier-dev/protocol';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
 import { deriveWorkspaceSyncEndpointId, type MutagenControlCommandV1, type MutagenSessionSummaryV1 } from './transport/workspaceSyncBrokerProtocol';
 import { access, mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import * as fileSystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -13,6 +14,8 @@ import { createHash } from 'node:crypto';
 import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import { createWorkspaceSyncMutagenAdapter } from './workspaceSyncMutagenAdapter';
 import { createMutagenChangeWaitBoundary } from './transport/workspaceSyncBrokerClient.testkit';
+import { logger } from '@/ui/logger';
+import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
 import { createWorkspaceSyncTargetAuthority } from './workspaceSyncTargetAuthority';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
@@ -241,6 +244,122 @@ describe('WorkspaceSyncController', () => {
       expect(stagedReads).toEqual([...new Set(stagedReads)]);
       expect(authorizations).toEqual(['admitted-facts']);
     } finally { await controller.shutdown(); await rm(fixture, { recursive: true, force: true }); }
+  });
+
+  it.each(['setup', 'stage-and-cleanup', 'applied-and-cleanup'] as const)('settles registered conflict Apply when %s fails', async failure => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-apply-stage-'));
+    const sourceRoot = join(fixture, 'source');
+    const targetRoot = join(fixture, 'target');
+    const materialDirectory = join(fixture, 'resolution');
+    const path = 'value.bin';
+    const targetPath = join(targetRoot, path);
+    await Promise.all([mkdir(sourceRoot), mkdir(targetRoot)]);
+    await Promise.all([writeFile(join(sourceRoot, path), 'source'), writeFile(targetPath, 'target')]);
+    const snapshot: ActiveProjectAccountRowsSnapshot = {
+      ...parseProjectAccountSnapshotV1({ workspaceRefs: [
+        { id: 'a', serverId: 'home', machineId: 'm1', rootPath: sourceRoot, createdAtMs: 1 },
+        { id: 'b', serverId: 'home', machineId: 'm1', rootPath: targetRoot, createdAtMs: 1 },
+      ], relationships: [definition] }),
+      source: 'network', accountMode: 'plain', graphRevision: 1, loadedAtMs: 1, organizations: [], rows: [], scopeKey: 'account-1',
+    };
+    const resolveWorkspaceRef = (id: string) => resolveWorkspaceRefById(snapshot.workspaceRefs, id, 'home');
+    const authorize = createWorkspaceSyncConflictResolutionAuthorizer();
+    const unused = async (): Promise<never> => { throw new Error('Unexpected unrelated RPC'); };
+    const authority: ReturnType<typeof createWorkspaceSyncTargetAuthority> = createWorkspaceSyncTargetAuthority({
+      localServerId: 'home', localMachineId: 'm1', getProjectSnapshot: () => snapshot,
+      callMachineRpc: unused,
+      resolutionMaterialDirectory: materialDirectory,
+      resolveLocalResolutionEndpoint: async (relationshipId, ref) => controller.resolveLocalResolutionEndpoint(relationshipId, ref),
+      assertConflictResolutionAuthorized: authorize,
+      requestResolutionExport: async ({ signal: _signal, ...request }) => {
+        if (failure === 'stage-and-cleanup') {
+          throw Object.assign(new Error('Source Machine is offline'), { code: 'peer_unavailable' });
+        }
+        const exported = await authority.prepareConflictResolutionExport(request);
+        return {
+          requestPayload: async ({ transferId, destinationPath }) => {
+            const payload = transferId === request.operationId
+              ? exported.payloadSource
+              : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: {} });
+            await writeTransferPayloadSourceToFile({ source: payload, destinationPath });
+          },
+          release: async () => { await exported.payloadSource.dispose?.(); },
+        };
+      },
+    });
+    let native: MutagenSessionSummaryV1 = {
+      identifier: 'native-r1', name: 'r1', labels: {},
+      alpha: { protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'alpha'), path: '', state: status.endpointStates.alpha },
+      beta: { protocol: 'external', host: deriveWorkspaceSyncEndpointId('r1', 'beta'), path: '', state: status.endpointStates.beta },
+      mode: 'one-way-safe', paused: false, status: 'watching', successfulCycles: 1, conflictCount: 0,
+    };
+    const controller: WorkspaceSyncController = new WorkspaceSyncController({
+      // The Mutagen process and transfer carrier are the system boundaries.
+      adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef, send: async command => {
+        if (command.t === 'list') return { sessions: [], nextCursor: null };
+        if (command.t === 'terminate') return null;
+        if (command.t === 'create') native = { ...native, labels: command.session.labels };
+        if (command.t === 'pause') native = { ...native, paused: true };
+        if (command.t === 'resume') native = { ...native, paused: false };
+        return native;
+      } }),
+      lifecycle: lifecycle(), localMachineId: 'm1', localServerId: 'home', resolveWorkspaceRef,
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
+      resolveAllRelationshipDefinitions: () => snapshot.relationships,
+      assertConflictResolutionAuthorized: authorize,
+      stageConflictResolutionAtTarget: authority.stageConflictResolutionAtTarget,
+      applyStagedConflictResolutionAtTarget: authority.applyStagedConflictResolutionAtTarget,
+      releaseConflictResolutionCaptureAtSource: authority.releaseConflictResolutionCaptureAtSource,
+    });
+    const manager = new RpcHandlerManager({ scopePrefix: 'm1', encryptionMode: 'plain', logger: () => {} });
+    registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: manager, service: {
+      controller, assertConflictResolutionAuthorized: authorize,
+      relationshipOwner: { setEnabled: unused, stop: unused, create: unused },
+      prepareBetween: unused, readFileAtTarget: unused, observeEntryAtTarget: unused,
+      preflightHandoffTargetReplacement: unused, prepareBootstrapAtTarget: unused,
+      releaseBootstrapAtTarget: unused, inspectRetiredState: unused,
+    } });
+    const expected = (bytes: string) => ({
+      kind: 'file' as const, digest: createHash('sha1').update(bytes).digest('hex'), executable: false, size: bytes.length,
+    });
+    const actionInput = {
+      controllerMachineId: 'm1', hubWorkspaceRefId: 'a', path,
+      source: { workspaceRefId: 'a', expected: expected('source') },
+      targets: [{ workspaceRefId: 'b', expected: expected('target') }],
+      relationshipIds: ['r1'], strategy: 'use_source' as const,
+    };
+    const warn = vi.spyOn(logger, 'warnLocalFile');
+    const remove = fileSystem.rm;
+    const removeStage = vi.spyOn(fileSystem, 'rm').mockImplementation(async (file, options) => {
+      if (failure !== 'setup' && String(file).startsWith(join(materialDirectory, 'stage-'))) {
+        throw Object.assign(new Error('Stage directory is busy'), { code: 'EBUSY' });
+      }
+      await remove(file, options);
+    });
+    try {
+      await controller.ensure(definition);
+      if (failure === 'setup') await writeFile(materialDirectory, 'blocks creation of the material directory');
+      const reply = await manager.handleRequest({
+        method: `m1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE}`,
+        params: { actionReceiptId: 'approved-stage', actionInput },
+      });
+      const endpoint = failure === 'setup'
+        ? { status: 'failed', errorCode: 'conflict_stage_prepare_failed' }
+        : { status: failure === 'applied-and-cleanup' ? 'applied' : 'offline' };
+      await expect(readFile(targetPath, 'utf8')).resolves.toBe(failure === 'applied-and-cleanup' ? 'source' : 'target');
+      expect(reply).toMatchObject({ endpoints: [{ workspaceRefId: 'b', ...endpoint }] });
+      if (failure !== 'setup') {
+        expect(warn).toHaveBeenCalledWith('[Workspace Sync] Conflict material cleanup failed', expect.objectContaining({
+          operationId: expect.any(String), failureCause: expect.objectContaining({ errorCode: 'EBUSY' }),
+        }));
+      }
+    } finally {
+      removeStage.mockRestore();
+      warn.mockRestore();
+      await controller.shutdown();
+      await authority.releaseAllRetainedBootstraps();
+      await rm(fixture, { recursive: true, force: true });
+    }
   });
 
   it.each([false, true])('flushes its exact admitted definition and endpoints (warm=%s)', async warm => {
