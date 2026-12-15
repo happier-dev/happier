@@ -78,8 +78,12 @@ import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorizatio
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
-import { MachineProcessesStartAgainResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
-import { readProcessCensus } from '@/processes/census/processCensus';
+import { createProcessActionExecutor } from '@/daemon/processes/actions/processActionExecutor';
+import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
+import type { HappierProcessRoot } from '@/daemon/processes/ownership/types';
+import { processRef } from '@/daemon/processes/view/processRef';
+import { createLeftBehindTracker } from '@/daemon/processes/leftBehind/leftBehindTracker';
+import { MachineProcessesKillInputV1Schema, MachineProcessesStartAgainInputV1Schema, MachineProcessesStopInputV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { listHappierProcessRoots } from '@/daemon/processes/roots/listHappierProcessRoots';
 import type { ProjectServicePlacementV1 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
 import type { MachinePoolPrivateViewV1 } from '@happier-dev/protocol/machines/pools/v1';
@@ -2206,41 +2210,94 @@ describe('accepted Project Service declaration starter', () => {
         assertActionOutputContract('localServices.launcher.snapshot', await f.routes.getSnapshot());
     });
 
-    it.each([false, true])('reuses the original reviewed service Start after Stop, with changed definition=%s', async changed => {
+    it.each(['unchanged', 'changed', 'person stopped', 'person killed process', 'person killed tree'] as const)(
+        'reuses the original reviewed service Start from an agent Session after the service ended (%s)', async scenario => {
         const f = await fixture();
         const review = await f.selectStart();
         expect(review).toMatchObject({ reviewedEffectDigest: expect.any(String) });
-        if (!review.reviewedEffectDigest) throw new Error('Original Start review did not produce a digest');
         const original = { ...f.request, expectedEffectDigest: review.reviewedEffectDigest };
         expect(await f.routes.startTarget!(original, f.ingress, f.context)).toMatchObject({ status: 'succeeded' });
-        const target = f.owner.readResourceTargets()[0];
-        if (!target) throw new Error('Started service root is unavailable');
-        const adapters = createProcessActionOwnerAdapters({ readServiceTargets: () => f.owner.readResourceTargets(),
-            startService: f.routes.startTarget });
-        const census = await readProcessCensus({ freshness: 'fresh', pids: [target.root.pid] });
-        if (census.status !== 'ok') throw new Error('Native service identity unavailable');
-        const native = census.rows.find(row => row.pid === target.root.pid);
-        if (!native) throw new Error('Native service root unavailable');
-        const root = listHappierProcessRoots({ snapshot: census,
-            managedServices: [{ ...adapters.captureServiceRoot(target), start: native.start }] })
-            .find(root => root.owner.kind === 'service');
+        const managed = () => f.owner.readResourceTargets();
+        const adapters = createProcessActionOwnerAdapters({ readServiceTargets: managed, startService: f.routes.startTarget });
+        const ended: HappierProcessRoot[] = [];
+        const ownership = createProcessOwnershipRuntime({ daemonScopeKey: '123456789abc',
+            listRoots(snapshot) {
+                return listHappierProcessRoots({ snapshot, endedRoots: ended,
+                    managedServices: managed().flatMap(target => {
+                        const native = snapshot.rows.find(row => row.pid === target.root.pid);
+                        return native ? [{ ...adapters.captureServiceRoot(target), start: native.start }] : [];
+                    }) });
+            },
+        });
+        const processes = createProcessActionExecutor({ ...adapters, ownership, leftBehind: createLeftBehindTracker(),
+            allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'owner' }),
+            onRootEnded(root) { ended.push({ ...root, live: false }); },
+        });
+        const requester = { accountId: 'owner', isCustodian: true };
+        let proposals = 0;
+        const executor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            prepareLocalServiceStartApproval: ({ input, context, executeCanonicalAction }) =>
+                f.routes.prepareStartApproval!(input, f.ingress, context, executeCanonicalAction),
+            approvalsCreate: async () => ({ artifactId: `start-review-${++proposals}` }),
+            machineProcessesAction: ({ actionId, input, context, signal }) => {
+                const execution = { actionContext: context, signal, rpcContext: f.ingress };
+                if (actionId === 'machines.processes.stop') {
+                    return processes.executeStop(MachineProcessesStopInputV1Schema.parse(input), requester, execution);
+                }
+                if (actionId === 'machines.processes.kill') {
+                    return processes.executeKill(MachineProcessesKillInputV1Schema.parse(input), requester, execution);
+                }
+                return processes.startAgain(MachineProcessesStartAgainInputV1Schema.parse(input), requester, execution);
+            },
+        });
+        const agent = { ...f.context, surface: 'agent' as const, runtimeAccountId: 'owner',
+            actionsSettings: normalizeActionsSettingsV1({ ...f.context.actionsSettings,
+                approvalWaivedSurfaces: { 'machines.processes.stop': ['agent'] } }),
+            defaultSessionId: 'agent-session', defaultSessionMachineId: original.machineId,
+            actionCaller: { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+        };
+        const person = { ...agent, surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const view = await ownership.readOwners({ freshness: 'fresh' });
+        const root = view.status === 'ok' ? view.roots.find(row => row.owner.kind === 'service') : undefined;
         if (!root) throw new Error('Service root did not join its native generation');
-        await adapters.stopOwner(root, {});
-        expect(f.owner.readResourceTargets()).toEqual([]);
-        if (changed) await writeFile(join(f.root, '.happier/project.json'), JSON.stringify({ ...f.manifest,
+        const input = { machineId: original.machineId, ref: processRef(root.pid, root.start) };
+        const ending = { machineId: input.machineId, targets: [{ ref: input.ref, expect: { level: 'proven', owner: root.owner } }] };
+        const personEnded = scenario.startsWith('person ');
+        const endedResult = scenario === 'person killed tree' || scenario === 'person killed process'
+            ? await executor.execute('machines.processes.kill', { ...ending, tree: scenario === 'person killed tree' },
+                { ...person, presentUserConfirmation: { actionId: 'machines.processes.kill' } })
+            : await executor.execute('machines.processes.stop', ending, personEnded ? person : agent);
+        expect(endedResult).toMatchObject({ ok: true, result: { status: 'ended' } });
+        if (scenario === 'changed') await writeFile(join(f.root, '.happier/project.json'), JSON.stringify({ ...f.manifest,
             services: { worker: { source: { kind: 'command', command: `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 2000)"` } } },
         }));
-        const result = await adapters.startOwner(root, {
-            rpcContext: { ...f.ingress, transportRequestId: 'process-start-again' },
-            actionContext: { ...f.context, actionRequestId: 'process-start-again' },
-        });
-        if (changed) expect(result).toMatchObject({ status: 'refused', reasonCode: 'project_service_effect_changed',
-            serviceStart: { request: original, response: { protocolVersion: 1, machineId: original.machineId, targetId: original.targetId,
-                status: 'denied', reasonCode: 'project_service_effect_changed', reviewedEffect: expect.anything(), reviewedEffectDigest: expect.any(String) } },
-        });
-        else expect(result).toEqual({ status: 'started' });
-        expect(MachineProcessesStartAgainResultV1Schema.safeParse(result).success).toBe(true);
-        expect(f.owner.listProjectServices()).toHaveLength(changed ? 0 : 1);
+        const result = await executor.execute('machines.processes.startAgain', input, { ...agent, actionRequestId: 'agent-start-again' });
+        if (scenario === 'unchanged') {
+            expect(result).toMatchObject({ ok: true, result: { status: 'started' } });
+            expect(proposals).toBe(0);
+            expect(managed().filter(target => target.root.pid !== root.pid)).toHaveLength(1);
+            expect(managed().every(target => target.root.pid !== root.pid)).toBe(true);
+            return;
+        }
+        const reasonCode = scenario === 'changed' ? 'project_service_effect_changed' : 'project_service_effect_review_required';
+        expect(result).toMatchObject({ ok: true, result: { status: 'refused', reasonCode,
+            serviceStart: { request: original, response: { status: 'denied', reasonCode,
+                reviewedEffect: expect.anything(), reviewedEffectDigest: expect.any(String) } },
+        } });
+        const subsequentLaunches = () => managed().filter(target => target.root.pid !== root.pid);
+        expect(subsequentLaunches()).toEqual([]);
+        if (personEnded) {
+            expect(await executor.execute('localServices.launcher.start', original,
+                { ...agent, actionRequestId: 'agent-launcher-review' }))
+                .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            expect(proposals).toBe(1);
+            expect(subsequentLaunches()).toEqual([]);
+            expect(await executor.execute('machines.processes.startAgain', input,
+                { ...person, actionRequestId: 'person-start-again' }))
+                .toMatchObject({ ok: true, result: { status: 'started' } });
+            expect(subsequentLaunches()).toHaveLength(1);
+        }
     });
 
     it('reviews portable Home worker Services through the real source/preparation ports without widening binding or custody', async () => {

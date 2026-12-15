@@ -16,11 +16,13 @@ export type HappierProcessRoot = Readonly<{
     /** Linux's persisted witness is boot-relative; compare in that clock domain. */
     ownerCreatedStartTimeMs?: number;
     endedAtMs?: number;
+    /** A present person's verified Stop holds unattended restart of this generation. */
+    stoppedByPresentPerson?: true;
     workspacePath?: string;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
     containment?: Readonly<{ kind: 'linux_unit' | 'linux_container'; prefix: string }> | Readonly<{ kind: 'windows_job'; name: string }>;
     stop?: () => void | Promise<unknown>;
-    startAgain?: (execution: ProcessActionExecution) => Promise<MachineProcessesStartAgainResultV1>;
+    startAgain?: (execution: ProcessActionExecution, requireReview?: boolean) => Promise<MachineProcessesStartAgainResultV1>;
 }>;
 export type ProcessEvidenceReasonCode =
     | 'linux_scope' | 'linux_container' | 'windows_job' | 'macos_no_fence' | 'no_systemd_user_manager' | 'job_join_failed'

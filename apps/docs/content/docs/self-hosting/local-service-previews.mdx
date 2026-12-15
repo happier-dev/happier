@@ -227,12 +227,12 @@ termination, including whether it is still the expected process and listening
 on that port. If the listener is the terminal's own shell, freeing the port asks
 you to confirm that this closes the terminal.
 
-**Start again** reuses the service definition reviewed at its original start.
-A changed definition is refused until the existing service-start review has
-shown the actual new effect and you accept it. Declining starts nothing.
-Agent requests through Processes ask by default, just as a direct service
-start does. A refused start is shown as a failure. These development
-contracts do not certify the integrated authenticated restart journey.
+An agent can use **Start again** without asking when the launch owner finds
+the same reviewed effect and you have not stopped that process yourself.
+If the effect changed or you stopped the process, the agent needs approval
+through the existing service-start review. Declining starts nothing. You
+can use **Start again** yourself to clear your Stop. Opening a Browser again
+still requires the agent to ask through the normal Browser open Action.
 
 ## Turn on private previews
 

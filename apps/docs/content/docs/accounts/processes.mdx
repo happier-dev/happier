@@ -96,8 +96,11 @@ automatic-resume setting. Resource Stops from widgets, Guard, Storage holder
 cleanup and the machine's Runs section use the same behavior. **Stop session**
 from session Info and CLI Stop instead keep the session from starting again on its own
 until you resume it or a message is sent to it (from you, an agent or an automation); a resource Stop does not clear an existing hold. **Start again** can restart
-supported service or browser work; it is not a way to relaunch every arbitrary
-process.
+supported service or Browser work. An agent can start a service again when the
+launch owner finds the same reviewed effect and you did not stop that process.
+After your Stop or a change to the effect, the agent needs approval through the
+service launcher. An agent also needs approval through the Browser open Action
+to reopen a Browser.
 
 **Kill process…** and **Kill tree…** ask you to review the consequence, including
 unsaved work. A session tree offers **Stop session instead** as the gentler

@@ -68,7 +68,6 @@ const corridorActionIds = ACTION_IDS.filter(id => /^machines\.(managed\.|presets
 // own-UI native confirmation from approval Artifacts. Automation still asks.
 describe('Corridor C approval defaults', () => {
   it.each([
-    ['machines.processes.startAgain', { machineId: 'worker', ref: 'retained-service' }],
     ['localServices.launcher.start', { machineId: 'worker', targetId: 'service' }],
     ['machines.local.service.autostart.set', { serverId: 'home', autostart: 'at-login' }],
     ['settings.set', { anchor: 'desktop.startOnLogin', value: true }],
@@ -80,6 +79,16 @@ describe('Corridor C approval defaults', () => {
     const ownUi = resolveActionApprovalRouting({ ...args, context: { surface: 'ui', authority: 'present_user' } });
     expect(ownUi.required).toBe(false);
     expect(ownUi.uiConfirmationRequired).not.toBe(true);
+  });
+
+  it('lets the Machine owner resolve a retained process and preserves explicit Ask', () => {
+    const actionId = 'machines.processes.startAgain';
+    const args = { actionId, spec: getActionSpec(actionId), input: { machineId: 'worker', ref: 'retained-service' },
+      context: { surface: 'agent', authority: 'account_automation' } } as const;
+    expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(false);
+    expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({
+      v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+    }) }).required).toBe(true);
   });
 
   it.each(['agent', 'mcp', 'cli'] as const)('reads Machine Security through %s without a default person confirmation', surface => {

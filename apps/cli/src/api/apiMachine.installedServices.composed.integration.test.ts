@@ -114,14 +114,14 @@ it('opens an owner Project and replays native Service Start through the full dae
     expect(await executor.execute('projects.open', { ...input, source: { kind: 'folder', path: changedDirectory } }, {
         actionRequestId: requestId, presentUserConfirmation: { ...marker },
     })).toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
-    phase = 'ordinary_project_approval';
-    expect(await executor.execute('projects.open', input, { actionRequestId: 'unconfirmed-project-open' }))
-        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+    if (opened.kind !== 'opened') throw new Error('Actual Project acceptance did not settle');
+    phase = 'repeat_project_open_from_owner_ui';
+    expect(await executor.execute('projects.open', input, { actionRequestId: 'repeat-owner-project-open' }))
+        .toMatchObject({ ok: true, result: { kind: 'opened', workspace: opened.workspace } });
     expect(await readProjectAccountRows({ credentials: h.ownerCredentials, serverId: h.serverId,
         selection: { kinds: ['workspace-ref'] } })).toEqual({ ...afterFirstOpen, loadedAtMs: expect.any(Number) });
     expect(opened).toMatchObject({ kind: 'opened', directory: h.directory,
         workspace: { serverId: home, machineId: h.machineId, rootPath: h.directory } });
-    if (opened.kind !== 'opened') throw new Error('Actual Project acceptance did not settle');
     const workspace = opened.workspace;
     phase = 'review_and_start_native_service';
     if (!workspace.workspaceId) throw new Error('Project acceptance omitted canonical Workspace identity');
@@ -255,7 +255,8 @@ it('discloses native Run and registered Service attribution through the installe
         expect(await h.invoke(RPC_METHODS.MACHINES_PROCESSES_STOP, stopRequest)).toMatchObject({ status: 'ended' });
         expect(service.snapshot().state).toBe('stopped');
         await expect.poll(() => isPidPresent(servicePid)).toBe(false);
-        expect(serviceOwner.readResourceTargets().some(target => target.root.pid === servicePid)).toBe(false);
+        expect(serviceOwner.readResourceTargets().find(target => target.root.pid === servicePid)?.root)
+            .toMatchObject({ live: false, requesterWorkAttributionV1: attribution });
     } finally {
         try { await stopService?.(); }
         finally {

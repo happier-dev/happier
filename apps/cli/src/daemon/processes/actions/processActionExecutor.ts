@@ -49,6 +49,7 @@ export type ProcessActionExecutorInput = Readonly<{
     startOwner?: (root: HappierProcessRoot, execution: ProcessActionExecution) => Promise<MachineProcessesStartAgainResultV1>;
     /** Existing root retention consumes only this owner's verified end fact. */
     onRootEnded?: (root: HappierProcessRoot) => void;
+    onPersonRestarted?: (root: HappierProcessRoot) => void;
 }>;
 
 /** Action approval is already decided at the canonical Action ingress. This owner rechecks facts, not approval. */
@@ -56,6 +57,11 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
     const selfPid = input.selfPid ?? process.pid;
     const terminate = input.systemBoundary ? createProcessTreeTerminator(input.systemBoundary) : terminateProcessTree;
     const isCurrent = async (execution: ProcessActionExecution) => !execution.signal?.aborted;
+    const retainEndedRoot = (root: HappierProcessRoot, execution: ProcessActionExecution) => {
+        input.onRootEnded?.(root.owner.kind === 'service' && execution.actionContext?.authority === 'present_user'
+            ? { ...root, stoppedByPresentPerson: true }
+            : root);
+    };
     const withPhysicalStopEffect = async <T>(execution: ProcessActionExecution,
         operation: (execution: ProcessActionExecution) => Promise<T>): Promise<T> => {
         let complete!: () => void;
@@ -241,7 +247,7 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                             : undefined;
                         const survivor = afterNativeByPid.get(current.native.pid);
                         if (root && (survivor ? !equalProcessStart(survivor.start, current.native.start)
-                            : !afterPartialPids?.has(current.native.pid))) input.onRootEnded?.(root);
+                            : !afterPartialPids?.has(current.native.pid))) retainEndedRoot(root, policy ? {} : execution);
                         if (afterPartialPids && [...authorized.keys()].some(pid => !afterNativeByPid.has(pid) && afterPartialPids.has(pid))) {
                             outcomes.push(refused(target.ref, 'termination_unverified')); continue;
                         }
@@ -280,7 +286,7 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                     rootKind: root?.owner.kind === 'terminal' ? 'pty' : role === 'dev_server' ? 'dev_server' : 'process', authorizeSnapshot, authorizeSignal });
                 const nativeOutcome = stopped.outcomes.find(row => row.pid === current.native.pid);
                 if (root && (nativeOutcome?.outcome === 'ended' || lifecycleEnded.has(current.native.pid)
-                    || nativeOutcome?.outcome === 'gone_before' && stopped.status === 'complete')) input.onRootEnded?.(root);
+                    || nativeOutcome?.outcome === 'gone_before' && stopped.status === 'complete')) retainEndedRoot(root, policy ? {} : execution);
                 const unconfirmed = stopped.status !== 'complete' || stopped.outcomes.some(row => row.outcome === 'refused' || row.outcome === 'survived');
                 if (!nativeOutcome) outcomes.push(refused(target.ref, 'termination_unverified'));
                 else if (unconfirmed) outcomes.push(nativeOutcome.outcome === 'refused'
@@ -343,7 +349,7 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                     if (survivor && equalProcessStart(survivor.start, fresh.native.start)) {
                         outcomes.push({ ref: target.ref, outcome: 'survived', reasonCode: 'termination_unverified' });
                     } else {
-                        input.onRootEnded?.(activeRoot);
+                        retainEndedRoot(activeRoot, execution);
                         const ended = endedMemberMemory(members, after);
                         outcomes.push({ ref: target.ref, outcome: 'ended', freedBytes: [...ended.values()].reduce((sum, bytes) => sum + bytes, 0) });
                     }
@@ -390,7 +396,11 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
             if (root.owner.kind === 'session') return { status: 'already_wakes_on_next_message' };
             if (root.owner.kind !== 'service' && root.owner.kind !== 'browser_sidecar' || !input.startOwner) return { status: 'refused', reasonCode: 'not_restartable' };
             if (!await isCurrent(execution)) return { status: 'refused', reasonCode: 'access_denied' };
-            return input.startOwner(root, execution);
+            const result = await input.startOwner(root, execution);
+            if (result.status === 'started' && root.stoppedByPresentPerson && execution.actionContext?.authority === 'present_user') {
+                input.onPersonRestarted?.(root);
+            }
+            return result;
         },
         stopProcess(request: Readonly<{ ref: string; expect: MachineProcessTargetV1['expect']; policy: 'stop'; caller: 'policy' }>) {
             return kill({ machineId: 'policy', tree: false, targets: [{ ref: request.ref, expect: request.expect }] },

@@ -63,15 +63,15 @@ function processSpec<const Id extends MachineProcessesActionId>([id, title, desc
   description,
   safety, sideEffectClass, placements: [], executionPlacement: 'machine',
   ...(sideEffectClass === 'read' ? { originalExecution: { requesterCredentials: 'none' as const } } : {}),
-  // The retained ref can resolve to a service launch. Admission cannot infer its owner from the opaque ref.
-  ...(id === 'machines.processes.startAgain' ? { approvalPolicy: { agentDefault: 'authority' as const, uiConfirmation: 'direct' as const } } : {}),
+  // The Machine resolves the opaque ref. Only an unchanged reviewed service effect can run unattended.
+  ...(id === 'machines.processes.startAgain' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
   ...(id === 'machines.processes.stop' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
   ...(id === 'machines.processes.kill' ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
   toolExposure: { agent: 'discoverable_only' },
   prompting: { agentGuidance: `In a session, machineId defaults to the session's Machine; explicit input wins. ${sideEffectClass === 'read'
     ? 'Read the requester-scoped census before explaining process use. Read machines.guard.get for canonical stop candidates and why other work is kept; do not invent a competing stop heuristic.'
     : id === 'machines.processes.startAgain'
-      ? 'Read the process and its way back first, then start the requested work again. Sessions resume on their next message.'
+      ? 'Read the process and its way back first. An agent can start a service again when the launch owner finds the same reviewed effect and a person did not stop it. Use the launcher review when the effect changed or a person stopped it. Use the normal Browser open Action so it can ask. Sessions resume on their next message.'
       : 'Read machines.processes.list and machines.guard.get first, then check the complete selected set. Propose once through the set Action with every requested target and its expectation, never repeat single-item effects in a loop. The person may choose a subset in the approval UI. Explain what stopping or killing ends, including working or waiting sessions; approval follows this Action’s own user setting.'}` },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     bindings: { rpcMethod, mcpToolName: id.replaceAll('.', '_') },
@@ -101,7 +101,7 @@ function createMachineProcessesActionSpecs() {
   processSpec(['machines.processes.get', 'Read a machine process', 'One process Happier started: what it is, who started it and how sure Happier is.', RPC_METHODS.MACHINES_PROCESSES_GET, 'get', 'read', 'safe']),
   processSpec(['machines.processes.check', 'Check machine processes', 'Looks again at the chosen processes right before acting, so nothing changed underneath.', RPC_METHODS.MACHINES_PROCESSES_CHECK, 'check', 'read', 'safe']),
   processSpec(['machines.processes.stop', 'Stop a process or dev server', 'Stops only what Happier started, gently, and checks again at the moment it runs.', RPC_METHODS.MACHINES_PROCESSES_STOP, 'stop', 'danger', 'danger']),
-  processSpec(['machines.processes.startAgain', 'Start machine work again', 'Starts a stopped service or browser again. Stopped sessions wake on their next message.', RPC_METHODS.MACHINES_PROCESSES_START_AGAIN, 'start-again', 'write', 'safe']),
+  processSpec(['machines.processes.startAgain', 'Start machine work again', 'Starts a service again when the launch owner finds the same reviewed effect. Agents ask before restarting work a person stopped or reopening a Browser. Stopped Sessions wake on their next message.', RPC_METHODS.MACHINES_PROCESSES_START_AGAIN, 'start-again', 'write', 'safe']),
   processSpec(['machines.processes.kill', 'Force-quit processes', 'Ends processes that would not stop, after checking they are still the ones you reviewed.', RPC_METHODS.MACHINES_PROCESSES_KILL, 'kill', 'danger', 'danger']),
   processSpec(['machines.processes.leftBehind.cleanUp', 'Clean up left-behind processes', 'Ends processes left behind by sessions that already ended, and says which it skipped.', RPC_METHODS.MACHINES_PROCESSES_LEFT_BEHIND_CLEAN_UP, 'clean-up', 'danger', 'danger']),
 ] as const satisfies readonly PreNormalizedActionSpec[];

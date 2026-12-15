@@ -29,6 +29,14 @@ describe('Process Actions through retained lifecycle owners', () => {
         const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
         const directory = await fs.mkdtemp(join(tmpdir(), 'happier-browser-process-purge-'));
         installLocalServiceCensusFixture([{ pid: 42, ppid: process.pid, command: ['chromium'] }]);
+        const procfs = await import('node:fs/promises');
+        const readProcessFile = vi.mocked(procfs.readFile).getMockImplementation()!;
+        const listProcessDirectory = vi.mocked(procfs.readdir).getMockImplementation()!;
+        // Profile hydration and cleanup need the real temp directory beside the fake procfs.
+        vi.mocked(procfs.readFile).mockImplementation((path, options) => String(path).startsWith('/proc/')
+            ? readProcessFile(path, options) : fs.readFile(path, options));
+        vi.mocked(procfs.readdir).mockImplementation((path, options) => String(path).startsWith('/proc/') || path === '/proc'
+            ? listProcessDirectory(path, options) : fs.readdir(path, options));
         class NativeProcess extends EventEmitter {
             pid = 42;
             stderr = new PassThrough();
@@ -98,7 +106,12 @@ describe('Process Actions through retained lifecycle owners', () => {
             expect(await fs.readFile(otherMarkers.partition, 'utf8')).toBe('other');
             expect(await fs.readFile(separateMarker, 'utf8')).toBe('same Session, separate profile');
             expect(browser.adapter.ownsView({ browserSessionId: 'other', viewId: 'view' })).toBe(true);
-            await expect(actions.startOwner(retainedRoot, {})).resolves.toEqual({ status: 'started' });
+            const agent = { surface: 'agent', authority: 'account_automation' } as const;
+            await expect(actions.startOwner(retainedRoot, { actionContext: agent }))
+                .resolves.toEqual({ status: 'refused', reasonCode: 'approval_required' });
+            expect(browser.adapter.ownsView({ browserSessionId: 'session', viewId: 'view' })).toBe(false);
+            await expect(actions.startOwner(retainedRoot, { actionContext: { surface: 'ui', authority: 'present_user' } }))
+                .resolves.toEqual({ status: 'started' });
             expect(browser.adapter.ownsView({ browserSessionId: 'session', viewId: 'view' })).toBe(true);
             await expect(fs.stat(originalMarkers.profile)).rejects.toMatchObject({ code: 'ENOENT' });
             const reopened = browser.readResourceTargets?.().find(item => item.ownerRef === 'session');

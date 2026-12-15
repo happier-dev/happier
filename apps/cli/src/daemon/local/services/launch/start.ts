@@ -18,6 +18,7 @@ export type LocalServiceLauncherStartTarget = (
     ingress?: RpcHandlerContext,
     actionContext?: RuntimeActionExecuteArgs['context'],
     executeCanonicalAction?: RuntimeActionExecuteArgs['executeCanonicalAction'],
+    requireReview?: boolean,
 ) => Promise<DaemonLocalServiceLauncherStartResponseV1>;
 
 export type LocalServiceLauncherStartResolution<TDeclaration = unknown> = Readonly<
@@ -38,6 +39,7 @@ export type CreateLocalServiceLauncherStartTargetInput<TDeclaration = unknown> =
         ingress?: RpcHandlerContext,
         actionContext?: RuntimeActionExecuteArgs['context'],
         executeCanonicalAction?: RuntimeActionExecuteArgs['executeCanonicalAction'],
+        requireReview?: boolean,
     ) => LocalServiceLauncherStartResolution<TDeclaration> | Promise<LocalServiceLauncherStartResolution<TDeclaration>>;
     startManagedDeclaration?: (
         declaration: TDeclaration,
@@ -182,7 +184,7 @@ export function createLocalServiceLauncherStartTarget<TDeclaration = unknown>(
     input: CreateLocalServiceLauncherStartTargetInput<TDeclaration>,
 ): LocalServiceLauncherStartTarget {
     const now = input.now ?? (() => Date.now());
-    return async (request, ingress, actionContext, executeCanonicalAction) => {
+    return async (request, ingress, actionContext, executeCanonicalAction, requireReview) => {
         const snapshotInput = { feed: createLocalServiceLauncherSnapshotReader({
             feed: input.feed, machineId: request.machineId, ingress, serverId: actionContext?.serverId, readScope: 'requester_managed_services',
         }), now };
@@ -223,7 +225,7 @@ export function createLocalServiceLauncherStartTarget<TDeclaration = unknown>(
         }
 
         const target = snapshot.targets.find((candidate) => candidate.id === request.targetId);
-        const resolution = await phase('declaration_review', () => input.resolveStartTarget?.(request, ingress, actionContext, executeCanonicalAction));
+        const resolution = await phase('declaration_review', () => input.resolveStartTarget?.(request, ingress, actionContext, executeCanonicalAction, requireReview));
         if (resolution && !resolution.ok && resolution.reasonCode !== 'launcher_target_unknown') {
             return respond({
                 request,
@@ -237,6 +239,10 @@ export function createLocalServiceLauncherStartTarget<TDeclaration = unknown>(
                 snapshot,
             });
         }
+
+        if (requireReview) return respond({
+            request, status: 'denied', reasonCode: resolution?.ok === false ? resolution.reasonCode : 'project_service_effect_review_required', snapshot,
+        });
 
         const scopeDenial = targetScopeDenial(target, request);
         if (scopeDenial) {

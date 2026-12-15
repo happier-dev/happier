@@ -1495,6 +1495,13 @@ export async function startDaemon(
     ]);
     // Retain known lifecycle facts, not process membership or native handles. All membership is re-read.
     const endedProcessRoots = new Map<string, HappierProcessRootSource>();
+    const retainEndedProcessRoot = (root: HappierProcessRootSource) => {
+      const key = `${processOwnerKey(root.owner)}:${root.pid}`;
+      const previous = endedProcessRoots.get(key);
+      const stoppedByPresentPerson = root.stoppedByPresentPerson
+        || previous?.stoppedByPresentPerson && previous.start && root.start && equalProcessStart(previous.start, root.start);
+      endedProcessRoots.set(key, { ...root, live: false, ...(stoppedByPresentPerson ? { stoppedByPresentPerson: true } : {}) });
+    };
     // An ended owner is what lets managed-service recovery act; it re-reads native ownership only then.
     let requestManagedServiceRecovery = (): void => {};
     const startupReattachResult = await reattachTrackedSessionsFromMarkers({
@@ -2883,7 +2890,7 @@ export async function startDaemon(
       skillUsageRecorder,
       endedProcessRoots: () => [...endedProcessRoots.values()],
       retainEndedProcessRoots: roots => {
-        for (const root of roots) endedProcessRoots.set(`${processOwnerKey(root.owner)}:${root.pid}`, { ...root, live: false });
+        for (const root of roots) retainEndedProcessRoot(root);
         requestManagedServiceRecovery();
       },
       admissionDrain,
@@ -3243,8 +3250,15 @@ export async function startDaemon(
       allProcessesVisible, requesterForOwner: requesterForProcessOwner,
       prepareKill: processActionLifecycle.prepareKill,
       onRootEnded: root => {
-        endedProcessRoots.set(`${processOwnerKey(root.owner)}:${root.pid}`, { ...root, live: false, endedAtMs: Date.now() });
+        retainEndedProcessRoot({ ...root, endedAtMs: Date.now() });
         requestManagedServiceRecovery();
+      },
+      onPersonRestarted: root => {
+        const key = `${processOwnerKey(root.owner)}:${root.pid}`;
+        const retained = endedProcessRoots.get(key);
+        if (!retained?.start || !equalProcessStart(retained.start, root.start)) return;
+        const { stoppedByPresentPerson: _cleared, ...restarted } = retained;
+        endedProcessRoots.set(key, restarted);
       },
       stopOwner: async (root, execution) => {
         if (root.owner.kind === 'session') {

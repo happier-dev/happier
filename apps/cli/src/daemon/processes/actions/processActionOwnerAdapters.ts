@@ -39,7 +39,7 @@ export function createProcessActionOwnerAdapters(input: ProcessActionOwnerAdapte
     }> {
     const captureServiceRoot = (target: ManagedServiceResourceTarget): HappierProcessRootSource => {
         const start = target.wayBack?.find(item => item.actionId === 'localServices.launcher.start');
-        return !start ? target.root : { ...target.root, async startAgain(execution) {
+        return !start ? target.root : { ...target.root, async startAgain(execution, requireReview) {
             if (!await isCurrent(execution)) return { status: 'refused', reasonCode: 'access_denied' };
             if (!input.startService) return { status: 'refused', reasonCode: 'original_start_unavailable' };
             if (!execution.rpcContext) return { status: 'refused', reasonCode: 'machine_admission_required' };
@@ -51,7 +51,8 @@ export function createProcessActionOwnerAdapters(input: ProcessActionOwnerAdapte
                 serverId: start.input.workspace?.serverId });
             const context = { ...originalContext, signal: originalContext.signal
                 ? AbortSignal.any([originalContext.signal, ingress.signal]) : ingress.signal };
-            const result = await input.startService(start.input, ingress, context);
+            const result = await input.startService(start.input, ingress, context, undefined,
+                requireReview || context.authority !== 'present_user' && !start.input.expectedEffectDigest);
             return result.status === 'succeeded' ? { status: 'started' }
                 : { status: 'refused', reasonCode: result.reasonCode ?? 'managed_service_start_failed',
                     serviceStart: { request: start.input, response: result } };
@@ -108,11 +109,17 @@ export function createProcessActionOwnerAdapters(input: ProcessActionOwnerAdapte
         },
         async startOwner(root, execution) {
             if (!await isCurrent(execution)) return { status: 'refused', reasonCode: 'access_denied' };
-            if (root.startAgain) return await root.startAgain(execution);
+            const unattended = execution.actionContext?.authority !== 'present_user';
+            if (unattended && root.owner.kind === 'browser_sidecar') {
+                // A browser has no service effect review to replay. Open it through its normal Action.
+                return { status: 'refused', reasonCode: 'approval_required' };
+            }
+            const requireReview = unattended && root.stoppedByPresentPerson === true;
+            if (root.startAgain) return await root.startAgain(execution, requireReview);
             if (root.owner.kind === 'service') {
                 const target = input.readServiceTargets?.().find(target => sameRoot(root, target.root));
                 const captured = target && captureServiceRoot(target);
-                return captured?.startAgain ? await captured.startAgain(execution)
+                return captured?.startAgain ? await captured.startAgain(execution, requireReview)
                     : { status: 'refused', reasonCode: 'original_start_unavailable' };
             }
             if (root.owner.kind === 'browser_sidecar') {

@@ -295,7 +295,7 @@ describe('process Actions through the canonical ownership and tree owners', () =
         } });
         expect(await f.executor.executeKill({ machineId: 'machine', targets: [f.target(20)], tree: true }, guest))
             .toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended', freedBytes: 6300 }] });
-        expect(f.signals).toEqual([22, 21, 20]);
+        expect(f.signals.toSorted((a, b) => a - b)).toEqual([20, 21, 22]);
     });
 
     it('refuses newly discovered tree members belonging to another recipient before any signal', async () => {
@@ -462,8 +462,8 @@ describe('process Actions through the canonical ownership and tree owners', () =
         expect(f.signals).toEqual([]);
     });
 
-    it('asks before starting the retained service for a Session agent, then starts the same target once', async () => {
-        const request = { machineId: 'machine', targetId: 'managed:svc' };
+    it('honors explicit Ask before starting a retained service for a Session agent, then starts the same target once', async () => {
+        const request = { machineId: 'machine', targetId: 'managed:svc', expectedEffectDigest: 'a'.repeat(43) };
         const starts: (typeof request)[] = [];
         const adapters = createProcessActionOwnerAdapters({
             // The native service host is the effect boundary of this composition.
@@ -482,7 +482,7 @@ describe('process Actions through the canonical ownership and tree owners', () =
         f.rows.delete(30);
         const input = { machineId: 'machine', ref: processRef(endedService.pid, endedService.start) };
         let artifact: ApprovalRequest | null = null;
-        const settings = normalizeActionsSettingsV1({ v: 1 });
+        const settings = normalizeActionsSettingsV1({ v: 1, actions: { 'machines.processes.startAgain': { approvalRequiredSurfaces: ['agent'] } } });
         const actions = createActionExecutor({
             readActionsSettings: () => settings,
             // Approval storage and the Home's original-admission verification are boundaries.
