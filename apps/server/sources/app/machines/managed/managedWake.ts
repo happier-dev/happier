@@ -506,6 +506,18 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         },
     });
     if (updated.count !== 1) return { bound: false };
+    const linkedDelivery = await tx.pluginWebhookDelivery.findFirst({
+        where: { automationRunId: run.id, accountId: run.accountId },
+        include: { endpoint: { select: { enabled: true, revokedAt: true, releasedAt: true,
+            route: { select: { enabled: true, revokedAt: true } } } } },
+    });
+    if (linkedDelivery) {
+        const binding = await bindAdmittedPresetWebhookDeliveryInTx(tx, {
+            delivery: linkedDelivery, homeId: input.homeId, enrolledMachineId: guest.id,
+            installationId: guestAccess.installationId,
+        });
+        if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
+    }
     await tx.automationRunAssignment.create({
         data: {
             runId: run.id,
@@ -591,17 +603,34 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
     ) {
         return { bound: true, alreadyBound: true };
     }
+    if (managed.machineSetup !== null && readManagedCreationSetup(managed).runnable) {
+        return { bound: false };
+    }
+    return bindAdmittedPresetWebhookDeliveryInTx(tx, {
+        delivery, homeId: input.homeId, enrolledMachineId: guest.id, installationId: guestAccess.installationId,
+    });
+}
+
+async function bindAdmittedPresetWebhookDeliveryInTx(tx: Tx, input: Readonly<{
+    delivery: Readonly<{
+        id: string; accountId: string; state: string; revision: number; metadataDeleteAt: Date;
+        claimedByMachineId: string | null; targetMachineId: string | null;
+        targetMachineInstallationId: string | null;
+        targetPluginId: string; targetPluginVersion: string;
+        endpoint: Readonly<{ enabled: boolean; revokedAt: Date | null; releasedAt: Date | null;
+            route: Readonly<{ enabled: boolean; revokedAt: Date | null }> }>;
+    }>;
+    homeId: string; enrolledMachineId: string; installationId: string;
+}>): Promise<Readonly<{ bound: boolean }>> {
+    const { delivery } = input;
     if (delivery.state !== 'queued' || delivery.claimedByMachineId !== null || delivery.targetMachineId !== null
         || delivery.metadataDeleteAt <= new Date() || !delivery.endpoint.enabled || delivery.endpoint.revokedAt !== null
         || delivery.endpoint.releasedAt !== null || !delivery.endpoint.route.enabled || delivery.endpoint.route.revokedAt !== null) {
         return { bound: false };
     }
-    if (managed.machineSetup !== null && readManagedCreationSetup(managed).runnable) {
-        return { bound: false };
-    }
     const [materialization] = await resolveCurrentClaimablePluginMachineMaterializationsTx({
         tx, accountId: delivery.accountId, serverIdentityId: input.homeId,
-        machineId: guest.id, machineInstallationId: guestAccess.installationId,
+        machineId: input.enrolledMachineId, machineInstallationId: input.installationId,
         pluginId: delivery.targetPluginId, version: delivery.targetPluginVersion,
         requiredMachineOperationCapability: 'pluginWebhookClaim', orderByMaterializationId: true,
     });
@@ -616,7 +645,7 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
         },
         data: {
             targetMachineId: input.enrolledMachineId,
-            targetMachineInstallationId: guestAccess.installationId,
+            targetMachineInstallationId: input.installationId,
             targetMaterializationId: materialization.materializationId,
             revision: { increment: 1 },
         },

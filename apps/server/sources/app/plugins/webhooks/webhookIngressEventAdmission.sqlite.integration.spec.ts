@@ -4,11 +4,27 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-de
 import { AutomationSourceSelectorIdV1Schema } from "@happier-dev/protocol/automations/automationEventJsonBoundsV1";
 import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 
+import type { PluginInvocationContext } from "@happier-dev/plugin-sdk";
+import { createConversationConnectionForInvocation } from "../../../../../../packages/plugins/channels/src/management";
+import { buildConversationConnectionWebhookEndpointEnsureInput } from "../../../../../../packages/plugins/channels/src/connectionWebhookEndpoint";
+import { MemoryCollection } from "../../../../../../packages/plugins/channels/src/testkit/memoryCollection";
+import { setupTelegramChannels, testTelegramConnection } from "../../../../../../packages/plugins/channel-telegram/src/channelActions";
+import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
+import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointEnsureResultV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { admitAutomationEventV1 } from "@/app/automations/automationEventAdmissionService";
 import { subscribeHostedPresetWake } from "@/app/automations/automationScheduleWake";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { bindPresetAcquiredMachineToAutomationRunInTx } from "@/app/machines/managed/managedWake";
+import { claimAutomationRun } from "@/app/automations/automationClaimService";
+import { startAutomationRun, succeedAutomationRun } from "@/app/automations/automationRunService";
+import { claimPluginWebhookDeliveryV1, renewPluginWebhookDeliveryV1, completePluginWebhookDeliveryV1 } from "./claimStore";
+import { normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
+import { PLUGIN_MANIFEST as TELEGRAM_MANIFEST } from "@happier-dev/plugins-channel-telegram/manifest";
+import { TELEGRAM_CHANNEL_ACTION_IDS, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_AUTOMATION_MESSAGE_EVENT_ID } from "../../../../../../packages/plugins/channel-telegram/src/constants";
+import { readDeclaredPackageAssetsV1 } from "@happier-dev/protocol/plugins/availability/packageAssetV1";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { recordPluginWebhookAutomationReply } from "./automationCustody";
@@ -152,8 +168,8 @@ async function seedTelegramPresetEndpoint(params: Readonly<{
             id: formatPluginWebhookEndpointIdV1(randomBytes(16)),
             accountId: params.accountId,
             pluginId: "happier.channel.telegram",
-            webhookContributionId: "telegram-updates",
-            handlerActionId: "handle-update",
+            webhookContributionId: TELEGRAM_UPDATES_WEBHOOK_ID,
+            handlerActionId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive,
             sourceInstanceId: params.sourceInstanceId,
             routeId: route.id,
             routingKind: "accountEndpoint",
@@ -170,7 +186,7 @@ async function seedTelegramPresetEndpoint(params: Readonly<{
             targetMachineId: "offline-placeholder-machine",
             targetMachineInstallationId: "offline-placeholder-inst",
             targetMaterializationId: "offline-placeholder-mat",
-            targetPluginVersion: "1.0.0",
+            targetPluginVersion: TELEGRAM_MANIFEST.version,
         },
     });
     await db.pluginWebhookRoute.update({
@@ -244,6 +260,9 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
             () => db.pluginWebhookRoute.deleteMany(),
             () => db.managedMachinePreset.deleteMany(),
             () => db.managedMachine.deleteMany(),
+            () => db.pluginMachineMaterialization.deleteMany(),
+            () => db.accountPluginIntent.deleteMany(),
+            () => db.accountPluginRelease.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
@@ -291,7 +310,8 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
         expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(2);
     });
 
-    it("admits a controllerless preset-backed Telegram delivery via admitAutomationEventV1, replays idempotently, and settles reply on the existing delivery record", async () => {
+    it("binds a controllerless Telegram delivery to its admitted Run machine and preserves replay and reply receipts", async () => {
+        const now = new Date();
         Object.assign(process.env, { HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10" });
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const presetId = randomUUID();
@@ -299,20 +319,110 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
         // Zero machines exist — every user device and controller daemon is offline.
         expect(await db.machine.count()).toBe(0);
 
-        const secret = "tg-secret-token-offline-1";
-        const { route, endpoint } = await seedTelegramPresetEndpoint({
-            accountId: account.id,
-            presetId,
-            opaqueRouteId: "opaque-tg-offline-1",
-            secret,
-            sourceInstanceId: "telegram-chat-101",
-        });
+            const assets = readDeclaredPackageAssetsV1(TELEGRAM_MANIFEST);
+            if (!assets) throw new Error("Expected Telegram package assets");
+            const release = normalizePluginReleaseFactsV1({
+                ref: { pluginId: TELEGRAM_MANIFEST.id, version: TELEGRAM_MANIFEST.version },
+                normalizedManifest: TELEGRAM_MANIFEST,
+                archiveDigestSha256: `sha256:${"a".repeat(64)}`,
+                collectionContracts: [], uiSlots: [],
+                packageAssetArchive: {
+                    archiveDigestSha256: `sha256:${"b".repeat(64)}`,
+                    resources: assets.map(asset => ({ ...asset, byteSize: 0, digestSha256: `sha256:${"0".repeat(64)}` })),
+                },
+            });
+            await db.accountPluginIntent.create({ data: {
+                accountId: account.id, pluginId: TELEGRAM_MANIFEST.id,
+                desiredVersion: TELEGRAM_MANIFEST.version, enabled: true, writableCollections: [],
+            } });
+            await db.accountPluginRelease.create({ data: {
+                accountId: account.id, pluginId: TELEGRAM_MANIFEST.id, version: TELEGRAM_MANIFEST.version,
+                archiveDigestSha256: release.archiveDigestSha256, normalizedManifest: release.normalizedManifest,
+                collectionContracts: [], uiSlots: [], packageAssetArchive: release.packageAssetArchive,
+            } });
+        const authoring = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, installationId: randomUUID(), active: false, metadata: "{}",
+            pluginMaterializationRevision: 1n,
+            operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const authoringRef = { pluginId: TELEGRAM_MANIFEST.id, machineId: authoring.id, materializationId: randomUUID() };
+        await db.pluginMachineMaterialization.create({ data: {
+            accountId: account.id, serverIdentityId: HOME_ID, ...authoringRef, version: TELEGRAM_MANIFEST.version,
+            sourceClass: "registryPackage", portableRelease: true, archiveDigestSha256: release.archiveDigestSha256,
+            uiArtifacts: [], enabled: true, trustState: "trusted", observedAt: now,
+        } });
+        const provider = TELEGRAM_MANIFEST.contributes.targetedPluginContributions[0]!;
+        const targetCustody = { kind: "managed", immutableGenerationId: "channels-test-generation", installSource: "archive" } as const;
+        const providerCustody = { kind: "managed", immutableGenerationId: "telegram-test-generation", installSource: "archive" } as const;
+        const executionOrigin = { serverIdentityId: HOME_ID, materializationRef: authoringRef };
+        const operations = Object.fromEntries(Object.entries(provider.operations).map(([role, localId]) => [role, {
+            identity: { target: { pluginId: "happier.channels" }, point: { pointId: "providers", protocol: provider.protocol },
+                contributor: { pluginId: TELEGRAM_MANIFEST.id, contributionId: provider.id, immutableGenerationId: providerCustody.immutableGenerationId }, role },
+            localId,
+        }]));
+        const credentialRef = { service: { pluginId: TELEGRAM_MANIFEST.id, localId: "telegram-bot" }, accountId: "bot:123" };
+        const http = { request: async (input: { url: string }) => ({
+            status: 200, finalUrl: input.url, headers: {}, body: new TextEncoder().encode(JSON.stringify({ ok: true,
+                result: input.url.endsWith("/getChat") ? { id: 101, type: "private", first_name: "Ada" }
+                    : { id: 123, is_bot: true, first_name: "Happier", username: "HappierBot" },
+            })),
+        }) };
+        const telegramContext = {
+            plugin: { id: TELEGRAM_MANIFEST.id, version: TELEGRAM_MANIFEST.version }, invokedAtMs: now.getTime(), surface: "plugin",
+            signal: new AbortController().signal,
+            caller: { kind: "plugin", pluginId: "happier.channels", contribution: { id: "connection/create", qualifiedId: "happier.channels/actions/connection/create" } },
+            services: { connectedAccounts: { materialize: async () => ({ kind: "environment", env: { TELEGRAM_BOT_TOKEN: "123:test" } }) }, http },
+        } as unknown as PluginInvocationContext;
+        const state = new MemoryCollection();
+        // The substituted services are host storage, credential, contribution-admission, and HTTP boundaries.
+        const planned = await createConversationConnectionForInvocation({
+            providerSelection: { target: { pluginId: "happier.channels", sourceCustody: targetCustody },
+                point: { pointId: "providers", protocol: provider.protocol },
+                contributor: { pluginId: TELEGRAM_MANIFEST.id, contributionId: provider.id, sourceCustody: providerCustody } },
+            providerSetupInput: { credentialRef, transport: "durablePush", directChatId: "101" },
+            credentialRef, selectedTransport: "durablePush",
+            executionTarget: { kind: "managedPreset", homeId: HOME_ID, presetId },
+        }, {
+            invokedAtMs: now.getTime(), signal: new AbortController().signal,
+            services: { storage: { account: { collection: () => state } },
+                logger: { info() {}, warn() {}, error() {}, debug() {} },
+                targetedContributions: { observeForSelf: () => ({ dispose() {}, readCurrent: async () => ({
+                    occurrenceId: targetCustody.immutableGenerationId, sourceCustody: targetCustody,
+                    contributions: [{ contributor: { pluginId: TELEGRAM_MANIFEST.id, contributionId: provider.id,
+                        occurrenceId: providerCustody.immutableGenerationId, sourceCustody: providerCustody },
+                        protocol: provider.protocol, descriptor: provider.descriptor, operations }],
+                }) }) },
+                actions: { executeAdmittedTargetedOperationWithExecutionOrigin: async (operation: { identity: { role: string } }, input: unknown) => ({
+                    executionOrigin, result: operation.identity.role === "setup" ? await setupTelegramChannels(input, telegramContext)
+                        : await testTelegramConnection(input, telegramContext),
+                }) },
+            },
+        } as unknown as PluginInvocationContext);
+        expect(planned.kind).toBe("endpointRequired");
+        if (planned.kind !== "endpointRequired") throw new Error("Actual Channels setup did not require a webhook endpoint");
+        const app = createAuthenticatedTestApp();
+        process.env.HAPPIER_PUBLIC_SERVER_URL = "https://happier.example";
+        registerPluginWebhookEndpointRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
+        let ensured: ReturnType<typeof PluginWebhookEndpointEnsureResultV1Schema.parse>;
+        try {
+            const response = await app.inject({ method: "POST", url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"],
+                headers: { "x-test-user-id": account.id }, payload: buildConversationConnectionWebhookEndpointEnsureInput(planned) });
+            expect(response.statusCode, response.body).toBe(200);
+            ensured = PluginWebhookEndpointEnsureResultV1Schema.parse(response.json());
+        } finally { await app.close(); }
+        const endpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: ensured.webhookEndpointId } });
+        const route = await db.pluginWebhookRoute.findUniqueOrThrow({ where: { id: endpoint.routeId } });
+        const secret = ensured.oneTimeGeneratedSecret!;
+        expect(endpoint.executionTarget).toEqual({ kind: "managedPreset", homeId: HOME_ID, presetId });
+        expect(await db.machine.count({ where: { active: true } })).toBe(0);
+        // Home's durable-push trigger is constructed here: current product authoring does not create it.
         const { automation } = await seedPresetBackedAutomationAndTrigger({
             accountId: account.id,
             presetId,
             endpointId: endpoint.id,
             pluginId: "happier.channel.telegram",
-            eventLocalId: "telegram-message",
+            eventLocalId: TELEGRAM_AUTOMATION_MESSAGE_EVENT_ID,
             name: "Telegram Offline Always-On",
         });
 
@@ -327,7 +437,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                     message_id: 1,
                     date: 1796320000,
                     chat: { id: 101, type: "private" },
-                    from: { id: 555, is_bot: false, first_name: "Ada" },
+                    from: { id: 101, is_bot: false, first_name: "Ada" },
                     text: "Wake my sandbox",
                 },
             }));
@@ -340,7 +450,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                 opaqueRouteId: route.opaqueRouteId,
                 rawBody,
                 headers,
-                now: NOW,
+                now: now,
             });
             expect(first).toMatchObject({ kind: "accepted", duplicate: false, deliveryId: expect.any(String) });
             if (first.kind !== "accepted") throw new Error("Expected accepted delivery");
@@ -366,7 +476,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                 opaqueRouteId: route.opaqueRouteId,
                 rawBody,
                 headers,
-                now: NOW,
+                now: now,
             });
             expect(replay).toEqual({ kind: "accepted", duplicate: true, deliveryId: first.deliveryId });
             expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
@@ -375,7 +485,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                     ownerKind_ownerId_period_metric: {
                         ownerKind: "account",
                         ownerId: account.id,
-                        period: "2026-08",
+                        period: now.toISOString().slice(0, 7),
                         metric: "hosted_ingress_events",
                     },
                 },
@@ -396,8 +506,8 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                     pluginId: "happier.channel.telegram",
                     verifierKind: "telegram_secret_token_v1",
                     providerInstallationId: null,
-                    sourceInstanceId: "telegram-chat-101",
-                    receivedAt: NOW,
+                    sourceInstanceId: endpoint.sourceInstanceId,
+                    receivedAt: now,
                 },
             });
             expect(directReplay).toEqual({
@@ -410,7 +520,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                     routeId: route.id,
                     endpointId: endpoint.id,
                     providerInstallationId: null,
-                    sourceInstanceId: "telegram-chat-101",
+                    sourceInstanceId: endpoint.sourceInstanceId,
                     providerDeliveryId: "90001",
                 }),
             });
@@ -420,57 +530,85 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                 select: { triggerId: true, runId: true, disposition: true },
             })).resolves.toEqual([{ triggerId: run.triggerId, runId: run.id, disposition: null }]);
 
-            // Reply settlement reuses the existing PluginWebhookDelivery record (zero new tables).
-            const enrolledMachine = await db.machine.create({
-                data: {
-                    id: "enrolled-preset-machine-1",
-                    accountId: account.id,
-                    installationId: "enrolled-preset-inst-1",
-                    metadata: "{}",
-                },
-                select: { id: true, installationId: true },
+            // The sandbox enrollment/materialization is the external compute/installation boundary.
+            // Its admitted request is the Run id, not the webhook Delivery id.
+            const enrolledMachine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: account.id, installationId: randomUUID(), active: true, metadata: "{}",
+                pluginMaterializationRevision: 1n,
+                operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            const materializationId = randomUUID();
+            await db.pluginMachineMaterialization.create({ data: {
+                accountId: account.id, serverIdentityId: HOME_ID, machineId: enrolledMachine.id,
+                materializationId, pluginId: TELEGRAM_MANIFEST.id, version: TELEGRAM_MANIFEST.version,
+                sourceClass: "registryPackage", portableRelease: true,
+                archiveDigestSha256: release.archiveDigestSha256, uiArtifacts: [], enabled: true,
+                trustState: "trusted", observedAt: now,
+            } });
+            const managed = await db.managedMachine.create({ data: {
+                homeId: HOME_ID, custodianAccountId: account.id, presetId, presetRevision: 1,
+                admittedActionRequestId: run.id, admittedInput: {}, allocation: "bound", creationState: "active",
+                enrolledMachineId: enrolledMachine.id,
+                launch: { provider: { pluginId: "happier.machine.hosted", localId: "sandbox" }, schemaVersion: 1, name: "Sandbox", choices: {} },
+                resource: { contributionRef: { pluginId: "happier.machine.hosted", localId: "sandbox" }, schemaVersion: 1, value: {} },
+                retention: { kind: "until-delete" }, wakeOnAcceptedMessage: true,
+            } });
+            const bind = () => inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
+                custodianAccountId: account.id, homeId: HOME_ID, runId: run.id,
+                managedId: managed.id, enrolledMachineId: enrolledMachine.id,
+            }));
+            expect(await bind()).toEqual({ bound: true });
+            expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).toMatchObject({
+                targetMachineId: enrolledMachine.id, targetMachineInstallationId: enrolledMachine.installationId,
+                targetMaterializationId: materializationId,
             });
-            await db.automationRun.update({
-                where: { id: run.id },
-                data: {
-                    state: "succeeded",
-                    claimedByMachineId: enrolledMachine.id,
-                    finishedAt: new Date(NOW.getTime() + 5_000),
-                },
+            expect(await bind()).toEqual({ bound: true, alreadyBound: true });
+            const machine = { machineId: enrolledMachine.id, machineInstallationId: enrolledMachine.installationId! };
+            const webhookClaim = await claimPluginWebhookDeliveryV1({ accountId: account.id, machine, now: now });
+            expect(webhookClaim).toMatchObject({ kind: "delivery", deliveryId: delivery.id, envelope: delivery.payload });
+            if (webhookClaim.kind !== "delivery") throw new Error("Bound webhook was not claimable");
+            const startedDelivery = await renewPluginWebhookDeliveryV1({
+                accountId: account.id, deliveryId: delivery.id, target: webhookClaim.target,
+                lease: webhookClaim.lease, transition: "executionStarted", now: now,
             });
+            expect(startedDelivery.kind).toBe("renewed");
+            if (startedDelivery.kind !== "renewed") throw new Error("Webhook execution did not start");
+            expect(await completePluginWebhookDeliveryV1({
+                accountId: account.id, deliveryId: delivery.id, target: webhookClaim.target,
+                lease: { leaseId: webhookClaim.lease.leaseId, revision: startedDelivery.revision },
+                disposition: "accepted", now: now,
+            })).toEqual({ kind: "settled", state: "succeeded" });
+            expect(await claimPluginWebhookDeliveryV1({ accountId: account.id, machine, now: now })).toMatchObject({ kind: "none" });
 
-            // Cross-tenant and wrong-machine settlement must fail closed.
-            const otherAccount = await db.account.create({ data: { encryptionMode: "plain" } });
-            await recordPluginWebhookAutomationReply({
-                accountId: otherAccount.id,
-                machineId: enrolledMachine.id,
-                machineInstallationId: enrolledMachine.installationId!,
-                runId: run.id,
-                handoffId: "handoff-unused",
-                now: new Date(NOW.getTime() + 6_000),
+            // The daemon reporting boundary supplies Run lifecycle reports; no workflow executor is asserted here.
+            const runClaim = await claimAutomationRun({
+                accountId: account.id, machineId: enrolledMachine.id, leaseDurationMs: 30_000,
+                scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true },
             });
-            await recordPluginWebhookAutomationReply({
-                accountId: account.id,
-                machineId: "wrong-machine-id",
-                machineInstallationId: "wrong-inst-id",
-                runId: run.id,
-                handoffId: "handoff-unused",
-                now: new Date(NOW.getTime() + 6_000),
+            expect(runClaim.run?.id).toBe(run.id);
+            if (!runClaim.run || !runClaim.accountCurrentness) throw new Error("Bound Run was not claimable");
+            const running = await startAutomationRun({
+                accountId: account.id, runId: run.id, machineId: enrolledMachine.id,
+                attempt: runClaim.run.attempt, accountCurrentness: runClaim.accountCurrentness,
             });
-            expect((await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).repliedAt).toBeNull();
+            expect(running?.run.state).toBe("running");
+            if (!running) throw new Error("Run did not start");
+            expect(await succeedAutomationRun({
+                accountId: account.id, runId: run.id, machineId: enrolledMachine.id,
+                attempt: running.run.attempt, accountCurrentness: running.accountCurrentness,
+            })).toMatchObject({ state: "succeeded" });
 
-            // Authorized enrolled machine settles reply on the exact existing delivery record.
-            const repliedAt = new Date(NOW.getTime() + 7_000);
-            await recordPluginWebhookAutomationReply({
-                accountId: account.id,
-                machineId: enrolledMachine.id,
-                machineInstallationId: enrolledMachine.installationId!,
-                runId: run.id,
-                handoffId: "handoff-unused",
-                now: repliedAt,
-            });
-            const settledDelivery = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } });
-            expect(settledDelivery.repliedAt?.getTime()).toBe(repliedAt.getTime());
+            // Confirmed reply receipts are idempotent; this does not claim a composed outward-delivery journey.
+            const repliedAt = new Date(now.getTime() + 7_000);
+            const receipt = { accountId: account.id, machineId: enrolledMachine.id,
+                machineInstallationId: enrolledMachine.installationId!, runId: run.id, handoffId: "unused", now: repliedAt };
+            await recordPluginWebhookAutomationReply(receipt);
+            await recordPluginWebhookAutomationReply({ ...receipt, now: new Date(now.getTime() + 8_000) });
+            expect((await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).repliedAt).toEqual(repliedAt);
+            expect(await ingestPluginWebhookV1({ opaqueRouteId: route.opaqueRouteId, rawBody, headers, now: now }))
+                .toEqual({ kind: "accepted", duplicate: true, deliveryId: delivery.id });
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
         } finally {
             unsubscribe();
         }

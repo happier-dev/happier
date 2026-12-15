@@ -1,3 +1,4 @@
+import { buildConversationConnectionWebhookEndpointEnsureInput } from '../connectionWebhookEndpoint.js';
 import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
 import { BindingSelectionActions } from './bindingSelectionActions.js';
@@ -11422,13 +11423,7 @@ function ConnectionTransferControls(props: Readonly<{
       }
       retained = {
         connectionId: result.data.connectionId,
-        endpointEnsureInput: {
-          webhookContribution: { ...result.data.webhookContribution },
-          targetMaterialization: { ...result.data.targetMaterialization },
-          sourceInstanceId: result.data.sourceInstanceId,
-          setup: { ...result.data.webhookEndpointSetup },
-          idempotencyKey: result.data.webhookEndpointIdempotencyKey,
-        },
+        endpointEnsureInput: buildConversationConnectionWebhookEndpointEnsureInput(result.data),
       };
       retainedEndpointEnsureRef.current = retained;
     }
@@ -13490,13 +13485,7 @@ function ProviderSetupPicker(props: Readonly<{
       // surface — proves the endpoint correspondence.
       const draft: ConnectionEndpointContinuation = {
         connectionId: outcome.result.connectionId,
-        endpointEnsureInput: {
-          webhookContribution: { ...outcome.result.webhookContribution },
-          targetMaterialization: { ...outcome.result.targetMaterialization },
-          sourceInstanceId: outcome.result.sourceInstanceId,
-          setup: { ...outcome.result.webhookEndpointSetup },
-          idempotencyKey: outcome.result.webhookEndpointIdempotencyKey,
-        },
+        endpointEnsureInput: buildConversationConnectionWebhookEndpointEnsureInput(outcome.result),
       };
       setEndpointContinuation(draft);
       setFeedback(undefined);

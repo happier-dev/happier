@@ -125,6 +125,7 @@ export function buildConversationConnectionEndpointRequiredResult(input: Readonl
   attempt: ConversationConnectionWebhookEndpointAttemptIdentity;
   facts: ConversationConnectionWebhookEndpointAttemptFacts;
   webhookEndpointSetup: PluginWebhookEndpointSetupV1;
+  executionTarget?: PluginActionInputById['plugin.webhook.endpoint.ensure']['executionTarget'];
 }>): Extract<ConversationConnectionCreateResultV1, Readonly<{ kind: 'endpointRequired' }>> {
   if (input.attempt.sourceInstanceId
     !== conversationConnectionWebhookSourceInstanceIdV1(input.facts.connectionId)) {
@@ -135,6 +136,7 @@ export function buildConversationConnectionEndpointRequiredResult(input: Readonl
   }
   const result = ConversationConnectionCreateResultV1Schema.parse({
     kind: 'endpointRequired',
+    ...(input.executionTarget === undefined ? {} : { executionTarget: input.executionTarget }),
     connectionId: input.facts.connectionId,
     webhookContribution: { ...input.facts.webhookContribution },
     targetMaterialization: { ...input.facts.targetMaterialization },
@@ -149,6 +151,20 @@ export function buildConversationConnectionEndpointRequiredResult(input: Readonl
     );
   }
   return result;
+}
+
+/** The present-user setup relay carries the core's target intent unchanged. */
+export function buildConversationConnectionWebhookEndpointEnsureInput(
+  result: Extract<ConversationConnectionCreateResultV1, Readonly<{ kind: 'endpointRequired' }>>,
+): PluginActionInputById['plugin.webhook.endpoint.ensure'] {
+  return {
+    webhookContribution: { ...result.webhookContribution },
+    targetMaterialization: { ...result.targetMaterialization },
+    ...(result.executionTarget === undefined ? {} : { executionTarget: result.executionTarget }),
+    sourceInstanceId: result.sourceInstanceId,
+    setup: { ...result.webhookEndpointSetup },
+    idempotencyKey: result.webhookEndpointIdempotencyKey,
+  };
 }
 
 /** Admits a relayed endpoint identity through its one canonical owner parser. */

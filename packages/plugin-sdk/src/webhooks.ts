@@ -30,6 +30,7 @@ export { PluginWebhookEndpointIdV1JsonSchema };
 export { PluginWebhookConversationOriginV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 export {
+  PluginWebhookExecutionTargetV1ProtocolSchema,
   PluginWebhookEndpointBindingV1ProtocolSchema,
   PluginWebhookEndpointSetupV1ProtocolSchema,
   PluginWebhookEndpointSetupV1Schema,

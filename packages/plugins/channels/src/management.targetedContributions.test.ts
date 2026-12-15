@@ -3615,8 +3615,9 @@ describe('durablePush connection create endpoint continuation', () => {
       stateCollection: collection,
     });
 
+    const executionTarget = { kind: 'managedPreset' as const, homeId: 'srv-home', presetId: 'always-on-preset' };
     const result = await createConversationConnectionForInvocation(
-      durablePushCreateInput(),
+      { ...durablePushCreateInput(), executionTarget },
       context,
     );
 
@@ -3625,6 +3626,7 @@ describe('durablePush connection create endpoint continuation', () => {
     const sourceInstanceId = `channels.connection.${result.connectionId}`;
     expect(result).toEqual({
       kind: 'endpointRequired',
+      executionTarget,
       connectionId: expect.any(String),
       webhookContribution: {
         pluginId: providerSelection.contributor.pluginId,

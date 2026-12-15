@@ -74,6 +74,7 @@ describe('Channels V1 connection management contracts', () => {
         const durablePush = {
             ...checkpointedPull,
             selectedTransport: 'durablePush',
+            executionTarget: { kind: 'managedPreset', homeId: 'srv-home', presetId: 'always-on-preset' },
         } as const;
         expect(ConversationConnectionCreateInputV1Schema.parse(durablePush)).toEqual(durablePush);
         const durablePushContinuation = {

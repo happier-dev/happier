@@ -241,6 +241,9 @@ export const PluginWebhookEventEndpointSetupV1Schema = lazyZodSchema(() => asPro
 export const PluginWebhookEndpointBindingV1Schema = lazyZodSchema(() => asProtocolZod(PluginWebhookEndpointBindingV1ProtocolSchema));
 export const PluginWebhookEndpointSetupV1Schema = lazyZodSchema(() => asProtocolZod(PluginWebhookEndpointSetupV1ProtocolSchema));
 
+/** Portable projection of the canonical target intent, shared by webhook setup consumers. */
+export const PluginWebhookExecutionTargetV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ExecutionTargetV1Schema));
+
 export const PluginWebhookEndpointEnsureInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookContribution: asProtocolZod(PluginContributionIdentityV1Schema),
   targetMaterialization: PluginMachineMaterializationRefV1Schema,

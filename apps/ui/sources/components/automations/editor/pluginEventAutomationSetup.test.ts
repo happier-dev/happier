@@ -437,6 +437,23 @@ function durablePushSetupParams(
 }
 
 describe('Plugin Event Automation setup orchestration', () => {
+    it('retains the explicitly selected managed preset through setup and endpoint admission before a sandbox exists', async () => {
+        const event = durablePushEligibleEvent();
+        const executionTarget = { kind: 'managedPreset' as const, homeId: SERVER_IDENTITY_ID, presetId: 'always-on-preset' };
+        const ensured: unknown[] = [];
+        const result = await configurePluginEventAutomationSetup({
+            ...durablePushSetupParams(event), observationTransport: 'durablePush', executionTarget,
+            ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input,
+                executeAction: async (_action, request) => {
+                    ensured.push(request);
+                    return { webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1,
+                        publicUrl: 'https://home.example/webhook', readiness: 'ready' };
+                } }),
+        });
+        expect(result.kind).toBe('configured');
+        expect(ensured).toEqual([expect.objectContaining({ executionTarget,
+            targetMaterialization: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID } })]);
+    });
     it.each([false, true])('opens repository-backed Deploy on push with the Manager’s GitHub choices (connected: %s)', async (connected) => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { pluginId, repository: localId } = GITHUB_EVENT_SETUP_ACTIONS_V1;
