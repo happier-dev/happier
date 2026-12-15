@@ -1230,6 +1230,8 @@ export function DesignFill(props: {
   const [downloadError, setDownloadError] = useState<string>();
   const [selected, setSelected] = useState(0);
   const [editingPhoneRow, setEditingPhoneRow] = useState(false);
+  const phoneFormats = useRef<HTMLDivElement>(null);
+  const phonePager = useRef<HTMLElement>(null);
   const bulk = useBulk(work, media);
   const parameters = bulk.parameters;
   const byKey = useMemo(() => new Map(parameters.map(parameter => [parameter.key, parameter])), [parameters]);
@@ -1501,31 +1503,55 @@ export function DesignFill(props: {
         <DesignTouchTopBar title={props.title} center={props.modeSwitch} onBack={props.onBack} />
         {kind === 'single' ? (
           <>
-            <div className="dcf-swipe" aria-label="Formats">
-              {frames.map((frame) => (
-                <figure key={frame.sourceFrameId} className="cell">
-                  <FramePreview
-                    applied={preview}
-                    frameId={frame.frameId}
-                    modeId={props.modeId}
-                    width={Math.min(
-                      350,
-                      formatWidth(work, frame.sourceFrameId, {
-                        width: 350,
-                        height: 216,
-                      }),
-                    )}
-                    {...(resolveAsset ? { resolveAsset } : {})}
-                    {...(props.fonts ? { fonts: props.fonts } : {})}
-                  />
-                  <figcaption>
-                    <b>{work.nodes[frame.sourceFrameId]?.title ?? 'Frame'}</b> ·{' '}
-                    {viewportOf(work, frame.sourceFrameId).width} ×{' '}
-                    {viewportOf(work, frame.sourceFrameId).height}
-                  </figcaption>
-                </figure>
-              ))}
-              {addFormat}
+            <div className="dcf-hero">
+              <div className="dcf-swipe" aria-label="Formats" ref={phoneFormats}
+                onScroll={event => {
+                  const viewport = event.currentTarget;
+                  if (!viewport.clientWidth) return;
+                  // The scroller owns which format is visible, including when a person swipes.
+                  const index = Math.round(Math.abs(viewport.scrollLeft) / viewport.clientWidth);
+                  const next = phonePager.current?.children.item(index);
+                  const current = phonePager.current?.querySelector('[aria-current="true"]');
+                  if (!next || next === current) return;
+                  current?.removeAttribute('aria-current');
+                  next.setAttribute('aria-current', 'true');
+                }}>
+                {frames.map((frame) => (
+                  <figure key={frame.sourceFrameId} className="cell">
+                    <FramePreview
+                      applied={preview}
+                      frameId={frame.frameId}
+                      modeId={props.modeId}
+                      width={Math.min(
+                        350,
+                        formatWidth(work, frame.sourceFrameId, {
+                          width: 350,
+                          height: 180,
+                        }),
+                      )}
+                      {...(resolveAsset ? { resolveAsset } : {})}
+                      {...(props.fonts ? { fonts: props.fonts } : {})}
+                    />
+                    <figcaption>
+                      <b>{work.nodes[frame.sourceFrameId]?.title ?? 'Frame'}</b> ·{' '}
+                      {viewportOf(work, frame.sourceFrameId).width} ×{' '}
+                      {viewportOf(work, frame.sourceFrameId).height}
+                    </figcaption>
+                  </figure>
+                ))}
+              </div>
+              <div className="dcf-format-actions">
+                {frames.length > 1 ? (
+                  <nav className="dcf-pager" aria-label="Format previews" ref={phonePager}>
+                    {frames.map(({ sourceFrameId }, index) => (
+                      <button key={sourceFrameId} type="button" aria-label={work.nodes[sourceFrameId]?.title ?? 'Frame'}
+                        aria-current={index === 0 ? 'true' : undefined}
+                        onClick={() => phoneFormats.current?.children.item(index)?.scrollIntoView({ block: 'nearest', inline: 'start' })} />
+                    ))}
+                  </nav>
+                ) : null}
+                {addFormat}
+              </div>
             </div>
             <DesignSheet label="Fill parameters" detent="medium">
               <div className="dce-sheethead">
@@ -1802,8 +1828,15 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-cell{width:100%;height:30px;padding:0 6px;margin-left:-6px;border:0;border-radius:6px;background:var(--dce-base);box-shadow:inset 0 0 0 1.5px var(--dce-sel);font:inherit;color:var(--dce-text);outline:none;user-select:text}
 /* phone */
 .dcf-phone{position:absolute;inset:0;background-color:var(--dce-canvas);background-image:radial-gradient(circle,var(--dce-dot) 1px,transparent 1.3px);background-size:20px 20px}
-.dcf-swipe{position:absolute;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 80px);display:flex;gap:16px;padding:0 20px;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none}
-.dcf-swipe .cell{margin:0;flex:none;display:flex;flex-direction:column;align-items:center;gap:10px;scroll-snap-align:center}
+.dcf-hero{position:absolute;inset-inline:0;top:calc(env(safe-area-inset-top,0px) + 80px)}
+.dcf-swipe{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none}
+.dcf-swipe .cell{box-sizing:border-box;margin:0;padding:0 20px;flex:0 0 100%;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;scroll-snap-align:start}
+.dcf-swipe .dcf-frb{max-width:100%}
+.dcf-format-actions,.dcf-pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px}
+.dcf-format-actions{margin-top:4px}
+.dcf-pager button{display:grid;place-items:center;min-width:28px;min-height:44px}
+.dcf-pager button::after{content:'';width:6px;height:6px;background:var(--dce-text3);border-radius:8px}
+.dcf-pager button[aria-current="true"]::after{width:16px;background:var(--dce-text)}
 .dcf-swipe figcaption{font-size:var(--dce-meta-size);color:var(--dce-text2)}
 .dcf-swipe figcaption b{color:var(--dce-text);font-weight:var(--dce-semi)}
 .dcf-strip.phone{position:absolute;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 68px);height:240px;flex:none}

@@ -384,7 +384,7 @@ describe('Design Fill', () => {
         if (id === 'artifact.update') {
           const write = ArtifactActionInputSchemasV1[id].parse(value);
           expect(write.expectedRevision).toEqual(revision);
-          if (typeof write.body !== 'string') throw new Error('Expected an inline Work');
+          if (!('body' in write)) throw new Error('Expected an inline Work');
           stored = write.body;
           persistedRevision = { ...persistedRevision, bodyVersion: revision.bodyVersion + 1 };
           return { artifactId: 'kit', revision: persistedRevision };
@@ -507,7 +507,7 @@ describe('Design Fill', () => {
     expect(kit.applied).toEqual([]);
   });
 
-  it('phone: the formats swipe above the Fill form in its sheet, with Create design in the sheet footer', async () => {
+  it('phone: each format has a named pager control above the Fill form', async () => {
     const kit = await mountKit('touch');
     await kit.press('Fill');
     const sheet = kit.host.querySelector(
@@ -516,6 +516,10 @@ describe('Design Fill', () => {
     expect(sheet).not.toBeNull();
     expect(sheet!.querySelector('input[aria-label="Headline"]')).not.toBeNull();
     expect(kit.drawn()).toHaveLength(3);
+    const pager = kit.host.querySelector('[aria-label="Format previews"]');
+    expect(Array.from(pager?.querySelectorAll('button') ?? [], button => button.getAttribute('aria-label')))
+      .toEqual(['Open Graph', 'Instagram Portrait', 'Story / Reel']);
+    expect(pager?.querySelector('[aria-current="true"]')?.getAttribute('aria-label')).toBe('Open Graph');
     expect(
       [...sheet!.querySelectorAll('button')].some(
         (button) => button.textContent === 'Create design',

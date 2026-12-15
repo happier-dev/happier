@@ -13,6 +13,7 @@ import {
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { createDesignSystemArtifact } from '../designArtifactWrites.js';
 import { designHandoffOutcome, errorMessage } from '../designMessages.js';
 import type {
@@ -50,7 +51,8 @@ export type ProjectDesignSystemFlowProps = Readonly<{
   phone: boolean;
   mode: 'light' | 'dark';
   /** The saved system's Artifact, once it is saved (and attached to the Project when it has a Project Source). */
-  onSaved(artifactId: string): void;
+  onSaved(artifactId: string, folderWarning?: string): void;
+  folderHost?: DesignArtifactFolderHost;
   /** The person closed the flow without saving. */
   onLeave(): void;
 }>;
@@ -133,6 +135,8 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
 
   const title = projectName ? `${projectName} design system` : 'New design system';
   const save = async (outcome: DesignBlendOutcome) => {
+    const folderId = await chooseDesignArtifactFolder(props.folderHost, signal);
+    if (folderId === undefined) return;
     const targetSource = await readProjectSource();
     const created = await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal);
     if (targetSource) {
@@ -157,7 +161,8 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       if (!(attached as { source?: ProjectSourceV1 } | null)?.source)
         throw new Error('The saved Design System attachment is unavailable.');
     }
-    props.onSaved(created.artifactId);
+    const warning = await fileDesignArtifact(props.folderHost, folderId, created.artifactId, signal);
+    props.onSaved(created.artifactId, warning);
   };
   const blendOne = useCallback(
     async (reference: DesignReference, evidence: DesignEvidenceV1) => {

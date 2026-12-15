@@ -13,9 +13,10 @@ import {
 } from '../actions/designActionIds.js';
 import { designBlockActions } from '../actions/designBlockActions.js';
 import { manifest } from '../manifest.js';
-import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
+import { placeDesignBlock, stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
-import { editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignLayerEditBatchV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
@@ -113,6 +114,86 @@ const button = (root: ParentNode, text: string) =>
   );
 
 describe('Studio component library', () => {
+  it('keeps the Save draft when folder selection is cancelled, then files the retried System', async () => {
+    const work = createPricingWork();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    let creates = 0;
+    const actions = async (id: string, value: unknown) => {
+      if (id === 'artifact.get') return { artifact: { artifactId: 'work', revision, body: JSON.stringify(work),
+        header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' } } };
+      if (id === 'artifact.create') {
+        creates++;
+        expect(ArtifactActionInputSchemasV1['artifact.create'].parse(value).header.kind).toBe(DESIGN_SYSTEM_ARTIFACT_KIND_V1);
+        return { artifactId: 'new-library', revision };
+      }
+      throw new Error(id);
+    };
+    const context = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { actions: { execute: actions } } } as unknown as PluginAccountActionContext;
+    const place = vi.fn(async (id: string, _input: unknown) => {
+      if (id === 'artifact.folders.list') return { status: 'ready', items: [], revision: 5, coverage: 'complete', nextCursor: null };
+      if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
+      throw new Error(id);
+    });
+    let cancelFolder = true;
+    const selectActionInput = vi.fn(async () => cancelFolder ? { kind: 'cancelled' } : { kind: 'artifactFolder', folderId: 'release-systems' });
+    // Host UI and Action transport are the boundary; the block Action and Work snapshot stay real.
+    const hostApi = { selectActionInput, executeAction: place, publishCurrentUiContext: vi.fn() } as unknown as Parameters<typeof mountDesignEditor>[0]['hostApi'];
+    const { host, statuses } = await mount(work, async (id, value) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.put) return designBlockActions[DESIGN_BLOCK_ACTION_IDS.put].run(
+        value as Parameters<typeof designBlockActions[typeof DESIGN_BLOCK_ACTION_IDS.put]['run']>[0], context);
+      throw new Error(id);
+    }, { hostApi, readProjectLibrary: async () => undefined });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    const sheet = host.querySelector(librarySheet)!;
+    const name = sheet.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'My reusable hero');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => button(sheet, 'Save to library')!.click());
+    expect(creates).toBe(0);
+    expect(host.querySelector(librarySheet)).toBe(sheet);
+    expect(name.value).toBe('My reusable hero');
+    expect(button(sheet, 'Save to library')?.disabled).toBe(false);
+    cancelFolder = false;
+    await act(async () => button(sheet, 'Save to library')!.click());
+    expect(selectActionInput).toHaveBeenCalledTimes(2);
+    expect(creates).toBe(1);
+    expect(host.querySelector(librarySheet)).toBeNull();
+    expect(place).toHaveBeenCalledWith('artifact.folder.set', {
+      artifactId: 'new-library', folderId: 'release-systems', expectedRevision: 5,
+    }, expect.anything());
+    expect(statuses.at(-1)).toBe('Saved My reusable hero to Personal library.');
+  });
+
+  it('explains that a chosen folder is not applied while library creation awaits approval', async () => {
+    const filed = vi.fn(async () => { throw new Error('No library exists to file before approval'); });
+    const hostApi = {
+      selectActionInput: async () => ({ kind: 'artifactFolder', folderId: 'release-systems' }),
+      executeAction: filed, publishCurrentUiContext: vi.fn(),
+    } as unknown as Parameters<typeof mountDesignEditor>[0]['hostApi'];
+    // Host UI and Action transport are external boundaries; the mounted Save flow stays real.
+    const { host, statuses } = await mount(createPricingWork(), async id => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.put) return {
+        kind: 'approval_request_created', artifactId: 'approval', actionId: id,
+      };
+      throw new Error(id);
+    }, { hostApi, readProjectLibrary: async () => undefined });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    await act(async () => button(host.querySelector(librarySheet)!, 'Save to library')!.click());
+    expect(filed).not.toHaveBeenCalled();
+    expect(statuses.at(-1)).toMatch(/approv/i);
+    expect(statuses.at(-1)).toMatch(/folder/i);
+    expect(statuses.at(-1)).toMatch(/not.*applied|move.*after/i);
+  });
+
   it('lazily creates and then finds the Personal library for a Project with no attached System', async () => {
     const pricing = createPricingWork();
     const nodeId = layerIdByName(pricing, frameId, 'Hero');
@@ -851,6 +932,56 @@ describe('Studio component library', () => {
       .map(node => node.shadowRoot?.textContent ?? '').join('');
     expect(artwork(option)).toContain('Start a free trial');
     expect(systemReads).toBe(1);
+  });
+
+  it('shows edited placement fields and resets only the chosen field through the Work edit', async () => {
+    const source = createPricingWork();
+    const frame = source.frames[frameId]!;
+    const block = placeDesignBlock({ id: 'cta', title: 'Call to action', revision: 1,
+      layerTree: importDesignHtml('<section><h2 data-design-param="headline">Library title</h2><p data-design-param="subtitle">Library subtitle</p></section>'),
+      parameters: [{ key: 'headline', kind: 'text', label: 'Headline' }, { key: 'subtitle', kind: 'text', label: 'Subtitle' }],
+    }, 'acme', id => `placed-${id}`);
+    const rootId = block.layerTree.roots[0]!;
+    const section = block.layerTree.nodes[rootId];
+    if (section?.kind !== 'element') throw new Error('Expected the placed section');
+    const [heading, subheading] = section.children.map(id => block.layerTree.nodes[id]);
+    if (heading?.kind !== 'element' || subheading?.kind !== 'element') throw new Error('Expected both placed fields');
+    let work: DesignWorkV1 = { ...source, parameters: block.parameters,
+      frames: { ...source.frames, [frameId]: { ...frame, layerTree: block.layerTree } } };
+    work = editDesignWorkLayers(work, frameId, [
+      { op: 'set_text', nodeId: heading.children[0]!, text: 'My title' },
+      { op: 'set_text', nodeId: subheading.children[0]!, text: 'My subtitle' },
+      { op: 'set_styles', nodeId: rootId, styles: { padding: '20px' } },
+    ], 2).work;
+    let bodyVersion = 2;
+    const { host } = await mount(work, async (id, input) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: { headerVersion: 1, bodyVersion: 1 }, blocks: [{ id: 'cta', title: 'Call to action', revision: 1 }] };
+      if (id === DESIGN_ACTION_IDS.read) return { work, header: { title: 'Pricing' }, revision: { headerVersion: 1, bodyVersion } };
+      if (id === DESIGN_ACTION_IDS.edit) {
+        const operations = DesignLayerEditBatchV1Schema.parse((input as { operations: unknown }).operations);
+        bodyVersion++;
+        const result = editDesignWorkLayers(work, frameId, operations, bodyVersion);
+        work = result.work;
+        return { result, revision: { headerVersion: 1, bodyVersion }, frameRevision: bodyVersion };
+      }
+      throw new Error(id);
+    }, { opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work },
+      editorOptions: { initialSelection: { frameId, layerId: rootId } } });
+    const fieldReset = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Reset ${label}"]`);
+    expect(host.querySelector('[aria-label="Parameters"]')?.textContent).toContain('2 edited');
+    expect(fieldReset('Headline')).toBeTruthy();
+    expect(fieldReset('Subtitle')).toBeTruthy();
+    await act(async () => fieldReset('Headline')!.click());
+    const saved = work.frames[frameId]!.layerTree.nodes;
+    expect(saved[heading.children[0]!]).toMatchObject({ kind: 'text', text: 'Library title' });
+    expect(saved[subheading.children[0]!]).toMatchObject({ kind: 'text', text: 'My subtitle' });
+    expect(saved[rootId]).toMatchObject({ styles: { padding: '20px' } });
+    expect([...host.querySelectorAll<HTMLInputElement>('[aria-label="Parameters"] input')].map(field => field.value))
+      .toEqual(['Library title', 'My subtitle']);
+    expect(fieldReset('Headline')).toBeNull();
+    expect(fieldReset('Subtitle')).toBeTruthy();
+    expect(host.querySelector('[aria-label="Parameters"]')?.textContent).toContain('1 edited');
   });
 
   it('DESIGN-C7: exposes Reset overrides, Detach, and Swap block controls for a selected placed block with Undo support', async () => {

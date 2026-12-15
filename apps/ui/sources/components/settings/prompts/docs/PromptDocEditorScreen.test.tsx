@@ -11,6 +11,10 @@ import { beginPromptLibraryCatalogRowsLoad, getPromptLibraryCatalogValue, resetP
 import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { storage } from '@/sync/domains/state/storage';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { Modal } from '@/modal';
+import { Item } from '@/components/ui/lists/Item';
+import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
+import { ARTIFACT_FOLDER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PromptDocEditorScreen } from './PromptDocEditorScreen';
@@ -66,7 +70,38 @@ async function home(records: readonly PromptLibraryRecordV1[] = []) {
   return fixture;
 }
 
+function folderItem(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  return screen.findAllByType(Item).find(item => item.props.testID === 'promptDoc.folderName');
+}
+
+async function pickFolder(screen: Awaited<ReturnType<typeof renderScreen>>, folderId: string | null) {
+  const picker = vi.mocked(Modal.show).mockClear();
+  await screen.pressByTestIdAsync('promptDoc.folderName');
+  const config = picker.mock.calls.at(-1)?.[0];
+  expect(config?.props).toMatchObject({ actionId: ARTIFACT_FOLDER_SET_ACTION_ID_V1 });
+  const form = (config!.props as { form: ActionInputForm }).form;
+  await act(async () => {
+    form.replaceInput({ ...form.getInput(), folderId });
+    await form.submit();
+  });
+}
+
 describe('PromptDocEditorScreen', () => {
+  it('places a Prompt in the folder selected through the Artifact picker when the document is saved', async () => {
+    const f = await home([{ key: 'folders', value: { v: 1, folders: [{ id: 'ops', name: 'Ops' }] } }]);
+    const id = await createPromptDoc({ title: 'Saved instructions', markdown: 'Keep this content.' });
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
+      const before = catalog.read('folders');
+      await pickFolder(screen, 'ops');
+      expect(catalog.read('folders')).toEqual(before);
+      expect(folderItem(screen)?.props.detail).toBe('Ops');
+      await screen.pressByTestIdAsync('promptDoc.save');
+      expect(catalog.read('folders')).toMatchObject({ value: { artifactHeadersById: { [id]: { folderId: 'ops' } } } });
+    } finally { await screen.unmount(); }
+  });
+
   it('explains a refused save and retains the unsaved prompt', async () => {
     const f = await home();
     storage.setState(state => ({ settings: { ...state.settings,
@@ -160,16 +195,15 @@ describe('PromptDocEditorScreen', () => {
     const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
     await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.editable).toBe(true));
     if (state === 'stale') {
-      await vi.waitFor(() => expect(screen.findByTestId('promptDoc.folderName')?.props.editable).toBe(true));
+      await vi.waitFor(() => expect(folderItem(screen)?.props.disabled).toBe(false));
       await act(async () => {
-        screen.changeTextByTestId('promptDoc.folderName', '  ');
         screen.changeTextByTestId('promptDoc.tags', ', ');
         beginPromptLibraryCatalogRowsLoad(storage.getState().profileScope!, ['folders']);
       });
     } else {
       await vi.waitFor(() => expect(getPromptLibraryCatalogValue(storage.getState().profileScope, 'folders').status).toBe('unavailable'));
     }
-    expect(screen.findByTestId('promptDoc.folderName')?.props.editable).toBe(false);
+    expect(folderItem(screen)?.props.disabled).toBe(true);
     expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(false);
     await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Unfiled draft'); });
     expect(screen.findByTestId('promptDoc.save')?.props.disabled).toBe(false);
@@ -181,19 +215,21 @@ describe('PromptDocEditorScreen', () => {
   });
 
   it.each(['folderName', 'tags'] as const)('visibly refuses a retained %s draft while its catalog is stale', async field => {
-    const f = await home();
+    const f = await home([{ key: 'folders', value: { v: 1, folders: [{ id: 'ops', name: 'Keep placement' }] } }]);
     const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
-    await vi.waitFor(() => expect(screen.findByTestId(`promptDoc.${field}`)?.props.editable).toBe(true));
+    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
+    if (field === 'folderName') await pickFolder(screen, 'ops');
     await act(async () => {
       screen.changeTextByTestId('promptDoc.title', 'Placed draft');
-      screen.changeTextByTestId(`promptDoc.${field}`, 'Keep placement');
+      if (field === 'tags') screen.changeTextByTestId('promptDoc.tags', 'Keep placement');
       beginPromptLibraryCatalogRowsLoad(storage.getState().profileScope!, ['folders']);
     });
-    expect(screen.findByTestId(`promptDoc.${field}`)?.props.editable).toBe(false);
+    expect(folderItem(screen)?.props.disabled).toBe(true);
+    expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(false);
     await screen.pressByTestIdAsync('promptDoc.save');
     expect(modal.alert).toHaveBeenCalledWith('common.error', 'promptLibrary.saveError');
     expect(f.boundary.list()).toHaveLength(0);
-    expect(screen.findByTestId(`promptDoc.${field}`)?.props.value).toBe('Keep placement');
+    expect(field === 'folderName' ? folderItem(screen)?.props.detail : screen.findByTestId('promptDoc.tags')?.props.value).toBe('Keep placement');
     expect(navigation.replace).not.toHaveBeenCalled();
   });
 
@@ -201,16 +237,16 @@ describe('PromptDocEditorScreen', () => {
     const f = await home([{ key: 'folders', value: { v: 1, folders: [{ id: 'ops', name: 'Ops' }] } }]);
     const id = await createPromptDoc({ title: 'Filed prompt', markdown: 'Saved content', folderId: 'ops' });
     const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
-    await vi.waitFor(() => expect(screen.findByTestId('promptDoc.folderName')?.props.value).toBe('Ops'));
+    await vi.waitFor(() => expect(folderItem(screen)?.props.detail).toBe('Ops'));
+    if (clearPlacement) await pickFolder(screen, null);
     await act(async () => {
-      if (clearPlacement) screen.changeTextByTestId('promptDoc.folderName', '');
-      else screen.changeTextByTestId('promptDoc.title', 'Content-only edit');
+      if (!clearPlacement) screen.changeTextByTestId('promptDoc.title', 'Content-only edit');
       beginPromptLibraryCatalogRowsLoad(storage.getState().profileScope!, ['folders']);
     });
     await screen.pressByTestIdAsync('promptDoc.save');
     if (clearPlacement) {
       expect(modal.alert).toHaveBeenCalledWith('common.error', 'promptLibrary.saveError');
-      expect(screen.findByTestId('promptDoc.folderName')?.props.value).toBe('');
+      expect(folderItem(screen)?.props.detail).toBe('promptLibrary.surface.noFolder');
     } else {
       expect(modal.alert).not.toHaveBeenCalled();
       expect(decodePlainArtifactStoredContent(f.boundary.read(id)!.header)).toMatchObject({ title: 'Content-only edit' });
@@ -259,7 +295,7 @@ describe('PromptDocEditorScreen', () => {
   });
 
   it('keeps retired export receipts unexposed and preserves every dirty field when the folder row refreshes', async () => {
-    const f = await home([{ key: 'folders', value: { v: 1, folders: [{ id: 'ops', name: 'Ops' }] } }]);
+    const f = await home([{ key: 'folders', value: { v: 1, folders: [{ id: 'ops', name: 'Ops' }, { id: 'draft', name: 'Draft folder' }] } }]);
     const id = await createPromptDoc({ title: 'Organized', markdown: 'Original', folderId: 'ops', tags: ['alpha', 'beta'] });
     const { writePromptLibraryRecord } = await import('@/sync/api/account/apiPromptLibraryCatalog');
     const { storage } = await import('@/sync/domains/state/storage');
@@ -269,7 +305,7 @@ describe('PromptDocEditorScreen', () => {
       externalRef: { relativePath: 'review/code.md' }, lastExternalDigest: 'digest',
     }] } } });
     const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
-    await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.folderName')?.props.value).toBe('Ops'); });
+    await vi.waitFor(async () => { await flushHookEffects(); expect(folderItem(screen)?.props.detail).toBe('Ops'); });
     expect(screen.findByTestId('promptDoc.tags')?.props.value).toBe('alpha, beta');
     expect(screen.findAllByTestId('promptDoc.link.0')).toHaveLength(0);
     expect(screen.findAllByTestId('promptDoc.manageExternalAssets')).toHaveLength(0);
@@ -278,21 +314,21 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findAll(node => Array.isArray(node.props.meta)
       && node.props.meta.some((fact: Readonly<{ key: string }>) => fact.key === 'exports'))).toHaveLength(0);
     expect(catalog.read('external-links')).toMatchObject({ value: { links: [{ id: 'link', assetTypeId: 'claude.command' }] } });
+    await pickFolder(screen, 'draft');
     await act(async () => {
       screen.changeTextByTestId('promptDoc.title', 'Draft title');
       screen.findAllByType('TextInput').find(node => node.props.multiline === true)?.props.onChangeText('Draft markdown');
-      screen.changeTextByTestId('promptDoc.folderName', 'Draft folder');
       screen.changeTextByTestId('promptDoc.tags', 'draft, tags');
     });
     expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Draft title');
     const folders = catalog.read('folders');
     if (folders.key !== 'folders') throw new Error('Wrong domain');
     await act(async () => { await writePromptLibraryRecord(scope, { expectedRevision: catalog.revision('folders'),
-      record: { key: 'folders', value: { ...folders.value, folders: [{ id: 'ops', name: 'Renamed Ops' }] } } }); });
+      record: { key: 'folders', value: { ...folders.value, folders: [{ id: 'ops', name: 'Renamed Ops' }, { id: 'draft', name: 'Draft folder' }] } } }); });
     await flushHookEffects();
     expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Draft title');
     expect(screen.findAllByType('TextInput').find(node => node.props.multiline === true)?.props.value).toBe('Draft markdown');
-    expect(screen.findByTestId('promptDoc.folderName')?.props.value).toBe('Draft folder');
+    expect(folderItem(screen)?.props.detail).toBe('Draft folder');
     expect(screen.findByTestId('promptDoc.tags')?.props.value).toBe('draft, tags');
   });
 

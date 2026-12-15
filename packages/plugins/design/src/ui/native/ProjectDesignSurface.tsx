@@ -81,7 +81,9 @@ import {
   designExecute,
   errorText,
   openDesignStudio,
+  type DesignCreateWorkOptions,
 } from './designNativeActions.js';
+import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { ProjectDesignComponents } from './ProjectDesignComponents.js';
 import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
 
@@ -564,6 +566,7 @@ export function ProjectDesignPage({
   });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
+  const [createWorkOpen, setCreateWorkOpen] = useState(false);
   const [refresh, setRefresh] = useState<RefreshState>({ state: 'idle' });
   const covers = useDesignCovers(hostApi, works.rows);
 
@@ -764,12 +767,12 @@ export function ProjectDesignPage({
       setRefresh({ state: 'failed', message: errorText(error, 'The repo could not be read.') });
     }
   };
-  const createWork = async () => {
+  const createWork = async (options: DesignCreateWorkOptions) => {
     if (busy) return;
     setBusy(true);
     setNotice(undefined);
     try {
-      const created = await createAndOpenDesignWork(hostApi, launch);
+      const created = await createAndOpenDesignWork(hostApi, launch, options);
       if (created.kind === 'approval')
         setNotice('Approve the request to finish creating your design.');
     } catch (error) {
@@ -820,7 +823,7 @@ export function ProjectDesignPage({
           covers={covers}
           busy={busy}
           onOpen={(id) => go(designStudioWorkPath(id))}
-          onCreate={() => void createWork()}
+          onCreate={() => setCreateWorkOpen(true)}
           onMore={() => void loadWorks(works.cursor)}
           onRetry={() => void loadWorks()}
         />
@@ -834,6 +837,16 @@ export function ProjectDesignPage({
           />
         ) : null}
       </Stack>
+      {createWorkOpen ? (
+        <DesignCreateWorkSheet
+          hostApi={hostApi}
+          onClose={() => setCreateWorkOpen(false)}
+          onCreate={(options) => {
+            setCreateWorkOpen(false);
+            void createWork(options);
+          }}
+        />
+      ) : null}
     </ScrollArea>
   );
 }

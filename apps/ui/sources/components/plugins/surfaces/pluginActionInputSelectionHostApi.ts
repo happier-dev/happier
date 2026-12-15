@@ -194,6 +194,13 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
             const result = await (async (): Promise<PluginUiJsonValueV1> => {
                 if (signal?.aborted) return errorPayload('unavailable', 'select_action_input_aborted');
                 if ('hostAction' in parsed.data) {
+                    if (parsed.data.hostAction.projection === 'artifactFolder') {
+                        const { presentArtifactFolderSelection } = await import('@/components/artifacts/presentArtifactFolderSelection');
+                        const selected = await presentArtifactFolderSelection({ host: input.host, signal,
+                            isCurrent: input.isCurrent, present, anchor: input.anchor });
+                        return selected.kind === 'unavailable'
+                            ? errorPayload('unavailable', selected.reason) : readBoundedSelectionResult(selected);
+                    }
                     if (parsed.data.hostAction.action === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
                         const selected = await presentNotificationDestinationSelection({ host: input.host,
                             channelId: 'channelId' in parsed.data ? parsed.data.channelId : undefined,

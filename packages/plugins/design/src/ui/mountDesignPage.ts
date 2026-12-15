@@ -305,7 +305,7 @@ export async function mountDesignPage(context: RenderContext) {
         const page = document.createElement('div');
         page.style.cssText = 'position:fixed;inset:0';
         selected.before(page);
-        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, view });
+        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, folderHost: hostApi, view });
         detachView = () => { unmount(); page.remove(); detachView = undefined; };
         showStatus('');
     }
@@ -330,6 +330,12 @@ export async function mountDesignPage(context: RenderContext) {
             onStoreCopy: id => { void openSavedSystem(id).catch(unavailable); },
             signedInLink, onDuplicate: (source, copySignal) => duplicateSavedDesign({ ...source, artifactId }, copySignal),
             onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
+    }
+
+    function finishSystemSave(artifactId: string, folderWarning?: string) {
+        void openSavedSystem(artifactId).then(() => {
+            if (folderWarning && !signal.aborted) showStatus(folderWarning);
+        }).catch(unavailable);
     }
 
     async function openSavedSystem(artifactId: string) {
@@ -722,12 +728,12 @@ export async function mountDesignPage(context: RenderContext) {
                 onImported: id => { void open(id, { followLocation: true }).catch(unavailable); },
             });
         } else {
-            showStudioView({ kind: 'import', serverId, onBack: goHome, onSaved: id => { void openSavedSystem(id).catch(unavailable); } });
+            showStudioView({ kind: 'import', serverId, onBack: goHome, onSaved: finishSystemSave });
         }
     } else if (route?.kind === 'systems') {
         showStudioView({
             kind: 'project', serverId, flow: route.flow,
-            onSaved: id => { void openSavedSystem(id).catch(unavailable); },
+            onSaved: finishSystemSave,
             onLeave: goHome,
         });
     } else if (route?.kind === 'project') {
@@ -738,7 +744,7 @@ export async function mountDesignPage(context: RenderContext) {
             const initialRepoEvidence = route.flow === 'create-repo' ? readDesignRepoEvidence(launchInput) : undefined;
             showStudioView({ kind: 'project', serverId, project: studioProject, flow: route.flow,
                 ...(initialRepoEvidence ? { initialRepoEvidence } : {}),
-                onSaved: id => { void openSavedSystem(id).catch(unavailable); },
+                onSaved: finishSystemSave,
                 onLeave: () => { detachView?.(); showStatus(`Nothing was saved. Go back to ${name} to continue.`); } });
         }
     } else if (target.kind === 'app') {

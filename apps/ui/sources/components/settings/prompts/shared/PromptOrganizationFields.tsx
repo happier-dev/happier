@@ -13,29 +13,6 @@ type FieldRowProps = Readonly<{
   showDivider?: boolean;
 }>;
 
-/** The folder row of a prompt or skill editor: typing a new name creates the folder on save. */
-export function PromptFolderFieldRow(props: FieldRowProps) {
-  return (
-    <Item
-      title={t('promptLibrary.folderLabel')}
-      subtitle={t('promptLibrary.surface.folderDescription')}
-      accessoryLayout="adaptive"
-      showChevron={false}
-      showDivider={props.showDivider}
-      rightElement={(
-        <FieldTextInput
-          testID={props.testID}
-          value={props.value}
-          onChangeText={props.onChange}
-          accessibilityLabel={t('promptLibrary.folderLabel')}
-          placeholder={t('promptLibrary.surface.optionalPlaceholder')}
-          editable={props.editable}
-        />
-      )}
-    />
-  );
-}
-
 /** The tags row of a prompt or skill editor, comma-separated. */
 export function PromptTagsFieldRow(props: FieldRowProps) {
   return (

@@ -48,6 +48,7 @@ async function mount(
   respond: Respond,
   surfaceContext: Partial<SurfaceContext> = {},
   launchInput?: JsonValue,
+  selectActionInput?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['selectActionInput'],
 ) {
   const calls: Call[] = [];
   const opened: Opened[] = [];
@@ -65,6 +66,7 @@ async function mount(
       } as Partial<SurfaceContext>),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
+        ...(selectActionInput ? { selectActionInput } : {}),
         executeAction: async ({ action, input }) => {
           const id = typeof action === 'string' ? action : action.localId;
           calls.push({ id, input });
@@ -172,10 +174,11 @@ const list = (items: readonly unknown[], nextCursor?: string) => ({
 const folderList = (
   items: readonly (readonly [id: string, name: string, parentId: string | null])[],
   placements: readonly (readonly [artifactId: string, folderId: string | null])[],
+  revision = 4,
 ) => ({
   status: 'ready',
   items: items.map(([id, name, parentId]) => ({ id, name, parentId })),
-  revision: 4,
+  revision,
   coverage: 'complete',
   nextCursor: null,
   placements: placements.map(([artifactId, folderId]) => ({ artifactId, folderId })),
@@ -496,6 +499,31 @@ describe('Design Home (native)', () => {
     }]);
     expect(view.opened).toEqual([studio('work/untitled')]);
   });
+
+  it('keeps the chosen folder when a reopened picker is cancelled and files the new Work before Studio', async () => {
+    let choices = 0;
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.folders.list') return folderList([['launches', 'Launches', null]], [], 5);
+      if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
+      return catalog(id, input);
+    }, {}, undefined, ({ request }) => {
+      expect(request).toMatchObject({ hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' } });
+      return choices++ === 0 ? { kind: 'artifactFolder', folderId: 'launches' } : { kind: 'cancelled' };
+    });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.press('Choose folder');
+    await view.press('Change folder');
+    expect(choices).toBe(2);
+    expect(view.calls.some(call => call.id === DESIGN_ACTION_IDS.create)).toBe(false);
+    await view.press('Create design');
+    expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create || call.id === 'artifact.folder.set')).toMatchObject([
+      { id: DESIGN_ACTION_IDS.create, input: { title: 'Untitled design' } },
+      { id: 'artifact.folder.set', input: { artifactId: 'untitled', expectedRevision: 5, folderId: 'launches' } },
+    ]);
+    expect(view.opened).toEqual([studio('work/untitled')]);
+  });
+
 
   it('keeps a failed New design on screen with its cause and creates the Work on Retry', async () => {
     let failures = 1;
@@ -1150,16 +1178,24 @@ describe('Project Design tab (native)', () => {
     expect(view.opened).toEqual([]);
   });
 
-  it('New work creates an Untitled Work linked to the Project and opens it in the Studio', async () => {
-    const view = await mount(renderProject, respond(), { target });
+  it('files a new Project Work in its chosen folder and opens Studio with the Project retained', async () => {
+    const base = respond();
+    const view = await mount(renderProject, (id, input) => {
+      if (id === 'artifact.folders.list') return folderList([['project-folder', 'Project designs', null]], [], 9);
+      if (id === 'artifact.folder.set') return { status: 'updated', revision: 10 };
+      return base(id, input);
+    }, { target }, undefined, () => ({ kind: 'artifactFolder', folderId: 'project-folder' }));
     await view.press('New work');
+    await view.press('Choose folder');
+    await view.press('Create design');
     expect(
       view.calls.find((call) => call.id === DESIGN_ACTION_IDS.create)?.input,
-    ).toEqual({
+    ).toMatchObject({
       title: 'Untitled design',
       projectKey: 'landing',
       projectSourceId: 'landing-source',
     });
+    expect(view.calls.find(call => call.id === 'artifact.folder.set')?.input).toEqual({ artifactId: 'untitled', expectedRevision: 9, folderId: 'project-folder' });
     expect(view.opened).toEqual([studio('work/untitled', LAUNCH)]);
   });
 

@@ -14,6 +14,7 @@ import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '..
 import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { ARTIFACT_FOLDER_SET_ACTION_ID_V1 } from '../../prompts/library/artifactFolderActionIdsV1.js';
 import { SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from '../../actions/actionPolicyActionIds.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { BrowserBridgeTabReferenceV1Schema } from '../../actions/browserBridgeActions.js';
@@ -1009,6 +1010,9 @@ export type PluginUiPreparedReviewWorkspaceResultV1 = z.infer<
 
 export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
+    hostAction: z.strictObject({ action: z.literal(ARTIFACT_FOLDER_SET_ACTION_ID_V1), projection: z.literal('artifactFolder') }),
+  }),
+  z.strictObject({
     hostAction: z.strictObject({ action: z.literal(SESSION_APPROVAL_PROFILE_SET_ACTION_ID), projection: z.literal('approvalProfile') }),
     approvalProfileId: z.nullable(ApprovalProfileIdV1Schema),
   }),
@@ -1115,6 +1119,7 @@ export const PluginUiSelectActionInputResultV1Schema = lazyZodSchema(() => z.dis
     label: z.string().check(z.trim(), z.minLength(1)),
   }),
   z.strictObject({ kind: z.literal('notificationDestination'), channel: HealthCheckAlertChannelV1Schema }),
+  z.strictObject({ kind: z.literal('artifactFolder'), folderId: z.nullable(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('sessionPlacement'), candidate: PluginUiSessionPlacementCandidateV1Schema }),
   z.strictObject({ kind: z.literal('sessionAddress'), session: ActionSessionAddressV1Schema }),
   PluginUiSelectActionInputTargetedSubmittedV1Schema,

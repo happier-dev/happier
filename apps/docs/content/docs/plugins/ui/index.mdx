@@ -239,6 +239,26 @@ Choosing it starts no Review and does not resume the Session. Closing the compos
 returns cancellation. Use `projection: 'executionRunLaunch'` when you need only
 credential selection; that projection keeps its existing execution-target admission.
 
+### Choose an Artifact folder (0.3 development)
+
+From a mounted surface, use the Account’s shared Artifact folder picker to let
+someone choose where to file a new Artifact. Check that the host advertises
+`selectActionInput` before offering the picker.
+
+```ts
+const selection = await host.selectActionInput({
+  hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' },
+}, { signal });
+if (selection.kind === 'artifactFolder') {
+  const { folderId } = selection;
+  // Use this folder ID in your save flow. A null ID means the Account library root.
+}
+```
+
+A dismissed picker returns `cancelled`. To place a saved Artifact in the chosen
+folder, call `artifact.folder.set` with its Artifact ID, the selected folder ID
+and the current revision from `artifact.folders.list`.
+
 ## Open an editable authoring draft (development)
 
 In current **0.3 development** source, `session.authoring.open` opens the

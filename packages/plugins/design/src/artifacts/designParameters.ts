@@ -2,7 +2,7 @@ import { z } from 'zod/v4';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
-import { designBlockParameterKey, readDesignBlockProvenance } from './designBlocks.js';
+import { designBlockParameterKey, readDesignBlockBaseline, readDesignBlockProvenance } from './designBlocks.js';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
 import { isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
@@ -198,7 +198,7 @@ function directParameterTextIds(tree: DesignLayerTreeV1, layer: DesignElement): 
 
 function layerBindingEffect(tree: DesignLayerTreeV1, layer: DesignElement, binding: Binding,
     lock: Parameters<typeof isDesignLayerEditLocked>[0],
-    key: string, rowIndex: number): LayerBindingEffect | undefined {
+    key: string, rowIndex: number, baseline?: DesignLayerTreeV1['nodes'][string]): LayerBindingEffect | undefined {
     if (binding.kind === 'text' || binding.kind === 'image') {
         if (isDesignLayerEditLocked(lock, true)) return;
         const expected = mismatchedParameterLayer(layer, binding.kind);
@@ -207,10 +207,12 @@ function layerBindingEffect(tree: DesignLayerTreeV1, layer: DesignElement, bindi
     }
     if (binding.kind === 'boolean') {
         if (isDesignLayerEditLocked(lock, false)) return;
-        const value = binding.visible ? null : 'none';
-        if ((value === null && layer.styles.display === 'none') || (value !== null && layer.styles.display !== value)) {
-            return { kind: 'style', property: 'display', value };
+        const display = layer.styles.display;
+        if (binding.visible && display === 'none') {
+            const baselineDisplay = baseline?.kind === 'element' ? baseline.styles.display : undefined;
+            return { kind: 'style', property: 'display', value: baselineDisplay === 'none' ? null : baselineDisplay ?? null };
         }
+        if (!binding.visible && display !== 'none') return { kind: 'style', property: 'display', value: 'none' };
         return;
     }
     if (binding.placementScoped) {
@@ -245,12 +247,83 @@ function placementParameterTargets(work: DesignWorkV1, frameId: string, rootId: 
     return { fields, tree, locks };
 }
 
+function isPlacementContentParameter(parameter: PlacementParameter): boolean {
+    return parameter.kind === 'text' || parameter.kind === 'image'
+        || ((parameter.kind === 'enum' || parameter.kind === 'range') && parameter.token === undefined);
+}
+
+function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof placementParameterTargets>>,
+    baseline: DesignLayerTreeV1, parameter: PlacementParameter, nodeId: string, layer: DesignElement) {
+    const original = baseline.nodes[nodeId];
+    if (original?.kind !== 'element' || designBlockParameterKey(original) !== parameter.key
+        || isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter))) return;
+    if (parameter.kind === 'image') {
+        // An empty source slot has no asset that set_asset can restore.
+        if (!original.assetId) return;
+        const operations: DesignLayerEditV1[] = [];
+        if (layer.assetId && original.assetId && layer.assetId !== original.assetId) {
+            operations.push({ op: 'set_asset', nodeId, assetId: original.assetId });
+        }
+        if (layer.attributes.alt !== original.attributes.alt) {
+            operations.push({ op: 'set_attributes', nodeId, attributes: { alt: original.attributes.alt ?? null } });
+        }
+        if (operations.length > 0) return { operations };
+    } else if (isPlacementContentParameter(parameter)) {
+        const textChildren = (tree: DesignLayerTreeV1, element: DesignElement) => element.children.flatMap((id, index) => {
+            const child = tree.nodes[id];
+            return child?.kind === 'text' ? [{ id, index, text: child.text }] : [];
+        });
+        const current = textChildren(placement.tree, layer);
+        const expected = textChildren(baseline, original);
+        if (current.length !== expected.length || current.some(({ text }, index) => text !== expected[index]?.text)) {
+            return { text: { current, expected } };
+        }
+    } else {
+        const property = parameter.kind === 'boolean' ? 'display'
+            : 'token' in parameter ? parameter.token ?? `--param-${parameter.key}` : `--param-${parameter.key}`;
+        const current = layer.styles[property];
+        const value = original.styles[property];
+        const edited = parameter.kind === 'boolean' ? (current === 'none') !== (value === 'none') : current !== value;
+        if (edited) return { operations: [{ op: 'set_styles', nodeId, styles: { [property]: value ?? null } }] satisfies DesignLayerEditV1[] };
+    }
+}
+
+/** Reset only this binding's properties and direct text, through the ordinary reversible layer writer. */
+export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: string, rootId: string, key: string) {
+    const placement = placementParameterTargets(work, frameId, rootId);
+    const field = placement?.fields.get(key);
+    if (!placement || !field?.targets.length) invalidValue(0, key, 'The parameter is no longer editable on this placement.');
+    const operations: DesignLayerEditV1[] = [];
+    const baseline = readDesignBlockBaseline(placement.tree.nodes[rootId]!)?.tree;
+    if (!baseline) return { operations };
+    for (const [nodeId, layer] of field.targets) {
+        const reset = readPlacementParameterReset(placement, baseline, field.parameter, nodeId, layer);
+        if (reset?.operations) operations.push(...reset.operations);
+        if (!reset?.text) continue;
+        const { current, expected } = reset.text;
+        const expectedById = new Map(expected.map(child => [child.id, child]));
+        const currentIds = new Set(current.map(child => child.id));
+        for (const child of current) {
+            const original = expectedById.get(child.id);
+            if (!original) operations.push({ op: 'delete', nodeId: child.id });
+            else if (original.text !== child.text) operations.push({ op: 'set_text', nodeId: child.id, text: original.text });
+        }
+        for (const child of expected) {
+            if (currentIds.has(child.id)) continue;
+            const id = globalThis.crypto.randomUUID();
+            operations.push({ op: 'insert_layers', parentId: nodeId, index: child.index,
+                layerTree: { roots: [id], nodes: { [id]: { kind: 'text', text: child.text } } } });
+        }
+    }
+    return { operations };
+}
+
 export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: string, rootId: string) {
     const placement = placementParameterTargets(work, frameId, rootId);
     if (!placement) return [];
+    const baseline = readDesignBlockBaseline(placement.tree.nodes[rootId]!)?.tree;
     return [...placement.fields.values()].flatMap(({ parameter, targets }) => {
-        const content = parameter.kind === 'text' || parameter.kind === 'image'
-            || ((parameter.kind === 'enum' || parameter.kind === 'range') && parameter.token === undefined);
+        const content = isPlacementContentParameter(parameter);
         const layer = targets.find(([id]) => !isDesignLayerEditLocked(placement.locks.get(id), content))?.[1];
         if (!layer) return [];
         const readText = () => directParameterTextIds(placement.tree, layer).map(id => {
@@ -271,7 +344,9 @@ export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: st
                 value = isDesignParameterRangeValue(parameter, number) ? number : parameter.defaultValue;
             }
         }
-        return [{ parameter, value }];
+        const edited = baseline !== undefined
+            && targets.some(([id, target]) => readPlacementParameterReset(placement, baseline, parameter, id, target) !== undefined);
+        return [{ parameter, value, edited }];
     });
 }
 
@@ -284,8 +359,10 @@ export function planDesignPlacementParameterEdit(work: DesignWorkV1, frameId: st
     const added = new Map<string, DesignPackageAssetV1>();
     const binding = resolveBinding(field.parameter, value, media?.assets, added, 0);
     const operations: DesignLayerEditV1[] = [];
+    const baseline = binding.kind === 'boolean' && binding.visible
+        ? readDesignBlockBaseline(placement.tree.nodes[rootId]!)?.tree : undefined;
     for (const [nodeId, layer] of field.targets) {
-        const effect = layerBindingEffect(placement.tree, layer, binding, placement.locks.get(nodeId), key, 0);
+        const effect = layerBindingEffect(placement.tree, layer, binding, placement.locks.get(nodeId), key, 0, baseline?.nodes[nodeId]);
         if (!effect) continue;
         if (effect.kind === 'style') {
             if ((layer.styles[effect.property] ?? null) !== effect.value) {

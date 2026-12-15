@@ -190,6 +190,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     };
     const createFolderChoice = useArtifactFolderChoiceCreation({
         fields: shownFields, values: input, onPatch, retry: fieldOptions.resolveOptions.retry,
+        scope: props.pickerContext?.accountLifetime?.scope,
     });
 
     const close = React.useCallback(() => {

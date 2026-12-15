@@ -73,11 +73,13 @@ export function useArtifactFolderChoiceCreation(
     values: Readonly<Record<string, unknown>>;
     onPatch: (patch: Record<string, unknown>) => void;
     retry?: () => void;
+    scope?: AccountSettingsScope | undefined;
   }>,
 ) {
   const enabled = params.fields.some(isArtifactFolderChoice);
-  const scope = useAccountSettingsScope();
-  usePromptLibraryCatalogSelection('folders', selectNothing, undefined, {
+  const activeScope = useAccountSettingsScope();
+  const scope = params.scope ?? activeScope;
+  usePromptLibraryCatalogSelection('folders', selectNothing, scope, {
     enabled,
     rowOnly: true,
   });

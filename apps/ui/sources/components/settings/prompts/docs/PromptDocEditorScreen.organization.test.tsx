@@ -5,23 +5,23 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { storage } from '@/sync/domains/state/storage';
 import { resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { resetPromptLibraryCatalogEngineForTests } from '@/sync/engine/settings/promptLibraryCatalogEngine';
-import { installPromptLibrarySettingsCommonModuleMocks, promptLibrarySettingsRouterPushSpy, promptLibrarySettingsRouterReplaceSpy } from '../promptLibrarySettingsTestHelpers';
+import { Item } from '@/components/ui/lists/Item';
 import { promptCollectionItemHref } from '../collection/promptCollectionRoutes';
-import { PromptEditorHeader } from '../collection/PromptEditorHeader';
 
-installPromptLibrarySettingsCommonModuleMocks({ storage: importOriginal => importOriginal(), router: async () =>
-    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace: promptLibrarySettingsRouterReplaceSpy, push: promptLibrarySettingsRouterPushSpy } }).module });
-vi.mock('expo-router', async () => {
-    const spies = await import('../promptLibrarySettingsTestHelpers');
-    return (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-        router: { replace: spies.promptLibrarySettingsRouterReplaceSpy, push: spies.promptLibrarySettingsRouterPushSpy },
-    }).module;
-});
+const { promptLibrarySettingsRouterPushSpy, promptLibrarySettingsRouterReplaceSpy } = vi.hoisted(() => ({
+    promptLibrarySettingsRouterPushSpy: vi.fn(),
+    promptLibrarySettingsRouterReplaceSpy: vi.fn(),
+}));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    router: { replace: promptLibrarySettingsRouterReplaceSpy, push: promptLibrarySettingsRouterPushSpy },
+}).module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => ({
@@ -37,10 +37,6 @@ beforeEach(() => { storage.setState((state) => ({ settings: { ...state.settings,
     vi.spyOn(Modal, 'confirm').mockResolvedValue(true); });
 
 let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
-function storedKind(header: unknown) {
-    const value = typeof header === 'string' ? decodePlainArtifactStoredContent(header) : null;
-    return value && typeof value === 'object' && 'kind' in value ? value.kind : null;
-}
 async function seedDocument(id: string, title: string, folderId: string | null, tags: string[]) {
     await fixture!.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
         header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title, folderId, tags }),
@@ -57,157 +53,6 @@ afterEach(async () => {
 });
 
 describe('Prompt document editor personal organization', () => {
-    it.each(['folder-disabled', 'save-rejected'] as const)('does not write a new folder or document when %s', async outcome => {
-        const catalog = createPromptLibraryCatalogBoundary();
-        fixture = await createPlainArtifactHomeFixture(`https://prompt-doc-folder-${outcome}.test`, { handleRequest: async (path, init) => {
-            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
-                actionsSettingsV1: { v: 1, actions: outcome === 'folder-disabled'
-                    ? { 'artifact.folders.create': { disabledSurfaces: ['ui'] } }
-                    : { 'prompt_doc.create': { approvalRequiredSurfaces: ['ui'] } } },
-            } } });
-            return catalog.handle(path, init);
-        } });
-        await fixture.hydrateAccountSettings();
-        const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
-        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
-        await act(async () => {
-            screen.changeTextByTestId('promptDoc.title', 'Uncommitted document');
-            screen.changeTextByTestId('promptDoc.folderName', 'A genuinely new folder');
-        });
-        let saving: Promise<unknown> | undefined;
-        act(() => { saving = screen.findByTestId('promptDoc.save')!.props.onPress(); });
-        if (outcome === 'save-rejected') {
-            await vi.waitFor(() => expect(fixture!.boundary.list().filter(row => storedKind(row.header) === 'approval_request.v1')).toHaveLength(1));
-            expect(catalog.requests).toHaveLength(0);
-            const approval = fixture.boundary.list().find(row => storedKind(row.header) === 'approval_request.v1')!;
-            await decideApprovalAsInbox(fixture.home.id, approval.id, 'reject');
-        }
-        await act(async () => { await saving; });
-        expect(catalog.read('folders').value).toMatchObject({ folders: [] });
-        expect(catalog.requests).toHaveLength(0);
-        expect(fixture.boundary.list().filter(row => storedKind(row.header) === 'prompt_doc.v2')).toHaveLength(0);
-        expect(screen.findByTestId('promptDoc.folderName')?.props.value).toBe('A genuinely new folder');
-        expect(promptLibrarySettingsRouterReplaceSpy).not.toHaveBeenCalled();
-    });
-
-    it('does not attach a retired document conflict to the replacement editor', async () => {
-        const catalog = createPromptLibraryCatalogBoundary();
-        fixture = await createPlainArtifactHomeFixture('https://prompt-doc-retarget-approval.test', { handleRequest: async (path, init) => {
-            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
-                actionsSettingsV1: { v: 1, actions: { 'prompt_doc.update': { approvalRequiredSurfaces: ['ui'] } } },
-            } } });
-            return catalog.handle(path, init);
-        } });
-        await fixture.hydrateAccountSettings();
-        await seedDocument('owned', 'Owned', null, []);
-        await seedDocument('next', 'Next document', null, []);
-        let showDocument: ((artifactId: string) => void) | undefined;
-        function RetargetableEditor() {
-            const [artifactId, setArtifactId] = React.useState('owned');
-            showDocument = setArtifactId;
-            return <PromptDocEditorScreen artifactId={artifactId} />;
-        }
-        const screen = await renderScreen(<RetargetableEditor />);
-        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
-        await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Original reviewed draft'); });
-        let saving: Promise<unknown> | undefined;
-        act(() => { saving = screen.findByTestId('promptDoc.save')!.props.onPress(); });
-        await vi.waitFor(() => expect(fixture!.boundary.list().filter(row => storedKind(row.header) === 'approval_request.v1')).toHaveLength(1));
-        const approval = fixture.boundary.list().find(row => storedKind(row.header) === 'approval_request.v1')!;
-        await act(async () => { showDocument!('next'); });
-        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Next document'));
-        await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Next local draft'); });
-        const current = fixture.boundary.read('owned')!;
-        await fixture.boundary.handle('/v1/artifacts/owned', { method: 'POST', body: JSON.stringify({
-            header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Concurrent' }),
-            expectedHeaderVersion: current.headerVersion,
-        }) });
-        await decideApprovalAsInbox(fixture.home.id, approval.id, 'approve');
-        await act(async () => { await saving; });
-        expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Next local draft');
-        expect(screen.findByTestId('promptDoc.conflict')).toBeNull();
-        expect(decodePlainArtifactStoredContent(fixture.boundary.read('next')!.header)).toMatchObject({ title: 'Next document' });
-        expect(promptLibrarySettingsRouterReplaceSpy).not.toHaveBeenCalled();
-    });
-
-    it.each(['reject', 'conflict'] as const)('retains the captured update draft after approval %s', async outcome => {
-        const catalog = createPromptLibraryCatalogBoundary();
-        fixture = await createPlainArtifactHomeFixture(`https://prompt-doc-editor-${outcome}-approval.test`, { handleRequest: async (path, init) => {
-            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
-                actionsSettingsV1: { v: 1, actions: { 'prompt_doc.update': { approvalRequiredSurfaces: ['ui'] } } },
-            } } });
-            return catalog.handle(path, init);
-        } });
-        await fixture.hydrateAccountSettings();
-        await seedDocument('owned', 'Owned', null, []);
-        const screen = await renderScreen(<PromptDocEditorScreen artifactId="owned" />);
-        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
-        await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Retained reviewed draft'); });
-        let saving: Promise<unknown> | undefined;
-        act(() => { saving = screen.findByTestId('promptDoc.save')!.props.onPress(); });
-        await vi.waitFor(() => expect(fixture!.boundary.list().filter(row => storedKind(row.header) === 'approval_request.v1')).toHaveLength(1));
-        const approval = fixture.boundary.list().find(row => storedKind(row.header) === 'approval_request.v1')!;
-        if (outcome === 'conflict') {
-            const current = fixture.boundary.read('owned')!;
-            await fixture.boundary.handle('/v1/artifacts/owned', { method: 'POST', body: JSON.stringify({
-                header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Concurrent' }),
-                expectedHeaderVersion: current.headerVersion,
-            }) });
-        }
-        await decideApprovalAsInbox(fixture.home.id, approval.id, outcome === 'reject' ? 'reject' : 'approve');
-        await act(async () => { await saving; });
-        expect(decodePlainArtifactStoredContent(fixture.boundary.read('owned')!.header)).toMatchObject({ title: outcome === 'conflict' ? 'Concurrent' : 'Owned' });
-        expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Retained reviewed draft');
-        expect(screen.findByTestId('promptDoc.save')?.props.disabled).toBe(false);
-        expect(Boolean(screen.findByTestId('promptDoc.conflict'))).toBe(outcome === 'conflict');
-        expect(promptLibrarySettingsRouterReplaceSpy).not.toHaveBeenCalled();
-    });
-
-    it.each(['create', 'update', 'duplicate', 'delete'] as const)('settles the mounted %s approval before adopting the document receipt', async operation => {
-        const action = operation === 'delete' ? 'artifact.delete' : operation === 'update' ? 'prompt_doc.update' : 'prompt_doc.create';
-        const catalog = createPromptLibraryCatalogBoundary();
-        fixture = await createPlainArtifactHomeFixture(`https://prompt-doc-editor-${operation}-approval.test`, { handleRequest: async (path, init) => {
-            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
-                actionsSettingsV1: { v: 1, actions: { [action]: { approvalRequiredSurfaces: ['ui'] } } },
-            } } });
-            return catalog.handle(path, init);
-        } });
-        await fixture.hydrateAccountSettings();
-        if (operation !== 'create') await seedDocument('owned', 'Owned', null, []);
-        const screen = await renderScreen(<PromptDocEditorScreen artifactId={operation === 'create' ? null : 'owned'} />);
-        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
-        let saving: Promise<unknown> | undefined;
-        await act(async () => {
-            if (operation === 'duplicate' || operation === 'delete') {
-                saving = screen.findByType(PromptEditorHeader).props.menuActions.find((item: { id: string }) => item.id === operation).onSelect();
-            } else {
-                screen.changeTextByTestId('promptDoc.title', 'Reviewed draft');
-            }
-        });
-        if (operation === 'create' || operation === 'update') act(() => { saving = screen.findByTestId('promptDoc.save')!.props.onPress(); });
-        await vi.waitFor(() => expect(fixture!.boundary.list().filter(row =>
-            storedKind(row.header) === 'approval_request.v1')).toHaveLength(1));
-        const approval = fixture.boundary.list().find(row => storedKind(row.header) === 'approval_request.v1')!;
-        expect(fixture.boundary.list().filter(row => storedKind(row.header) === 'prompt_doc.v2'))
-            .toHaveLength(operation === 'create' ? 0 : 1);
-        expect(promptLibrarySettingsRouterReplaceSpy).not.toHaveBeenCalled();
-        expect(promptLibrarySettingsRouterPushSpy).not.toHaveBeenCalled();
-        if (operation === 'create') expect(screen.findByTestId('promptDoc.title')?.props.editable).toBe(false);
-        if (operation === 'update') await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Later local draft'); });
-        const decision = await decideApprovalAsInbox(fixture.home.id, approval.id, 'approve');
-        expect(JSON.parse(fixture.boundary.readPlainBody(approval.id)!).execution).not.toMatchObject({ ok: false });
-        expect(decision).toMatchObject({ ok: true, result: { status: 'executed' } });
-        await act(async () => { await saving; });
-        await vi.waitFor(() => {
-            const documents = fixture!.boundary.list().filter(row => storedKind(row.header) === 'prompt_doc.v2');
-            expect(documents).toHaveLength(operation === 'delete' ? 0 : operation === 'duplicate' ? 2 : 1);
-            if (operation === 'update') expect(decodePlainArtifactStoredContent(fixture!.boundary.read('owned')!.header)).toMatchObject({ title: 'Reviewed draft' });
-            else expect(operation === 'duplicate' ? promptLibrarySettingsRouterPushSpy : promptLibrarySettingsRouterReplaceSpy).toHaveBeenCalled();
-        });
-        expect(screen.findByTestId('promptDoc.title')?.props.value).toBe(operation === 'update' ? 'Later local draft'
-            : operation === 'duplicate' || operation === 'delete' ? 'Owned' : 'Reviewed draft');
-    });
-
     it.each(['create', 'update'] as const)('keeps the %s draft when its UI Action is disabled', async operation => {
         const catalog = createPromptLibraryCatalogBoundary();
         fixture = await createPlainArtifactHomeFixture('https://prompt-doc-editor-admission.test', { handleRequest: async (path, init) => {
@@ -334,7 +179,8 @@ describe('Prompt document editor personal organization', () => {
             body: JSON.stringify({ v: 1, markdown: 'Visible content', createdAtMs: 1, updatedAtMs: 1 }),
             isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } } });
         const screen = await renderScreen(<PromptDocEditorScreen artifactId="received" />);
-        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.folderName')?.props.value).toBe(override ? 'Personal' : ''));
+        await vi.waitFor(() => expect(screen.findAllByType(Item).find(item => item.props.testID === 'promptDoc.folderName')?.props.detail)
+            .toBe(override ? 'Personal' : 'promptLibrary.surface.noFolder'));
         expect(screen.findByTestId('promptDoc.tags')?.props.value).toBe(override ? 'personal' : '');
         await vi.waitFor(() => expect(screen.findAllByType('TextInput').find(node => node.props.multiline === true)?.props.value).toBe('Visible content'));
     });

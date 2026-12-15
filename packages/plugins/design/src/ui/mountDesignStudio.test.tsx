@@ -54,6 +54,7 @@ type StudioScenario = Readonly<{
   replaceTo?: (subPath: string) => string;
   workAction?: (id: string, input: unknown, options?: { file?: Blob }) => Promise<unknown>;
   actionFileUploads?: true;
+  chooseArtifactFolder?: (request: unknown) => Promise<unknown>;
   artifactUpload?: {
     stage(operation: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.stage' }>): string;
     create(input: unknown): Promise<unknown>;
@@ -158,6 +159,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
         return blendDesignSystem(
           input as Parameters<typeof blendDesignSystem>[0] & typeof input,
         );
+      if (scenario.chooseArtifactFolder && id === 'artifact.folders.list')
+        return { status: 'ready', items: [{ id: 'release-systems', name: 'Release systems', parentId: null }], revision: 3, coverage: 'complete', nextCursor: null };
+      if (scenario.chooseArtifactFolder && id === 'artifact.folder.set')
+        return { status: 'updated', revision: 4 };
       if (id === 'artifact.create')
         return scenario.artifactUpload?.create(input) ?? {
           artifactId: 'imported',
@@ -258,6 +263,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
         replacePageLocation,
         openSurface,
         openResource,
+        ...(scenario.chooseArtifactFolder ? {
+          selectActionInput: scenario.chooseArtifactFolder,
+          version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['selectActionInput'] }),
+        } : {}),
         ...(scenario.pickExpression ? {
           openExpressionPicker: scenario.pickExpression,
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
@@ -1118,6 +1127,24 @@ it('imports a DESIGN.md through the Soul preview, saves it, and shows the saved 
     expect.anything(),
   );
   expect(root.querySelectorAll('.dss-pv')).toHaveLength(1);
+});
+
+it('saves an imported System in the shared Artifact folder and leaves no System when the picker is cancelled', async () => {
+  const chooseArtifactFolder = vi.fn(async (_request: unknown) => ({ kind: 'artifactFolder', folderId: 'release-systems' }))
+    .mockResolvedValueOnce({ kind: 'cancelled', folderId: '' });
+  const { root, executeAction, replacePageLocation } = await mountStudio({ subPath: 'import', width: 390, chooseArtifactFolder });
+  const picker = root.querySelector<HTMLInputElement>('input[type=file]')!;
+  const markdown = '# Imported Soul\n\n## Voice\nShort and clear.';
+  Object.defineProperty(picker, 'files', { value: [Object.assign(new File([markdown], 'DESIGN.md'), { text: async () => markdown })] });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  await act(async () => button(root, 'Save').click());
+  expect(chooseArtifactFolder).toHaveBeenCalledWith({ hostAction: { action: 'artifact.folder.set', projection: 'artifactFolder' } }, expect.anything());
+  expect(executeAction.mock.calls.some(([id]) => id === 'artifact.create')).toBe(false);
+  await act(async () => button(root, 'Save').click());
+  expect(executeAction).toHaveBeenCalledWith('artifact.folder.set', {
+    artifactId: 'imported', folderId: 'release-systems', expectedRevision: 3,
+  }, expect.anything());
+  expect(replacePageLocation).toHaveBeenCalledWith('system/imported', expect.anything());
 });
 
 it('imports the selected Project checkout’s DESIGN.md through the Home starter and saves only from its preview', async () => {

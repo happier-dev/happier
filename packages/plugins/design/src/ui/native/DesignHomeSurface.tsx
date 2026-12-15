@@ -101,7 +101,7 @@ import {
   errorText,
   handOffDesignRedesign,
   openDesignStudio,
-  type DesignFramePresetId,
+  type DesignCreateWorkOptions,
   type RedesignSource,
 } from './designNativeActions.js';
 
@@ -789,13 +789,13 @@ export function DesignHomePage({
     };
     return Object.keys(base).length > 0 ? base : undefined;
   };
-  const createWork = (presetId?: DesignFramePresetId) =>
+  const createWork = (options: DesignCreateWorkOptions) =>
     void run(
       async () => {
         const created = await createAndOpenDesignWork(
           hostApi,
           studioLaunch(),
-          { presetId },
+          options,
         );
         if (created.kind === 'approval')
           setNotice({
@@ -804,7 +804,7 @@ export function DesignHomePage({
           });
       },
       'Design work could not be created.',
-      () => createWork(presetId),
+      () => createWork(options),
     );
   const openImport = (starter?: DesignStudioLaunch['starter']) =>
     void run(
@@ -1000,10 +1000,11 @@ export function DesignHomePage({
 
   const createWorkSheet = createWorkOpen ? (
     <DesignCreateWorkSheet
+      hostApi={hostApi}
       onClose={() => setCreateWorkOpen(false)}
-      onCreate={(presetId) => {
+      onCreate={(options) => {
         setCreateWorkOpen(false);
-        createWork(presetId);
+        createWork(options);
       }}
     />
   ) : null;

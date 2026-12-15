@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { placeDesignBlock } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
 import { createDesignPackageAssetV1 } from './designPackageV1.js';
-import { applyDesignParameters } from './designParameters.js';
-import { DesignWorkV1Schema } from './designWorkV1.js';
+import { applyDesignParameters, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, projectDesignPlacementParameters } from './designParameters.js';
+import { DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
 
 const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
 const original = createDesignPackageAssetV1('image/png', png);
@@ -145,5 +146,53 @@ describe('applyDesignParameters', () => {
         })).toThrow(expect.objectContaining({ code: 'design_template_invalid_values',
             // The reason travels typed beside the row and key, so Fill and Bulk present it without reading the message.
             details: { rowIndex: 1, key, reason: expect.any(String) } }));
+    });
+});
+
+
+describe('placed Design parameters', () => {
+    it.each(['flex', 'grid', undefined])('restores the placed display %s after toggling visibility', display => {
+        const source = template();
+        const layerTree = importDesignHtml(`<section data-design-param="visible"${display ? ` style="display:${display}"` : ''}>Badge</section>`);
+        const placed = placeDesignBlock({ id: 'badge', title: 'Badge', revision: 1, layerTree,
+            parameters: [{ key: 'visible', kind: 'boolean', label: 'Badge' }] }, 'library', id => `placed-${id}`);
+        const root = placed.layerTree.roots[0]!;
+        let work = DesignWorkV1Schema.parse({ ...source, parameters: placed.parameters,
+            frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
+        const currentDisplay = () => {
+            const layer = work.frames.og!.layerTree.nodes[root];
+            return layer?.kind === 'element' ? layer.styles.display : undefined;
+        };
+        const key = placed.parameters[0]!.key;
+        expect(currentDisplay()).toBe(display);
+        for (const [visible, expected] of [[false, 'none'], [true, display]] as const) {
+            const revision = work.frames.og!.frameRevision;
+            const { operations } = planDesignPlacementParameterEdit(work, 'og', root, key, visible);
+            work = editDesignWorkLayers(work, 'og', operations, revision + 1).work;
+            expect(currentDisplay()).toBe(expected);
+        }
+    });
+});
+
+// An empty source image has no asset that the reversible asset writer can restore.
+describe('placed image reset availability', () => {
+    it('does not mark a filled empty-image slot edited or offer an ineffective reset', () => {
+        const source = template();
+        const placed = placeDesignBlock({ id: 'hero', title: 'Hero', revision: 1,
+            layerTree: importDesignHtml('<img data-design-param="hero" alt="">'),
+            parameters: [{ key: 'hero', kind: 'image', label: 'Hero' }] }, 'library', id => `placed-${id}`);
+        const root = placed.layerTree.roots[0]!;
+        const unfilled = DesignWorkV1Schema.parse({ ...source, parameters: placed.parameters,
+            frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
+        const key = placed.parameters[0]!.key;
+        const [filled] = applyDesignParameters(unfilled, media, { frameIds: ['og'], rows: [{ values: {
+            [key]: { kind: 'asset', assetId: original.assetId, alt: 'New artwork' },
+        } }] });
+        const { work, frames } = filled!;
+        const frameId = frames[0]!.frameId;
+        expect(projectDesignPlacementParameters(work, frameId, root)).toMatchObject([
+            { value: { kind: 'asset', assetId: original.assetId }, edited: false },
+        ]);
+        expect(planDesignPlacementParameterReset(work, frameId, root, key).operations).toEqual([]);
     });
 });

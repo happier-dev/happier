@@ -50,7 +50,7 @@ import {
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
-import { planDesignPlacementParameterEdit } from '../artifacts/designParameters.js';
+import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import { designImageResolver } from './designPanelCard.js';
 import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
@@ -72,6 +72,7 @@ import {
   type DesignEditorChrome,
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
+import { chooseDesignArtifactFolder, fileDesignArtifact } from './designArtifactFolder.js';
 import type { DesignFillControls, DesignFillCreateRequest, DesignFilledFormat } from './editor/DesignFill.js';
 import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
@@ -146,7 +147,7 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'selectActionInput' | 'executeAction'>>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraftText?: string;
   signal: AbortSignal;
@@ -1129,8 +1130,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return libraryPlacements;
   }
 
-  async function editLibraryParameter(placement: DesignLibraryPlacement, key: string, value: DesignParameterValue | File) {
-    let parameterValue: DesignParameterValue;
+  async function editLibraryParameter(placement: DesignLibraryPlacement, key: string, value: DesignParameterValue | File | undefined) {
+    let parameterValue: DesignParameterValue | undefined;
     if (value instanceof File) {
       const mime = DESIGN_RASTER_MIME_TYPES.find(type => type === value.type);
       if (!mime) throw new Error('Choose a PNG, JPEG, WebP, or GIF image.');
@@ -1143,7 +1144,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!frame) return;
       let plan: ReturnType<typeof planDesignPlacementParameterEdit>;
       try {
-        plan = planDesignPlacementParameterEdit(snapshot, frameId, nodeId, key, parameterValue, media);
+        plan = parameterValue === undefined
+          ? { ...planDesignPlacementParameterReset(snapshot, frameId, nodeId, key), asset: undefined }
+          : planDesignPlacementParameterEdit(snapshot, frameId, nodeId, key, parameterValue, media);
       } catch (error) {
         failure = error;
         return;
@@ -1362,6 +1365,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function saveToLibrary(request: DesignLibrarySaveRequest) {
     await pending;
     const { artifactId, title: libraryTitle } = request.destination;
+    const host = input.hostApi;
+    const folderHost = host?.selectActionInput && host.executeAction
+      ? { selectActionInput: host.selectActionInput.bind(host), executeAction: host.executeAction.bind(host) } : undefined;
+    const folderId = artifactId ? null : await chooseDesignArtifactFolder(folderHost, input.signal);
+    if (folderId === undefined) return false;
     const systemRef = artifactId ? { serverId: input.serverId, artifactId } : undefined;
     const listed = systemRef ? await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
       { ref: systemRef, includeLayerTrees: false }, options) : undefined;
@@ -1381,9 +1389,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...(request.editableParameterKeys === undefined ? {} : { editableParameterKeys: [...request.editableParameterKeys] }),
       },
     }, options);
-    if (awaitingApproval(result, 'library block')) return;
+    if (awaitingApproval(result, 'library block')) {
+      if (folderId) input.onStatus('Approve the request to finish adding the library block. The chosen folder was not applied; move the library to that folder after approval.');
+      return;
+    }
+    let folderWarning: string | undefined;
     if (isRecord(result)) {
       const libraryId = artifactId ?? (typeof result.artifactId === 'string' ? result.artifactId : undefined);
+      if (libraryId && !artifactId) folderWarning = await fileDesignArtifact(folderHost, folderId, libraryId, input.signal);
       const block = readLibraryBlock(result.block);
       if (libraryId && block && !request.forkFromId) {
         const snapshot = { blocks: [...blocks, block] };
@@ -1393,7 +1406,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (writes === 0) render();
       }
     }
-    input.onStatus(`Saved ${request.title} to ${request.destination.title}.`);
+    const saved = `Saved ${request.title} to ${request.destination.title}.`;
+    input.onStatus(folderWarning ? `${saved} ${folderWarning}` : saved);
   }
 
   async function readBlockPreviews(systemId: string, height: number | '100%' = 48) {

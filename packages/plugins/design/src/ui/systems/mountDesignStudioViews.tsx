@@ -18,6 +18,7 @@ import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { prepareDesignImageWork } from '../../artifacts/designWorkCreation.js';
+import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { createDesignSystemArtifact, createHostedDesignWork } from '../designArtifactWrites.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
@@ -58,6 +59,7 @@ type StudioViewBase = Readonly<{
   executeAction: ExecuteDesignAction;
   signal: AbortSignal;
   appearance: DesignAppearanceSource;
+  folderHost?: DesignArtifactFolderHost;
   onBack(): void;
 }>;
 
@@ -196,7 +198,8 @@ function ImportDesign({
   serverId,
   onBack,
   onSaved,
-}: StudioViewBase & Readonly<{ serverId: string; onSaved(artifactId: string): void }>) {
+  folderHost,
+}: StudioViewBase & Readonly<{ serverId: string; onSaved(artifactId: string, folderWarning?: string): void }>) {
   const { phone, mode } = useDesignAppearance(appearance);
   const file = useRef<HTMLInputElement>(null);
   const [choosingCheckout, setChoosingCheckout] = useState(false);
@@ -241,8 +244,11 @@ function ImportDesign({
           saveLabel="Save design system"
           onBack={() => setImported(undefined)}
           onSave={async (outcome) => {
+            const folderId = await chooseDesignArtifactFolder(folderHost, signal);
+            if (folderId === undefined) return;
             const created = await createDesignSystemArtifact(executeAction, imported.title, outcome.result.system, signal);
-            onSaved(created.artifactId);
+            const warning = await fileDesignArtifact(folderHost, folderId, created.artifactId, signal);
+            onSaved(created.artifactId, warning);
           }}
         />
       </Shell>
@@ -505,7 +511,7 @@ function ProjectFlow({
     project?: DesignStudioProject;
     flow: DesignProjectSystemFlow;
     initialRepoEvidence?: DesignEvidenceV1;
-    onSaved(artifactId: string): void;
+    onSaved(artifactId: string, folderWarning?: string): void;
     onLeave(): void;
   }>) {
   const { phone, mode } = useDesignAppearance(appearance);
@@ -524,7 +530,7 @@ export type DesignStudioView =
       kind: 'import';
       serverId: string;
       onBack(): void;
-      onSaved(artifactId: string): void;
+      onSaved(artifactId: string, folderWarning?: string): void;
     }>
   | Readonly<{
       kind: 'import-figma';
@@ -547,7 +553,7 @@ export type DesignStudioView =
       project?: DesignStudioProject;
       flow: DesignProjectSystemFlow;
       initialRepoEvidence?: DesignEvidenceV1;
-      onSaved(artifactId: string): void;
+      onSaved(artifactId: string, folderWarning?: string): void;
       onLeave(): void;
     }>;
 
@@ -557,6 +563,7 @@ export function mountDesignStudioView(
     executeAction: ExecuteDesignAction;
     signal: AbortSignal;
     appearance: DesignAppearanceSource;
+    folderHost?: DesignArtifactFolderHost;
     view: DesignStudioView;
   }>,
 ): () => void {

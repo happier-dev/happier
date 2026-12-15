@@ -15,6 +15,7 @@ import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
 import { emptyWork } from '../../artifacts/designWorkCreation.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignArtifactExecute } from '../designArtifactReads.js';
+import { fileDesignArtifact } from '../designArtifactFolder.js';
 import { designHandoffOutcome, readableDesignMessage } from '../designMessages.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import {
@@ -76,6 +77,7 @@ export type CreatedDesignWork =
   | Readonly<{ kind: 'approval' }>;
 
 export type DesignFramePresetId = (typeof DESIGN_FRAME_PRESETS)[number]['id'];
+export type DesignCreateWorkOptions = Readonly<{ presetId?: DesignFramePresetId; folderId?: string }>;
 
 export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignWorkV1 {
   const preset = DESIGN_FRAME_PRESETS.find((candidate) => candidate.id === presetId);
@@ -106,7 +108,7 @@ export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignW
 export async function createAndOpenDesignWork(
   hostApi: PluginUiHostApi,
   launch?: DesignStudioLaunch,
-  options?: Readonly<{ presetId?: DesignFramePresetId }>,
+  options?: DesignCreateWorkOptions,
 ): Promise<CreatedDesignWork> {
   const project = launch?.project;
   const work = options ? createStarterDesignWork(options.presetId) : undefined;
@@ -124,6 +126,10 @@ export async function createAndOpenDesignWork(
     return { kind: 'approval' };
   if (!isRecord(created) || typeof created.artifactId !== 'string')
     throw new Error('Design work could not be created.');
+  if (options?.folderId !== undefined) {
+    const warning = await fileDesignArtifact(hostApi, options.folderId, created.artifactId, new AbortController().signal);
+    if (warning) void hostApi.notify(warning, { severity: 'warning' }).catch(() => undefined);
+  }
   await openDesignStudio(
     hostApi,
     designStudioWorkPath(created.artifactId),

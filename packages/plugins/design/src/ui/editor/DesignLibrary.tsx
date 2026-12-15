@@ -63,7 +63,8 @@ export type DesignLibraryControls = Readonly<{
   onUpdate(placements: readonly DesignLibraryPlacement[]): Promise<void>;
   /** Resets a placed block instance's local overrides to its library defaults. */
   onReset?(placement: DesignLibraryPlacement): Promise<void>;
-  onParameter?(placement: DesignLibraryPlacement, key: string, value: DesignParameterValue | File): Promise<void>;
+  /** An undefined value restores the field from the placement baseline. */
+  onParameter?(placement: DesignLibraryPlacement, key: string, value: DesignParameterValue | File | undefined): Promise<void>;
   /** Detaches a placed block instance from its library while keeping its current layers. */
   onDetach?(placement: DesignLibraryPlacement): Promise<void>;
   /** Swaps a placed block instance to another block from a Design system. */
@@ -78,7 +79,8 @@ export type DesignLibraryControls = Readonly<{
     presentation: Pick<RenderContext, 'hostApi' | 'surface'>;
     /** The writable and readable System choices, read together when the sheet opens. */
     catalog(signal: AbortSignal): Promise<DesignLibrarySaveCatalog>;
-    onSave(request: DesignLibrarySaveRequest): Promise<void>;
+    /** False means the shared folder picker was cancelled; keep this draft open. */
+    onSave(request: DesignLibrarySaveRequest): Promise<void | false>;
   }>;
 }>;
 
@@ -273,8 +275,9 @@ export function DesignSaveToLibrary({
           ? {}
           : { editableParameterKeys: editableParameters.map(({ key }) => key) }),
       })
-      .then(() => {
-        onClose();
+      .then((result) => {
+        if (result === false) setSaving(false);
+        else onClose();
       }, (error: unknown) => {
         setSaving(false);
         setFailed(
@@ -576,13 +579,14 @@ export function DesignLibraryBlockParameters({ work, placement, resolveAsset, on
   work: DesignWorkV1;
   placement: DesignLibraryPlacement;
   resolveAsset?: (assetId: string) => string | null;
-  onParameter: (key: string, value: DesignParameterValue | File) => Promise<void>;
+  onParameter: (key: string, value: DesignParameterValue | File | undefined) => Promise<void>;
 }) {
   const { frameId, nodeId } = placement;
   const fields = useMemo(() => projectDesignPlacementParameters(work, frameId, nodeId), [work, frameId, nodeId]);
   const [failure, setFailure] = useState<{ key: string; message: string }>();
   if (!fields.length) return null;
-  const commit = (key: string, value: DesignParameterValue | File) => {
+  const edited = fields.filter(field => field.edited).length;
+  const commit = (key: string, value: DesignParameterValue | File | undefined) => {
     setFailure(undefined);
     void onParameter(key, value).catch((error: unknown) => setFailure({ key,
       message: error instanceof Error ? error.message : 'The parameter could not be saved.',
@@ -591,13 +595,26 @@ export function DesignLibraryBlockParameters({ work, placement, resolveAsset, on
   return (
     <div className="dce-sec dce-libparams" role="region" aria-label="Parameters">
       <DesignStylesheet css={DESIGN_PARAMETER_FIELD_CSS} />
-      <div className="dce-sh"><span className="t">Parameters</span></div>
+      <div className="dce-sh">
+        <span className="t">Parameters</span>
+        {edited > 0 ? <span className="dce-hint">{edited} edited</span> : null}
+      </div>
       <p className="dce-hint">This placement only. Library updates keep these values.</p>
-      {fields.map(({ parameter, value }) => (
-        <DesignParameterField key={parameter.key} parameter={parameter} work={work} value={value}
-          error={failure?.key === parameter.key ? failure.message : undefined}
-          resolveAsset={resolveAsset} placement
-          onValue={next => commit(parameter.key, next)} onImage={file => commit(parameter.key, file)} />
+      {fields.map(({ parameter, value, edited: fieldEdited }) => (
+        <div key={parameter.key}>
+          <DesignParameterField key={parameter.kind === 'text' && typeof value === 'string' ? value : undefined}
+            parameter={parameter} work={work} value={value}
+            error={failure?.key === parameter.key ? failure.message : undefined}
+            resolveAsset={resolveAsset} placement
+            onValue={next => commit(parameter.key, next)} onImage={file => commit(parameter.key, file)} />
+          {fieldEdited ? (
+            <div className="dce-sh">
+              <span className="dce-hint">Edited</span>
+              <button type="button" className="dce-btn ghost" aria-label={`Reset ${parameter.label}`}
+                onClick={() => commit(parameter.key, undefined)}>Reset</button>
+            </div>
+          ) : null}
+        </div>
       ))}
     </div>
   );

@@ -33,14 +33,16 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ToolDiffView } from '@/components/tools/shell/presentation/ToolDiffView';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
-import { PromptFolderFieldRow, PromptTagsFieldRow } from '@/components/settings/prompts/shared/PromptOrganizationFields';
+import { presentArtifactFolderSelection } from '@/components/artifacts/presentArtifactFolderSelection';
+import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
+import { PromptTagsFieldRow } from '@/components/settings/prompts/shared/PromptOrganizationFields';
 import { usePromptEditorDraftField } from '@/components/settings/prompts/shared/usePromptEditorDraftField';
 import { PromptEditorHeader } from '@/components/settings/prompts/collection/PromptEditorHeader';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { promptCollectionItemHref, promptCollectionRoot } from '@/components/settings/prompts/collection/promptCollectionModel';
 import { usePromptLibraryEntryActions } from '@/components/settings/prompts/collection/usePromptLibraryEntryActions';
 import { usePromptLibraryEntryMeta } from '@/components/settings/prompts/collection/usePromptLibraryEntryMeta';
-import { resolvePromptFolderSaveIntent, findPromptFolderById, formatPromptTags, normalizePromptTags } from '@/sync/ops/promptLibrary/promptFolders';
+import { findPromptFolderById, formatPromptTags, normalizePromptTags } from '@/sync/ops/promptLibrary/promptFolders';
 
 type EditorDocument = Readonly<{ artifact: PromptLibraryStoredArtifact; title: string; markdown: string;
   organization: ArtifactOrganizationHeaderV1 | null }>;
@@ -71,7 +73,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   const accountRef = React.useRef<LazyActionAccountContext | null>(null);
   const documentRef = React.useRef<EditorDocument | null>(null);
   const revisionRef = React.useRef<PromptDocRevisionV1 | null>(null);
-  const { value: promptFoldersV1, revision: foldersRevision, status: foldersStatus, stale: foldersStale } = usePromptLibraryCatalogValue('folders', editingScope);
+  const { value: promptFoldersV1, status: foldersStatus, stale: foldersStale } = usePromptLibraryCatalogValue('folders', editingScope);
   const wrapLinesInDiffs = useSetting('wrapLinesInDiffs');
   const assertEditingAccountCurrent = React.useCallback(() => {
     if (!accountRef.current) throw new Error('action_account_scope_changed');
@@ -87,7 +89,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   const [readAttempt, setReadAttempt] = React.useState(0);
   const titleField = usePromptEditorDraftField('');
   const markdownField = usePromptEditorDraftField('');
-  const folderField = usePromptEditorDraftField('');
+  const folderField = usePromptEditorDraftField<string | null>(null);
   const tagsField = usePromptEditorDraftField('');
   const {
     value: title,
@@ -102,10 +104,10 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     applyExternalValue: applyExternalMarkdown,
   } = markdownField;
   const {
-    value: folderName,
-    setValue: setFolderName,
-    setPristineValue: setPristineFolderName,
-    applyExternalValue: applyExternalFolderName,
+    value: folderId,
+    setValue: setFolderId,
+    setPristineValue: setPristineFolderId,
+    applyExternalValue: applyExternalFolderId,
   } = folderField;
   const {
     value: tagsText,
@@ -131,7 +133,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
       loadedArtifactIdRef.current = null;
       setPristineTitle('');
       setPristineMarkdown('');
-      setPristineFolderName('');
+      setPristineFolderId(null);
       setPristineTagsText('');
       return;
     }
@@ -146,29 +148,25 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     }
     if (next) documentRef.current = { ...next, organization };
     const headerTitle = next?.title;
-    const headerFolder = findPromptFolderById(
-      promptFoldersRef.current,
-      organization?.folderId ?? null,
-    );
     const headerTags = organization?.tags ?? [];
     const nextTitle = headerTitle ?? '';
     const nextMarkdown = next?.markdown ?? '';
-    const nextFolderName = headerFolder?.name ?? '';
+    const nextFolderId = organization?.folderId ?? null;
     const nextTagsText = formatPromptTags(headerTags);
 
     if (options?.preserveDirty === true) {
       applyExternalTitle(nextTitle, { preserveDirty: true });
       applyExternalMarkdown(nextMarkdown, { preserveDirty: true });
-      applyExternalFolderName(nextFolderName, { preserveDirty: true });
+      applyExternalFolderId(nextFolderId, { preserveDirty: true });
       applyExternalTagsText(nextTagsText, { preserveDirty: true });
     } else {
       setPristineTitle(nextTitle);
       setPristineMarkdown(nextMarkdown);
-      setPristineFolderName(nextFolderName);
+      setPristineFolderId(nextFolderId);
       setPristineTagsText(nextTagsText);
     }
     loadedArtifactIdRef.current = artifactId;
-  }, [applyExternalFolderName, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, setPristineFolderName, setPristineMarkdown, setPristineTagsText, setPristineTitle]);
+  }, [applyExternalFolderId, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, setPristineFolderId, setPristineMarkdown, setPristineTagsText, setPristineTitle]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -245,10 +243,21 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   const canSave = (isNew || documentRef.current !== null)
     && title.trim().length > 0 && !saving && !isLoading && (isNew || changed);
 
+  const chooseFolder = React.useCallback(async () => {
+    const account = accountRef.current;
+    if (!account) return;
+    const isCurrent = () => accountRef.current === account;
+    const selected = await presentArtifactFolderSelection({
+      host: account, signal: account.invocationSignal, folderId,
+      isCurrent, present: presentActionInputForm,
+    });
+    if (selected.kind === 'artifactFolder' && isCurrent()) setFolderId(selected.folderId);
+  }, [folderId, setFolderId]);
+
   const save = React.useCallback(async (): Promise<boolean> => {
     if (title.trim().length === 0 || saving) return false;
     if (!organizationAvailable && (isNew
-      ? folderName.trim().length > 0 || normalizePromptTags(tagsText).length > 0
+      ? folderId !== null || normalizePromptTags(tagsText).length > 0
       : folderField.changed || tagsField.changed)) {
       Modal.alert(t('common.error'), t('promptLibrary.saveError'));
       return false;
@@ -266,29 +275,25 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
       await editorRef.current?.flushPendingChange();
       const latestMarkdown = editorRef.current?.getValue() ?? markdown;
       submittedMarkdown = latestMarkdown;
-      let organization: ArtifactOrganizationHeaderV1 = {};
-      let createFolder: ReturnType<typeof resolvePromptFolderSaveIntent>['createFolder'];
-      if (organizationAvailable && promptFoldersV1) {
-        const intent = resolvePromptFolderSaveIntent(promptFoldersV1, folderName, foldersRevision);
-        createFolder = intent.createFolder;
-        organization = { folderId: intent.folderId, tags: normalizePromptTags(tagsText) };
-      }
+      const organization: ArtifactOrganizationHeaderV1 = organizationAvailable
+        ? { folderId, tags: normalizePromptTags(tagsText) }
+        : {};
       if (!props.artifactId) {
-        const artifactId = await createPromptDoc({ title: title.trim(), markdown: latestMarkdown, ...organization, ...(createFolder ? { createFolder } : {}),
+        const artifactId = await createPromptDoc({ title: title.trim(), markdown: latestMarkdown, ...organization,
           serverId: account.serverId, expectedAccountId: account.accountId, executeAction: execute });
         if (accountRef.current !== account) throw new Error('action_account_scope_changed');
         account.assertCurrent();
         setPristineTitle(title);
         setPristineMarkdown(latestMarkdown);
         if (organizationAvailable) {
-          setPristineFolderName(folderName);
+          setPristineFolderId(folderId);
           setPristineTagsText(tagsText);
         }
         setPendingHref(promptCollectionItemHref('doc', artifactId, { serverId: account.serverId }));
       } else {
         if (!expectedRevision) throw new Error('prompt_doc_review_unavailable');
         const acceptedRevision = await updatePromptDoc({ artifactId: props.artifactId, expectedRevision,
-          title: title.trim(), markdown: latestMarkdown, ...organization, ...(createFolder ? { createFolder } : {}),
+          title: title.trim(), markdown: latestMarkdown, ...organization,
           serverId: account.serverId, expectedAccountId: account.accountId, executeAction: execute });
         if (accountRef.current !== account) throw new Error('action_account_scope_changed');
         account.assertCurrent();
@@ -299,7 +304,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         applyExternalTitle(title, { preserveDirty: true });
         applyExternalMarkdown(latestMarkdown, { preserveDirty: true });
         if (organizationAvailable) {
-          applyExternalFolderName(folderName, { preserveDirty: true });
+          applyExternalFolderId(folderId, { preserveDirty: true });
           applyExternalTagsText(tagsText, { preserveDirty: true });
         }
       }
@@ -335,7 +340,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     } finally {
       setSaving(false);
     }
-  }, [applyExternalFolderName, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, execute, folderField.changed, folderName, foldersRevision, isNew, markdown, organizationAvailable, promptFoldersV1, props.artifactId, saving, setPristineFolderName, setPristineMarkdown, setPristineTagsText, setPristineTitle, tagsField.changed, tagsText, title]);
+  }, [applyExternalFolderId, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, execute, folderField.changed, folderId, isNew, markdown, organizationAvailable, props.artifactId, saving, setPristineFolderId, setPristineMarkdown, setPristineTagsText, setPristineTitle, tagsField.changed, tagsText, title]);
 
   const reviewCurrentVersion = React.useCallback(async () => {
     const account = accountRef.current;
@@ -462,7 +467,13 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
             />
           )}
         />
-        <PromptFolderFieldRow value={folderName} onChange={setFolderName} testID="promptDoc.folderName" editable={!isLoading && (!isNew || !saving) && organizationAvailable} />
+        <Item
+          title={t('promptLibrary.folderLabel')}
+          detail={findPromptFolderById(promptFoldersV1, folderId)?.name ?? t('promptLibrary.surface.noFolder')}
+          testID="promptDoc.folderName"
+          onPress={() => { void chooseFolder(); }}
+          disabled={isLoading || (isNew && saving) || !organizationAvailable}
+        />
         <PromptTagsFieldRow value={tagsText} onChange={setTagsText} testID="promptDoc.tags" editable={!isLoading && (!isNew || !saving) && organizationAvailable} />
       </ItemGroup>
 

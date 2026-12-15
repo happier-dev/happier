@@ -194,7 +194,7 @@ export function detachDesignBlockInstance(nodeId: string): DesignLayerEditV1 {
     return { op: 'set_attributes', nodeId, attributes: Object.fromEntries([...designBlockProvenanceAttributes].map(name => [name, null])) };
 }
 
-function readBase(root: DesignLayerV1) {
+export function readDesignBlockBaseline(root: DesignLayerV1) {
     const value = root.kind === 'element' ? root.attributes[baseAttribute] : undefined;
     if (!value) return;
     try { return baseSchema.parse(JSON.parse(value)); }
@@ -325,7 +325,7 @@ export function refreshDesignBlockInstance(
     }
     const { layerTree: replacement, sourceIds, parameters } = placeDesignBlock(latestBlock, systemId, (_, isRoot) => isRoot ? oldRootId : allocateId());
     const newRoot = replacement.nodes[oldRootId]!;
-    const base = readBase(oldRoot);
+    const base = readDesignBlockBaseline(oldRoot);
     let localChangesKept = 0;
     if (base && preserveParameters) {
         const basePaths = nodePaths(base.tree);
