@@ -3,15 +3,104 @@ import { posix, win32 } from 'node:path';
 import { gte, valid } from 'semver';
 import type { DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentStoredDefinitionInputV1 } from '@happier-dev/protocol';
+import type { DeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { WorkspaceManifestRelativePathSchema } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { isNativeDefinitionRecord } from './nativePackageScripts';
-import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { expandHomeDirPath, isHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
 /** Source syntax only. Native Compose remains the effective-model/merge owner. */
 export const parseNativeComposeSource = parseDeploymentComposeSourceV1;
 
 export type StoredComposeDefinition = Extract<DeploymentSourceIntentV1, { kind: 'stored' }>;
+
+const composeVolumeName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
+
+/** A Windows drive prefix is part of the path in either position of a short mount. */
+function shortComposeMountSeparator(value: string) {
+    return value.indexOf(':', /^[A-Za-z]:[\\/]/u.test(value) ? 2 : 0);
+}
+
+type StoredComposeMountFailure = Readonly<{
+    reason: DeploymentMoveStorageFailureDetailsV1['reason'];
+    target?: string | undefined;
+}>;
+
+const unresolvedMount = { reason: 'unresolved_mount' } as const;
+
+function isStoredSourceRelativeBind(source: string): boolean {
+    const relative = source.replace(/^\.[\\/]/u, '');
+    return !source.includes('$') && !isHomeDirPath(source) && !win32.parse(relative).root
+        && WorkspaceManifestRelativePathSchema.safeParse(relative).success;
+}
+
+function readStoredComposeMountFailure(mount: unknown): StoredComposeMountFailure | null {
+    if (typeof mount === 'string') {
+        // A whole mount or its mode can be substituted by native Compose.
+        if (mount.includes('$')) return unresolvedMount;
+        const separator = shortComposeMountSeparator(mount);
+        if (separator < 0) return { reason: 'anonymous_volume', target: mount };
+        const source = mount.slice(0, separator);
+        const targetAndMode = mount.slice(separator + 1);
+        const modeSeparator = shortComposeMountSeparator(targetAndMode);
+        const target = modeSeparator < 0 ? targetAndMode : targetAndMode.slice(0, modeSeparator);
+        if (!posix.isAbsolute(target) && !win32.isAbsolute(target)) return unresolvedMount;
+        if (composeVolumeName.test(source) || source === '/dev/null' || isStoredSourceRelativeBind(source)) return null;
+        const options = modeSeparator < 0 ? [] : targetAndMode.slice(modeSeparator + 1).split(',');
+        if (options.includes('ro') && !options.includes('rw')) return null;
+        return { reason: 'writable_host_bind', target };
+    }
+    if (!isNativeDefinitionRecord(mount)) return unresolvedMount;
+    const target = typeof mount.target === 'string' ? mount.target : undefined;
+    if (mount.type === 'tmpfs' || mount.type === 'npipe') return null;
+    if (mount.type === 'volume') {
+        if (mount.source == null || mount.source === '') return { reason: 'anonymous_volume', target };
+        return typeof mount.source === 'string' && !mount.source.includes('$') ? null : unresolvedMount;
+    }
+    if (mount.type !== 'bind') return unresolvedMount;
+    if (mount.read_only === true || mount.source === '/dev/null') return null;
+    if (typeof mount.source !== 'string' || mount.source.includes('$')) return unresolvedMount;
+    if (isStoredSourceRelativeBind(mount.source)) return null;
+    return { reason: 'writable_host_bind', target };
+}
+
+/** Fill the gaps in the serving receipt inventory. The receipt already accounts for mutable binds within the stored source. */
+export async function readStoredComposeMoveStorageFailure(document: string, services: readonly string[]): Promise<Readonly<{
+    errorCode: 'deployment_move_has_local_data';
+    details?: DeploymentMoveStorageFailureDetailsV1;
+}> | null> {
+    const refusal = { errorCode: 'deployment_move_has_local_data' } as const;
+    const source = await parseNativeComposeSource(document).catch(() => null);
+    if (!isNativeDefinitionRecord(source?.services)) return refusal;
+    const refuseMount = (service: string, locator: string, { reason, target }: StoredComposeMountFailure) => ({
+        ...refusal,
+        // A literal container target can identify the mount without revealing its host path or substituted values.
+        details: { service, mount: target && /^(?:\/|[A-Za-z]:[\\/])[A-Za-z0-9._/\\-]*$/u.test(target) ? target : locator, reason },
+    });
+    for (const name of services) {
+        const service = source.services[name];
+        if (!isNativeDefinitionRecord(service)) return refusal;
+        const { volumes, volumes_from: inherited } = service;
+        // Unless the inheritance explicitly makes every mount read-only, the receipt
+        // cannot prove an external container's mounts have no writable host paths.
+        if (inherited !== undefined) {
+            if (!Array.isArray(inherited)) return refuseMount(name, 'volumes_from', unresolvedMount);
+            const index = inherited.findIndex(entry => {
+                if (typeof entry !== 'string') return true;
+                const reference = entry.replace(/^container:/u, '');
+                return !reference.endsWith(':ro') || !composeVolumeName.test(reference.slice(0, -3));
+            });
+            if (index >= 0) return refuseMount(name, `volumes_from[${index}]`, unresolvedMount);
+        }
+        if (volumes === undefined) continue;
+        if (!Array.isArray(volumes)) return refuseMount(name, 'volumes', unresolvedMount);
+        for (const [index, mount] of volumes.entries()) {
+            const failure = readStoredComposeMountFailure(mount);
+            if (failure) return refuseMount(name, `volumes[${index}]`, failure);
+        }
+    }
+    return null;
+}
 
 /** A copied definition keeps explicit Compose volume identities across projects. */
 export async function readStoredComposeCopyIsolationFailure(definition: StoredComposeDefinition) {
@@ -94,10 +183,10 @@ export async function admitStoredComposeDefinition(definition: StoredComposeDefi
         for (const mount of Array.isArray(service.volumes) ? service.volumes : []) {
             if (isNativeDefinitionRecord(mount) && mount.type === 'bind' && typeof mount.source === 'string') assertStoredBind(mount.source);
             if (typeof mount !== 'string') continue;
-            const separator = mount.indexOf(':', /^[A-Za-z]:[\\/]/u.test(mount) ? 2 : 0);
+            const separator = shortComposeMountSeparator(mount);
             if (separator < 0) continue; // Anonymous container volume, not a host file.
             const path = mount.slice(0, separator);
-            if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u.test(path)) assertStoredBind(path);
+            if (!composeVolumeName.test(path)) assertStoredBind(path);
         }
     }
     for (const family of [source.configs, source.secrets]) {

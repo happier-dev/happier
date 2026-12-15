@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseNativeComposeSource } from './nativeComposeSource';
+import { parseNativeComposeSource, readStoredComposeMoveStorageFailure } from './nativeComposeSource';
 
 describe('stored Compose source syntax', () => {
     it('preserves YAML merge semantics at the native source entry point', async () => {
@@ -10,4 +10,77 @@ describe('stored Compose source syntax', () => {
     it.each(['[', '[]', 'null', '42'])('retains invalid_request for invalid or non-object source %s', async document => {
         await expect(parseNativeComposeSource(document)).rejects.toMatchObject({ code: 'invalid_request' });
     });
+});
+
+describe('stored Compose Move host storage', () => {
+    it.each([
+        { name: 'absolute short bind', mount: '/srv/pg:/var/lib/postgresql/data', reason: 'writable_host_bind' },
+        { name: 'Windows short bind', mount: 'C:\\pg:D:\\store:rw', reason: 'writable_host_bind' },
+        { name: 'long bind without read_only', mount: { type: 'bind', source: '/srv/pg', target: '/data' }, reason: 'writable_host_bind' },
+        { name: 'dynamic short mount', mount: '${DATA_MOUNT}', reason: 'unresolved_mount' },
+    ])('refuses potentially writable host data in $name', async ({ mount, reason }) => {
+        const document = JSON.stringify({ services: { app: { volumes: [mount] } } });
+        await expect(readStoredComposeMoveStorageFailure(document, ['app']))
+            .resolves.toMatchObject({ errorCode: 'deployment_move_has_local_data', details: { reason } });
+    });
+
+    it('allows explicit read-only binds and system mounts on the deployed services', async () => {
+        const document = JSON.stringify({ services: {
+            app: { volumes_from: ['container:base:ro'], volumes: ['/srv/config:/config:ro,Z', 'C:\\config:D:\\config:ro', '/dev/null:/null',
+                { type: 'bind', source: '/srv/config', target: '/config2', read_only: true },
+                { type: 'tmpfs', target: '/tmp' }] },
+            skipped: { volumes: ['/srv/data:/data'] },
+        } });
+        await expect(readStoredComposeMoveStorageFailure(document, ['app'])).resolves.toBeNull();
+    });
+
+    it('refuses mounts inherited from a container without proof they are read-only', async () => {
+        const document = JSON.stringify({ services: { app: { volumes_from: ['container:ro'] } } });
+        await expect(readStoredComposeMoveStorageFailure(document, ['app']))
+            .resolves.toMatchObject({ errorCode: 'deployment_move_has_local_data' });
+    });
+
+    it('identifies the service and literal container target without exposing the host path', async () => {
+        const document = JSON.stringify({ services: { web: { volumes: ['/dev/null:/null',
+            '/private/customer-secret:/data',
+        ] } } });
+        const result = await readStoredComposeMoveStorageFailure(document, ['web']);
+        expect(result).toEqual({ errorCode: 'deployment_move_has_local_data',
+            details: { service: 'web', mount: '/data', reason: 'writable_host_bind' },
+        });
+    });
+
+    it('uses the declaration locator for a known host bind with a substituted container target', async () => {
+        const document = JSON.stringify({ services: { web: { volumes: ['/dev/null:/null',
+            { type: 'bind', source: '/private/customer-secret', target: '${SECRET_TARGET}' },
+        ] } } });
+        const result = await readStoredComposeMoveStorageFailure(document, ['web']);
+        expect(result).toEqual({ errorCode: 'deployment_move_has_local_data',
+            details: { service: 'web', mount: 'volumes[1]', reason: 'writable_host_bind' },
+        });
+    });
+
+    it.each(['/var/lib/postgresql/data', { type: 'volume', target: '/var/lib/postgresql/data' }])(
+        'refuses a declared anonymous volume %j', async mount => {
+            const document = JSON.stringify({ services: { db: { volumes: [mount] } } });
+            await expect(readStoredComposeMoveStorageFailure(document, ['db'])).resolves.toMatchObject({
+                errorCode: 'deployment_move_has_local_data',
+                details: { service: 'db', mount: '/var/lib/postgresql/data', reason: 'anonymous_volume' },
+            });
+        });
+
+    it('leaves stored-relative binds to the serving receipt inventory', async () => {
+        const document = JSON.stringify({ services: { web: { volumes: ['./nginx.conf:/etc/nginx/nginx.conf',
+            { type: 'bind', source: './config/server.conf', target: '/app/server.conf' },
+        ] } } });
+        await expect(readStoredComposeMoveStorageFailure(document, ['web'])).resolves.toBeNull();
+    });
+
+    it.each(['../outside', './config/../../outside', './config\\..\\..\\outside', '~/.private', '~\\private',
+        'C:\\private', 'C:outside', '\\\\host\\share', '${APP_CONFIG}'])(
+        'keeps unproven relative or host bind source %s outside receipt custody', async source => {
+            const document = JSON.stringify({ services: { web: { volumes: [{ type: 'bind', source, target: '/config' }] } } });
+            await expect(readStoredComposeMoveStorageFailure(document, ['web']))
+                .resolves.toMatchObject({ errorCode: 'deployment_move_has_local_data' });
+        });
 });

@@ -753,14 +753,17 @@ const deploymentMoveTranslations = {
     "stopped": "已停止 · 保持停止",
     "menu": "移至另一台机器…",
     "title": "移至另一台机器",
-    "description": "使用同一提交。目标通过健康检查前，源机器会保持运行，并保留本地数据。",
-    "restriction": "仅支持不含域名和本地数据的仓库应用。",
+    "description": "使用已部署的版本。源端会保持在线，直到目标端运行正常。",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} 从机器挂载了 ${mount}。如果其中没有数据，请设为只读（:ro），部署后再试。`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} 在 ${mount} 使用了匿名卷。只能移动没有本地数据的应用。`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier 无法确定 ${service} 在 ${mount} 挂载了什么。请先检查 Compose 定义，再移动应用。`,
+    "restriction": "可迁移没有域名或本地数据的仓库应用，也可迁移使用已保存 Compose 定义的此类应用。迁移前请先部署已保存的 Compose 更改。",
     "stateless": "此应用没有需要迁移的本地数据",
     "source": "来源",
     "destination": "目标",
     "run": "启动迁移工作流"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "zh-Hans">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "zh-Hans">;
 
 return { deploymentMoveTranslations };
 })();
@@ -21975,7 +21978,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "每轮结束后测试", description: "选择一个会话，在每轮完成、失败或取消后运行可编辑的测试命令。" },
         checkForDrift: { title: "检查配置偏差", description: "比较已部署服务与预期配置，不做任何更改。" },
         runJobOnSchedule: { title: "定时运行任务", description: "选择服务，在草稿中编辑命令，然后开启计划。无需代理参与。" },
-        deploymentMove: { title: "移至另一台机器", description: "仅支持不含域名和本地数据的仓库应用。" },
+        deploymentMove: { title: "移至另一台机器", description: "可迁移没有域名或本地数据的仓库应用，也可迁移使用已保存 Compose 定义的此类应用。迁移前请先部署已保存的 Compose 更改。" },
         deploymentDataMove: { title: "迁移数据库", description: "Workflow 暂停源端写入，验证最终备份，恢复并检查目标，然后连接和部署应用。原数据保留。切换结果不确定时需要你决定。" },
         backupVerify: { title: "验证备份", description: "按你选择的级别检查一个备份快照。不会恢复或更改任何内容。" },
         nightlyBackups: { title: "每晚备份", description: "备份你的数据，验证每个新快照，然后只保留保留策略允许的部分。开启计划即可每晚运行。" },

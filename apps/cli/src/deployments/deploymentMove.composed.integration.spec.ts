@@ -11,14 +11,17 @@ import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionCon
 const workspace = { machineId: 'controller', directory: '/repo', checkoutRootPath: '/repo' };
 const sourceIntent = { kind: 'repository', projectSourceId: 'source-app', sourceRevision: 2,
     sha: 'a'.repeat(40), compose: { path: 'compose.yaml', profiles: [], services: [], primaryService: 'app' } };
+const storedSourceIntent = { kind: 'stored' as const, contentRevision: 2,
+    composeDigest: `sha256:${'b'.repeat(64)}`, document: 'services: { app: { image: nginx:1 } }',
+    profiles: [], services: ['app'], primaryService: 'app' };
 const service = { kind: 'deployment', machineId: 'destination', environmentId: 'environment-staging',
     environmentInstanceId: 'destination-instance', composeService: 'app', serviceId: 'destination-instance/app' };
 
 /** Only server/native transport and persistent invocation storage are substituted.
  * The public starter, admission, Action executor, references and reload interpreter are real. */
 function fixture(options: { health?: 'healthy' | 'unhealthy' | 'unknown' | 'running_unverified';
-    missingService?: boolean; missingDeploymentWitness?: boolean; deployFailure?: boolean; responseLost?: boolean; hasDomain?: boolean; domainCursor?: string | null; freshness?: 'current' | 'stale'; noLocalData?: boolean } = {}) {
-    const { health = 'healthy', deployFailure = false, responseLost = false, domainCursor = null, hasDomain = false, freshness = 'current', noLocalData = true } = options;
+    missingService?: boolean; missingDeploymentWitness?: boolean; deployFailure?: boolean; responseLost?: boolean; hasDomain?: boolean; domainCursor?: string | null; freshness?: 'current' | 'stale'; noLocalData?: boolean; moveSourceIntent?: typeof sourceIntent | typeof storedSourceIntent } = {}) {
+    const { health = 'healthy', deployFailure = false, responseLost = false, domainCursor = null, hasDomain = false, freshness = 'current', noLocalData = true, moveSourceIntent = sourceIntent } = options;
     const calls: { id: string; input: Record<string, unknown> }[] = [];
     const store = createInMemoryWorkflowCoordinatorStore();
     const observedOperations: unknown[] = [];
@@ -90,7 +93,7 @@ function fixture(options: { health?: 'healthy' | 'unhealthy' | 'unknown' | 'runn
             destinationMachineId: 'destination', destinationInstallationId: 'destination-install',
             machines: [{ machineId: 'common', installationId: 'common-install' },
                 { machineId: 'destination', installationId: 'destination-install' }],
-            sourceIntent, primaryService: 'app', bindings: [],
+            sourceIntent: moveSourceIntent, primaryService: 'app', bindings: [],
             linkRequestKey: 'move-link', deployRequestKey: 'move-deploy',
             teardownRequestKey: 'move-teardown', unlinkRequestKey: 'move-unlink' } },
     };
@@ -129,6 +132,24 @@ describe('Machine Move through existing Workflow and Actions', () => {
         expect(f.store.list().find(row => row.blockId === 'unlink')).toMatchObject({
             lifecycle: 'completed', result: { ok: true, environmentId: 'environment-staging',
                 targetLinkId: 'source-link', targetLinkRevision: 10, detached: false },
+        });
+        const settledEffects = [...f.calls];
+        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'succeeded' });
+        expect(f.calls).toEqual(settledEffects);
+    });
+
+    it('deploys a retained stored definition through the same Move starter, verifies health, retires only the selected member and resumes without replay', async () => {
+        const f = fixture({ moveSourceIntent: storedSourceIntent });
+        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'succeeded' });
+        expect(f.calls.find(call => call.id === 'deployments.deploy')?.input).toMatchObject({
+            targetLinkId: 'destination-link', sourceIntent: storedSourceIntent,
+        });
+        expect(f.calls.find(call => call.id === 'deployments.teardown')?.input).toMatchObject({
+            targetLinkId: 'source-link', machines: ['source'], volumes: [], reason: 'move',
+        });
+        expect(f.calls.find(call => call.id === 'deployments.targets.unlink')?.input).toMatchObject({
+            expectedRevision: 8, targetLinkId: 'source-link', expectedTargetLinkRevision: 9,
+            teardownDeploymentId: 'source-teardown',
         });
         const settledEffects = [...f.calls];
         expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'succeeded' });

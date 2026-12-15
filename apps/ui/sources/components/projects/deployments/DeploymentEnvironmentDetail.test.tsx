@@ -1520,7 +1520,7 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
-  it.each(['explicit primary', 'wizard repository', 'wizard multiple services', 'wizard missing services', 'stored definition'] as const)('offers Move only for a supported serving source and requires an explicit stateless choice (%s)', async origin => {
+  it.each(['explicit primary', 'wizard repository', 'wizard multiple services', 'wizard missing services', 'stored definition', 'folder definition', 'named volume', 'template database'] as const)('offers Move only for a supported serving source and requires an explicit stateless choice (%s)', async origin => {
     const { ModalProvider } = await import('@/modal');
     const { storage } = await import('@/sync/domains/state/storage');
     const { createMachineFixture } = await import('@/dev/testkit');
@@ -1529,21 +1529,37 @@ describe('Project deployments page', () => {
     const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
     const environment = environmentDetailForHome();
     const original = createDeploymentReceiptDetailV1();
-    const sourceIntent = { kind: 'repository' as const, projectSourceId: environment.environment.projectSourceId,
+    const storedDefinition = { kind: 'stored' as const, document: 'services: {web: {image: nginx:1}}',
+      contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: ['web'] };
+    const repositoryIntent = { kind: 'repository' as const, projectSourceId: environment.environment.projectSourceId,
       sourceRevision: 1, sha: 'a'.repeat(40), compose: { path: 'compose.yaml', profiles: [], services: [],
         ...(origin === 'explicit primary' ? { primaryService: 'web' } : {}) } };
+    const sourceIntent = origin === 'stored definition' ? storedDefinition
+      : origin === 'folder definition'
+        ? { kind: 'folder' as const, workspaceId: 'workspace-a', manifestFingerprint: `sha256:${'d'.repeat(64)}`,
+            fileCount: 1, totalBytes: 128, excludedPaths: [], compose: { path: 'compose.yaml', profiles: [], services: ['web'] } }
+        : repositoryIntent;
     const wizardDetail = { ...environment, content: { ...environment.content,
       definition: origin === 'stored definition'
-        ? { kind: 'stored' as const, document: 'services: {web: {image: nginx:1}}',
-          contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: ['web'] }
-        : { kind: 'repository' as const, ref: 'main', compose: sourceIntent.compose } } };
+        ? storedDefinition
+        : origin === 'folder definition'
+          ? { kind: 'folder' as const, workspaceId: 'workspace-a' }
+          : { kind: 'repository' as const, ref: 'main', compose: repositoryIntent.compose },
+      ...(origin === 'template database' ? { template: {
+        templateRef: { sourceId: 'apps', itemId: 'postgres', version: '17', ref: { kind: 'version' as const, version: '17' } },
+        definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
+        services: ['database'], data: [{ engine: 'postgres' as const, service: 'database' }],
+      } } : {}) } };
     const wizardReceipt = createDeploymentReceiptDetailV1({ deployment: { ...original.deployment,
       id: environment.targetLinks[0]!.targetLink.activeDeploymentId! }, content: { ...original.content, sourceIntent,
       ownServer: origin === 'wizard missing services' ? undefined : { approvedInputBasis: { v: 1, environmentId: environment.environment.id, environmentRevision: 1,
         targetLinkId: original.deployment.targetLinkId, targetLinkRevision: 1, sourceIntent,
         manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
         services: origin === 'wizard multiple services' ? ['web', 'worker'] : ['web'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'installation-a' }],
-        bindings: [], images: original.content.images } } } });
+        bindings: [], images: original.content.images }, ...(origin === 'named volume' ? { sources: [{ machineId: 'machine-a',
+          installationId: 'installation-a', deploymentId: environment.targetLinks[0]!.targetLink.activeDeploymentId!, role: 'runtime',
+          manifestFingerprint: 'manifest', manifestEntries: [], rootFingerprint: 'root', sharedBinds: [],
+          namedVolumes: [{ volume: 'data', physicalName: 'app_data' }] }] } : {}) } } });
     const { controller, detail } = controllerFor({ detail: wizardDetail, receipt: wizardReceipt });
     storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
     storage.getState().applyMachines([createMachineFixture({ id: 'destination', installationId: 'destination-install' })], true,
@@ -1557,11 +1573,12 @@ describe('Project deployments page', () => {
       await waitForContent(screen, 'project-deployments.environment.serving');
       await screen.pressByTestIdAsync('project-deployments.environment.menu');
       await waitForContent(screen, 'project-deployments.environment.menu.settings');
-      if (origin === 'stored definition' || origin === 'wizard missing services') {
+      if (origin === 'folder definition' || origin === 'wizard missing services' || origin === 'named volume' || origin === 'template database') {
         expect(screen.findByTestId('project-deployments.environment.menu.move')).toBeNull();
         const { readDeploymentMoveEligibility } = await import('./DeploymentMoveSheet');
         expect(readDeploymentMoveEligibility(detail, detail.targetLinks[0]!.targetLink, wizardReceipt, lifetime))
-          .toEqual({ kind: 'unavailable', reason: origin === 'stored definition' ? 'needsRepository' : 'needsServiceManifest' });
+          .toEqual({ kind: 'unavailable', reason: origin === 'named volume' || origin === 'template database' ? 'hasLocalData'
+            : origin === 'folder definition' ? 'needsRepository' : 'needsServiceManifest' });
         return;
       }
       await waitForContent(screen, 'project-deployments.environment.menu.move');

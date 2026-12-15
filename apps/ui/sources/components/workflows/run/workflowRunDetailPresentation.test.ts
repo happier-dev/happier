@@ -115,6 +115,21 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: runProblem?.message });
     });
 
+    it('names the refused Compose mount and the recovery in the failed Move step', () => {
+        const code = 'deployment_move_has_local_data';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'link', scope: [] }, reason: { code },
+            result: { service: 'reports-db', mount: '/data', reason: 'writable_host_bind' },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null });
+        expect(failure?.recovery.failureCause).toMatchObject({ kind: 'reported_failure', code });
+        expect(failure && formatWorkflowRunFailureCauseLine(failure)).toMatch(/reports-db.*\/data.*:ro/i);
+    });
+
     it('explains a database Action permission refusal before and after its failed step loads', () => {
         const code = 'deployment_access_denied';
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });

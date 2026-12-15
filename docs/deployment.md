@@ -7192,8 +7192,26 @@ source writers and abandons the Move. An uncertain child operation preserves its
 receipt for recovery. After acknowledged or unknown cutover, the Run requires a
 decision about the actual serving configuration; it never blindly restarts the
 old writer or replays an unknown restore. Continuation uses the Workflow engine's
-persisted invocations. The stateless Machine Move starter retains its existing
-repository-only behavior.
+persisted invocations.
+
+The **Move to another Machine** starter uses the serving repository commit or
+the deployed stored Compose definition. It supports own-server apps without
+Domains or local data. Before replacing the runtime Link, the controller opens
+the selected serving receipt and Environment. Declared template databases, named
+volumes, and shared bind mounts refuse the stateless move even when the caller
+confirms there is no local data. For stored Compose the controller also refuses
+declared anonymous volumes and writable host binds outside the stored source.
+The serving receipt accounts for binds inside the stored source. The document
+check allows explicit read-only mounts and system mounts such as temporary
+filesystems and `/dev/null`. If a refused host bind holds no app data, mark it
+`:ro` or set `read_only: true`, deploy the changes, and retry Move. Anonymous
+volumes declared only by a container image are outside this check's visibility.
+Repository Move checks the recorded data inventory. Eligible PostgreSQL
+databases can use the data Move above.
+Deploy any saved Compose changes before starting the stateless Move. If the
+stored definition differs from the serving receipt, the Move refuses and keeps
+the original runtime Link. The source stays online until the destination is
+verified healthy.
 
 ## Database size observations (0.3 development)
 

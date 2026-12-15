@@ -1,5 +1,12 @@
 import type { SupportedLanguage } from '../_all';
 
+type MountCopy = (params: { service: string; mount: string }) => string;
+export type DeploymentMoveTranslation = Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string> & {
+    writableHostMount: MountCopy;
+    anonymousVolume: MountCopy;
+    unresolvedMount: MountCopy;
+}>;
+
 export const deploymentMoveTranslations = {
   "en": {
     "service": "Service to check",
@@ -11,11 +18,14 @@ export const deploymentMoveTranslations = {
     "stopped": "Already stopped · stays stopped",
     "menu": "Move to another Machine…",
     "title": "Move to another Machine",
-    "description": "Uses the same commit. The source stays online until the destination is healthy; its local data is retained.",
-    "restriction": "Only repository apps without Domains or local data can move here.",
+    "description": "Uses the deployed version. The source stays online until the destination is healthy.",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} mounts ${mount} from the Machine. If it holds no data, mark it read-only (:ro), deploy, then try again.`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} uses an anonymous volume at ${mount}. Move is only for apps without local data.`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier couldn’t tell what ${service} mounts at ${mount}. Check the Compose definition before moving.`,
+    "restriction": "Move a repository or stored Compose app without Domains or local data. Deploy any saved Compose changes before moving.",
     "stateless": "This app has no local data to move",
     "source": "From",
     "destination": "To",
     "run": "Move"
   },
-} satisfies Pick<Record<SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, 'en'>;
+} satisfies Pick<Record<SupportedLanguage, DeploymentMoveTranslation>, 'en'>;

@@ -1,4 +1,4 @@
-import { readDeploymentMoveEligibility, showDeploymentMoveSheet, type DeploymentMoveEligibility } from './DeploymentMoveSheet';
+import { readDeploymentMoveEligibility, showDeploymentMoveSheet } from './DeploymentMoveSheet';
 import * as React from 'react';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';

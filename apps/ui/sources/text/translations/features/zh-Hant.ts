@@ -774,14 +774,17 @@ const deploymentMoveTranslations = {
     "stopped": "已停止 · 保持停止",
     "menu": "移至另一台機器…",
     "title": "移至另一台機器",
-    "description": "使用相同提交。目標通過健康檢查前，來源機器會持續執行，並保留本機資料。",
-    "restriction": "僅支援不含網域和本機資料的儲存庫應用程式。",
+    "description": "使用已部署的版本。來源會保持上線，直到目的地正常運作。",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} 從機器掛載了 ${mount}。如果其中沒有資料，請設為唯讀（:ro），部署後再試。`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} 在 ${mount} 使用了匿名磁碟區。只能移動沒有本機資料的應用程式。`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier 無法確認 ${service} 在 ${mount} 掛載了什麼。移動應用程式前請先檢查 Compose 定義。`,
+    "restriction": "可移轉沒有網域或本機資料的儲存庫應用程式，也可移轉使用已儲存 Compose 定義的此類應用程式。移轉前請先部署已儲存的 Compose 變更。",
     "stateless": "此應用程式沒有需要移轉的本機資料",
     "source": "來源",
     "destination": "目標",
     "run": "啟動移轉工作流程"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "zh-Hant">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "zh-Hant">;
 
 return { deploymentMoveTranslations };
 })();
@@ -21996,7 +21999,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "每回合結束後測試", description: "選擇一個工作階段，在每回合完成、失敗或取消後執行可編輯的測試指令。" },
         checkForDrift: { title: "檢查設定差異", description: "比較已部署服務與預期設定，不做任何變更。" },
         runJobOnSchedule: { title: "定時執行工作", description: "選擇服務，在草稿中編輯指令，再開啟排程。無需代理參與。" },
-        deploymentMove: { title: "移至另一台機器", description: "僅支援不含網域和本機資料的儲存庫應用程式。" },
+        deploymentMove: { title: "移至另一台機器", description: "可移轉沒有網域或本機資料的儲存庫應用程式，也可移轉使用已儲存 Compose 定義的此類應用程式。移轉前請先部署已儲存的 Compose 變更。" },
         deploymentDataMove: { title: "遷移資料庫", description: "Workflow 暫停來源寫入，驗證最終備份，還原並檢查目的地，然後連接及部署應用程式。原始資料保留。切換結果不確定時需要你決定。" },
         backupVerify: { title: "驗證備份", description: "依你選擇的層級檢查一個備份快照。不會還原或變更任何內容。" },
         nightlyBackups: { title: "每晚備份", description: "備份你的資料，驗證每個新快照，然後只保留保留政策允許的部分。開啟排程即可每晚執行。" },

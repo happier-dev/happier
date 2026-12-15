@@ -767,14 +767,17 @@ const deploymentMoveTranslations = {
     "stopped": "Уже остановлена · останется остановленной",
     "menu": "Перенести на другую машину…",
     "title": "Перенести на другую машину",
-    "description": "Используется тот же коммит. Источник работает до проверки нового сервера; локальные данные сохраняются.",
-    "restriction": "Доступно для приложений из репозитория без доменов и локальных данных.",
+    "description": "Используется развёрнутая версия. Источник остаётся доступным, пока не подтверждена работоспособность назначения.",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} монтирует ${mount} с машины. Если там нет данных, включите режим только для чтения (:ro), разверните приложение и повторите попытку.`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} использует анонимный том в ${mount}. Переносить можно только приложения без локальных данных.`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier не удалось определить, что ${service} монтирует в ${mount}. Проверьте конфигурацию Compose перед переносом.`,
+    "restriction": "Перенесите приложение из репозитория или с сохранённой конфигурацией Compose без доменов и локальных данных. Перед переносом разверните сохранённые изменения Compose.",
     "stateless": "У приложения нет локальных данных для переноса",
     "source": "Откуда",
     "destination": "Куда",
     "run": "Запустить процесс переноса"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "ru">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "ru">;
 
 return { deploymentMoveTranslations };
 })();
@@ -22139,7 +22142,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "Проверять после каждого хода", description: "Выберите сессию и выполняйте редактируемую команду проверки после каждого завершённого, неудачного или отменённого хода." },
         checkForDrift: { title: "Проверить расхождения", description: "Сравните развёрнутый сервис с ожидаемой конфигурацией. Ничего не изменяется." },
         runJobOnSchedule: { title: "Запускать задачу по расписанию", description: "Выберите сервис, измените команду в черновике и включите расписание. Без участия агента." },
-        deploymentMove: { title: "Перенести на другую машину", description: "Доступно для приложений из репозитория без доменов и локальных данных." },
+        deploymentMove: { title: "Перенести на другую машину", description: "Перенесите приложение из репозитория или с сохранённой конфигурацией Compose без доменов и локальных данных. Перед переносом разверните сохранённые изменения Compose." },
         deploymentDataMove: { title: "Перенести базу данных", description: "Workflow приостанавливает запись, проверяет финальную копию, восстанавливает и проверяет целевую базу, затем подключает и развёртывает приложение. Старые данные сохраняются. При неопределённом переключении нужно ваше решение." },
         backupVerify: { title: "Проверить резервную копию", description: "Проверяет один снимок резервной копии на выбранном уровне. Ничего не восстанавливается и не меняется." },
         nightlyBackups: { title: "Ночные резервные копии", description: "Создаёт резервную копию данных, проверяет каждый новый снимок и оставляет только то, что разрешает политика хранения. Включите расписание, чтобы запускать это каждую ночь." },

@@ -347,16 +347,23 @@ export const DeploymentTargetLinkCreateIntentInputV1Schema = lazyZodSchema(() =>
   },
 ));
 export type DeploymentTargetLinkCreateIntentInputV1 = z.infer<typeof DeploymentTargetLinkCreateIntentInputV1Schema>;
+/** Machine-hosted Link authoring can admit a stateless Move before issuing the ordinary storage write. */
+const DeploymentNativeTargetLinkIntentInputV1Schema = lazyZodSchema(() => z.safeExtend(DeploymentTargetLinkIntentInputV1Schema, {
+  source: z.optional(deploymentHostTargetSourceV1Schema),
+  statelessMove: z.optional(z.strictObject({
+    sourceDeploymentId: DeploymentIdentifierV1Schema,
+    sourceIntent: z.discriminatedUnion('kind', [DeploymentRepositorySourceIntentV1Schema, DeploymentStoredDefinitionV1Schema]),
+  })),
+}).check(z.refine(input => input.statelessMove === undefined || input.replacesLinkId !== undefined,
+  { message: 'A stateless Move requires the exact serving Link selected for replacement.' })));
 export const DeploymentTargetLinkActionInputV1Schema: z.ZodMiniUnion<readonly [
     typeof DeploymentTargetLinkStorageInputV1Schema,
-    ReturnType<typeof z.safeExtend<typeof DeploymentTargetLinkIntentInputV1Schema, {
-        source: z.ZodMiniOptional<typeof deploymentHostTargetSourceV1Schema>;
-    }>>,
+    typeof DeploymentNativeTargetLinkIntentInputV1Schema,
     typeof DeploymentTargetLinkProviderIntentInputV1Schema,
     typeof DeploymentTargetLinkCreateIntentInputV1Schema,
 ]> = lazyZodSchema(() => z.union([
   DeploymentTargetLinkStorageInputV1Schema,
-  z.safeExtend(DeploymentTargetLinkIntentInputV1Schema, { source: z.optional(deploymentHostTargetSourceV1Schema) }),
+  DeploymentNativeTargetLinkIntentInputV1Schema,
   DeploymentTargetLinkProviderIntentInputV1Schema,
   DeploymentTargetLinkCreateIntentInputV1Schema,
 ]));

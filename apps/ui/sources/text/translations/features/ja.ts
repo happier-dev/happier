@@ -758,14 +758,17 @@ const deploymentMoveTranslations = {
     "stopped": "停止済み · 停止を維持",
     "menu": "別のマシンに移動…",
     "title": "別のマシンに移動",
-    "description": "同じコミットを使用します。移動先の正常性が確認されるまで移動元は稼働し、ローカルデータは保持されます。",
-    "restriction": "ドメインとローカルデータのないリポジトリアプリのみ対応しています。",
+    "description": "デプロイ済みのバージョンを使用します。移動先が正常に稼働するまで、移動元はオンラインのままです。",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} はマシンから ${mount} をマウントしています。データがなければ読み取り専用（:ro）に設定し、デプロイしてから再試行してください。`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} は ${mount} に匿名ボリュームを使っています。ローカルデータのないアプリだけ移動できます。`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `${service} が ${mount} に何をマウントしているか確認できませんでした。移動前に Compose の定義を確認してください。`,
+    "restriction": "ドメインやローカルデータのないリポジトリアプリ、または保存済みの Compose 定義を使うアプリを移動できます。保存した Compose の変更は移動前にデプロイしてください。",
     "stateless": "このアプリには移動するローカルデータがありません",
     "source": "移動元",
     "destination": "移動先",
     "run": "移動ワークフローを開始"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "ja">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "ja">;
 
 return { deploymentMoveTranslations };
 })();
@@ -22036,7 +22039,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "各ターンの後にテスト", description: "セッションを選び、ターンが完了・失敗・キャンセルされるたびに編集可能なテストコマンドを実行します。" },
         checkForDrift: { title: "構成の差異を確認", description: "デプロイ済みサービスを想定された構成と比較します。変更は行いません。" },
         runJobOnSchedule: { title: "スケジュールでジョブを実行", description: "サービスを選び、下書きでコマンドを編集してスケジュールをオンにします。エージェントは使用しません。" },
-        deploymentMove: { title: "別のマシンに移動", description: "ドメインとローカルデータのないリポジトリアプリのみ対応しています。" },
+        deploymentMove: { title: "別のマシンに移動", description: "ドメインやローカルデータのないリポジトリアプリ、または保存済みの Compose 定義を使うアプリを移動できます。保存した Compose の変更は移動前にデプロイしてください。" },
         deploymentDataMove: { title: "データベースを移動", description: "Workflowで書き込みを一時停止し、最終バックアップを検証して移行先を復元・確認し、アプリを接続してデプロイします。元のデータは保持されます。切り替えが不確かな場合は判断が必要です。" },
         backupVerify: { title: "バックアップを検証", description: "選んだレベルでバックアップのスナップショットを1つ確認します。復元や変更は行いません。" },
         nightlyBackups: { title: "毎晩のバックアップ", description: "データをバックアップし、新しいスナップショットをすべて検証してから、保持ポリシーで許される分だけ残します。毎晩実行するにはスケジュールをオンにします。" },

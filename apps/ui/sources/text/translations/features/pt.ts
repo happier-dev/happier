@@ -761,14 +761,17 @@ const deploymentMoveTranslations = {
     "stopped": "Já parado · continua parado",
     "menu": "Mover para outra máquina…",
     "title": "Mover para outra máquina",
-    "description": "Usa o mesmo commit. A origem fica online até o destino estar saudável; os dados locais são mantidos.",
-    "restriction": "Apenas aplicações de repositório sem domínios ou dados locais.",
+    "description": "Usa a versão implantada. A origem fica online até o destino funcionar corretamente.",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} monta ${mount} a partir da máquina. Se não contém dados, marque como somente leitura (:ro), faça a implantação e tente novamente.`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} usa um volume anônimo em ${mount}. Só é possível mover apps sem dados locais.`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `O Happier não conseguiu identificar o que ${service} monta em ${mount}. Revise a definição do Compose antes de mover o app.`,
+    "restriction": "Mova uma aplicação de repositório ou com uma definição Compose salva, sem domínios nem dados locais. Implante as alterações salvas do Compose antes de movê-la.",
     "stateless": "Esta aplicação não tem dados locais para mover",
     "source": "De",
     "destination": "Para",
     "run": "Iniciar fluxo de mudança"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "pt">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "pt">;
 
 return { deploymentMoveTranslations };
 })();
@@ -22086,7 +22089,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "Testar após cada turno", description: "Escolha uma sessão e execute um comando de teste que você pode editar após cada turno concluído, com falha ou cancelado." },
         checkForDrift: { title: "Verificar desvios", description: "Compara um serviço implantado com a configuração esperada. Nada é alterado." },
         runJobOnSchedule: { title: "Executar uma tarefa agendada", description: "Escolhe um serviço, edita o comando no rascunho e ativa o horário. Nenhum agente participa." },
-        deploymentMove: { title: "Mover para outra máquina", description: "Apenas aplicações de repositório sem domínios ou dados locais." },
+        deploymentMove: { title: "Mover para outra máquina", description: "Mova uma aplicação de repositório ou com uma definição Compose salva, sem domínios nem dados locais. Implante as alterações salvas do Compose antes de movê-la." },
         deploymentDataMove: { title: "Mover uma base de dados", description: "Um Workflow pausa as escritas, verifica uma cópia final, restaura e verifica o destino e liga e implementa a app. Os dados antigos ficam guardados. Uma mudança incerta exige a tua decisão." },
         backupVerify: { title: "Verificar uma cópia de segurança", description: "Verifica um instantâneo de cópia de segurança ao nível que escolher. Nada é restaurado nem alterado." },
         nightlyBackups: { title: "Cópias de segurança noturnas", description: "Faz cópia dos seus dados, verifica cada novo instantâneo e mantém só o que a retenção permite. Ative o horário para correr todas as noites." },

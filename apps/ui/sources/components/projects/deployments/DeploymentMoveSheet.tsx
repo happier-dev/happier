@@ -23,7 +23,7 @@ import { t } from '@/text';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { useDeploymentMoveWorkflow } from './useDeploymentMoveWorkflow';
 
-type MoveSource = NonNullable<ReturnType<typeof resolveStatelessDeploymentMoveSourceV1>>;
+type MoveSource = Extract<ReturnType<typeof resolveStatelessDeploymentMoveSourceV1>, { sourceIntent: unknown }>;
 type EligibleMove = Readonly<{
     kind: 'ready';
     sourceLink: DeploymentTargetLinkHeaderV1 & { source: Extract<DeploymentTargetLinkHeaderV1['source'], { kind: 'host' }> };
@@ -35,7 +35,7 @@ type EligibleMove = Readonly<{
 
 export type DeploymentMoveEligibility = EligibleMove | Readonly<{
     kind: 'unavailable';
-    reason: 'needsAccount' | 'permission' | 'needsRepository' | 'requiresOwnServer' | 'needsServingDeployment' | 'needsServiceManifest' | 'needsController';
+    reason: 'needsAccount' | 'permission' | 'needsRepository' | 'requiresOwnServer' | 'needsServingDeployment' | 'hasLocalData' | 'needsServiceManifest' | 'needsController';
 }>;
 
 /** The Environment menu and the Move review share one decision and the same captured serving source. */
@@ -48,15 +48,18 @@ export function readDeploymentMoveEligibility(
     if (!lifetime) return { kind: 'unavailable', reason: 'needsAccount' };
     const { manageTargets, manageBindings, deploy } = detail.environment.capabilities;
     if (!manageTargets || !manageBindings || !deploy) return { kind: 'unavailable', reason: 'permission' };
-    if (detail.content?.definition.kind !== 'repository') return { kind: 'unavailable', reason: 'needsRepository' };
+    if (detail.content?.definition.kind !== 'repository' && detail.content?.definition.kind !== 'stored') {
+        return { kind: 'unavailable', reason: 'needsRepository' };
+    }
     if (sourceLink?.targetKind !== 'ownServer' || sourceLink.source.kind !== 'host') {
         return { kind: 'unavailable', reason: 'requiresOwnServer' };
     }
-    if (!receipt || receipt.content.sourceIntent?.kind !== 'repository') {
+    if (!receipt) {
         return { kind: 'unavailable', reason: 'needsServingDeployment' };
     }
-    const source = resolveStatelessDeploymentMoveSourceV1(receipt);
+    const source = resolveStatelessDeploymentMoveSourceV1(receipt, detail.content);
     if (!source) return { kind: 'unavailable', reason: 'needsServiceManifest' };
+    if ('errorCode' in source) return { kind: 'unavailable', reason: 'hasLocalData' };
     const controllerMachineId = detail.environment.controllerMachineId;
     if (!controllerMachineId) return { kind: 'unavailable', reason: 'needsController' };
     return { kind: 'ready', source, sourceLink: { ...sourceLink, source: sourceLink.source },

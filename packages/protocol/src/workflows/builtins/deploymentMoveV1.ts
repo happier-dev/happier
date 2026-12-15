@@ -1,13 +1,14 @@
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '../workflowV1.js';
 import { document, input, literal, result } from './definitionParts.js';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
-  DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1,
+  DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+  DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 
 export { createDeploymentDataMoveWorkflowV1, isDeploymentDataMoveOnSourceMachineV1, readCompletedDeploymentDataMoveTargetV1, type StatefulDeploymentMoveWorkflowInputV1,
   type DeploymentMoveHealthTargetV1 } from './deploymentDataMoveV1.js';
 
-/** Stateless repository Move. Domain cutover and local-data restore are outside this starter. */
+/** Stateless Move for a repository commit or retained stored definition. Domain cutover and local-data restore are outside this starter. */
 export function createDeploymentMoveWorkflowV1(): WorkflowDefinitionV1 {
   const operand = (field: string) => input('move', [field]);
   const address = { serverId: operand('serverId'), environmentId: operand('environmentId') };
@@ -16,18 +17,19 @@ export function createDeploymentMoveWorkflowV1(): WorkflowDefinitionV1 {
   return {
     version: 1, defaults: {}, inputs: [{ name: 'noLocalData', valueType: 'boolean', required: true,
       description: 'Explicitly confirm that this app has no local data to move.' }, { name: 'move', valueType: 'json', required: true,
-      description: 'Reviewed stateless repository source receipt, exact source link and ordered replacement Machines, reference bindings and request keys. Local data is retained on the source.' }],
+      description: 'Serving receipt (repository commit or deployed stored Compose definition), exact source Link and ordered replacement Machines, reference bindings and request keys. Deploy saved Compose changes before moving.' }],
     blocks: [
-      { kind: 'action', id: 'domains', name: 'Read the Environment Domains', actionId: 'deployments.domains.list', input: address },
+      { kind: 'action', id: 'domains', name: 'Read the Environment Domains', actionId: DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, input: address },
       { kind: 'if', id: 'move', name: 'Move this stateless app without Domains', when: { kind: 'all', conditions: [
         { kind: 'compare', operator: 'eq', left: input('noLocalData'), right: literal(true) },
         { kind: 'compare', operator: 'eq', left: result('domains', ['domains']), right: literal([]) },
         { kind: 'compare', operator: 'eq', left: result('domains', ['nextCursor']), right: literal(null) },
       ] }, then: [
-        { kind: 'action', id: 'link', name: 'Select the destination and retain the source', actionId: 'deployments.targets.link', input: {
+        { kind: 'action', id: 'link', name: 'Select the destination and retain the source', actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, input: {
           ...address, expectedRevision: operand('expectedRevision'), requestKey: operand('linkRequestKey'),
           targetId: operand('targetId'), role: literal('runtime'), targetKind: literal('ownServer'),
           replacesLinkId: operand('sourceLinkId'), expectedTargetLinkRevision: operand('sourceLinkRevision'), machines: operand('machines'),
+          statelessMove: { kind: 'object', fields: { sourceDeploymentId: operand('sourceDeploymentId'), sourceIntent: operand('sourceIntent') } },
         } },
         { kind: 'action', id: 'bindings', name: 'Prepare destination reference grants', actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, input: {
           ...address, expectedRevision: result('link', ['revision']), set: operand('bindings'), remove: literal([]),
@@ -78,7 +80,7 @@ export function createDeploymentMoveWorkflowV1(): WorkflowDefinitionV1 {
           ], otherwise: [retained('healthRecovery', 'The destination is not currently verified healthy. The source is retained. Inspect destination health and stop this Run before retrying, or complete this review to end without completing the Move.')] },
           ], otherwise: [retained('serviceRecovery', 'The destination primary service has not been observed. The source is retained. Inspect the destination and stop this Run before retrying, or complete this review to end without completing the Move.')] },
         ], otherwise: [retained('deploymentPending', 'The destination deployment has not settled successfully. The source is retained. Inspect the deployment operation before retrying. Completing this review does not complete the Move.')] },
-      ], otherwise: [retained('domainsUnsupported', 'This Move supports stateless repository apps without Domains. No Machines were changed. Keep the source and review its Domain routes before retrying.')] },
+      ], otherwise: [retained('domainsUnsupported', 'This Move supports stateless apps without Domains. No Machines were changed. Keep the source and review its Domain routes before retrying.')] },
     ], finalOutput: result('move'),
   };
 }

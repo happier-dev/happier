@@ -25,7 +25,7 @@ import type { WorkStatusPresentation } from '@/components/work/status/resolveWor
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { hasSessionUsageLimitResetElapsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
-import { isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
@@ -353,6 +353,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? presentSessionStartupFailureCause(params.progress.reason.failureCause?.errorCode)
             ?? presentSessionStartupFailureCause(params.progress.reason.code)
             ?? (params.progress.blockKind === 'root' ? describeRunPublicationFailure(params.progress.reason.code) : null)
+            ?? describeDeploymentMoveStorageFailure(params.progress.reason.code, params.progress.result)
             // The recorded code says the Machine didn't answer; its known name says which one, offline or back since.
             ?? (params.machine !== undefined && isMachineUnreachableFailureCode(params.progress.reason.code)
                 ? t('workflows.recovery.machineUnreachable', { machine: params.machine.name }) : null)

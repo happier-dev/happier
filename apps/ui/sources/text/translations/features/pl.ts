@@ -758,14 +758,17 @@ const deploymentMoveTranslations = {
     "stopped": "Już zatrzymana · pozostanie zatrzymana",
     "menu": "Przenieś na inną maszynę…",
     "title": "Przenieś na inną maszynę",
-    "description": "Używa tego samego commitu. Źródło działa do potwierdzenia sprawności celu; dane lokalne są zachowane.",
-    "restriction": "Tylko aplikacje z repozytorium bez domen i danych lokalnych.",
+    "description": "Używa wdrożonej wersji. Źródło pozostaje dostępne, dopóki miejsce docelowe nie zacznie działać poprawnie.",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} montuje ${mount} z maszyny. Jeśli montowanie nie zawiera danych, ustaw tryb tylko do odczytu (:ro), wdróż aplikację i spróbuj ponownie.`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} używa anonimowego woluminu w ${mount}. Możesz przenosić tylko aplikacje bez danych lokalnych.`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier nie rozpoznał, co ${service} montuje w ${mount}. Sprawdź definicję Compose przed przeniesieniem.`,
+    "restriction": "Przenieś aplikację z repozytorium lub z zapisaną definicją Compose bez domen i danych lokalnych. Przed przeniesieniem wdróż zapisane zmiany Compose.",
     "stateless": "Ta aplikacja nie ma danych lokalnych do przeniesienia",
     "source": "Z",
     "destination": "Do",
     "run": "Uruchom przepływ przenoszenia"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "pl">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "pl">;
 
 return { deploymentMoveTranslations };
 })();
@@ -22128,7 +22131,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "Testuj po każdej turze", description: "Wybierz sesję i uruchamiaj edytowalne polecenie testowe po każdej zakończonej, nieudanej lub anulowanej turze." },
         checkForDrift: { title: "Sprawdź rozbieżności", description: "Porównaj wdrożoną usługę z oczekiwaną konfiguracją. Nic nie zostanie zmienione." },
         runJobOnSchedule: { title: "Uruchamiaj zadanie według harmonogramu", description: "Wybierz usługę, edytuj polecenie w szkicu i włącz harmonogram. Bez udziału agenta." },
-        deploymentMove: { title: "Przenieś na inną maszynę", description: "Tylko aplikacje z repozytorium bez domen i danych lokalnych." },
+        deploymentMove: { title: "Przenieś na inną maszynę", description: "Przenieś aplikację z repozytorium lub z zapisaną definicją Compose bez domen i danych lokalnych. Przed przeniesieniem wdróż zapisane zmiany Compose." },
         deploymentDataMove: { title: "Przenieś bazę danych", description: "Workflow wstrzymuje zapisy, weryfikuje końcową kopię, przywraca i sprawdza cel, a następnie łączy i wdraża aplikację. Stare dane pozostają. Niepewne przełączenie wymaga twojej decyzji." },
         backupVerify: { title: "Zweryfikuj kopię zapasową", description: "Sprawdza jedną migawkę kopii zapasowej na wybranym poziomie. Nic nie jest przywracane ani zmieniane." },
         nightlyBackups: { title: "Nocne kopie zapasowe", description: "Tworzy kopię danych, weryfikuje każdą nową migawkę i zachowuje tylko to, na co pozwala retencja. Włącz harmonogram, aby uruchamiać to co noc." },

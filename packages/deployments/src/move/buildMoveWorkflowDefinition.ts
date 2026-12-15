@@ -1,16 +1,26 @@
 import { createDeploymentMoveWorkflowV1, createDeploymentDataMoveWorkflowV1,
     type StatefulDeploymentMoveWorkflowInputV1 } from '@happier-dev/protocol/workflows/builtins/deploymentMoveV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import type { DeploymentEnvironmentDetailV1, DeploymentTargetLinkHeaderV1, DeploymentOwnServerContentV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentContentV1, DeploymentEnvironmentDetailV1, DeploymentTargetLinkHeaderV1, DeploymentOwnServerContentV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 
-/** The exact serving source and the service used to verify destination health. */
-export function resolveStatelessDeploymentMoveSourceV1(receipt: DeploymentReceiptDetailV1, selectedService: string | null = null): Readonly<{
-    sourceIntent: Extract<DeploymentOwnServerContentV1['sourceIntent'], { kind: 'repository' }>;
+export type StatelessDeploymentMoveSourceIntentV1 = Extract<
+    DeploymentOwnServerContentV1['sourceIntent'],
+    { kind: 'repository' | 'stored' }
+>;
+
+/** The exact serving source (repository SHA or retained stored definition) and the service used to verify destination health. */
+export function resolveStatelessDeploymentMoveSourceV1(receipt: DeploymentReceiptDetailV1,
+    environment: Pick<DeploymentEnvironmentContentV1, 'template'>, selectedService: string | null = null): Readonly<{
+    sourceIntent: StatelessDeploymentMoveSourceIntentV1;
     services: readonly string[];
     primaryService: string | null;
-}> | null {
+}> | Readonly<{ errorCode: 'deployment_move_has_local_data' }> | null {
     const content = receipt.content;
-    if (content.platform !== undefined || content.sourceIntent.kind !== 'repository') return null;
+    if (content.platform !== undefined || (content.sourceIntent.kind !== 'repository' && content.sourceIntent.kind !== 'stored')) return null;
+    if (environment.template?.data?.length || content.ownServer?.sources?.some(source =>
+        source.namedVolumes?.length || source.sharedBinds.length)) {
+        return { errorCode: 'deployment_move_has_local_data' };
+    }
     // These are the effective services captured by native review, rather than the wizard's optional selectors.
     const services = [...new Set(content.ownServer?.approvedInputBasis?.services ?? [])];
     if (!services.length) return null;
@@ -25,7 +35,7 @@ export type StatelessDeploymentMoveWorkflowInput = Readonly<{
     environment: DeploymentEnvironmentDetailV1;
     sourceLink: DeploymentTargetLinkHeaderV1 & { source: { kind: 'host'; id: string } };
     sourceDeploymentId: string;
-    sourceIntent: Extract<DeploymentOwnServerContentV1['sourceIntent'], { kind: 'repository' }>;
+    sourceIntent: StatelessDeploymentMoveSourceIntentV1;
     primaryService: string;
     sourceMachineId: string;
     destination: Readonly<{ machineId: string; installationId: string }>;

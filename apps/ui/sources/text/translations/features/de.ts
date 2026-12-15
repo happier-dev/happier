@@ -757,14 +757,17 @@ const deploymentMoveTranslations = {
     "stopped": "Bereits gestoppt · bleibt gestoppt",
     "menu": "Auf einen anderen Rechner verschieben…",
     "title": "Auf einen anderen Rechner verschieben",
-    "description": "Verwendet denselben Commit. Die Quelle läuft bis zum erfolgreichen Gesundheitscheck weiter; lokale Daten bleiben erhalten.",
-    "restriction": "Hier können nur Repository-Apps ohne Domains oder lokale Daten verschoben werden.",
+    "description": "Verwendet die bereitgestellte Version. Die Quelle bleibt online, bis das Ziel fehlerfrei läuft.",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} bindet ${mount} vom Rechner ein. Wenn dort keine Daten liegen, markiere die Einbindung als schreibgeschützt (:ro), deploye die App und versuche es erneut.`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} nutzt bei ${mount} ein anonymes Volume. Verschieben ist nur bei Apps ohne lokale Daten möglich.`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier konnte für ${service} nicht erkennen, was bei ${mount} eingebunden ist. Prüfe die Compose-Definition vor dem Verschieben.`,
+    "restriction": "Verschiebe eine Repository-App oder eine App mit gespeicherter Compose-Definition ohne Domains oder lokale Daten. Stelle gespeicherte Compose-Änderungen vor dem Verschieben bereit.",
     "stateless": "Diese App hat keine lokalen Daten zu verschieben",
     "source": "Von",
     "destination": "Nach",
     "run": "Umzugs-Workflow starten"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "de">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "de">;
 
 return { deploymentMoveTranslations };
 })();
@@ -21602,7 +21605,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "Nach jedem Zug testen", description: "Wähle eine Sitzung und führe nach jedem abgeschlossenen, fehlgeschlagenen oder abgebrochenen Zug einen bearbeitbaren Testbefehl aus." },
         checkForDrift: { title: "Abweichungen prüfen", description: "Vergleiche einen bereitgestellten Dienst mit seiner erwarteten Einrichtung. Es wird nichts geändert." },
         runJobOnSchedule: { title: "Aufgabe nach Zeitplan ausführen", description: "Wähle einen Dienst, bearbeite den Befehl im Entwurf und schalte den Zeitplan ein. Ohne Agent." },
-        deploymentMove: { title: "Auf einen anderen Rechner verschieben", description: "Hier können nur Repository-Apps ohne Domains oder lokale Daten verschoben werden." },
+        deploymentMove: { title: "Auf einen anderen Rechner verschieben", description: "Verschiebe eine Repository-App oder eine App mit gespeicherter Compose-Definition ohne Domains oder lokale Daten. Stelle gespeicherte Compose-Änderungen vor dem Verschieben bereit." },
         deploymentDataMove: { title: "Datenbank verschieben", description: "Ein Workflow pausiert Schreibzugriffe, prüft ein abschließendes Backup, stellt das Ziel wieder her und prüft es, verbindet die App und stellt sie bereit. Alte Daten bleiben erhalten. Bei ungewissem Wechsel entscheidest du." },
         backupVerify: { title: "Backup prüfen", description: "Prüft einen Backup-Snapshot in der gewählten Tiefe. Nichts wird wiederhergestellt oder geändert." },
         nightlyBackups: { title: "Nächtliche Backups", description: "Sichert deine Daten, prüft jeden neuen Snapshot und behält nur, was deine Aufbewahrung erlaubt. Schalte den Zeitplan ein, um es jede Nacht auszuführen." },

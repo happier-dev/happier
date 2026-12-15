@@ -761,14 +761,17 @@ const deploymentMoveTranslations = {
     "stopped": "Ja aturat · continuarà aturat",
     "menu": "Mou a una altra màquina…",
     "title": "Mou a una altra màquina",
-    "description": "Utilitza el mateix commit. L’origen continua actiu fins que la destinació està bé; les dades locals es conserven.",
-    "restriction": "Només aplicacions de repositori sense dominis ni dades locals.",
+    "description": "Fa servir la versió desplegada. L’origen continua en línia fins que la destinació funciona correctament.",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} munta ${mount} des de la màquina. Si no conté dades, marca’l com a només lectura (:ro), desplega i torna-ho a provar.`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} fa servir un volum anònim a ${mount}. Només pots moure apps sense dades locals.`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier no ha pogut identificar què munta ${service} a ${mount}. Revisa la definició de Compose abans de moure l’app.`,
+    "restriction": "Pots moure una aplicació de repositori o de Compose desat sense dominis ni dades locals. Desplega els canvis de Compose desats abans de moure-la.",
     "stateless": "Aquesta aplicació no té dades locals per moure",
     "source": "Des de",
     "destination": "A",
     "run": "Inicia el flux de trasllat"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "ca">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "ca">;
 
 return { deploymentMoveTranslations };
 })();
@@ -22116,7 +22119,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "Prova després de cada torn", description: "Tria una sessió i executa una ordre de prova que pots editar després de cada torn completat, fallit o cancel·lat." },
         checkForDrift: { title: "Comprovar desviacions", description: "Compara un servei desplegat amb la configuració prevista. No es modifica res." },
         runJobOnSchedule: { title: "Executar una tasca programada", description: "Tria un servei, edita l’ordre a l’esborrany i activa’n l’horari. No hi intervé cap agent." },
-        deploymentMove: { title: "Mou a una altra màquina", description: "Només aplicacions de repositori sense dominis ni dades locals." },
+        deploymentMove: { title: "Mou a una altra màquina", description: "Pots moure una aplicació de repositori o de Compose desat sense dominis ni dades locals. Desplega els canvis de Compose desats abans de moure-la." },
         deploymentDataMove: { title: "Mou una base de dades", description: "Un Workflow pausa les escriptures, verifica una còpia final, restaura i comprova la destinació, i connecta i desplega l’app. Les dades antigues es conserven. Un canvi incert necessita la teva decisió." },
         backupVerify: { title: "Verifica una còpia de seguretat", description: "Comprova una instantània de còpia de seguretat al nivell que triïs. No es restaura ni es canvia res." },
         nightlyBackups: { title: "Còpies de seguretat nocturnes", description: "Fa una còpia de les teves dades, verifica cada instantània nova i conserva només el que permet la retenció. Activa’n l’horari per executar-ho cada nit." },

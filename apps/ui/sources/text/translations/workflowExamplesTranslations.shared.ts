@@ -64,7 +64,7 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         testAfterEveryTurn: { title: 'Test after every turn', description: 'Choose a session and run an editable test command after every completed, failed or cancelled turn.' },
         checkForDrift: { title: "Check for drift", description: "Compare a deployed service with its expected setup. Nothing is changed." },
         runJobOnSchedule: { title: "Run a job on a schedule", description: "Choose a service and edit the command in the draft, then turn on its schedule. No agent is involved." },
-        deploymentMove: { title: 'Move to another Machine', description: 'Move a stateless repository app without Domains. Keep the source until destination health is verified, then retire only its replaced Machine and retain its data.' },
+        deploymentMove: { title: 'Move to another Machine', description: 'Move a repository or stored Compose app without Domains or local data. Deploy saved Compose changes first. The source stays online until the destination is healthy.' },
         deploymentDataMove: { title: "Move a database", description: "Pause source writes, verify a final backup, restore and check the destination, then connect and deploy the app in a Workflow. Old data stays. An uncertain cutover needs your decision." },
         backupVerify: { title: "Verify a backup", description: "Check one backup snapshot at the level you choose. Nothing is restored or changed." },
         nightlyBackups: { title: "Nightly backups", description: "Back up your data, verify every new snapshot, then keep only what your retention allows. Turn on its schedule to run it each night." },

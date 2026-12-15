@@ -17,7 +17,7 @@ import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
 import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
 import { teamsCreateRefusalText } from '@/components/settings/teams/collection/teamsCreateGuidanceText';
@@ -206,6 +206,17 @@ export function resolveTeardownPreviewUnavailableMessage(
     return null;
 }
 
+export function describeDeploymentMoveStorageFailure(code: unknown, details: unknown): string | null {
+    const refusal = readDeploymentMoveStorageFailureDetailsV1(code, details);
+    if (!refusal) return null;
+    const { service, mount } = refusal;
+    switch (refusal.reason) {
+        case 'writable_host_bind': return t('projects.deployments.move.writableHostMount', { service, mount });
+        case 'anonymous_volume': return t('projects.deployments.move.anonymousVolume', { service, mount });
+        case 'unresolved_mount': return t('projects.deployments.move.unresolvedMount', { service, mount });
+    }
+}
+
 /** Host code copy is the fallback when the author supplied no reason. */
 function readFailureFallbackMessage(record: Record<string, unknown>, options?: FailurePresentationOptions): string | null {
     const childSession = readSessionSpawnNewFailure(record);
@@ -232,6 +243,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (runtimeRefusal?.reason === 'browser_view_unavailable') return t('localServices.actions.failure.browserViewUnavailable');
     const installationReplacement = readDeploymentInstallationReplacementRefusalV1(code, record.details);
     if (installationReplacement) return installationReplacement.remedy;
+    const moveStorage = describeDeploymentMoveStorageFailure(code, record.details);
+    if (moveStorage) return moveStorage;
     const stalePluginViewMessage = typeof code === 'string' ? resolvePluginSurfaceStaleReasonMessage(code) : null;
     if (stalePluginViewMessage) return stalePluginViewMessage;
     const teamCreationRefusal = readTeamCreationPolicyRefusalV1(code, record.details);

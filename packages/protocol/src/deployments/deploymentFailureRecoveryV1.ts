@@ -8,6 +8,19 @@ import { projectActionFailureRecoveryV1, type ActionFailureCauseV1 } from '../ac
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, type OpenProjectInputV1 } from '../projects/openProjectV1.js';
 import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
+
+const DeploymentMoveStorageFailureDetailsV1Schema = z.strictObject({
+    service: z.string().check(z.minLength(1)),
+    mount: z.string().check(z.minLength(1)),
+    reason: z.enum(['writable_host_bind', 'anonymous_volume', 'unresolved_mount']),
+});
+
+export type DeploymentMoveStorageFailureDetailsV1 = z.infer<typeof DeploymentMoveStorageFailureDetailsV1Schema>;
+
+export function readDeploymentMoveStorageFailureDetailsV1(code: unknown, details: unknown): DeploymentMoveStorageFailureDetailsV1 | null {
+    if (code !== 'deployment_move_has_local_data') return null;
+    return DeploymentMoveStorageFailureDetailsV1Schema.safeParse(details).data ?? null;
+}
 import {
     DeploymentImageResolutionFailureV1Schema, DeploymentFailureRecoveryV1Schema,
     DeploymentMachinePlacementDiagnosticV1Schema, DeploymentNativeActivationFailureV1Schema,

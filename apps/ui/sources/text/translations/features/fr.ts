@@ -780,14 +780,17 @@ const deploymentMoveTranslations = {
     "stopped": "Déjà arrêté · reste arrêté",
     "menu": "Déplacer vers une autre machine…",
     "title": "Déplacer vers une autre machine",
-    "description": "Utilise le même commit. La source reste en ligne jusqu’à ce que la destination soit saine ; les données locales sont conservées.",
-    "restriction": "Réservé aux applications de dépôt sans domaines ni données locales.",
+    "description": "Utilise la version déployée. La source reste en ligne jusqu’à ce que la destination fonctionne correctement.",
+    writableHostMount: ({ service, mount }: { service: string; mount: string }) => `${service} monte ${mount} depuis la machine. Si le montage ne contient aucune donnée, passez-le en lecture seule (:ro), déployez, puis réessayez.`,
+    anonymousVolume: ({ service, mount }: { service: string; mount: string }) => `${service} utilise un volume anonyme à ${mount}. Seules les apps sans données locales peuvent être déplacées.`,
+    unresolvedMount: ({ service, mount }: { service: string; mount: string }) => `Happier n’a pas pu identifier ce que ${service} monte à ${mount}. Vérifiez la définition Compose avant le déplacement.`,
+    "restriction": "Déplacez une application issue d’un dépôt ou d’une définition Compose enregistrée, sans domaines ni données locales. Déployez les modifications Compose enregistrées avant le déplacement.",
     "stateless": "Cette application n’a pas de données locales à déplacer",
     "source": "De",
     "destination": "Vers",
     "run": "Démarrer le workflow de déplacement"
   },
-} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Readonly<Record<'menu' | 'title' | 'description' | 'restriction' | 'stateless' | 'service' | 'source' | 'destination' | 'run' | 'dataReviewLead' | 'writers' | 'writerReviewRequired' | 'noRunningWriter' | 'noConnectedServices' | 'stopped', string>>>, "fr">;
+} as const satisfies Pick<Record<deploymentMoveTranslations__SupportedLanguage, Shared_deploymentMoveTranslations.DeploymentMoveTranslation>, "fr">;
 
 return { deploymentMoveTranslations };
 })();
@@ -22178,7 +22181,7 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         testAfterEveryTurn: { title: "Tester après chaque tour", description: "Choisis une session et exécute une commande de test modifiable après chaque tour terminé, échoué ou annulé." },
         checkForDrift: { title: "Vérifier les écarts", description: "Compare un service déployé à sa configuration prévue. Rien n’est modifié." },
         runJobOnSchedule: { title: "Exécuter une tâche planifiée", description: "Choisis un service, modifie la commande dans le brouillon puis active son horaire. Aucun agent n’intervient." },
-        deploymentMove: { title: "Déplacer vers une autre machine", description: "Réservé aux applications de dépôt sans domaines ni données locales." },
+        deploymentMove: { title: "Déplacer vers une autre machine", description: "Déplacez une application issue d’un dépôt ou d’une définition Compose enregistrée, sans domaines ni données locales. Déployez les modifications Compose enregistrées avant le déplacement." },
         deploymentDataMove: { title: "Déplacer une base de données", description: "Un Workflow suspend les écritures, vérifie une sauvegarde finale, restaure et contrôle la destination, puis connecte et déploie l’app. Les anciennes données sont conservées. Une bascule incertaine nécessite votre décision." },
         backupVerify: { title: "Vérifier une sauvegarde", description: "Vérifie un instantané de sauvegarde au niveau choisi. Rien n’est restauré ni modifié." },
         nightlyBackups: { title: "Sauvegardes nocturnes", description: "Sauvegarde tes données, vérifie chaque nouvel instantané, puis ne garde que ce que ta rétention autorise. Active son horaire pour l’exécuter chaque nuit." },

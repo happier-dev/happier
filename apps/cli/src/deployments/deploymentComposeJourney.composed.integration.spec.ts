@@ -20,10 +20,12 @@ import nacl from 'tweetnacl';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { ActionDefinitionIdV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { ApprovalRequestPublicSettlementSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ACTION_SPECS, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createDeploymentMoveWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/deploymentMoveV1';
+import { bindWorkflowLeafInputsV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { DEPLOYMENT_ACTION_IDS_V1, type DeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { MachineServiceAdoptResultV1Schema } from '@happier-dev/protocol/local/services/adoptionV1';
@@ -69,6 +71,7 @@ import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/acces
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import * as installationStore from '@/daemon/identity/store';
 import { createProjectAccountSnapshotMutation } from '@/workspaces/projectAccountRows';
@@ -155,9 +158,10 @@ async function settlePublicApproval(invoke: (name: string, input: unknown) => Pr
     const detail = getActionSpec('approval.request.get').outputSchema.parse(opened.result);
     if (!detail || typeof detail !== 'object' || !('request' in detail)) throw new Error('Approval settlement is unavailable');
     const { execution } = ApprovalRequestPublicSettlementSchema.parse(detail.request);
-    const { executedAtMs: _settledAt, operationCredentialUses: _credentialUses, ...outcome } = execution;
-    return outcome.ok ? { ok: true, result: outcome.result }
-        : ActionExecuteFailureSchema.parse(outcome);
+    if (execution.ok) return { ok: true, result: execution.result };
+    const failure = parseActionExecuteFailure(execution);
+    if (!failure) throw new Error('Approval settlement returned an invalid Action failure');
+    return failure;
 }
 
 function sourceRequesterForHome(home: DeploymentSocketHomeFixture): import('./readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver {
@@ -1103,6 +1107,169 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 return approval;
             };
             const approval = await requestDeploymentReview();
+            if (sourceKind === 'stored') {
+                // Let the installed candidate owner author and settle the serving receipt.
+                const settled = await settlePublicApproval(invokeRaw, { ok: true, result: approval });
+                if (!settled.ok) throw new Error(`Stored Move control deployment refused: ${settled.errorCode}`);
+                const deployed = DeploymentReceiptResultV1Schema.parse(settled.result);
+                if (!deployed.ok) throw new Error(deployed.error);
+                if (!('deploymentId' in deployed)) throw new Error('Stored Move requires a settled serving deployment');
+                expect(deployed.state).toBe('succeeded');
+                const address = { serverId: home.serverId, environmentId: environment.environmentId };
+                const readStoredReceipt = async (deploymentId: string) => {
+                    const receipt = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                        ...address, deploymentId,
+                    }));
+                    if (!receipt.ok) throw new Error(receipt.error);
+                    if (!receipt.deployment.contentArtifactId) throw new Error('Stored Move requires a sealed serving receipt');
+                    const artifact = await nativeDeploymentArtifacts(home).read(receipt.deployment.contentArtifactId);
+                    if (!artifact || typeof artifact.body !== 'string') throw new Error('Stored Move requires the deployed source receipt');
+                    const content = DeploymentContentV1Schema.parse(JSON.parse(artifact.body));
+                    if (content.sourceIntent.kind !== 'stored') throw new Error('Stored Move requires a stored serving definition');
+                    return { deployment: receipt.deployment, content, sourceIntent: content.sourceIntent };
+                };
+                const { sourceIntent } = await readStoredReceipt(deployed.deploymentId);
+                const readEnvironment = async () => {
+                    const latest = DeploymentEnvironmentGetResultV1Schema.parse(await invoke('deployments.environments.get', address));
+                    if (!latest.ok) throw new Error(latest.error);
+                    return latest;
+                };
+                const saveCompose = async (base: Awaited<ReturnType<typeof readEnvironment>>, document: string) => {
+                    expect(await invoke('deployments.environments.update', { ...address, expectedRevision: base.environment.revision,
+                        contentArtifactId: base.environment.contentArtifactId,
+                        contentHeaderVersion: base.environment.contentHeaderVersion,
+                        contentBodyVersion: base.environment.contentBodyVersion,
+                        patch: { definition: { from: 'compose', services: ['web'], profiles: [], document } },
+                    })).toMatchObject({ ok: true });
+                };
+                const current = await readEnvironment();
+                const editedDefinition = JSON.stringify({
+                    services: { web: { image: image.registryReference, environment: { SAVED_ONLY: '1' } } },
+                });
+                await saveCompose(current, editedDefinition);
+                const edited = await readEnvironment();
+                expect(edited.environment.revision).toBeGreaterThan(current.environment.revision);
+                const editedArtifact = await nativeDeploymentArtifacts(home).read(edited.environment.contentArtifactId);
+                if (!editedArtifact || typeof editedArtifact.body !== 'string') throw new Error('Stored Move requires the saved Compose edit');
+                expect(DeploymentEnvironmentContentV1Schema.parse(JSON.parse(editedArtifact.body)).definition)
+                    .toMatchObject({ kind: 'stored', document: editedDefinition });
+                const sourceLink = edited.targetLinks.find(link => link.id === edited.environment.runtimeTargetLinkId);
+                if (!sourceLink || sourceLink.source.kind !== 'host') throw new Error('Stored Move requires the serving own-server Link');
+                expect(sourceLink.activeDeploymentId).toBe(deployed.deploymentId);
+                expect(await invokeRaw('deployments.deploy', { ...address, targetLinkId: sourceLink.id,
+                    sourceIntent, requestKey: randomUUID(),
+                })).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+
+                // This fixture has one paired installation. Select a distinct replacement Link on
+                // that installation so both cases exercise receipt admission and real Deploy.
+                const definition = createDeploymentMoveWorkflowV1();
+                const moveBranch = definition.blocks.find(block => block.id === 'move');
+                if (moveBranch?.kind !== 'if') throw new Error('The public Move starter must contain its Move branch');
+                const link = moveBranch.then.find(block => block.id === 'link');
+                const deploy = moveBranch.then.find(block => block.id === 'deploy');
+                if (link?.kind !== 'action' || deploy?.kind !== 'action') throw new Error('The public Move starter must select and deploy its replacement');
+                const inputs = { noLocalData: true, move: { ...address, expectedRevision: edited.environment.revision,
+                    targetId: sourceLink.source.id, sourceLinkId: sourceLink.id, sourceLinkRevision: sourceLink.revision,
+                    sourceDeploymentId: deployed.deploymentId, sourceIntent,
+                    machines: sourceLink.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+                    linkRequestKey: randomUUID(), deployRequestKey: randomUUID(),
+                } };
+                const linkMove = async (moveInputs: typeof inputs) => {
+                    const [linkInput] = bindWorkflowLeafInputsV1(definition, link, { inputs: moveInputs }, 'run');
+                    return await settlePublicApproval(invokeRaw, await invokeRaw(link.actionId, linkInput));
+                };
+                const refused = await linkMove(inputs);
+                expect(refused, 'Move Link must refuse the saved Compose edit').toMatchObject({
+                    ok: false, errorCode: 'deployment_conflict',
+                });
+                const retained = await readEnvironment();
+                expect(retained.environment.runtimeTargetLinkId).toBe(sourceLink.id);
+                expect(retained.targetLinks).toContainEqual(sourceLink);
+
+                // Deploy the saved definition through the normal owner. Its new receipt supplies the
+                // exact pin for a valid Move, including the newly allocated content revision.
+                const refreshed = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.deploy', {
+                    ...address, targetLinkId: sourceLink.id, requestKey: randomUUID(),
+                }));
+                if (!refreshed.ok) throw new Error(refreshed.error);
+                if (!('deploymentId' in refreshed)) throw new Error('Stored Move requires the refreshed deployment to settle');
+                expect(refreshed.state).toBe('succeeded');
+                const serving = await readStoredReceipt(refreshed.deploymentId);
+                expect(serving.sourceIntent).toMatchObject({ document: editedDefinition });
+                const ready = await readEnvironment();
+                const servingLink = ready.targetLinks.find(link => link.id === sourceLink.id);
+                if (!servingLink) throw new Error('The source Link must still serve the refreshed deployment');
+                expect(servingLink.activeDeploymentId).toBe(refreshed.deploymentId);
+                const readyInputs = { ...inputs, move: { ...inputs.move,
+                    expectedRevision: ready.environment.revision, sourceLinkRevision: servingLink.revision,
+                    sourceDeploymentId: refreshed.deploymentId, sourceIntent: serving.sourceIntent, linkRequestKey: randomUUID(),
+                } };
+                const linked = await linkMove(readyInputs);
+                if (!linked.ok) throw new Error(`Move Link refused the deployed Compose definition: ${linked.errorCode}`);
+                const destination = DeploymentTargetLinkResultV1Schema.parse(linked.result);
+                if (!destination.ok) throw new Error(destination.error);
+                expect(destination.targetLinkId).not.toBe(sourceLink.id);
+                const selected = await readEnvironment();
+                expect(selected.environment.runtimeTargetLinkId).toBe(destination.targetLinkId);
+                expect(selected.targetLinks).toContainEqual(servingLink);
+
+                const deploymentInputs = Object.fromEntries(await Promise.all(Object.entries(deploy.input).map(async ([field, binding]) =>
+                    [field, await resolveWorkflowActionFieldBinding(binding, { inputs: readyInputs,
+                        resolveResult: async ({ blockId }) => {
+                            if (blockId !== link.id) throw new Error(`Unexpected Move Deploy result reference: ${blockId}`);
+                            return destination;
+                        },
+                        resolveWorkspace: async () => { throw new Error('Stored Move Deploy must use its receipt without a Workspace'); },
+                    })] as const)));
+                const moved = DeploymentReceiptResultV1Schema.parse(await invoke(deploy.actionId, deploymentInputs));
+                if (!moved.ok) throw new Error(moved.error);
+                if (!('deploymentId' in moved)) throw new Error('Stored Move requires the replacement deploy to settle');
+                expect(moved.state).toBe('succeeded');
+                expect(moved.deploymentId).not.toBe(refreshed.deploymentId);
+                const movedReceipt = await readStoredReceipt(moved.deploymentId);
+                expect(movedReceipt.sourceIntent).toEqual(serving.sourceIntent);
+                expect(movedReceipt.deployment.targetLinkId).toBe(destination.targetLinkId);
+                const movedEnvironment = await readEnvironment();
+                expect(movedEnvironment.environment.runtimeTargetLinkId).toBe(destination.targetLinkId);
+                expect(movedEnvironment.targetLinks).toContainEqual(expect.objectContaining({ id: destination.targetLinkId,
+                    activeDeploymentId: moved.deploymentId }));
+
+                // Native inventory leaves this host folder outside the stored source and shared data
+                // directory. The sealed receipt's Compose document is the remaining storage evidence.
+                const hostData = join(directory, 'move-host-data');
+                await mkdir(hostData);
+                const boundCompose = JSON.stringify({ services: { web: { image: image.registryReference,
+                    volumes: [{ type: 'bind', source: hostData, target: '/data' }],
+                } } });
+                await saveCompose(movedEnvironment, boundCompose);
+                const withHostData = DeploymentReceiptResultV1Schema.parse(await invoke(deploy.actionId, {
+                    ...address, targetLinkId: destination.targetLinkId, requestKey: randomUUID(),
+                }));
+                if (!withHostData.ok) throw new Error(withHostData.error);
+                if (!('deploymentId' in withHostData)) throw new Error('The deployment with a host bind must settle');
+                expect(withHostData.state).toBe('succeeded');
+                const boundReceipt = await readStoredReceipt(withHostData.deploymentId);
+                expect(boundReceipt.sourceIntent.document).toBe(boundCompose);
+                expect(boundReceipt.content.ownServer?.sources).toEqual(expect.any(Array));
+                expect(boundReceipt.content.ownServer?.sources?.flatMap(source => source.namedVolumes ?? [])).toEqual([]);
+                expect(boundReceipt.content.ownServer?.sources?.flatMap(source => source.sharedBinds)).toEqual([]);
+                const withBind = await readEnvironment();
+                const boundLink = withBind.targetLinks.find(link => link.id === destination.targetLinkId);
+                if (!boundLink) throw new Error('Stored Move must read the Link serving the host bind');
+                expect(boundLink.activeDeploymentId).toBe(withHostData.deploymentId);
+                const unsafe = await linkMove({ ...readyInputs, move: { ...readyInputs.move,
+                    expectedRevision: withBind.environment.revision, sourceLinkId: boundLink.id,
+                    sourceLinkRevision: boundLink.revision, sourceDeploymentId: withHostData.deploymentId,
+                    sourceIntent: boundReceipt.sourceIntent, linkRequestKey: randomUUID(),
+                } });
+                expect(unsafe, 'Move Link must refuse the serving writable host mount').toMatchObject({
+                    ok: false, errorCode: 'deployment_move_has_local_data',
+                    details: { service: 'web', mount: '/data', reason: 'writable_host_bind' },
+                });
+                const stillServing = await readEnvironment();
+                expect(stillServing.environment.runtimeTargetLinkId).toBe(boundLink.id);
+                expect(stillServing.targetLinks).toContainEqual(boundLink);
+            }
             if (isRailpack) {
                 const readReview = (artifactId: string) => invoke('approval.request.get', { artifactId });
                 expect(await readReview(approval.artifactId)).toMatchObject({ request: { preview: { deploymentReview: {

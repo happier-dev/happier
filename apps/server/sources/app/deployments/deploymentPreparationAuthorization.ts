@@ -1200,6 +1200,17 @@ function isOwnerTargetLinkListHttpPurpose(serverIdentityId: string, owner: Proje
     return target === undefined || selected?.kind === 'plugin' && sameStrictJsonValue(selected.contribution, target);
 }
 
+async function isServingReceiptForAdmittedLinkReplacement(tx: Tx,
+    admission: NonNullable<ExternalActionExecutionAuthorizationBindingV1['deploymentLinkAdmission']>,
+    receipt: { id: string } | { contentArtifactId: string }): Promise<boolean> {
+    const replacement = admission.replacement;
+    return replacement !== undefined && await tx.deploymentTargetLink.findFirst({ where: {
+        id: replacement.replacesLinkId, environmentId: admission.environmentId,
+        sourceKind: 'host', role: 'runtime', deletedAt: null, detachedAt: null,
+        activeDeployment: { is: { ...receipt, environmentId: admission.environmentId } },
+    }, select: { id: true } }) !== null;
+}
+
 /** One purpose owner confines Link preparation reads and mutation to its signed admission. */
 export async function readDeploymentLinkPreparationHttpPurpose(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string,
@@ -1209,8 +1220,13 @@ export async function readDeploymentLinkPreparationHttpPurpose(tx: Tx, binding: 
 ): Promise<boolean | null> {
     if (binding.actionId !== deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1) return null;
     const admission = binding.deploymentLinkAdmission;
-    const read = await readDeploymentPreparationHttpReadPurpose(tx, binding,
-        readDeclaredDeploymentPreparationHttpRead(binding, effectActionId, proof, isHttpOperation));
+    const declaredRead = readDeclaredDeploymentPreparationHttpRead(binding, effectActionId, proof, isHttpOperation);
+    if (declaredRead?.actionId === deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1) {
+        return admission !== undefined && declaredRead.environmentId === admission.environmentId
+            && declaredRead.deploymentId !== undefined
+            && await isServingReceiptForAdmittedLinkReplacement(tx, admission, { id: declaredRead.deploymentId });
+    }
+    const read = await readDeploymentPreparationHttpReadPurpose(tx, binding, declaredRead);
     if (read) {
         return await isDeploymentReadOperandInAdmittedScopeInTx(tx, binding, proof.routeInput,
             undefined, undefined, read.actionId) === true;
@@ -1244,6 +1260,7 @@ export async function readDeploymentLinkPreparationHttpPurpose(tx: Tx, binding: 
                 id: admission.environmentId, contentArtifactId: existingId, deletedAt: null,
             }, select: { id: true } });
             if (environmentContent) return true;
+            if (await isServingReceiptForAdmittedLinkReplacement(tx, admission, { contentArtifactId: existingId })) return true;
             // Inventory comparison opens existing Link content in the admitted owner scope.
             // The Artifact route still owns requester access and Account-mode disclosure.
             if (await tx.deploymentTargetLink.findFirst({ where: {

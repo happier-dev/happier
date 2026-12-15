@@ -82,7 +82,8 @@ import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
 } from '@happier-dev/deployment-protocol';
 import { readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentEnvironmentArtifactV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
+import { readDeploymentEnvironmentArtifactV1, createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
+import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { findExistingNativeComposeTargetLinkV1, readCreatedPlatformResourceName } from '@happier-dev/deployments';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantageV1,
@@ -131,7 +132,7 @@ import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
     DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
     DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { admitStoredComposeDefinition } from '@/workspaces/projectSetup/nativeComposeSource';
+import { admitStoredComposeDefinition, readStoredComposeMoveStorageFailure } from '@/workspaces/projectSetup/nativeComposeSource';
 import { createPrepareDeploymentBindingsForHost } from './secrets/prepareDeploymentBindingsForHost';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentRuntime,
@@ -2515,6 +2516,53 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                     let readLinkMetadata = readEnvironmentMetadata;
                     let target = null;
+                    if ('statelessMove' in intent && intent.statelessMove) {
+                        const { statelessMove, ...replacement } = intent;
+                        try {
+                            const selected = { environmentId: replacement.environmentId, context };
+                            const metadata = await readEnvironmentMetadata(selected);
+                            const previous = metadata.targetLinks.find(link => link.id === replacement.replacesLinkId
+                                && link.deletedAtMs === undefined && link.detachedAtMs === undefined);
+                            if (readDeploymentTargetLinkSelectionConflictV1(replacement, metadata.environment, previous)
+                                || previous?.source.kind !== 'host' || previous.source.id !== replacement.targetId
+                                || previous.activeDeploymentId !== statelessMove.sourceDeploymentId) {
+                                return { ...failure('deployment_conflict'), effectAttempted: false };
+                            }
+                            readLinkMetadata = async () => metadata;
+                            const [environment, receipt] = await Promise.all([
+                                readDeploymentEnvironmentForHost(selected, { readMetadata: readLinkMetadata, open, assertCurrent }),
+                                targetHostReaders.readAnyReceipt({ ...selected, deploymentId: statelessMove.sourceDeploymentId }),
+                            ]);
+                            const source = resolveStatelessDeploymentMoveSourceV1(receipt, environment.content);
+                            if (!source) return { ...failure('deployment_source_unavailable'), effectAttempted: false };
+                            if ('errorCode' in source) return { ok: false, ...source,
+                                error: 'The serving app has local data. Review its storage before moving.', effectAttempted: false };
+                            if (!isDeepStrictEqual(source.sourceIntent, statelessMove.sourceIntent)) {
+                                return { ...failure('deployment_conflict'), effectAttempted: false };
+                            }
+                            admitDeploymentSourceIntent(environment, source.sourceIntent);
+                            if (source.sourceIntent.kind === 'stored') {
+                                const localData = await readStoredComposeMoveStorageFailure(source.sourceIntent.document, source.services);
+                                if (localData) {
+                                    const details = localData.details;
+                                    let error = 'Move could not verify the serving Compose storage. Review the stored definition before retrying.';
+                                    if (details) {
+                                        if (details.reason === 'writable_host_bind') {
+                                            error = `Service ${details.service} uses a writable host bind at ${details.mount}. If it holds no app data, mark it :ro or read_only: true, deploy, and retry Move.`;
+                                        } else if (details.reason === 'anonymous_volume') {
+                                            error = `Service ${details.service} uses an anonymous volume at ${details.mount}. Review its data before moving.`;
+                                        } else {
+                                            error = `Move could not verify mount ${details.mount} for service ${details.service}. Review the stored definition before retrying.`;
+                                        }
+                                    }
+                                    return { ok: false, ...localData, error, effectAttempted: false };
+                                }
+                            }
+                        } catch (error) {
+                            return { ...failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error), effectAttempted: false };
+                        }
+                        intent = replacement;
+                    }
                     if (intent.role === 'runtime' && intent.source?.kind === 'plugin') {
                         target = await readRuntimeLinkTarget(intent.source);
                         if (!target || target.role !== 'runtime' || target.targetKind !== intent.targetKind) {

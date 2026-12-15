@@ -67,9 +67,9 @@ import { DeploymentReceiptAcceptedResultV1Schema, DeploymentReceiptSettlementFai
 import { DeploymentTemplateInstantiateInputV1Schema, DeploymentTemplateInstantiationPartialV1Schema } from '../deployments/deploymentTemplateInstantiationV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { DeploymentInvalidV1Schema } from '../deployments/deploymentInvalidV1.js';
-import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, deploymentOperationForRootActionV1, isDeploymentActionIdV1, isDeploymentBackupActionIdV1, isDeploymentDomainChildActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, deploymentOperationForRootActionV1, isDeploymentActionIdV1, isDeploymentBackupActionIdV1, isDeploymentDomainChildActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from '../deployments/deploymentDomainV1.js';
-import { DeploymentFailureRecoveryV1Schema, projectDeploymentDomainFailureStorageDetailsV1 } from '../deployments/deploymentFailureRecoveryV1.js';
+import { DeploymentFailureRecoveryV1Schema, projectDeploymentDomainFailureStorageDetailsV1, readDeploymentMoveStorageFailureDetailsV1 } from '../deployments/deploymentFailureRecoveryV1.js';
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema, DeploymentSourceAdmissionFailureV1Schema } from '../deployments/deploymentReceiptEventsV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
@@ -276,6 +276,16 @@ function parseStrictApprovalFailure(input: Readonly<{
     const details = (storedRead ? createStoredReadSchema(OpenProjectRefusalV1Schema) : OpenProjectRefusalV1Schema).safeParse(input.failure.details);
     return (admittedReceipt || args.success) && details.success && details.data.code === input.failure.errorCode
       ? { ...input.failure, details: details.data } : null;
+  }
+  if (input.request.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
+    && input.failure.errorCode === 'deployment_move_has_local_data' && input.failure.effectAttempted === false) {
+    const details = readDeploymentMoveStorageFailureDetailsV1(input.failure.errorCode, input.failure.details);
+    if (!details) return null;
+    if (admittedReceipt) return { ...input.failure, details };
+    const schema = DeploymentActionInputSchemasV1[DEPLOYMENT_TARGET_LINK_ACTION_ID_V1];
+    const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
+    return args.success && 'statelessMove' in args.data && args.data.statelessMove !== undefined
+      ? { ...input.failure, details } : null;
   }
   if (isDeploymentActionIdV1(input.request.actionId) && deploymentOperationForRootActionV1(input.request.actionId)) {
     const schema = DeploymentActionInputSchemasV1[input.request.actionId];
