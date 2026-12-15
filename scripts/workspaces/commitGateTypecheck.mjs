@@ -4,7 +4,7 @@
 // worker compile is never queued behind lane work or the rolling HEAD typecheck.
 //
 //   node scripts/workspaces/commitGateTypecheck.mjs --base=<rev> --tree=<tree-ish>
-//   node scripts/workspaces/commitGateTypecheck.mjs --report --commit=<landed sha>   (queue one exact report)
+//   node scripts/workspaces/commitGateTypecheck.mjs --report --commit=<landed sha>   (request rolling coverage)
 //
 // Exit status: 0 no new diagnostics (or nothing to check, or the worker could not judge: printed, never refused),
 // 1 new diagnostics or a candidate compile that did not complete while its parent's did, 2 usage or runtime failure.
@@ -24,7 +24,7 @@ async function main(argv) {
     const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
     const commit = execFileSync('git', ['rev-parse', '--verify', `${option('commit')}^{commit}`], { cwd: repo, encoding: 'utf8' }).trim();
     await queueCommitGateReport({ repo, commit });
-    console.log(`queued exact commit report ${commit}; ${kickRollingHeadTypecheck({ repo })}`);
+    console.log(`queued rolling coverage for ${commit}; ${kickRollingHeadTypecheck({ repo })}`);
     return 0;
   }
   if (!option('base') || !option('tree')) {

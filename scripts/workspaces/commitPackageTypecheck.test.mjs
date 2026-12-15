@@ -16,7 +16,7 @@ import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { workerRowsCpuTimes } from './workerRowsProgress.mjs';
-import { kickRollingHeadTypecheck, GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
+import { kickRollingHeadTypecheck, GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, retireCommitGateReports, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
 async function extractWorkerTools(repo, target) {
   const archive = join(target, 'worker-tools.tar');
@@ -1441,123 +1441,7 @@ test('the commit gate refuses only diagnostics the packet adds over its parent; 
   assert.doesNotMatch(lastVerdict, /GATE-ok/u);
 });
 
-// P03 ORCH 2026-11-18: before it blocks, the gate check runs after each packages/plugins commit lands and posts an URGENT
-// naming the commit and the error to the lane that posted its SHA (report-and-URGENT mode), recording its wall time.
-test('report mode checks a landed commit against its parent and posts one URGENT naming the commit and its new error', async t => {
-  const { repo, commit } = await workspace(t);
-  const state = await mkdtemp(join(tmpdir(), 'happier-commit-gate-report-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const rowsByTree = new Map();
-  const remote = (treeIds, dirs) => new Map(treeIds.map(treeId => [treeId, new Map(dirs.map(dir => [dir, rowsByTree.get(treeId) ?? []]))]));
-  const broken = await commit('packages/plugins/codex/src/index.ts', 'export const broken: string = 1;\n', 'Introduce type error\n\nLane: OWNER-LANE');
-  rowsByTree.set(git('rev-parse', `${broken}^{tree}`), [{ file: 'packages/plugins/codex/src/index.ts', line: 1, column: 14, code: 2322, text: "Type 'number' is not assignable to type 'string'." }]);
-  const board = join(state, 'board.md');
-  await writeFile(board, `### 2026-11-18 20:00 UTC — LANE-PLUGIN → P03 ORCH — RESULT — x\n- committed ${broken.slice(0, 11)}\n`);
-  const posts = [];
-  const options = { repo, env, remote, post: entry => posts.push(entry), boardPaths: [board], log: () => {} };
-  const red = await reportCommitGateTypecheck({ ...options, commit: broken });
-  assert.equal(red.fresh.length, 1);
-  assert.equal(posts.length, 1);
-  assert.match(posts[0], /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → OWNER-LANE — URGENT — new type errors from /mu);
-  assert.match(posts[0], new RegExp(broken.slice(0, 11)));
-  assert.match(posts[0], /Package typecheck.*packages\/plugins\/codex\/src\/index\.ts/u);
-  assert.match(posts[0], /index\.ts\(1,14\): TS2322/u);
-  const clean = await commit('packages/plugins/codex/src/index.ts', 'export const fixed = 1;\n');
-  await reportCommitGateTypecheck({ ...options, commit: clean });
-  assert.equal(posts.length, 1, 'a clean commit posts nothing');
-  const verdicts = readFileSync(join(state, 'verdicts.log'), 'utf8').trim().split('\n');
-  assert.match(verdicts.at(-2), new RegExp(`GATE-REPORT-RED commit=${broken} .*new=1 .* wall=\\d+\\.\\ds`, 'u'));
-  assert.match(verdicts.at(-1), new RegExp(`GATE-REPORT-ok commit=${clean} `, 'u'));
-  const app = await commit('apps/cli/src/index.ts', 'export const value = 42;\n');
-  assert.equal(await reportCommitGateTypecheck({ ...options, commit: app }), null, 'apps stay with the rolling owner');
-});
-
-test('report mode alerts only on pre-cut diagnostics still present in a checked HEAD', async t => {
-  const { repo, commit } = await workspace(t);
-  const state = await mkdtemp(join(tmpdir(), 'happier-report-head-diagnostics-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  const dir = 'packages/plugins/codex';
-  const file = `${dir}/src/index.ts`;
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const treeOf = sha => git('rev-parse', `${sha}^{tree}`);
-  const row = (line, code, text) => ({ file, line, column: 1, code, text });
-  const introduced = await commit(file, 'export const first = 1;\nexport const second = 2;\n');
-  const cut = await commit(file, 'export const first = 3;\nexport const second = 2;\n');
-  const checked = await commit(file, 'export const first = 4;\nexport const second = 2;\n');
-  const board = join(repo, BOARD_PATH);
-  await mkdir(dirname(board), { recursive: true });
-  await writeFile(board, `### 2026-11-27 06:01 UTC — Systemic → ALL leads — RULING — cut 54 is NAMED: ${cut.slice(0, 11)} (HEAD at 06:00:00Z)\n`);
-  const verdicts = join(state, 'verdicts.log');
-  await writeFile(verdicts, `2026-11-27T06:20:00.000Z GATE-REPORT-ok commit=${checked} packages=${dir} new=0 incomplete=- unavailable=- wall=1.0s\n`);
-  const headCache = join(state, 'results', treeOf(checked), 'packages__plugins__codex.prepared-declarations.json');
-  await mkdir(dirname(headCache), { recursive: true });
-  await writeFile(headCache, JSON.stringify({ tree: treeOf(checked), package: dir, rows: [row(2, 2769, 'Current diagnostic text')] }));
-  // The latest exact package rows can be from a checked ancestor of the moving HEAD.
-  await commit('README.md', 'The live branch advanced again.\n');
-  const introducedRows = [row(1, 2322, 'Already fixed'), row(2, 2769, 'Still present')];
-  const remote = (trees, dirs) => new Map(trees.map(tree => [
-    tree, new Map(dirs.map(pkg => [pkg, tree === treeOf(introduced) ? introducedRows : []])),
-  ]));
-  const posts = [];
-  const options = { repo, env, remote, post: entry => posts.push(entry), log: () => {} };
-  await reportCommitGateTypecheck({ ...options, commit: introduced });
-  assert.equal(posts.length, 1);
-  assert.match(posts[0], /TS2769/u);
-  assert.doesNotMatch(posts[0], /TS2322/u);
-  assert.match(readFileSync(verdicts, 'utf8'), new RegExp(`introduced at ${introduced}, fixed by HEAD ${checked}.*TS2322`, 'u'));
-
-  await writeFile(headCache, JSON.stringify({ tree: treeOf(checked), package: dir, rows: [] }));
-  await reportCommitGateTypecheck({ ...options, commit: introduced });
-  assert.equal(posts.length, 1, 'a fully fixed historical diagnostic produces no URGENT');
-  await writeFile(headCache, JSON.stringify({ tree: treeOf(checked), package: dir, rows: [
-    { file: '<global>', line: 0, column: 0, code: 6053, text: 'Missing generated declaration' },
-  ] }));
-  await reportCommitGateTypecheck({ ...options, commit: introduced });
-  assert.match(readFileSync(verdicts, 'utf8').split('\n').findLast(line => line.includes('GATE-REPORT-HEAD')), /HEAD unverified.*TS2769/u);
-  await rm(headCache);
-  await reportCommitGateTypecheck({ ...options, commit: introduced });
-  assert.equal(posts.length, 1, 'missing HEAD rows cannot confirm a current error');
-  assert.match(readFileSync(verdicts, 'utf8'), /HEAD unverified.*TS2769/u);
-
-  const recent = await commit(file, 'export const recent = 5;\n');
-  const recentRemote = (trees, dirs) => new Map(trees.map(tree => [
-    tree, new Map(dirs.map(pkg => [pkg, tree === treeOf(recent) ? [row(1, 2304, 'New since cut')] : []])),
-  ]));
-  await reportCommitGateTypecheck({ ...options, commit: recent, remote: recentRemote });
-  assert.equal(posts.length, 2, 'a post-cut introduction keeps its ordinary alert');
-  assert.match(posts[1], /TS2304/u);
-});
-
-test('post-commit alerts use the exact Lane trailer and fall back only without one', async t => {
-  const { repo, commit } = await workspace(t);
-  const state = await mkdtemp(join(tmpdir(), 'happier-commit-gate-routing-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  const path = 'packages/plugins/codex/src/index.ts';
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const withLane = await commit(path, 'export const first: string = 1;\n',
-    'Draw the tab row while its detail reads\n\nThe row is visible from first paint.\n\nLane: TRIAGE-ACCEPT-FIX-UI-253');
-  const withoutLane = await commit(path, 'export const second: number = false;\n',
-    'Change the tab row\n\nMention Lane: ANOTHER-LANE in the body.');
-  const diagnostics = new Map([
-    [git('rev-parse', `${withLane}^{tree}`), [{ file: path, line: 1, column: 14, code: 2322, text: 'First type error' }]],
-    [git('rev-parse', `${withoutLane}^{tree}`), [{ file: path, line: 1, column: 14, code: 2322, text: 'Second type error' }]],
-  ]);
-  const remote = (trees, dirs) => new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, diagnostics.get(tree) ?? []]))]));
-  const posts = [];
-  for (const sha of [withLane, withoutLane]) {
-    await reportCommitGateTypecheck({ repo, env, commit: sha, remote, log: () => {}, post: entry => posts.push(entry) });
-  }
-  assert.deepEqual(posts.map(entry => entry.split('\n')[0].split(' — ')[1]), [
-    'P03-COMMIT-CHECKS → TRIAGE-ACCEPT-FIX-UI-253',
-    'P03-COMMIT-CHECKS → P03 ORCH',
-  ]);
-});
-
-test('report mode records failed declaration preparation as incomplete without notifying the author', async t => {
+test('a failed declaration preparation keeps the gate compiler verdict unavailable', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-report-preparation-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -1571,12 +1455,10 @@ test('report mode records failed declaration preparation as incomplete without n
     [base, new Map([['packages/leaf', []]])],
     [head, new Map([['packages/leaf', packageTypecheckRows(failed, join(repo, 'packages/leaf'), repo)]])],
   ]);
-  const posts = [];
-  const result = await reportCommitGateTypecheck({ repo, env, commit: sha, remote, log: () => {}, post: entry => posts.push(entry), boardPaths: [] });
+  const result = await commitGateTypecheck({ repo, env, base: `${sha}^`, tree: sha, remote, log: () => {} });
   assert.deepEqual(result.fresh, []);
   assert.deepEqual(result.incomplete, ['packages/leaf']);
-  assert.deepEqual(posts, []);
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /GATE-REPORT-incomplete .*new=0 incomplete=packages\/leaf/u);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /GATE-REFUSED .*new=0 incomplete=packages\/leaf/u);
   assert.equal(packageTypecheckRows({ ...failed, stderr: '' }, join(repo, 'packages/leaf'), repo)[0].code, 2307);
 });
 
@@ -1805,44 +1687,49 @@ test('each selected tree prepares its own embedded policy before declaration imp
   assert.equal(observed.length, 2, 'failed generation never reaches the compiler');
 });
 
-test('green rolling evidence drains only exact work fully covered on the current history', async t => {
+test('report retirement keeps unavailable evidence and adjudicates off-chain requests once', async t => {
   const { repo, commit } = await workspace(t);
-  const state = await mkdtemp(join(tmpdir(), 'happier-commit-gate-priority-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
+  const state = join(repo, '.git/typecheck-state');
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const file = 'packages/plugins/codex/src/index.ts';
-  const base = await commit(file, 'export const value = 21;');
-  const covered = await commit(file, 'export const value = 22;');
-  const uncovered = await commit('packages/leaf/src/index.ts', 'export const newValue = 44;');
-  const checkedHead = await commit(file, 'export const value = 23;');
-  const unchecked = await commit('apps/cli/src/index.ts', 'export const value = 51;');
-  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
-  await mkdir(dirname(runner), { recursive: true });
-  await writeFile(runner, 'printf "%s\\n" "$2" >> replayed\nexit 0\n');
-  await writeFile(join(state, 'gate-report-queue'), `${base}\n`);
-  await writeFile(join(state, 'verdicts.log'), [
-    `2026-11-27T00:00:00Z ROLLING-ok scope=packages base=${base} head=${checkedHead} packages=packages/plugins/codex new=0 1.0s`,
-    `2026-11-27T00:00:00Z ROLLING-RED scope=packages base=${base} head=${checkedHead} packages=packages/leaf new=1 1.0s`,
-    '',
-  ].join('\n'));
-  await rollingBroadReport({ repo, env, recorded: base, head: checkedHead, log: () => {} });
-  await writeFile(join(state, 'gate-report-queue'), `${base}\n`);
-  for (const sha of [uncovered, covered, unchecked]) await queueCommitGateReport({ repo, env, commit: sha });
-  const requests = [];
-  const remote = (treeIds, dirs) => {
-    requests.push([...dirs]);
-    return new Map(treeIds.map(treeId => [treeId, new Map(dirs.map(dir => [dir, []]))]));
-  };
-  const options = { repo, env, workerCandidates: ['nl1'], remote, post: () => {}, log: () => {} };
-  assert.equal(await runNextCommitGateReport(options), unchecked);
-  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `${base}\nexact ${uncovered}\n`);
-  assert.equal(await runNextCommitGateReport(options), uncovered);
-  assert.equal(await runNextCommitGateReport(options), null);
-  assert.deepEqual(requests, [['packages/leaf']]);
-  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${checkedHead}\n${unchecked}\n`);
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`GATE-REPORT-subsumed commit=${covered}`, 'u'));
-  assert.equal(git('rev-parse', 'HEAD'), unchecked);
+  const base = git('rev-parse', 'HEAD');
+  const offChain = git('commit-tree', git('rev-parse', 'HEAD^{tree}'), '-p', base, '-m', 'Withdrawn packet');
+  const covered = await commit('packages/plugins/codex/src/index.ts', 'export const value = 22;');
+  const pending = await commit('apps/cli/src/index.ts', 'export const value = 51;');
+  const newer = git('commit-tree', git('rev-parse', 'HEAD^{tree}'), '-p', pending, '-m', 'Published after this checkout');
+  git('update-ref', 'refs/remotes/origin/v0.3', newer);
+  const queuePath = join(state, 'gate-report-queue');
+  const verdictPath = join(state, 'verdicts.log');
+  const unavailable = `2026-12-15T00:00:00Z ROLLING-HEAD status=INCOMPLETE base=${base} head=${pending} failures=["apps/cli:compiler-unavailable"]\n`;
+  const options = { repo, env, log: () => {} };
+  for (const sha of [covered, pending, offChain, newer]) await queueCommitGateReport({ repo, env, commit: sha });
+  await writeFile(verdictPath,
+    `2026-12-15T00:00:00Z ROLLING-ok scope=packages base=${base} head=${covered} packages=packages/plugins/codex new=0 1.0s\n`
+    + unavailable);
+
+  await retireCommitGateReports(options);
+  assert.equal(await readFile(queuePath, 'utf8'), `exact ${pending}\nexact ${newer}\n`);
+  const once = await readFile(verdictPath, 'utf8');
+  assert.match(once, new RegExp(`GATE-REPORT-subsumed commit=${covered}`, 'u'));
+  assert.match(once, new RegExp(`GATE-REPORT-adjudicated commit=${offChain} reason=off-first-parent`, 'u'));
+  assert.ok(once.includes(unavailable));
+
+  await queueCommitGateReport({ repo, env, commit: offChain });
+  await retireCommitGateReports(options);
+  assert.equal(await readFile(queuePath, 'utf8'), `exact ${pending}\nexact ${newer}\n`);
+  assert.equal(await readFile(verdictPath, 'utf8'), once, 'adjudication is recorded once');
+
+  await appendFile(verdictPath, `2026-12-15T00:01:00Z ROLLING-HEAD status=RED base=${base} head=${pending} diagnosticBase=${base}\n`);
+  await retireCommitGateReports(options);
+  assert.equal(await readFile(queuePath, 'utf8'), `exact ${pending}\nexact ${newer}\n`, 'broad HEAD is still unjudged');
+
+  await writeFile(join(state, 'rolling-head-broad'), pending);
+  await retireCommitGateReports(options);
+  assert.equal(await readFile(queuePath, 'utf8'), `exact ${newer}\n`);
+  const after = await readFile(verdictPath, 'utf8');
+  assert.ok(after.startsWith(once), 'previous unavailable and adjudication evidence is preserved');
+  assert.match(after, new RegExp(`GATE-REPORT-subsumed commit=${pending}`, 'u'));
+  assert.equal(git('rev-parse', 'HEAD'), pending);
 });
 
 test('rolling includes changed plugins and checks the newest tree of a green range once', async t => {
@@ -1932,7 +1819,7 @@ test('a later judged-green workspace subsumes older exact reports even before it
   await writeFile(join(state, 'verdicts.log'),
     `2026-12-05T00:00:00Z ROLLING-ok scope=packages base=${base} head=${head} packages=packages/leaf new=0 1.0s\n`);
   await queueCommitGateReport({ repo, env, commit: requested });
-  assert.equal(await runNextCommitGateReport({ repo, env, log: () => {}, post: () => {} }), null);
+  await retireCommitGateReports({ repo, env, log: () => {} });
   assert.equal(await readFile(join(state, 'gate-report-queue'), 'utf8'), '');
   assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), /GATE-REPORT-subsumed/u);
 });
@@ -1977,7 +1864,6 @@ test('the rolling broad report replaces the legacy backlog with one HEAD range o
   await writeFile(join(state, 'verdicts.log'), `2026-12-05T00:00:00Z ROLLING-ok scope=packages base=${base} head=${head} packages=packages/plugins/codex new=0\n`);
   await queueCommitGateReport({ repo, env, commit: last });
   assert.equal(await rollingBroadReport({ repo, env, head, log: () => {} }), 0);
-  assert.equal(await runNextCommitGateReport({ repo, env, log: () => {} }), null);
   assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${base} ${head}\n`);
   assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '');
 });
@@ -2081,39 +1967,6 @@ exit 75
   assert.equal(readFileSync(join(repo, 'probe-checkpoint'), 'utf8').trim(), head);
   assert.equal(posts.length, 1);
   assert.match(posts[0], /Fixture check failed.*could not establish the introducing commit/u);
-});
-
-test('exact reports appended during replay stay queued and run newest first', { skip: process.platform === 'win32' }, async t => {
-  const { repo, commit } = await workspace(t);
-  const file = 'packages/plugins/codex/src/index.ts';
-  const first = await commit(file, 'export const value = 21;');
-  const late = await commit(file, 'export const value = 22;');
-  const last = await commit(file, 'export const value = 23;');
-  const state = join(repo, '.git/typecheck-state');
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  await queueCommitGateReport({ repo, env, commit: first });
-  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
-  await mkdir(dirname(runner), { recursive: true });
-  await writeFile(runner, 'printf "%s\\n" "$2" >> replayed\nexit 0\n');
-  const phases = [];
-  let queueWhileRunning;
-  const remote = async (trees, dirs) => {
-    if (!queueWhileRunning) {
-      await queueCommitGateReport({ repo, env, commit: late });
-      await queueCommitGateReport({ repo, env, commit: last });
-      queueWhileRunning = readFileSync(join(state, 'gate-report-queue'), 'utf8');
-    }
-    return new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, []]))]));
-  };
-  for (;;) {
-    const sha = await runNextCommitGateReport({ repo, env, workerCandidates: ['nl1'], remote, log: () => {} });
-    if (!sha) break;
-    phases.push(sha);
-  }
-  assert.deepEqual(phases, [first, last, late]);
-  assert.equal(queueWhileRunning, `exact ${first}\nexact ${late}\nexact ${last}\n`);
-  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${first}\n${last}\n${late}\n`);
-  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '');
 });
 
 test('a broad rolling failure bisects the range and verifies the introducing commit against its parent', { skip: process.platform === 'win32' }, async t => {
@@ -3794,95 +3647,7 @@ test('an excluded fallback worker is never contacted for Git preparation', { ski
 });
 
 
-test('a failed broader check reports the exact landed SHA for a fix forward', { skip: process.platform === 'win32' }, async t => {
-  const { repo, commit } = await workspace(t);
-  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
-  await mkdir(dirname(runner), { recursive: true });
-  // The shell check is a process boundary. Exercise the real post-commit queue and reporter.
-  await writeFile(runner, 'printf "%s\\n" "$1" "$2" > replayed\nprintf "HAPPIER_POST_COMMIT_FAILURE\\tExport scan\\tpackages/leaf/src/index.ts\\n"\nexit 10\n');
-  const sha = await commit('packages/leaf/src/index.ts', 'export const value = 42;\n');
-  const base = execFileSync('git', ['rev-parse', `${sha}^`], { cwd: repo, encoding: 'utf8' }).trim();
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/typecheck-state') };
-  const posts = [];
-  await queueCommitGateReport({ repo, env, commit: sha });
-  const remote = (trees, dirs) => new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, []]))]));
-  const completed = await runNextCommitGateReport({
-    repo, env, workerCandidates: ['nl1'], remote, post: entry => posts.push(entry), boardPaths: [],
-  });
-  assert.equal(completed, sha);
-  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${base}\n${sha}\n`);
-  assert.equal(posts.length, 1);
-  assert.match(posts[0], /→ P03 ORCH — URGENT/u);
-  assert.match(posts[0], /Package Typecheck Test for a fix forward/u);
-  assert.match(posts[0], /Export scan.*packages\/leaf\/src\/index\.ts/u);
-  assert.ok(posts[0].includes(sha));
-  assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), sha);
-});
-
-test('broad replay alerts for a pre-cut failure only when the latest checked HEAD still has it', { skip: process.platform === 'win32' }, async t => {
-  const { repo, commit } = await workspace(t);
-  const file = 'apps/cli/src/index.ts';
-  const historical = await commit(file, 'export const old = 1;\n');
-  const cut = await commit(file, 'export const cut = 2;\n');
-  const checkedHead = await commit(file, 'export const head = 3;\n');
-  await commit('README.md', 'Live HEAD advances beyond the checked revision.\n');
-  const board = join(repo, BOARD_PATH);
-  await mkdir(dirname(board), { recursive: true });
-  await writeFile(board, `### 2026-11-27 06:01 UTC — Systemic → ALL leads — RULING — cut 54 is NAMED: ${cut.slice(0, 11)}\n`);
-  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
-  await mkdir(dirname(runner), { recursive: true });
-  await writeFile(runner, `if [ "$2" = "${checkedHead}" ]; then
-  cat head-report
-  exit 0
-fi
-cat failure
-exit 10
-`);
-  const state = join(repo, '.git/typecheck-state');
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  const posts = [];
-  const verdicts = () => readFileSync(join(state, 'verdicts.log'), 'utf8');
-  const replay = async sha => {
-    await queueCommitGateReport({ repo, env, commit: sha });
-    assert.equal(await runNextCommitGateReport({
-      repo, env, workerCandidates: ['nl1'], post: entry => posts.push(entry), log: () => {},
-    }), sha);
-  };
-
-  await writeFile(join(repo, 'failure'), `HAPPIER_POST_COMMIT_FAILURE\tExport scan\t${file}\t${file}\tmissingExport\n`);
-  await replay(historical);
-  assert.deepEqual(posts, [], 'an unchecked HEAD cannot confirm the historical failure');
-  assert.match(verdicts(), new RegExp(`introduced at ${historical}, HEAD unverified`, 'u'));
-  await writeFile(join(repo, 'head-report'), `HAPPIER_POST_COMMIT_CHECK\tExport scan\nHAPPIER_POST_COMMIT_CHECK\tExport scan\t${file}\tunrelatedExport\n`);
-  await replay(checkedHead);
-  await replay(historical);
-  assert.deepEqual(posts, [], 'an unrelated failure in the same check does not keep the old alert alive');
-  assert.match(verdicts(), new RegExp(`introduced at ${historical}, fixed by HEAD ${checkedHead}.*Export scan`, 'u'));
-
-  await writeFile(join(repo, 'head-report'), `HAPPIER_POST_COMMIT_CHECK\tExport scan\nHAPPIER_POST_COMMIT_CHECK\tExport scan\t${file}\tmissingExport\n`);
-  await replay(checkedHead);
-  await replay(historical);
-  assert.equal(posts.length, 1, 'an inherited failure still present at HEAD justifies an alert');
-  assert.ok(posts[0].includes(historical));
-  assert.ok(posts[0].includes(checkedHead));
-  await replay(cut);
-  assert.equal(posts.length, 2, 'reports at the cut retain immediate alerts');
-  assert.ok(posts[1].includes(cut));
-
-  await writeFile(join(repo, 'failure'), `HAPPIER_POST_COMMIT_FAILURE\tEntry load (catalog)\t${file}\n`);
-  await writeFile(join(repo, 'head-report'), 'HAPPIER_POST_COMMIT_CHECK\tEntry load (daemon)\n');
-  await replay(checkedHead);
-  await replay(historical);
-  assert.equal(posts.length, 2, 'the latest report skipped the failing graph');
-  assert.match(verdicts().trim().split('\n').at(-1), /HEAD unverified.*Entry load \(catalog\)/u);
-  await writeFile(join(repo, 'head-report'), 'HAPPIER_POST_COMMIT_CHECK\tEntry load (catalog)\n');
-  await replay(checkedHead);
-  await replay(historical);
-  assert.equal(posts.length, 2, 'the same graph passed at the checked HEAD');
-  assert.match(verdicts().trim().split('\n').at(-1), /fixed by HEAD.*Entry load \(catalog\)/u);
-});
-
-test('Protocol and SDK declaration diagnostics are fix-forward reports after landing, regardless of a legacy block setting', async t => {
+test('Protocol and SDK declaration diagnostics remain available without blocking publication', async t => {
   const { repo, commit } = await workspace(t);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   git('rm', '-r', '--quiet', '--', 'apps/cli');
@@ -3907,11 +3672,8 @@ test('Protocol and SDK declaration diagnostics are fix-forward reports after lan
     await writeFile(join(state, 'verdicts.log'), `2026-11-21T00:00:00.000Z ROLLING-ok scope=packages base=${base} head=${tree} packages=${dir} new=0 incomplete=- unavailable=- 1.0s\n`, { flag: 'a' });
     const verdict = await runCommitGate({ repo, base, tree, env, label: 'commit-partial' });
     assert.equal(verdict.verdict, 'pass', dir);
-    const posts = [];
-    const report = await reportCommitGateTypecheck({ repo, commit: tree, env, post: entry => posts.push(entry) });
-    assert.equal(report.fresh[0]?.code, 9007, dir);
-    assert.equal(posts.length, 1);
-    assert.match(posts[0], /TS9007/u);
+    const comparison = await commitGateTypecheck({ repo, base, tree, env });
+    assert.equal(comparison.fresh[0]?.code, 9007, dir);
     assert.equal(git('rev-parse', 'HEAD'), tree);
   }
 });
@@ -3946,13 +3708,12 @@ test('a declared workspace TS2307 with a missing build output is an environment 
   const head = execFileSync('git', ['rev-parse', `${sha}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
   const row = specifier => ({ file: 'packages/sdk/src/index.ts', line: 1, column: 23, code: 2307,
     text: `Cannot find module '${specifier}' or its corresponding type declarations.` });
-  const posts = [];
   const check = async specifier => {
     // The compiler is the system boundary. The exact trees, publication files,
     // cache and report are handled by their owners.
     const checker = treeTypechecker({ repo, state, env, capturedWorktree: repo, log: () => {},
       compile: () => ({ rows: [row(specifier)], ms: 0 }) });
-    return reportCommitGateTypecheck({ repo, commit: sha, env, log: () => {}, post: entry => posts.push(entry),
+    return commitGateTypecheck({ repo, base: `${sha}^`, tree: sha, env, log: () => {},
       remote: trees => new Map(trees.map(tree => [tree,
         tree === head ? checker.rowsAt(tree, ['packages/sdk']) : new Map([['packages/sdk', []]])])) });
   };
@@ -3960,16 +3721,14 @@ test('a declared workspace TS2307 with a missing build output is an environment 
   const result = await check('@x/protocol');
   assert.deepEqual(result.fresh, []);
   assert.deepEqual(result.unavailable, ['packages/sdk']);
-  assert.deepEqual(posts, []);
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /GATE-REPORT-environment .*environment: missing workspace build output/u);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /GATE-unavailable .*environment: missing workspace build output/u);
   const output = join(repo, 'packages', 'protocol', 'dist');
   await mkdir(output);
   await writeFile(join(output, 'index.d.ts'), 'export declare const value: number;\n');
   assert.equal((await check('@x/protocol')).fresh[0]?.code, 2307, 'a present export requires investigation');
-  assert.equal(posts.length, 1);
 });
 
-test('report mode withholds a verdict when the worker cannot load a declared ambient dependency', async t => {
+test('the gate withholds a verdict when the worker cannot load a declared ambient dependency', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-report-ambient-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -3981,19 +3740,16 @@ test('report mode withholds a verdict when the worker cannot load a declared amb
     text: "Property 'NODE_ENV' is missing in type 'Record<string, string>' but required in type 'ProcessEnv'." };
   const missing = { file: '<global>', line: 0, column: 0, code: 2688,
     text: "Cannot find type definition file for 'node'." };
-  const posts = [];
-  const options = { repo, env, commit: sha, log: () => {}, post: entry => posts.push(entry), boardPaths: [] };
+  const options = { repo, env, base: `${sha}^`, tree: sha, log: () => {} };
   const head = execFileSync('git', ['rev-parse', `${sha}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
-  const compare = diagnose => reportCommitGateTypecheck({ ...options,
+  const compare = diagnose => commitGateTypecheck({ ...options,
     remote: trees => new Map(trees.map(tree => [tree, new Map([['packages/leaf', tree === head ? [source, diagnose] : []]])])) });
   const partial = await compare(missing);
   assert.deepEqual(partial.fresh, []);
   assert.deepEqual(partial.incomplete, ['packages/leaf']);
-  assert.deepEqual(posts, []);
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /GATE-REPORT-incomplete .*new=0 incomplete=packages\/leaf/u);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /GATE-REFUSED .*new=0 incomplete=packages\/leaf/u);
   const authored = await compare({ ...missing, text: missing.text.replace('node', 'typo') });
   assert.ok(authored.fresh.some(row => row.code === 2688));
-  assert.equal(posts.length, 1);
 });
 
 test('a historical probe that cannot judge the current broad failure preserves the HEAD verdict', { skip: process.platform === 'win32' }, async t => {

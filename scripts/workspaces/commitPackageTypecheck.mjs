@@ -1122,74 +1122,6 @@ function cutAfterCommit(repo, sha) {
   if (cut && sha !== cut && isAncestor(sha, cut) && isAncestor(cut, 'HEAD')) return cut;
 }
 
-/** On the shared branch, a backlogged packet needs a current-cut or later package verdict to alert. */
-function diagnosticsStillAtHead({ repo, state, sha, fresh, verdictPath }) {
-  const cut = cutAfterCommit(repo, sha);
-  if (!cut) return fresh;
-  // Rolling and requested exact reports both publish rows for judged trees here.
-  const git = gitAt(repo);
-  const candidates = git(['log', '--first-parent', '--format=%H %T', `${cut}^..HEAD`]).trim().split('\n');
-  const key = ({ file, line, code }) => `${file}:${line}:TS${code}`;
-  const checked = new Map([...new Set(fresh.map(row => row.package))].map(dir => [dir, undefined]));
-  for (const candidate of candidates) {
-    const [head, tree] = candidate.split(' ');
-    for (const [dir, verdict] of checked) {
-      if (verdict) continue;
-      try {
-        const cached = JSON.parse(readFileSync(resultCachePath(state, tree, dir), 'utf8'));
-        if (cached.tree === tree && cached.package === dir && Array.isArray(cached.rows) && !hasGlobalDiagnostic(cached.rows)) {
-          checked.set(dir, { head, locations: new Set(cached.rows.map(key)) });
-        }
-      } catch (error) {
-        if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
-      }
-    }
-    if ([...checked.values()].every(Boolean)) break;
-  }
-
-  return fresh.filter(row => {
-    const verdict = checked.get(row.package);
-    if (verdict?.locations.has(key(row))) return true;
-    const status = verdict ? `fixed by HEAD ${verdict.head}` : `HEAD unverified at or after cut ${cut}`;
-    appendFileSync(verdictPath, `${new Date().toISOString()} GATE-REPORT-HEAD introduced at ${sha}, ${status} ${row.package} ${key(row)}\n`);
-    return false;
-  });
-}
-
-function recordGateReport(path, sha, result, verdict) {
-  const reason = result.environment?.length ? ` reason=${result.environment.join(', ')}` : '';
-  appendFileSync(path, `${new Date().toISOString()} GATE-REPORT-${verdict} commit=${sha} packages=${result.packages.join(',')} new=${result.fresh.length} incomplete=${result.incomplete.join(',') || '-'} unavailable=${result.unavailable.join(',') || '-'} wall=${(result.ms / 1000).toFixed(1)}s${reason}\n`);
-}
-
-/**
- * Report-and-URGENT mode of the gate check (P03 ORCH 2026-11-18, before it blocks): a landed commit's touched
- * packages/* and packages/plugins/* workspaces against its parent; new errors go to the commit's author lane as one board URGENT. `GATE-REPORT-*` lines in verdicts.log carry the check's wall time, the gate wait it would add
- * at most, which decides when it blocks. Returns null when the commit touches none of those workspaces.
- */
-export async function reportCommitGateTypecheck({ repo, commit, env = process.env, log = message => process.stderr.write(`${message}\n`), remote, workers,
-  post = entry => postBoardEntry(repo, entry) }) {
-  const git = gitAt(repo);
-  const sha = git(['rev-parse', `${commit}^{commit}`]).trim();
-  const base = git(['rev-parse', `${sha}^`]).trim();
-  const { blocking: packages, detached } = commitGateTypecheckPlan({ repo, base, tree: sha });
-  if (!packages.length) return null;
-  const started = Date.now();
-  const state = commitPackageTypecheckStateDir(repo, env);
-  const verdictPath = join(state, 'verdicts.log');
-  mkdirSync(state, { recursive: true });
-  const result = await commitGateTypecheck({ repo, base, tree: sha, env, log, remote, workers, record: false });
-  const rows = result.fresh.length ? diagnosticsStillAtHead({ repo, state, sha, fresh: result.fresh, verdictPath }) : [];
-  if (rows.length) {
-    const [subject, author] = git(['log', '-1', '--format=%s%n%an', sha]).trim().split('\n');
-    try { post(urgentEntry({ commit: sha, subject, author, lane: commitLane(git, sha), check: EXACT_DECLARATION_DIRS.has(rows[0].package) ? 'Declaration comparison' : 'Package typecheck', rows, base, head: sha, how: 'the commit gate typecheck (report mode) finds' })); }
-    catch (error) { log(`[commit-gate-typecheck] board post failed for ${sha.slice(0, 11)}: ${error?.message ?? error}`); }
-  }
-  const verdict = result.fresh.length ? 'RED' : result.environment?.length ? 'environment'
-    : result.incomplete.length || result.unavailable.length ? 'incomplete' : 'ok';
-  recordGateReport(verdictPath, sha, result, verdict);
-  return result;
-}
-
 function hasBroadCommitReplay(repo, base, head) {
   return gitAt(repo)(['diff', '--no-renames', '--name-only', '-z', base, head])
     .split('\0').some(path => BROAD_REPLAY_PATH.test(path));
@@ -1373,15 +1305,12 @@ function firstParentRevisions(git, head) {
   return new Map(git(['rev-list', '--first-parent', head]).trim().split('\n').map((sha, index) => [sha, index]));
 }
 
-function rollingReportCoverage(repo, state) {
-  const path = join(state, 'verdicts.log');
-  const lines = existsSync(path) ? readFileSync(path, 'utf8').trimEnd().split('\n') : [];
+function rollingReportCoverage(repo, lines, history) {
   const broadGreen = lines.flatMap(line => {
     const row = / BROAD-ROLLING-ok scope=broad base=(\S+) head=(\S+) /u.exec(line);
     return row ? [{ base: row[1], head: row[2] }] : [];
   });
   const git = gitAt(repo);
-  const history = firstParentRevisions(git, 'HEAD');
   const greens = rollingGreenWorkspaces(lines, history);
   const diff = (from, to) => nulList(git(['diff', '--no-renames', '--name-only', '-z', from, to]));
   const broadPaths = new Map();
@@ -1406,45 +1335,83 @@ function rollingReportCoverage(repo, state) {
   };
 }
 
-/** Discard covered requests throughout the queue, then serve the newest remaining request. */
-export async function runNextCommitGateReport({ repo, env = process.env, workerCandidates, pruneOnly = false, ...options }) {
+/** Retire queue entries using existing integrated verdicts. Never dispatch a replay. */
+export async function retireCommitGateReports({ repo, env = process.env, log = console.error }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   const requests = readGateReportQueue(state).filter(entry => entry.startsWith(EXACT_REPORT));
-  if (!requests.length) return null;
-  const coverage = rollingReportCoverage(repo, state);
-  const subsumed = new Set();
+  if (!requests.length) return;
   const verdictPath = join(state, 'verdicts.log');
-  const log = options.log ?? console.error;
-  let next;
-  for (const request of requests.reverse()) {
-    const commit = request.slice(EXACT_REPORT.length);
-    const covered = coverage(commit);
-    if (!covered.typecheck || !covered.broad) {
-      next ??= { request, commit, covered };
-      continue;
+  const lines = existsSync(verdictPath) ? readFileSync(verdictPath, 'utf8').trimEnd().split('\n') : [];
+  const git = gitAt(repo);
+  const localHead = git(['rev-parse', 'HEAD']).trim();
+  const history = firstParentRevisions(git, localHead);
+  const originHead = git(['for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/v0.3']).trim();
+  // Publication can have advanced origin before the checked-out branch follows it.
+  const originHistory = originHead && originHead !== localHead ? firstParentRevisions(git, originHead) : history;
+  let compilerCoverage = Infinity;
+  for (const line of lines) {
+    const verdict = / ROLLING-HEAD status=(?:GREEN|RED) base=\S+ head=(\S+)/u.exec(line);
+    if (verdict && history.has(verdict[1])) {
+      compilerCoverage = Math.min(compilerCoverage, history.get(verdict[1]));
     }
-    subsumed.add(request);
-    appendFileSync(verdictPath, `${new Date().toISOString()} GATE-REPORT-subsumed commit=${commit} by=rolling\n`);
   }
-  if (subsumed.size) {
-    await changeGateReportQueue(state, entries => entries.filter(entry => !subsumed.has(entry)));
-    log(`[commit-checks] subsumed ${subsumed.size} exact request(s) with green rolling evidence`);
+  const broadHead = rollingRevisions(repo, state).recorded(BROAD_SCOPE);
+  const integratedCoverage = Math.max(compilerCoverage, history.get(broadHead) ?? Infinity);
+  let scopedCoverage;
+  const retired = new Map();
+  for (const request of requests) {
+    const commit = request.slice(EXACT_REPORT.length);
+    const index = history.get(commit);
+    if (index === undefined) {
+      if (!originHistory.has(commit)) retired.set(request, { verdict: 'adjudicated', commit });
+    } else if (index >= integratedCoverage) {
+      retired.set(request, { verdict: 'subsumed', commit });
+    } else {
+      scopedCoverage ??= rollingReportCoverage(repo, lines, history);
+      const covered = scopedCoverage(commit);
+      if (covered.typecheck && covered.broad) {
+        retired.set(request, { verdict: 'subsumed', commit });
+      }
+    }
   }
-  if (pruneOnly || !next) return null;
-  const { request, commit, covered } = next;
-  const workers = workerCandidates ? filterExecutionWorkers(workerCandidates, env) : undefined;
-  try {
-    if (!covered.typecheck) await reportCommitGateTypecheck({ repo, env, commit, workers, ...options });
-  } catch (error) {
-    log(`[commit-checks] exact compiler report unavailable for ${commit}: ${error.message}`);
+  if (!retired.size) return;
+  let subsumed = 0;
+  let adjudicated = 0;
+  await changeGateReportQueue(state, entries => {
+    const records = [];
+    let priorAdjudications;
+    const remaining = entries.filter(request => {
+      const retirement = retired.get(request);
+      if (!retirement) return true;
+      const { verdict, commit } = retirement;
+      if (verdict === 'subsumed') {
+        subsumed++;
+        records.push(`GATE-REPORT-subsumed commit=${commit} by=rolling`);
+      } else {
+        // Read under the queue lock. The entry may have been adjudicated and
+        // re-enqueued while this caller calculated coverage.
+        const recorded = () => existsSync(verdictPath)
+          ? [...readFileSync(verdictPath, 'utf8').matchAll(/ GATE-REPORT-adjudicated commit=(\S+) reason=off-first-parent$/gmu)]
+            .map(match => match[1])
+          : [];
+        priorAdjudications ??= new Set(recorded());
+        if (!priorAdjudications.has(commit)) {
+          priorAdjudications.add(commit);
+          adjudicated++;
+          records.push(`GATE-REPORT-adjudicated commit=${commit} reason=off-first-parent`);
+        }
+      }
+      return false;
+    });
+    if (records.length) {
+      const now = new Date().toISOString();
+      appendFileSync(verdictPath, records.map(record => `${now} ${record}\n`).join(''));
+    }
+    return remaining;
+  });
+  if (subsumed || adjudicated) {
+    log(`[commit-checks] retired ${subsumed} covered and ${adjudicated} off-chain exact request(s)`);
   }
-  try {
-    if (!covered.broad) await reportBroadCommitReplay({ repo, commit, env, ...options });
-  } catch (error) {
-    log(`[commit-checks] exact broad report unavailable for ${commit}: ${error.message}`);
-  }
-  await changeGateReportQueue(state, entries => entries.filter(entry => entry !== request));
-  return commit;
 }
 
 const ROLLING_HEAD = 'rolling-head';
@@ -1477,17 +1444,6 @@ function typeErrorLines({ commit, subject, author, lane, check = 'Rolling typech
     ...rows.slice(0, 8).map(row => `  - ${row.file}(${row.line},${row.column}): TS${row.code} ${row.text.replace(/\s+/gu, ' ').slice(0, 200)}`),
     ...(rows.length > 8 ? [`  - … ${rows.length - 8} more: \`node scripts/workspaces/commitPackageTypecheck.mjs ${commit.slice(0, 11)}\``] : []),
   ];
-}
-
-function urgentEntry(options) {
-  const { commit, lane } = options;
-  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
-  const addressees = lane ?? 'P03 ORCH';
-  return [
-    `### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — URGENT — new type errors from ${commit.slice(0, 11)}`,
-    ...typeErrorLines(options),
-    '',
-  ].join('\n');
 }
 
 function postBoardEntry(repo, entry) {
@@ -1778,6 +1734,8 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
     const covered = new Set(legacy);
     await changeGateReportQueue(state, entries => entries.filter(entry => !covered.has(entry)));
   }
+  try { await retireCommitGateReports({ repo, env, log }); }
+  catch (error) { log(`[rolling-commit-reports] gate report retirement unavailable: ${error.message}`); }
   return current.status;
 }
 
@@ -3536,7 +3494,6 @@ function activeHeadFollower(state, mode) {
   if (mode === '--rolling-generated') return active('rolling-generated');
   if (mode === '--rolling-changed-tests') return active(CHANGED_TESTS_LANE);
   if (mode === '--rolling-reports') return active('rolling-reports');
-  if (mode === '--rolling-prune-reports') return active('rolling-prune-reports');
   if (mode === '--rolling-attribution') return active('rolling-attribution');
   return false;
 }
@@ -4047,11 +4004,7 @@ async function rollingReports(repo) {
     const status = await withRollingLane(state, 'rolling-reports', async () => {
       attempted = head();
       if (attempted !== recorded(BROAD_SCOPE)) {
-        const broadStatus = await rollingBroadReport({ repo, recorded: recorded(BROAD_SCOPE), head: attempted });
-        if (broadStatus === 0 && readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))) {
-          try { await runNextCommitGateReport({ repo, pruneOnly: true }); }
-          catch (error) { console.error(`[rolling-commit-reports] gate report prune unavailable: ${error.message}`); }
-        }
+        await rollingBroadReport({ repo, recorded: recorded(BROAD_SCOPE), head: attempted });
       }
       try {
         const { postCommitGateDiskAdvisory } = await import('./commitGateDiskAdvisory.mjs');
@@ -4503,9 +4456,9 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           }
           const coverage = verdict === 'GREEN' ? ` greenPackages=${greenPackages.sort().join(',') || '-'}` : '';
           append(`${result}${coverage} diagnosticBase=${diagnosticBase}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}${dependencies.length ? ` dependencies=${JSON.stringify(dependencies)}` : ''}`);
-          if (verdict === 'GREEN' && readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))) {
-            try { await runNextCommitGateReport({ repo, env, pruneOnly: true, log }); }
-            catch (error) { log(`[rolling-head-typecheck] gate report prune unavailable: ${error.message}`); }
+          if (verdict !== 'INCOMPLETE') {
+            try { await retireCommitGateReports({ repo, env, log }); }
+            catch (error) { log(`[rolling-head-typecheck] gate report retirement unavailable: ${error.message}`); }
           }
           log(`[rolling-head-typecheck] ${result}`);
           // A package can finish before its baseline fails. Only batch verdicts
@@ -4675,13 +4628,6 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   if (argv.includes('--rolling-attribution')) return await rollingAttribution(repo);
   if (argv.includes('--rolling-reports')) return await rollingReports(repo);
   if (argv.includes('--rolling-changed-tests')) return await rollingChangedTests(repo);
-  if (argv.includes('--rolling-prune-reports')) {
-    const state = commitPackageTypecheckStateDir(repo);
-    return await withRollingLane(state, 'rolling-prune-reports', async () => {
-      await runNextCommitGateReport({ repo, pruneOnly: true });
-      return 0;
-    });
-  }
   if (argv.includes('--rolling-entry-loads')) return await rollingEntryLoads(repo);
   if (argv.includes('--rolling-generated')) return await rollingGenerated(repo);
   if (argv.includes('--rolling-census')) {

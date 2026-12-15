@@ -908,7 +908,7 @@ records the HEAD verdict before probing for the introducing commit. Attribution
 requires a matching failure against that commit's exact parent. If a probe
 cannot complete, the report names the checked HEAD and leaves the culprit open.
 
-The rolling verifier supports exact compiler deltas and broad entry reports scoped to a landed commit.
+The rolling verifier checks the current integrated HEAD and retains exact-tree verdicts for reuse.
 On `v0.3`, the `--rolling-generated` verifier has its own lock and publishes
 website Action data, Plugin SDK Action DTO types, API documentation, workflow
 starters, and bundled plugin manifest assets in one follow-up commit. It renders from the newest committed
@@ -930,13 +930,14 @@ can land during a failed batch, while the checkpoint waits for the failed famili
 An import failure names the importing file. A changed failure posts a new RED.
 Successful rechecks log `ROLLING-GENERATED-GREEN`, and follow-up publications log
 `ROLLING-GENERATED-LANDED`.
-The rolling scheduler alternates one exact request with one pending HEAD scope.
-Green rolling verdicts supersede exact checks when their first-parent ranges
-cover the request and its checked workspaces or broad inputs. The scheduler
-runs any uncovered checks against the selected commit's parent. Both replay
-and subsumption are recorded in `verdicts.log`.
-Each verdict turn also allows one attribution probe. An unfinished bisection
-keeps that share until it resolves or yields on unavailable evidence.
+A complete compiler and broad verdict on integrated HEAD covers its landed
+first-parent history. The rolling owners retire covered exact-report requests
+using verdicts already recorded, including narrower coverage when only some
+scopes have completed. Unavailable verdicts stay explicit in `verdicts.log`;
+requests still missing coverage remain pending. Withdrawn or off-chain
+requests are adjudicated once without running checks. Intermediate revisions
+are checked only to attribute a red observed at HEAD when the existing
+report owner needs to identify the landing commit.
 When a full verdict rotation leaves a pending scope's checkpoint unchanged,
 the verifier logs `ROLLING-STALE` and alerts the configured coordination recipients once for that
 checkpoint. A deferred scope uses its next eligible recovery turn to check the
