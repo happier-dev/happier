@@ -2,6 +2,15 @@ import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { createPrepareDeploymentBindingsForHost } from '@/deployments/secrets/prepareDeploymentBindingsForHost';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { type ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -13,7 +22,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { decodeStoredCredentials, encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -49,11 +58,22 @@ it.each([
     const encryption = mode === 'plain' ? null : { type: 'legacy' as const, secret: nacl.randomBytes(32) };
     const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption };
     const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, settings: {}, encryptionMode: mode });
+    let settingsVersion = 1;
+    let guestSettings = {};
     if (encryption) {
-      const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
-        material: encryption, payload: {}, randomBytes: nacl.randomBytes }) };
-      app.addHook('preSerialization', async (request, _reply, payload) => request.url === '/v2/account/settings'
-        ? { content, version: 1 } : payload);
+      app.addHook('preSerialization', async (request, _reply, payload) => {
+        if (request.url === '/v2/account/settings') {
+          const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
+            material: encryption, payload: guestSettings, randomBytes: nacl.randomBytes,
+          }) };
+          return { content, version: settingsVersion };
+        }
+        if (request.url.split('?')[0] === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+          return { ...AccountEncryptionCurrentnessResponseSchema.parse(payload), settingsVersion };
+        }
+        return payload;
+      });
     }
     app.get('/v1/features', async () => ({ ...features, capabilities: { ...features.capabilities,
       encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode } } }));
@@ -94,6 +114,7 @@ it.each([
     const binding = authorization.binding;
     if (!('authentication' in binding)) throw new Error('Expected an Account root');
     app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
+    app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1), async () => ({ ok: true }));
     // HTTP and the installation filesystem are the only boundaries. The
     // requester admission, private projection and replay preparer stay real.
     let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> | undefined;
@@ -128,10 +149,6 @@ it.each([
       if (sealed && !workflowRequester) throw new Error('Workflow requester admission unavailable');
       if (switchedForeign && workflowRequester) {
         expect(workflowRequester.accountSettingsContext).toBeNull();
-        expect(() => resolveRequesterSavedSecretActionCustody({
-          authorization: workflowRequester.authorization, credentials,
-        })).toThrow(expect.objectContaining({ errorCode: 'requester_account_material_unavailable',
-          details: { requirement: 'saved_secret' }, effectAttempted: false }));
         expect(requests.filter(url => url === '/v2/account/settings')).toHaveLength(settingsReadsBeforeInvocation);
       }
       // The durable Ask keeps the original transport proof without its live requester ports.
@@ -207,6 +224,98 @@ it.each([
           hostExecutionTarget: { machineId, installationId: installation.installationId } });
         expect(identity).toMatchObject({ kind: 'isolated', requester: { accountId }, separationRequired: true });
         expect(isHostRequesterUnrestrictedOwner(identity)).toBe(false);
+
+        if (!transportMaterial) throw new Error('Expected the guest Machine transport');
+        const installedCredentials: StoredCredentials = {
+          token: `header.${Buffer.from(JSON.stringify({ sub: decidingAccountId })).toString('base64url')}.signature`,
+          encryption: null,
+        };
+        const installedSettings = createInvocationSavedSecretOperationContextV1({
+          credentials: installedCredentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+          snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+            loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(installedCredentials.token), settingsSecretsReadKeys: [] },
+        });
+        const resolveRequestHeaders = vi.fn(async () => null);
+        const prepareBindings = createPrepareDeploymentBindingsForHost({
+          credentials: installedCredentials, savedSecretOperationContext: installedSettings,
+          serverId: homeId, serverHttpBaseUrl: endpoint, machineId, resolveRequestHeaders,
+        });
+        const bindingAction = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
+        const bindingInput = DeploymentBindingsSetInputV1Schema.parse({
+          serverId: homeId, environmentId: 'staging', expectedRevision: 1, remove: [],
+          set: [{ purpose: 'variable', name: 'API_TOKEN', phase: 'runtime',
+            source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('guest-secret'), resourceRevision: 1 } }],
+        });
+        const attemptBinding = async (version: number) => {
+          const bindingRequestId = `bindings-settings-${version}`;
+          const invocationContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+          const bindingEnvelope = sealExternalActionRequestV2({
+            input: bindingInput, writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            material: transportMaterial, randomBytes: nacl.randomBytes,
+            binding: { serverIdentityId: homeId, accountId, actionId: bindingAction, requestId: bindingRequestId, target, authentication },
+          });
+          const root = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: bindingRequestId, binding: { serverIdentityId: homeId, accountId, custodianAccountId: decidingAccountId,
+              authentication, accountEncryptionMode: mode, actionId: bindingAction, requestId: bindingRequestId,
+              machineId, installationId: installation.installationId, target, admittedMachineRole: 'manage',
+              requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(bindingEnvelope),
+              ...(bindingEnvelope.machineRuntimeDemand ? { machineRuntimeDemand: bindingEnvelope.machineRuntimeDemand } : {}) },
+          });
+          const client = await runWithServerHttpBaseUrl(endpoint, () => admitRequesterAccountActionContext({
+            authorization: root, credentials, serverId: configuration.activeServerId, serverIdentityId: homeId,
+            serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+          }));
+          if (!client) throw new Error('Expected guest requester custody');
+          try {
+            const settings = client.accountSettingsContext;
+            expect(settings?.settingsVersion).toBe(version);
+            if (!settings) throw new Error('Expected Settings on the guest’s client');
+            expect(settings.settings).toMatchObject(guestSettings);
+            const invocation = projectExternalActionRequesterInvocationV1({
+              actionId: bindingAction, account: { accountId, serverId: homeId }, target, context: invocationContext,
+              requesterPolicy: { requestId: bindingRequestId, input: bindingInput, settings: settings.settings.actionsSettingsV1,
+                settingsVersion: settings.settingsVersion },
+            });
+            if (!invocation || 'ok' in invocation) throw new Error('Expected guest binding invocation');
+            const sealedBinding = sealExternalActionRequesterAccountContextV1({
+              authorization: root, purpose: { kind: 'external_action' },
+              credentials: encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
+              transportMaterial, invocation,
+              installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
+            });
+            const received = await prepareRequesterAccountActionContext({
+              authorization: sealedBinding, purpose: { kind: 'external_action' }, machineId, installationId: installation.installationId,
+              installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'), serverId: configuration.activeServerId,
+              serverIdentityId: homeId, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+              ownCredentials: installedCredentials, createExecutor: () => executor,
+            });
+            if (!received) throw new Error('Expected admission with current requester Settings');
+            try {
+              expect(readRequesterAccountActionContext(received.authorization)).toMatchObject({
+                credentials: { token: credentials.token }, accountSettingsContext: null,
+              });
+              const homeRequestsBeforeEffect = requests.length;
+              const response = await prepareBindings({ input: bindingInput, context: {
+                ...invocationContext, actionRequestId: bindingRequestId, runtimeAccountId: decidingAccountId,
+                externalActionTarget: target, externalActionExecutionAuthorization: received.authorization,
+              } });
+              if (!('ok' in response)) throw new Error('Unexpected successful binding preparation');
+              const normalized = normalizeActionExecuteResult(response);
+              if (normalized.ok) throw new Error('Unexpected successful Action result');
+              expect(projectCliActionFailure(normalized)).toMatchObject({
+                code: 'requester_account_material_unavailable',
+                effectAttempted: false,
+                failureCause: { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable', nativeErrorReason: 'saved_secret' },
+              });
+              expect(resolveRequestHeaders).not.toHaveBeenCalled();
+              expect(requests).toHaveLength(homeRequestsBeforeEffect);
+            } finally { await received.dispose?.(); }
+          } finally { await client.dispose(); }
+        };
+        await attemptBinding(settingsVersion);
+        guestSettings = { experiments: true };
+        settingsVersion++;
+        await attemptBinding(settingsVersion);
         return;
       }
       const action = { pluginId: 'acme.external', localId: 'upload' };
