@@ -1,14 +1,16 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
+import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
+import { readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
+import { inspectBorrowedNodeModulesLink } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../../apps/stack/scripts/utils/proc/package_manager_cache.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
@@ -82,6 +84,25 @@ async function isReproducibleIgnoredDependency(path, main, file) {
   if (entry.nlink < 2) return false;
   const retained = await observeDirectory(join(main, file));
   return retained?.isFile() && entry.dev === retained.dev && entry.ino === retained.ino;
+}
+
+// Git reports a linked root as untracked despite node_modules/. A mounted
+// package such as log-symbols can instead look like protected scratch.
+async function isBorrowedDependencyLink(path, main, file) {
+  const link = join(path, file);
+  if (!(await observeDirectory(link))?.isSymbolicLink()) return false;
+  const target = resolve(dirname(link), await readlink(link));
+  const primary = join(main, file);
+  if (file === 'node_modules') {
+    return target === primary && (await observeDirectory(primary))?.isDirectory()
+      && await inspectBorrowedNodeModulesLink(path) === primary;
+  }
+  const generation = readCurrentDependencyGeneration(main);
+  if (!generation) return false;
+  const installed = join(resolveDependencyGenerationContainer(main), generation, file);
+  return (target === primary || target === installed)
+    && await realpath(primary) === installed && await realpath(link) === installed
+    && (await observeDirectory(join(installed, 'package.json')))?.isFile();
 }
 
 function isReproducibleIgnoredBuildOutput(file, protectedScratch) {
@@ -384,6 +405,8 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
           if (ignored && await isReproducibleIgnoredDependency(path, main, file)) continue;
         } else {
           if (ignored && isReproducibleIgnoredBuildOutput(file, protectedScratch)) continue;
+          if ((file === 'node_modules' || (ignored && /^node_modules\/[^./][^/]*$/u.test(file)))
+            && await isBorrowedDependencyLink(path, main, file)) continue;
           if (file.startsWith(scratchPrefix) && scratchEvidence.test(file) && !protectedScratch) {
             const info = await lstat(join(path, file));
             if (!info.isFile() || info.nlink !== 1) throw new Error('protected or unclassified content in lane scratch');
@@ -410,12 +433,12 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
   for (const { file } of snapshot.scratch) {
     await archiveScratch(join(path, file), join(archive, 'scratch', file.slice(scratchPrefix.length)));
   }
+  const bytes = await measure(path).catch(() => null);
   const latest = await readSnapshot();
   if (!latest.patch.equals(snapshot.patch) || !latest.staged.equals(snapshot.staged)
     || JSON.stringify(latest.scratch) !== JSON.stringify(snapshot.scratch)) {
     throw new Error(`worktree changed during archive; preserved ${archive}`);
   }
-  const bytes = await measure(path).catch(() => null);
   await verifyNoMounts(path);
   if (await isInUse(path)) throw new Error(`worktree became active; preserved ${archive}`);
   if ((await git(['rev-parse', '--verify', 'HEAD^{commit}'], path)).trim() !== head) {

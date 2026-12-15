@@ -241,11 +241,20 @@ Closeout keeps the HEAD, tracked changes and staged changes in the Git common
 directory's `p03-lane-archives/`. It can copy ordinary Markdown and text
 evidence or patches from the released checkout's `.project/tmp/`.
 Clean tracked fixtures are reproducible from HEAD. Closeout discards ignored
-dependency and build outputs in recognized locations. For protected-looking
-names under ignored `node_modules`, only generated pnpm task journals and
-files that share an inode with the corresponding controller dependency are
-eligible. Closeout confirms the opened path for hard-linked dependencies.
+dependency and build outputs in recognized locations. For protected files
+under ignored `node_modules`, only generated pnpm task journals and files
+that share an inode with the corresponding controller dependency are eligible.
+Closeout confirms the opened path for hard-linked dependencies.
 Processes using the same dependency from outside the lane can keep running.
+
+Closeout can unlink a borrowed root `node_modules` that points directly to
+the primary checkout’s real `node_modules` directory. An ignored top-level
+package link whose name resembles scratch data, such as `log-symbols`, is
+eligible only when it points to the matching primary entry or its current
+dependency generation and both resolve to the same installed package with a
+regular `package.json`. The targets stay in place. Dangling or escaped links
+in either case hold the checkout.
+
 Untracked or changed protected files, unclassified content, mounts and
 unavailable handle observations hold the checkout for the lane owner.
 `list` omits trees already removed from Git's worktree list, and `sweep` clears

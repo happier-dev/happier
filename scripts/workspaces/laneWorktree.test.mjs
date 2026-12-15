@@ -1,7 +1,7 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { link, mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, open, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
+import { mountInstalledNodeModules } from './buildInputConvergence.mjs';
+import { flipDependencyGeneration, newDependencyGenerationName, resolveDependencyGenerationContainer } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 async function fixture(t) {
@@ -436,6 +438,77 @@ test('closeout accepts shared dependency fixtures and generated task state but h
   await rm(privateData);
   assert.equal((await run('remove', item.path)).lane, item.lane);
   assert.equal(await readFile(join(repo.repo, sharedFixture), 'utf8'), 'dependency fixture\n');
+});
+
+test('release unlinks a borrowed root only while it names the primary installation', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const primary = join(repo.repo, 'node_modules');
+  await mkdir(primary);
+  await writeFile(join(primary, 'sample.key'), 'retained');
+  const borrowed = await run('create', 'LANE-BORROWED');
+  await symlink('../repo/node_modules', join(borrowed.path, 'node_modules'), 'dir');
+  await writeFile(join(borrowed.path, 'source.txt'), 'tracked edit\n');
+  const released = await run('release', borrowed.path);
+  assert.deepEqual(await run('list'), []);
+  assert.match(await readFile(join(released.archive, 'tracked.patch'), 'utf8'), /tracked edit/u);
+  assert.equal(await readFile(join(primary, 'sample.key'), 'utf8'), 'retained');
+
+  const item = await run('create', 'LANE-ROOT');
+  const modules = join(item.path, 'node_modules');
+  await symlink(repo.repo, modules, 'dir');
+  await assert.rejects(run('remove', item.path), /protected or unclassified/u);
+  await rm(modules);
+  await symlink(primary, modules, 'dir');
+  await runLaneWorktreeCommand({ ...repo, args: ['release', item.path], write() {}, isInUse: async () => false,
+    measure: async () => {
+      await rm(modules);
+      await mkdir(modules);
+      await writeFile(join(modules, 'sample.key'), 'private');
+      return 0;
+    },
+  });
+  assert.equal(await readFile(join(modules, 'sample.key'), 'utf8'), 'private');
+});
+
+test('release distinguishes borrowed log package links from protected data and escaped targets', async t => {
+  const repo = await fixture(t);
+  await writeFile(join(repo.repo, '.gitignore'), 'node_modules/\n');
+  repo.git('add', '.gitignore');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'ignored dependencies');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-PACKAGES');
+  const genRoot = join(resolveDependencyGenerationContainer(repo.repo), newDependencyGenerationName());
+  const sourceModules = join(genRoot, 'node_modules');
+  const targetModules = join(item.path, 'node_modules');
+  const installed = join(sourceModules, 'log-symbols');
+  await mkdir(installed, { recursive: true });
+  await mkdir(join(sourceModules, 'proc-log'));
+  await writeFile(join(installed, 'package.json'), '{"name":"log-symbols"}');
+  await writeFile(join(sourceModules, 'proc-log', 'package.json'), '{"name":"proc-log"}');
+  await writeFile(join(installed, 'index.js'), 'retained');
+  await flipDependencyGeneration(repo.repo, { genRoot, projects: [] });
+  await mountInstalledNodeModules({ sourceModules, targetModules, excludedNames: ['proc-log'] });
+  const procLog = join(targetModules, 'proc-log');
+  const primary = join(repo.repo, 'node_modules', 'proc-log');
+  await symlink(primary, procLog, 'dir');
+  await rm(primary);
+  await symlink(dirname(repo.repo), primary, 'dir');
+  await assert.rejects(run('remove', item.path), /protected or unclassified/u);
+  await rm(primary);
+  await symlink(join(sourceModules, 'proc-log'), primary, 'dir');
+  await rm(procLog);
+  await symlink(installed, procLog, 'dir');
+  await assert.rejects(run('remove', item.path), /protected or unclassified/u);
+  await rm(procLog);
+  await symlink(primary, procLog, 'dir');
+  const local = join(targetModules, 'session.jsonl');
+  await writeFile(local, 'private');
+  await assert.rejects(run('remove', item.path), /protected or unclassified/u);
+  await rm(local);
+  await run('release', item.path);
+  assert.deepEqual(await run('list'), []);
+  assert.equal(await readFile(join(installed, 'index.js'), 'utf8'), 'retained');
 });
 
 test('list and sweep reconcile lanes already closed outside the registry', async (t) => {
