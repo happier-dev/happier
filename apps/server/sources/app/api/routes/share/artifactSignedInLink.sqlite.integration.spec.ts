@@ -91,7 +91,7 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
                 } });
             let draftRef: { serverId: string; artifactId: string } | null = null;
             const operations = createBotTemplateActionExecuteV1({ artifacts, randomId: () => crypto.randomUUID(),
-                readSourceDraftRef: async () => draftRef, writeSourceDraftRef: async (_source, ref) => { draftRef = ref; },
+                readDraftSource: async () => ({ draftRef, metadata: {} }), writeSourceDraftRef: async (_source, ref) => { draftRef = ref; },
                 grant: async () => { throw new Error('No named grants selected'); },
                 signedInLink: async (input, context) => {
                     if (!context.hostReviewedChild) throw new Error('Missing reviewed child');

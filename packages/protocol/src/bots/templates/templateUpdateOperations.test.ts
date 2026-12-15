@@ -115,7 +115,7 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
   const port: BotTemplateOperationPortV1 = { artifacts: { ...boundary.forAccount('recipient'), delete: boundary.transport.delete, read: async (id, options) => {
     sourceReads++; return boundary.forAccount('recipient').read(id, options);
   } }, randomId: () => '60f7dabe-1f05-44b7-8e44-d98f2127f523',
-    readSourceDraftRef: async () => null, writeSourceDraftRef: async () => {}, grant: async () => {},
+    readDraftSource: async () => ({ draftRef: null, metadata: {} }), writeSourceDraftRef: async () => {}, grant: async () => {},
     ...(pluginRelease ? { resolvePluginRelease: pluginRelease } : {}),
     ...(registryRelease ? { resolveRegistryRelease: registryRelease } : {}),
     recipient: { readSession: async () => ({ metadata: metadata(), revision,

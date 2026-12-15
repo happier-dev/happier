@@ -30,7 +30,7 @@ export function createCliBotTemplateActionDeps(
     isSameActionHomeId(serverId: string): boolean;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     registryPort?: PromptLibraryStackActionPortV1;
-    content: Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute'>;
+    content: Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute' | 'skillsRead'>;
     resolveServerRequestHeaders(context: ActionExecutorContext | undefined, actionId: string,
       request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
   }>,
@@ -159,10 +159,10 @@ export function createCliBotTemplateActionDeps(
         });
         if (!result.ok) refuse(result.code);
       } },
-      readSourceDraftRef: async source => {
+      readDraftSource: async source => {
         const { metadata } = await readOwnedSession(source);
         const { readSessionStateFieldFromMetadata } = await import('@happier-dev/agents');
-        return readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null;
+        return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata };
       },
       writeSourceDraftRef: async (source, ref) => {
         const credentials = params.credentials ?? refuse('not_authenticated');

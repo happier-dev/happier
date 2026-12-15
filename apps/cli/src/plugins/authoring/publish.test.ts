@@ -62,7 +62,7 @@ describe('generic plugin publication', () => {
     boundary.rows.set(botTemplate.draftArtifactId, { artifactId: botTemplate.draftArtifactId, header: projectBotTemplateArtifactHeaderV1(draft),
       body: JSON.stringify(draft), revision: botTemplate.expectedRevision, access: 'owner', shared: false });
     const release = createBotTemplateActionExecuteV1({ artifacts: boundary.forAccount('author'), randomId: () => 'unused',
-      readSourceDraftRef: async () => null, writeSourceDraftRef: async () => undefined, grant: async () => undefined,
+      readDraftSource: async () => ({ draftRef: null, metadata: {} }), writeSourceDraftRef: async () => undefined, grant: async () => undefined,
       nowMs: () => botTemplate.release.releasedAtMs });
     const executor = createActionExecutor({ botTemplateAction: release,
       pluginsDevLoopAction: async ({ input, context }) => ({ ok: true, kind: 'plugins_dev_publish',

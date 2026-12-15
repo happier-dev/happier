@@ -8,6 +8,9 @@ import type { ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactLis
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
 import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
 import type { ActionExecutorContext, ActionExecuteFailure, HostReviewedChildrenPreparationV1, HostReviewedChildrenPreparationRequestV1 } from '../../actions/executor/types.js';
+import { SkillReadResultV1Schema } from '../../prompts/library/skills/skillReadV1.js';
+import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessionCapabilityMetadataV1.js';
+import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateContentV1,
@@ -24,7 +27,10 @@ const signedInLinkInput = (artifactId: string) => ({ artifactId, audience: 'sign
 export type BotTemplateOperationPortV1 = Readonly<{
   artifacts: HomeHubArtifactTransportV1;
   /** The Session owner-private metadata transport also admits source ownership. */
-  readSourceDraftRef(source: SourceRef, context: ActionExecutorContext): Promise<DraftRef | null>;
+  readDraftSource(source: SourceRef, context: ActionExecutorContext): Promise<Readonly<{
+    draftRef: DraftRef | null;
+    metadata: Readonly<Record<string, unknown>>;
+  }>>;
   writeSourceDraftRef(source: SourceRef, ref: DraftRef, context: ActionExecutorContext): Promise<void>;
   /** Already admitted parent operands; the existing Artifact sharing owner owns key preparation. */
   grant(input: ArtifactAccessGrantSetInputV1, context: ActionExecutorContext): Promise<void>;
@@ -148,6 +154,25 @@ function summary(draft: BotTemplateDraftV1): BotTemplateDraftResultV1['summary']
       skills: draft.candidates.skills.filter(item => item.selection === 'private').length } };
 }
 
+async function readRecreatedDraftSkills(port: BotTemplateOperationPortV1, metadata: Readonly<Record<string, unknown>>,
+  context: ActionExecutorContext): Promise<BotTemplateDraftV1['candidates']['skills']> {
+  const saved = readSessionCapabilitySelectionFromMetadataV1(metadata);
+  const skills: BotTemplateDraftV1['candidates']['skills'] = [];
+  for (const skillId of saved.skills.forceIncludeSkillIds) {
+    if (readSessionCapabilityOverrideV1(saved, 'skill', skillId) !== 'on') continue;
+    const read = port.recipient?.content?.skillsRead ?? failure('unsupported_action');
+    const raw = await read({ skillId, includeFileContents: true, signal: context.signal }, context);
+    context.signal?.throwIfAborted();
+    const refused = readOperationFailure(raw);
+    if (refused) throw refused;
+    const skill = SkillReadResultV1Schema.safeParse(raw);
+    if (!skill.success || !skill.data.fileContents) return failure('invalid_result');
+    skills.push({ key: `skill-${skills.length + 1}`, title: skill.data.name, bundleSchemaId: 'skills.skill_md_v1',
+      entries: skill.data.fileContents, selection: 'as_is' });
+  }
+  return skills;
+}
+
 /** The admitted release supplies the same download bytes for granted and one-time link previews. */
 export function readBotTemplateReleaseFileV1(release: BotTemplateReleaseV1, skillKey: string, path: string): BotTemplateExportFileResultV1 {
   const file = release.content.skills.find(skill => skill.key === skillKey)?.entries.find(entry => entry.path === path);
@@ -185,7 +210,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       }
       if (args.actionId === 'template.draft') {
         const input = BotTemplateActionInputSchemasV1['template.draft'].parse(args.input);
-        const ref = await port.readSourceDraftRef(input.sourceSessionRef, args.context);
+        const { draftRef: ref, metadata } = await port.readDraftSource(input.sourceSessionRef, args.context);
         signal?.throwIfAborted();
         if (ref && (ref.serverId !== input.sourceSessionRef.serverId || input.draftArtifactId && input.draftArtifactId !== ref.artifactId))
           return failure('invalid_request');
@@ -194,9 +219,14 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         const previous = existing ? readBotTemplateAuthorDraftV1(existing) : null;
         if (previous?.state === 'draft' && !sameStrictJsonValue(previous.sourceSessionRef, input.sourceSessionRef)) return failure('invalid_request');
         if (existing && input.expectedRevision && !sameStrictJsonValue(existing.revision, input.expectedRevision)) return failure('version_mismatch');
+        let candidates = input.candidates ?? previous?.candidates ?? { memoryRules: [], skills: [] };
+        // A dangling ref is Recreate. Existing drafts and explicitly supplied Skill content keep their authored values.
+        if (ref && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.skills.length) {
+          candidates = { ...candidates, skills: await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }) };
+        }
         const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: input.sourceSessionRef,
           releaseArtifactId: previous?.state === 'draft' ? previous.releaseArtifactId : port.randomId(),
-          content: input.content, candidates: input.candidates ?? (previous?.state === 'draft' ? previous.candidates : { memoryRules: [], skills: [] }) };
+          content: input.content, candidates };
         if (!ref) await port.writeSourceDraftRef(input.sourceSessionRef, { serverId: input.sourceSessionRef.serverId, artifactId: draftArtifactId }, args.context);
         signal?.throwIfAborted();
         const write = { artifactId: draftArtifactId, header: projectBotTemplateArtifactHeaderV1(draft), body: JSON.stringify(draft),

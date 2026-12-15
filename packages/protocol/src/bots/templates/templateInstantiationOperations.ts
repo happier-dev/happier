@@ -37,7 +37,7 @@ export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & 
     context: ActionExecutorContext): Promise<void>;
   updateInstance?(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
     expectedInstance: BotTemplateInstance, context: ActionExecutorContext): Promise<void>;
-  content?: Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute'>;
+  content?: Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute' | 'skillsRead'>;
 }>;
 const fail = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 function failure(error: unknown): ActionExecuteFailure {

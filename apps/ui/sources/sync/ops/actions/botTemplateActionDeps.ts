@@ -109,7 +109,7 @@ export async function readUiOwnedSessionForAction(account: LazyActionAccountCont
 
 export function createUiBotTemplateAction(account: LazyActionAccountContext, open: (input: BotTemplateOpenInputV1) => void | Promise<void>,
     registryPort?: PromptLibraryStackActionPortV1,
-    getContent?: () => Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute'>,
+    getContent?: () => Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute' | 'skillsRead'>,
     delivery?: Readonly<{ onPublicLinkIssued?: (link: import('@happier-dev/protocol/actions/executor/artifactPublicLinkActions').ArtifactPublicLinkIssuedV1) => void | Promise<void> }>) {
     const writeInstance = async (ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
         expectedInstance: BotTemplateInstance | null, context: ActionExecutorContext) => {
@@ -153,6 +153,7 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
             content: {
                 get promptDocGet() { return getContent?.().promptDocGet; },
                 get skillActionExecute() { return getContent?.().skillActionExecute; },
+                get skillsRead() { return getContent?.().skillsRead; },
             },
             reportAcceptedVersion: (input, context) => createArtifactAccessApi(account.credentials, {
                 request: account.request, serverId: account.serverId,
@@ -162,9 +163,9 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
             updateInstance: writeInstance,
         },
         open,
-        readSourceDraftRef: async (ref, context) => {
+        readDraftSource: async (ref, context) => {
             const { metadata } = await readUiOwnedSessionForAction(account, ref, context);
-            return readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null;
+            return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata };
         },
         writeSourceDraftRef: async (source, ref, context) => {
             const result = await writeUiSessionStateField({

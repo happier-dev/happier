@@ -26,7 +26,7 @@ describe('plugin publication Action contracts', () => {
     const originalAccountId = 'requester-account';
     const template = createBotTemplateActionExecuteV1({
       artifacts: artifacts.forAccount(originalAccountId), randomId: () => ids.shift()!, nowMs: () => 999,
-      readSourceDraftRef: async () => null, writeSourceDraftRef: async () => {}, grant: async () => {},
+      readDraftSource: async () => ({ draftRef: null, metadata: {} }), writeSourceDraftRef: async () => {}, grant: async () => {},
     });
     let stored: ApprovalRequest | null = null;
     let reviews = 0;

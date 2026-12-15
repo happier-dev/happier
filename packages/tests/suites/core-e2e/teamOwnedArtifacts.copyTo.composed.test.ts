@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -6,6 +8,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { BOT_TEMPLATE_DRAFT_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplatePreviewResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
+import type { BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { readBotTemplateInstance } from '@happier-dev/protocol/bots/templates/templateInstanceV1';
 import { BotTemplateUpdateApplyResultV1Schema, BotTemplateUpdateDiffResultV1Schema } from '@happier-dev/protocol/bots/templates/templateUpdateActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -14,6 +17,7 @@ import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles
 import { createProfileDuplicateDraftV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -21,7 +25,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -317,6 +321,64 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             expect(await readBotInstance(author, birth.sessionId)).toMatchObject({
                 source: offer.source, acceptedVersion: offer.released.release.version,
             });
+        });
+
+        it('reopens a recreated Bot template and delivers its saved Skill to the started Agent', async () => {
+            const sourceSessionRef = await startDraftSource();
+            await reviewed(author, 'session.bot.set', { sessionId: sourceSessionRef.sessionId, bot: { kind: 'bot' } });
+            const initialDraft = BotTemplateDraftResultV1Schema.parse(await reviewed(author, BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
+                sourceSessionRef, content,
+            }));
+            await reviewed(author, 'artifact.delete', { artifactId: initialDraft.draftArtifactId, expectedRevision: initialDraft.revision });
+            const marker = `Saved Skill from the recreated Bot ${randomUUID()}.`;
+            async function saveSkill(name: string, instruction: string) {
+                const markdown = `---\nname: ${name}\ndescription: Used in the Bot template journey\n---\n${instruction}\n`;
+                return SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(await reviewed(author, 'skills.create', {
+                    name, where: { kind: 'replace', rules: [] },
+                    files: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(markdown).toString('base64') }],
+                }));
+            }
+            await saveSkill('unused-recreate-skill', 'This Skill stays in the source library.');
+            const chosen = await saveSkill('saved-recreate-skill', marker);
+            expect(await reviewed(author, 'session.capabilities.set', {
+                sessionId: sourceSessionRef.sessionId, kind: 'skill', id: chosen.skillId, state: 'on',
+            })).toMatchObject({ ok: true, state: 'on' });
+            const recreated = BotTemplateDraftResultV1Schema.parse(await reviewed(author, BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
+                sourceSessionRef, content,
+            }));
+            expect(recreated.summary.includes.skills).toBe(1);
+
+            const authorId = readAccountIdFromToken(author.credentials.token);
+            if (!authorId) throw new Error('The template author is signed out');
+            // Reopen on a fresh signed-in client and use the persisted revision it reads.
+            const editorSource = '../../../../apps/ui/sources/sync/ops/actions/botTemplateActionDeps';
+            const { readUiBotTemplateAuthorDraft } = await import(editorSource) as {
+                readUiBotTemplateAuthorDraft(input: { serverId: string; artifactId: string; expectedAccountId: string }):
+                    Promise<{ draft: BotTemplateDraftV1; revision: typeof recreated.revision }>;
+            };
+            const reopened = await author.withPersonActionClient(() => readUiBotTemplateAuthorDraft({
+                serverId: sourceSessionRef.serverId, artifactId: recreated.draftArtifactId, expectedAccountId: authorId,
+            }));
+            expect(reopened.draft.candidates.skills.map(skill => skill.title)).toEqual(['saved-recreate-skill']);
+            const released = BotTemplateReleaseResultV1Schema.parse(await reviewed(author, 'template.release', {
+                draftArtifactId: recreated.draftArtifactId, expectedRevision: reopened.revision, version: '1.0.0', changelog: '',
+            }));
+            const source = { kind: 'artifact' as const, serverId: fixture.serverId, artifactId: released.artifactId };
+            const after = Date.now();
+            const birth = await startReleasedBot(author, { draft: recreated, released, source });
+            expect(birth.sessionId).not.toBe(sourceSessionRef.sessionId);
+            const skillRoots = (argv: readonly string[]) => argv.flatMap((arg, index) => {
+                const root = argv[index + 1];
+                return arg === '--plugin-dir' && root ? [root] : [];
+            });
+            const selectedFile = (root: string) => join(root, 'skills', 'saved-recreate-skill', 'SKILL.md');
+            const invocation = await waitForFakeClaudeInvocation(nativeLog, event =>
+                typeof event.ts === 'number' && event.ts >= after && skillRoots(event.argv).some(root => existsSync(selectedFile(root))));
+            const roots = skillRoots(invocation.argv);
+            const selectedRoot = roots.find(root => existsSync(selectedFile(root)));
+            if (!selectedRoot) throw new Error('The started Agent has no selected Skill directory');
+            expect(await readFile(selectedFile(selectedRoot), 'utf8')).toContain(marker);
+            expect(roots.some(root => existsSync(join(root, 'skills', 'unused-recreate-skill', 'SKILL.md')))).toBe(false);
         });
 
         it('reviews a shared Bot update against the private base and keeps the recipient edit on apply', async () => {

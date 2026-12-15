@@ -71,7 +71,7 @@ describe('createActionToolExecutorBridge composed host policy', () => {
       read: async id => id === artifactId ? { artifactId, ownerAccountId: 'owner', access: accountId === 'owner' ? 'owner' : 'view', shared: accountId !== 'owner',
         header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope), revision: { headerVersion: 1, bodyVersion: 1 } } : null,
       create: forbiddenEffect, update: forbiddenEffect,
-    }, readSourceDraftRef: async () => null, writeSourceDraftRef: forbiddenEffect, grant: forbiddenEffect,
+    }, readDraftSource: async () => ({ draftRef: null, metadata: {} }), writeSourceDraftRef: forbiddenEffect, grant: forbiddenEffect,
       randomId: () => 'new-content', recipient: { readSession: forbiddenEffect, writeInstance: forbiddenEffect } });
     const approvals: unknown[] = [];
     let startContextAvailable = true;

@@ -101,7 +101,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
     writeRecord: async () => { throw new Error('Template skill must never acquire global reach'); },
   };
   const execute = createBotTemplateActionExecuteV1({ artifacts: boundary.forAccount('recipient'),
-    randomId: () => instanceBaseId, readSourceDraftRef: async () => null, writeSourceDraftRef: async () => {}, grant: async () => {},
+    randomId: () => instanceBaseId, readDraftSource: async () => ({ draftRef: null, metadata: {} }), writeSourceDraftRef: async () => {}, grant: async () => {},
     recipient: {
       readSession: async () => ({ metadata, revision }),
       writeInstance: async (_ref, instance) => { metadata = { ...metadata, work: { ...metadata.work as object, templateInstance: instance } }; revision++; events.push('instance-written'); },

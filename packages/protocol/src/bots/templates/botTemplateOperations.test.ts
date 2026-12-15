@@ -4,7 +4,13 @@ import { createWorkBoardArtifactBoundary } from '../../boards/workBoardArtifactV
 import { createBotTemplateActionExecuteV1, listSharedBotTemplateSummariesV1 } from './botTemplateOperations.js';
 import { listArtifactHeadersV1 } from '../../artifacts/artifactListSelectionV1.js';
 import { normalizeActionsSettingsV1 } from '../../actions/actionSettings.js';
-import { projectBotTemplateArtifactHeaderV1 } from './botTemplateV1.js';
+import { setSessionCapabilityV1 } from '../../actions/executor/sessionCapabilities.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from '../../actions/executor/types.js';
+import { createSkillActionExecuteV1 } from '../../prompts/library/skills/skillActionOperations.js';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/skillActionSchemasV1.js';
+import { SkillReadResultV1Schema } from '../../prompts/library/skills/skillReadV1.js';
+import { readSkillInLibrary, type PromptLibraryStoredArtifact } from '../../prompts/library/promptLibraryActionOperations.js';
+import { projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1 } from './botTemplateV1.js';
 import type { BotTemplateActionIdV1 } from './botTemplateActionsV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
 
@@ -14,11 +20,12 @@ const content = { v: 1 as const, identity: { name: 'Helper', description: 'Reusa
 const draftId = '7e23f798-230a-42f3-931f-e38b20736333';
 const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
 function fixture(options?: { grant?: () => Promise<void>; signedInLink?: BotTemplateOperationPortV1['signedInLink']; ownerDisplayName?: string | null;
-  resolvePluginRelease?: BotTemplateOperationPortV1['resolvePluginRelease']; recipient?: BotTemplateOperationPortV1['recipient'] }) {
+  resolvePluginRelease?: BotTemplateOperationPortV1['resolvePluginRelease']; recipient?: BotTemplateOperationPortV1['recipient'];
+  readSourceMetadata?: () => Readonly<Record<string, unknown>> }) {
   const boundary = createWorkBoardArtifactBoundary();
   const events: string[] = [];
   let sourceRef: { serverId: string; artifactId: string } | null = null;
-  const ids = [draftId, releaseId];
+  const ids = [draftId, releaseId, 'ea7d91e5-2ced-4f4b-9148-cb7165f51a35'];
   const transport = boundary.forAccount('author');
   const execute = createBotTemplateActionExecuteV1({
     artifacts: { ...transport,
@@ -28,7 +35,7 @@ function fixture(options?: { grant?: () => Promise<void>; signedInLink?: BotTemp
       },
       create: async input => { events.push(`create:${input.artifactId}`); return transport.create(input); } },
     randomId: () => ids.shift()!, nowMs: () => 100,
-    readSourceDraftRef: async () => sourceRef,
+    readDraftSource: async () => ({ draftRef: sourceRef, metadata: options?.readSourceMetadata?.() ?? {} }),
     writeSourceDraftRef: async (_source, value) => { sourceRef = value; events.push(`ref:${value.artifactId}`); },
     grant: async input => { events.push(`grant:${input.artifactId}:${input.accessLevel}`); await options?.grant?.(); },
     ...(options?.signedInLink ? { signedInLink: options.signedInLink } : {}),
@@ -43,6 +50,63 @@ function fixture(options?: { grant?: () => Promise<void>; signedInLink?: BotTemp
 }
 
 describe('template Actions through the executor', () => {
+  it('recreates and reopens a missing private draft with only the source Bot’s saved Skill', async () => {
+    const records = new Map<string, PromptLibraryStoredArtifact>();
+    let metadata: Readonly<Record<string, unknown>> = {};
+    const readArtifact = async (id: string) => records.get(id) ?? null;
+    const setSkill = (skillId: string, state: 'on' | 'off', context: ActionExecutorContext) =>
+      setSessionCapabilityV1({ request: { kind: 'skill', id: skillId, state, sessionId: sourceSessionRef.sessionId }, context,
+        port: { readSession: async () => ({ metadata, sessionRunning: false,
+          agent: { vendorResume: 'supported', skillsLiveReload: 'supported' }, launchRestart: 'automatic' }),
+        resolveItem: async ({ id }) => records.has(id) ? id : null,
+        writeMetadata: async ({ update }) => { metadata = { ...update(metadata) }; return 'updated'; } } });
+    const skillActionExecute: NonNullable<ActionExecutorDeps['skillActionExecute']> =
+      ({ actionId, input, context }) => createSkillActionExecuteV1({
+        store: {
+          read: readArtifact,
+          create: async input => {
+            const artifactId = `skill-${records.size + 1}`;
+            const revision = { headerVersion: 1, bodyVersion: 1 };
+            records.set(artifactId, { id: artifactId, header: input.header, body: input.body, owned: true, access: 'owner', revision });
+            return { artifactId, revision, acknowledgedBody: input.body };
+          },
+          update: async () => { throw new Error('Recreating a draft must leave the Skill library untouched'); },
+        },
+        skillRules: { serverId: 'home', assertCurrent: () => {}, ruleWriteContext: () => ({ newId: () => 'rule', nowMs: 1 }),
+          listSkills: async () => [], readCatalog: async () => ({ catalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } }),
+          writeRecord: async () => { throw new Error('A source Bot selection must never gain Account reach'); } },
+        includeInSession: (_sessionId, skillId) => setSkill(skillId, 'on', context), randomId: () => 'rule', nowMs: () => 1,
+      })(actionId, input, { surface: context.surface ?? null, invocationServices: context.invocationServices }, context.signal);
+    const skillsRead: NonNullable<ActionExecutorDeps['skillsRead']> = ({ signal, ...request }) =>
+      readSkillInLibrary({ store: { read: readArtifact }, request, signal });
+    const f = fixture({ readSourceMetadata: () => metadata, recipient: { content: { skillsRead },
+      readSession: async () => ({ metadata, revision: 1 }),
+      writeInstance: async () => { throw new Error('Recreate only writes a private draft'); } } });
+    const context = { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'author' } as const;
+    const createSkill = async (name: string) => {
+      const entries = [{ path: 'SKILL.md', contentKind: 'utf8' as const,
+        contentBase64: Buffer.from(`---\nname: ${name}\ndescription: Used in the recreate regression\n---\nUse ${name}.\n`).toString('base64') }];
+      return SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(
+        await skillActionExecute({ actionId: 'skills.create', input: { name, files: entries, where: { kind: 'replace', rules: [] } }, context }));
+    };
+    const first = await createSkill('older');
+    const selected = await createSkill('selected');
+    await createSkill('elsewhere');
+    expect(await setSkill(first.skillId, 'on', context)).toMatchObject({ ok: true, state: 'on' });
+    expect(await f.run('template.draft', { sourceSessionRef, content })).toMatchObject({ ok: true, result: { draftArtifactId: draftId } });
+    await f.boundary.transport.delete(draftId);
+    expect(await setSkill(first.skillId, 'off', context)).toMatchObject({ ok: true, state: 'off' });
+    expect(await setSkill(selected.skillId, 'on', context)).toMatchObject({ ok: true, state: 'on' });
+    const savedSkill = SkillReadResultV1Schema.parse(await skillsRead({ skillId: selected.skillId, includeFileContents: true }, context));
+    expect(savedSkill.skillMd).toContain('Use selected.');
+    const recreated = await f.run('template.draft', { sourceSessionRef, content, candidates: { memoryRules: [], skills: [] } });
+    expect(recreated).toMatchObject({ ok: true, result: { draftArtifactId: draftId, summary: { includes: { skills: 1 } } } });
+    const stored = await f.boundary.forAccount('author').read(draftId);
+    expect(stored && readBotTemplateArtifactV1(stored)).toMatchObject({ state: 'draft', candidates: {
+      skills: [expect.objectContaining({ title: 'selected', entries: savedSkill.fileContents })],
+    } });
+  });
+
   it('rejects malformed draft art and carries normalized art through release and recipient preview', async () => {
     const f = fixture();
     const shape = { v: 1, fill: ['M20 0 L100 0 L100 80 L20 80 Z'], mouth: [60, 46, 0.8] };
