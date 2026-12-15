@@ -977,9 +977,7 @@ function AccountStorageItems(
           <StorageReadRetryLine testID="storage:items:more-failed" failure={props.moreFailure} onRetry={props.onMore}
             busy={props.loadingMore} reason={t('artifacts.browser.storageView.items.moreFailed')} />
         ) : props.onMore ? (
-          <View style={stylesheet.foot} testID="storage:items:foot">
-            <StorageShowMoreLink testID="storage:items:more" onPress={props.onMore} disabled={props.loadingMore} />
-          </View>
+          <StorageShowMoreLink testID="storage:items:more" onPress={props.onMore} disabled={props.loadingMore} />
         ) : null}
       </ItemGroup>
     </>
@@ -1334,17 +1332,5 @@ const stylesheet = StyleSheet.create((theme) => ({
   // A phone row's line 2 with its meter under it.
   phoneLine: {
     gap: theme.space.s6,
-  },
-  foot: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s8,
-    paddingTop: theme.space.s10,
-  },
-  footText: {
-    ...Typography.default(),
-    ...happierPageTextMetrics('meta'),
-    color: theme.colors.text.secondary,
-    fontVariant: ['tabular-nums'],
   },
 }));

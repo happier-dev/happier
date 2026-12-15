@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { useHappierPageSection } from '@happier-dev/plugin-ui/presentation';
 
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ArtifactActionFailure } from '@/components/artifacts/artifactActionsClient';
@@ -23,7 +26,13 @@ export function StorageShowMoreLink({ testID, onPress, disabled }: Readonly<{
 }>) {
   const title = t('artifacts.browser.storageView.items.showMore');
   useStorageReadCommand(testID, title, disabled ? null : onPress);
-  return <TextLinkButton testID={testID} tone="strong" label={title} onPress={onPress} disabled={disabled} />;
+  // The foot under a list's rows stands on the rows' own inset, so the link starts where their marks do.
+  const section = useHappierPageSection();
+  return (
+    <View style={[stylesheet.foot, section ? { paddingHorizontal: section.rowInsetPx } : null]}>
+      <TextLinkButton testID={testID} tone="strong" label={title} onPress={onPress} disabled={disabled} />
+    </View>
+  );
 }
 
 export function StorageFirstReadFailureSection(props: Readonly<{
@@ -98,3 +107,11 @@ export function StorageReadRetryLine(
     />
   );
 }
+
+const stylesheet = StyleSheet.create((theme) => ({
+  foot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: theme.space.s10,
+  },
+}));

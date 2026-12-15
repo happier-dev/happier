@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Collection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { formatHappierDataBytes, useHappierCollection, type CompositionSegment } from '@happier-dev/plugin-ui/presentation';
@@ -193,9 +192,7 @@ export function DiscussionStorageView(props: Readonly<{
                     <StorageReadRetryLine testID="storage:discussion:more-failed" failure={props.moreFailure} onRetry={props.onMore}
                         busy={props.loadingMore === true} reason={t('artifacts.browser.storageView.items.moreFailed')} />
                 ) : props.onMore ? (
-                    <View style={stylesheet.foot}>
-                        <StorageShowMoreLink testID="storage:discussion:more" onPress={props.onMore} disabled={props.loadingMore === true} />
-                    </View>
+                    <StorageShowMoreLink testID="storage:discussion:more" onPress={props.onMore} disabled={props.loadingMore === true} />
                 ) : null}
             </ItemGroup>
         </ItemList>
@@ -215,12 +212,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     // Under the pane's own bar the view opens a section step down, where the lab's sentence stands.
     paneList: {
         paddingTop: theme.space.s20,
-    },
-    // As the Account view's foot: the next page's link under the rows.
-    foot: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingTop: theme.space.s10,
     },
 }));
 
