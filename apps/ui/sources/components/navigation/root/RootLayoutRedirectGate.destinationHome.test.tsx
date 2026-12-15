@@ -227,21 +227,24 @@ describe('cold destination Home through boot and root redirect admission', () =>
     });
 
     // FIX-F4-BRIEF.md: unknown Home gets an explicit refusal, preserving the destination.
-    it.each([
-        '/settings/machines/presets/preset-a',
-        '/settings/machines/managed/resource-a',
-        '/settings/machines/add/provisioner-a',
-        '/session/session-a',
-        '/projects/project-a',
-        '/plugins/plugin-a/page-a',
-    ])('preserves an unknown Home destination without borrowing retained authority: %s', async (pathname) => {
+    it.each<{ pathname: string; params?: Record<string, string> }>([
+        { pathname: '/settings/machines/presets/preset-a' },
+        { pathname: '/settings/machines/managed/resource-a' },
+        { pathname: '/settings/machines/add/provisioner-a' },
+        { pathname: '/session/session-a' },
+        { pathname: '/projects/project-a' },
+        { pathname: '/projects/sources', params: { source: 'source-a' } },
+        { pathname: '/plugins/plugin-a/page-a' },
+    ])('preserves an unknown Home destination without borrowing retained authority: $pathname', async ({ pathname, params }) => {
         const retained = await upsertAndActivateServer({ serverUrl: 'https://retained.example.test', source: 'manual', scope: 'device' });
         const retainedCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature' };
         expect(await TokenStorage.setCredentials(retainedCredentials)).toBe(true);
-        const { screen, credentials, protectedMount, href } = await coldLoad(pathname, 'fix-f4-unknown-home');
+        const { screen, credentials, protectedMount, href } = await coldLoad(pathname, 'fix-f4-unknown-home', params);
         try {
             expect(credentials).toBeNull();
             expect(screen.findByTestId('root-destination-unknown-home')).not.toBeNull();
+            expect(screen.findByTestId('root-destination-unknown-home-action')).not.toBeNull();
+            expect(screen.findByTestId('root-destination-unknown-home-reason')).toBeNull();
             expect(screen.findAllByType('Redirect' as never)).toHaveLength(0);
             expect(protectedMount).not.toHaveBeenCalled();
             expect(networkReads).not.toHaveBeenCalled();

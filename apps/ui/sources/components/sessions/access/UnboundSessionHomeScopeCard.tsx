@@ -45,7 +45,6 @@ export function UnknownHomeStateCard(props: Readonly<{ testID: string }>): React
         testID={props.testID}
         kind="unavailable"
         title={t('teams.join.unknownHomeTitle')}
-        reason={t('server.notificationAddServerHint')}
         action={{ label: t('server.addServerTitle'), onPress: () => openAddHome(router) }}
         accessibilitySemantics="status"
     />;
