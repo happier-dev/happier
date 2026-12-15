@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -28,7 +29,17 @@ export function deriveCliTypecheckProjects(packageDir, options = {}) {
 }
 
 export function prepareCliTypecheckProjects(projects, cwd) {
-  return prepareDerivedTypecheckProjects(projects, cwd, { names, derive: deriveCliTypecheckProjects });
+  return prepareDerivedTypecheckProjects(projects, cwd, {
+    names, derive: deriveCliTypecheckProjects,
+    // CLI composition tests import the UI document builder. Its generated
+    // module must exist before we derive the foreign declaration graph.
+    async beforeDerive(cliDir) {
+      const uiDir = resolve(cliDir, '../ui');
+      if (!existsSync(resolve(uiDir, 'sources/components/plugins/hostedWeb/buildHostedHtmlDocument.ts'))) return;
+      const { prepareHostedHtmlGuest } = await import('../../ui/scripts/prepareUiBrowserBundles.mjs');
+      await prepareHostedHtmlGuest(uiDir);
+    },
+  });
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

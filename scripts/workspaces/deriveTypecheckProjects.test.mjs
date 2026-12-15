@@ -896,3 +896,36 @@ test('a UI source importing a CLI-owned authored declaration needs no declaratio
   assert.deepEqual((config.references ?? []).map(reference => resolve(dirname(owner.project), reference.path))
     .filter(path => path.startsWith(cli)), [], 'an authored declaration is read directly, never through a CLI declaration producer');
 });
+
+test('cold CLI test preparation includes the hosted guest in the UI declaration graph', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-cli-guest-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'apps/cli');
+  const hosted = 'apps/ui/sources/components/plugins/hostedWeb';
+  const options = path => ({ module: 'esnext', moduleResolution: 'bundler', types: [], paths: { '@/*': [path] } });
+  const files = {
+    'apps/cli/tsconfig.json': JSON.stringify({ compilerOptions: options('./src/*'), include: ['src/**/*.ts'] }),
+    'apps/cli/src/entry.ts': 'export const entry = true;',
+    'apps/cli/src/consumer.test.ts': 'export { loadGuest } from "../../ui/sources/components/plugins/hostedWeb/buildHostedHtmlDocument";',
+    'apps/ui/tsconfig.json': JSON.stringify({ compilerOptions: { ...options('./sources/*'), lib: ['ES2022', 'DOM'] },
+      include: ['sources/**/*.ts'] }),
+    [`${hosted}/buildHostedHtmlDocument.ts`]:
+      'export const loadGuest = async () => (await import("./guestBootstrap.generated")).HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT;',
+    'packages/plugin-sdk/src/ui/hostedHtmlGuestEntry.ts': 'window.guest = true;',
+    'packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts': 'export function installHappierHtmlKit(target) { target.presentation = true; }',
+  };
+  const projects = ['foundation', 'services', 'core', 'source', 'test', 'test-ui'].map(name => {
+    const project = `tsconfig.${name}.json`;
+    files[`apps/cli/${project}`] = JSON.stringify({ extends: './tsconfig.json', files: [], include: [] });
+    return { project };
+  });
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  const inventory = await prepareCliTypecheckProjects(projects, cli);
+  const guest = join(root, hosted, 'guestBootstrap.generated.ts');
+  assert.ok(inventory.foreignProjects.some(project => project.files.includes(guest)),
+    'the imported module must resolve before the first CLI check derives UI membership');
+  assert.match(await readFile(guest, 'utf8'), /presentation/);
+});
