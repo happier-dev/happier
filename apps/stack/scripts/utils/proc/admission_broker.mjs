@@ -1244,6 +1244,12 @@ export function createAdmissionBroker({ root,
     }
     return true;
   }
+  function returnOffer(item) {
+    releaseReservation(item.slot);
+    item.slot = null;
+    // Outstanding offers keep their grant while siblings update the estimates.
+    sizeWaitingItem(item);
+  }
   async function scanDiskScratch(running) {
     const scan = { abort: new AbortController(), invalidated: new WeakSet() };
     diskScratchScan = scan;
@@ -2009,8 +2015,7 @@ export function createAdmissionBroker({ root,
         }
         if (!disk.admitted) {
           if (disk.waitingForReservations && !item.noWait) {
-            releaseReservation(item.slot);
-            item.slot = null;
+            returnOffer(item);
             item.waitingForDisk = true;
             send(socket, { kind: 'capacity-wait', releasedReservation: true, resource: 'disk' });
           } else refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
@@ -2022,8 +2027,7 @@ export function createAdmissionBroker({ root,
           // Return both while preserving the original waiter and its age.
           if (item.noWait) refuse(item, 'HSTACK_MEMORY_BUSY');
           else {
-            releaseReservation(item.slot);
-            item.slot = null;
+            returnOffer(item);
             send(socket, { kind: 'capacity-wait', releasedReservation: true });
           }
           await releaseDecision();
@@ -2051,9 +2055,7 @@ export function createAdmissionBroker({ root,
         return;
       }
       if (request.kind === 'resources-busy' && item?.slot && !item.settled) {
-        releaseReservation(item.slot);
-        item.slot = null;
-        sizeWaitingItem(item);
+        returnOffer(item);
         item.blocked = true;
         if (item.noWait) refuse(item, 'HSTACK_WORKSPACE_RESOURCE_BUSY');
         // A release may race the client's busy acknowledgement. Its offer's

@@ -2542,6 +2542,40 @@ test('a queued request uses its own newly recorded peak instead of its initial c
   await next.release();
 });
 
+for (const [resource, peakGiB] of [['disk', 1.5], ['memory', 4.5]]) test(`an offer returned at ${resource} recheck uses the newly learned ${peakGiB} GiB peak`, linux, async t => {
+  const gib = 1024 * 1024;
+  let diskBusy = false;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 8 * gib, totalMemoryKiB: 8 * gib, hostAvailableMemoryKiB: 8 * gib }),
+    admitDisk: () => ({ admitted: true }),
+    checkDisk: () => {
+      if (!diskBusy) return { admitted: true };
+      diskBusy = false;
+      return { admitted: false, waitingForReservations: true };
+    },
+  });
+  const identity = { className: 'validation', component: '.', entry: 'node suite.mjs', projects: ['.'] };
+  const sibling = await (await acquire(root, 3 * gib, t, identity)).admit();
+  const pending = await acquire(root, 3 * gib, t, { ...identity, autoHostMemoryFloorKiB: 5 * gib });
+  assert.equal((await pending.next()).floorKiB, 3 * gib);
+  await sibling.report({ kind: 'slot-working-set', ...identity, peakKiB: peakGiB * gib });
+  await sibling.release();
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 3 * gib, 'the outstanding offer stays intact');
+
+  if (resource === 'disk') diskBusy = true;
+  else {
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (path, ...args) =>
+      path === '/proc/meminfo' ? `MemAvailable: ${4 * gib} kB\n` : read(path, ...args));
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  }
+  pending.socket.write(JSON.stringify({ kind: 'ready', recheckHostMemoryFloor: true }) + '\n');
+  const admitted = await pending.admit();
+  assert.equal(admitted.admitted.floorKiB, peakGiB * gib);
+  await admitted.release();
+});
+
 test('twenty simultaneous requests reserve only five expected peaks before and during succession', linux, async t => {
   const gib = 1024 * 1024;
   const floorKiB = 2 * gib;
