@@ -1800,7 +1800,11 @@ describe('workflow detached Execution Run step executor', () => {
       .toEqual(['execution.run.get', 'execution.run.stop', 'execution.run.get']);
   });
 
-  it('records the host-cancelled exact input observed after stop instead of relabeling stop custody', async () => {
+  it.each(['cancelled', 'failed'] as const)('preserves the host’s exact %s input outcome after Stop', async (state) => {
+    const failureCause = {
+      phase: 'execution.run.send', errorClass: 'Error', errorCode: 'opencode_input_custody_unknown',
+      httpStatus: null, requestId: 'original-accepted-send',
+    };
     const controller = new AbortController();
     const actionExecutor = {
       execute: vi.fn(async (actionId: string, value: unknown, context?: RpcActionExecutorContext) => {
@@ -1811,10 +1815,13 @@ describe('workflow detached Execution Run step executor', () => {
           return { ok: true as const, result: {
             run: {
               ...activeRun('run-existing', 'input-existing').run,
-              status: 'cancelled',
+              status: state,
               inputTurns: {
                 occurrenceId: 'occurrence-run-existing',
-                last: { turnId: 'turn-input-existing', inputIds: ['input-existing'], state: 'cancelled' },
+                last: {
+                  turnId: 'turn-input-existing', inputIds: ['input-existing'], state,
+                  ...(state === 'failed' ? { error: { code: 'execution_run_send_outcome_unknown', failureCause } } : {}),
+                },
               },
             },
           } };
@@ -1840,7 +1847,9 @@ describe('workflow detached Execution Run step executor', () => {
         ...baseParams().invocation,
         execution: { kind: 'detached_run', runId: 'run-existing', localInputId: 'input-existing' },
       },
-    }) as never)).resolves.toEqual({ kind: 'cancelled', code: 'execution_run_input_cancelled' });
+    }) as never)).resolves.toEqual(state === 'cancelled'
+      ? { kind: 'cancelled', code: 'execution_run_input_cancelled' }
+      : { kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown', failureCause });
     expect(actionExecutor.execute.mock.calls.map(([actionId]) => actionId))
       .toEqual(['execution.run.get', 'execution.run.stop', 'execution.run.get']);
   });

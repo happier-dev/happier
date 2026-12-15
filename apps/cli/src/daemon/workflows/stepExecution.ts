@@ -139,7 +139,7 @@ function classifyWorkflowPendingExecutionRunStop(
 }
 
 export type WorkflowPendingExecutionRunStopSettlement =
-  | Exclude<WorkflowDetachedExecutionRunObservation, Readonly<{ kind: 'pending' | 'outcome_uncertain' }>>
+  | Exclude<WorkflowDetachedExecutionRunObservation, Readonly<{ kind: 'pending' }>>
   | WorkflowPendingExecutionRunStopObservation;
 
 /**
@@ -170,7 +170,8 @@ export async function stopWorkflowPendingExecutionRunInput(params: Readonly<{
   } catch {
     return classifyWorkflowPendingExecutionRunStop(stopped);
   }
-  if (observed.kind === 'pending' || observed.kind === 'outcome_uncertain') {
+  if (observed.kind === 'pending' || (observed.kind === 'outcome_uncertain'
+      && !isActionOutcomeUnknownErrorCodeV1(observed.code))) {
     return classifyWorkflowPendingExecutionRunStop(stopped);
   }
   return observed;
