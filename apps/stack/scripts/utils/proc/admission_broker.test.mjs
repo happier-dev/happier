@@ -885,8 +885,9 @@ test('compilation grants reach parallel and explicit single-threaded payloads', 
 
 test('worker CLI admission requires an enforced job scope and enough headroom for its cap', linux, async t => {
   const gib = 1024 * 1024;
+  let hostAvailable = 100 * gib;
   const { root } = await fixture(t, { readMemory: () => ({
-    availableMemoryKiB: 100 * gib, totalMemoryKiB: 100 * gib, hostAvailableMemoryKiB: 100 * gib,
+    availableMemoryKiB: hostAvailable, totalMemoryKiB: 100 * gib, hostAvailableMemoryKiB: hostAvailable,
   }) });
   const unit = 'happier-jobs-123-fixture.scope';
   const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/${unit}`;
@@ -898,7 +899,6 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
 `, { mode: 0o755 });
 
   let ownScope = '/uncapped.scope';
-  let hostAvailable = 100 * gib;
   let oom = 0;
   const read = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (path, ...args) => {
@@ -920,9 +920,9 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
   ownScope = scope;
   hostAvailable = 44 * gib;
   await assert.rejects(runAdmittedTask({ ...options, noWait: true }, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
-  hostAvailable = 46 * gib;
+  hostAvailable = 49 * gib;
   assert.equal(await runAdmittedTask(options, async env => {
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 15 * gib * 1024);
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 18 * gib * 1024);
     assert.match(env.NODE_OPTIONS, /(?:^| )--enable-source-maps(?: |$)/u);
     assert.match(env.NODE_OPTIONS, / --max-old-space-size=11520$/u);
     return 0;
