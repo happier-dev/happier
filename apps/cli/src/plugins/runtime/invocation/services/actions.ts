@@ -1026,7 +1026,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ? InternalTaskDeleteInputSchema.safeParse(Object.fromEntries(
                 Object.entries(confirmedOperands).filter(([key]) => key !== 'v'),
             )) : null;
-        const reviewedParent = reviewedDelete?.success && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
+        // A live approval admits the approved Action's own host effects, as its durable replay
+        // does; another contributed Action keeps its own review.
+        const confirmedHostEffect = confirmedTaskDelete
+            ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
+            : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
+        const reviewedParent = confirmedHostEffect
             ? confirmedParent
             : (!(params.seed.reviewedParentByPress && actionId === ACTION_INVOKE_ACTION_ID_V1) || isDeploymentRepositoryLookup)
                 ? params.seed.reviewedParent : undefined;

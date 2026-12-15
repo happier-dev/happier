@@ -761,7 +761,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(managedWorkloads ? { managedWorkloads } : {}),
                     ...(readDataRole ? { readDataRole } : {}),
                     ...(reviewedParent ? { reviewedParent } : {}),
-                    ...(currentIntentAdmitted && context?.surface === 'cli'
+                    ...(currentIntentAdmitted && context
                         ? { currentIntentParent: createHostReviewedChildPortV1({
                             actionId: 'action.invoke',
                             input: { action: { pluginId: registration.pluginId, localId: registration.localId }, input },

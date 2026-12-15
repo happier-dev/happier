@@ -490,16 +490,16 @@ export function createTargetActionExecutor(deps: Readonly<{
         ...(args.requestCurrentIntent || deps.requestCurrentIntent
           ? {
             requestCurrentIntent: async (request) => {
+              const automaticChecks = args.approvalContext?.actionAutomationAdmission
+                ? createApprovalAutomaticChecksV1(args.approvalContext.actionAutomationAdmission.selection,
+                  !request.reviewedChild && pluginActionRequiresPresentUserIntent(request.action.action, invocationSurface, args.input, args.invocationAuthority))
+                : undefined;
               const intent = await (args.requestCurrentIntent ?? deps.requestCurrentIntent)!({
                 action: bindResolvedPolicy(request.action.action),
                 fingerprint: request.fingerprint,
                 surface: request.surface,
                 invocationSurface: request.invocationSurface,
-                ...(args.approvalContext?.actionAutomationAdmission ? {
-                  automaticChecks: createApprovalAutomaticChecksV1(args.approvalContext.actionAutomationAdmission.selection,
-                    !request.reviewedChild && pluginActionRequiresPresentUserIntent(request.action.action, invocationSurface, args.input, args.invocationAuthority)),
-                  automationContext: args.approvalContext,
-                } : {}),
+                ...(automaticChecks ? { automaticChecks, automationContext: args.approvalContext } : {}),
                 ...(args.replayPlacement === undefined
                   ? {}
                   : { replayPlacement: args.replayPlacement }),
@@ -507,7 +507,8 @@ export function createTargetActionExecutor(deps: Readonly<{
               });
               automationNotices = intent.automationNotices;
               if (intent.status === 'approved' && intent.fingerprint === request.fingerprint) {
-                currentIntentAdmitted = true;
+                // Automatic checks alone never stand in for the person's approval.
+                currentIntentAdmitted = automaticChecks?.humanApprovalRequired !== false;
                 approvalArtifactId = intent.artifactId;
                 actor = intent.actor;
                 settleExecution = intent.settleExecution;

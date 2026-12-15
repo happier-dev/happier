@@ -133,7 +133,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     /** The reviewed parent is the person's bare own-UI press, not a completed review: it admits the
      * pressed Action's own host effects, never another contributed Action's policy. */
     reviewedParentByPress?: true;
-    /** Exact parent operands confirmed by the CLI current-intent gate. */
+    /** Exact parent operands a person confirmed while this invocation waited. */
     currentIntentParent?: PluginInvocationServicesSeed['reviewedParent'];
     /** The handler admission owner's own-UI decision; host-private, never an SDK operand. */
     presentUserIntent?: 'confirmed';

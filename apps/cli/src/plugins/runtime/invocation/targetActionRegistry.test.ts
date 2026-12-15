@@ -51,7 +51,8 @@ import { testkitEntryRef, testkitLocator, TESTKIT_SOURCE_INSTANCE_ID } from '../
 import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { testkitReadOnlySourceSnapshot } from '../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
 import { CORPUS_SESSION_LINKS_INDEX_ID } from '../../../../../../packages/plugins/triage/src/corpus/collections/ids';
-import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, createHostReviewedChildPortV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { ActionDefinitionSummaryV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -461,6 +462,118 @@ describe('target action invocation registry', () => {
                 status: 'executed', value: { status: 'refused', reason: 'approvalRequired' },
             });
             expect(deleted).toEqual([address]);
+        } finally {
+            registry.dispose();
+            await services.dispose();
+        }
+    });
+
+    it('keeps another contributed Action behind its own Ask after a person approved its caller', async () => {
+        const asks: string[] = [];
+        const runs: string[] = [];
+        const write = { dangerLevel: 'writesRemote', confirmation: { title: 'Write' }, resultSchema: { type: 'object' } };
+        const requestCurrentIntent = async ({ action: asked, fingerprint }: TargetActionCurrentIntentRequest) => {
+            asks.push(asked.localId);
+            return asked.localId === 'run'
+                ? { status: 'approved' as const, fingerprint, artifactId: 'parent-approval' }
+                : { status: 'rejected' as const, code: 'child_review_required' };
+        };
+        const services = createProductionPluginInvocationServiceOwners({
+            actionExecutor: createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                // As in the committed bridge, the child asks unless the issuer admitted this exact child.
+                invokeContributedAction: async ({ action: child, input, context }) => {
+                    const childId = formatQualifiedPluginActionId(child);
+                    const result = await registry.invoke({ pluginId: child.pluginId, localId: child.localId, input,
+                        surface: 'plugin', invocationAuthority: 'account_automation', approvalContext: context, requestCurrentIntent,
+                        isApprovalRequiredByActionSettings: () => !isHostAdmittedReviewedChildPolicyV1(
+                            readHostReviewedChildOperationV1(context, childId, input), childId, input) });
+                    return result.status === 'executed' ? { ok: true, result: result.value }
+                        : { ok: false, errorCode: result.status === 'deferred' ? 'deferred' : result.code, error: result.status };
+                },
+            }),
+            invokeContributedAction: async () => { throw new Error('Unexpected direct dispatch'); },
+        });
+        const registry = createRegistry({
+            actions: [{
+                ...action(write),
+                handler: async (input, context) => {
+                    runs.push('run');
+                    return await context.services.actions.execute({ pluginId: 'acme.alpha', localId: 'child' }, input) as JsonValue;
+                },
+            }, {
+                ...action({ ...write, id: 'child', surfaces: ['plugin'] }), localId: 'child',
+                handler: async () => { runs.push('child'); return {}; },
+            }],
+            createServices: services.createServices,
+            resolveHostBinding: services.resolveHostBinding,
+        });
+        try {
+            const result = await registry.invoke({
+                pluginId: 'acme.alpha', localId: 'run', surface: 'cli', invocationAuthority: 'account_automation',
+                input: { value: 'approved' }, requestCurrentIntent,
+                approvalContext: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+                    serverId: 'home', runtimeAccountId: 'account' },
+            });
+            expect(asks, JSON.stringify(result)).toEqual(['run', 'child']);
+            expect(runs).toEqual(['run']);
+            expect(result.status).not.toBe('executed');
+        } finally {
+            registry.dispose();
+            await services.dispose();
+        }
+    });
+
+    it('keeps a host write behind its own Ask when only automatic checks approved the Action', async () => {
+        const writes: unknown[] = [];
+        const services = createProductionPluginInvocationServiceOwners({
+            actionExecutor: createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
+                approvalsCreate: async () => ({ artifactId: 'child-approval' }),
+                artifactAction: async ({ input }) => {
+                    writes.push(input);
+                    return { artifactId: 'saved', revision: { headerVersion: 1, bodyVersion: 1 } };
+                },
+            }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed child'); },
+        });
+        const registry = createRegistry({
+            actions: [{
+                ...action({ resultSchema: { type: 'object' } }),
+                handler: async (_input, context) => await context.services.actions.execute('artifact.create', {
+                    header: { title: 'Saved' }, body: 'saved',
+                }) as JsonValue,
+            }],
+            createServices: services.createServices,
+            resolveHostBinding: services.resolveHostBinding,
+        });
+        try {
+            await expect(registry.invoke({
+                pluginId: 'acme.alpha', localId: 'run', surface: 'cli', invocationAuthority: 'account_automation',
+                input: { value: 'checked' },
+                approvalContext: {
+                    surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+                    serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'checked-request',
+                    // The structural index is the network boundary; selection and admission stay real.
+                    actionAutomationPort: createActionAutomationPortV1({
+                        accountId: 'account',
+                        seed: async () => ({ v: 1, rows: [{
+                            automationId: 'automation', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow',
+                            workflowRevision: 1, ownerAccountId: 'account',
+                            actionIds: [formatQualifiedPluginActionId({ pluginId: 'acme.alpha', localId: 'run' })],
+                            phase: 'before', mode: 'wait', onFailure: 'refuse',
+                        }] }),
+                        settle: async () => {},
+                    }),
+                },
+                requestCurrentIntent: async ({ fingerprint, automaticChecks }) => {
+                    expect(automaticChecks?.humanApprovalRequired).toBe(false);
+                    return { status: 'approved' as const, fingerprint, artifactId: 'automatic-approval' };
+                },
+            })).resolves.toMatchObject({ status: 'executed',
+                value: { kind: 'approval_request_created', artifactId: 'child-approval', actionId: 'artifact.create' } });
+            expect(writes).toEqual([]);
         } finally {
             registry.dispose();
             await services.dispose();
