@@ -64,6 +64,10 @@
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/protocol": "0.0.0"
   },
+  "bundledDependencies": [
+    "@happier-dev/databases",
+    "@happier-dev/protocol"
+  ],
   "devDependencies": {
     "typescript": "^5.9.2",
     "vitest": "^5.1.2"

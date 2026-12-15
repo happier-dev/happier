@@ -222,28 +222,28 @@ test('source author runtime emits the 18-package closure without native declarat
   await emitSourceAuthorDeclarations([materializedSdk], async () => assert.fail('already prepared author packages need no compiler'));
 });
 
-test('source author runtime emits the real plugin-sdk to agents closure for the packaged resolver', async context => {
+test('source author runtime resolves agents and emits standalone deployments declarations', async context => {
   const fixture = await createTempFixture(context, { prefix: 'source-author-real-closure-' });
   const repositoryRoot = fileURLToPath(new URL('../../../../', import.meta.url));
   const projectDir = fixture.path('project');
   await mkdir(projectDir);
   const runtimeDir = fixture.path('bundle/apps/cli');
-  const pluginSdkManifest = JSON.parse(await readFile(join(repositoryRoot, 'packages/plugin-sdk/package.json'), 'utf8'));
+  const deploymentPackageName = '@happier-dev/deployments';
   await mkdir(runtimeDir, { recursive: true });
   await writeFile(join(runtimeDir, 'package.json'), JSON.stringify({ name: '@fixture/runtime' }));
   const workspacePackages = await readWorkspacePackages(repositoryRoot);
   const workspaceOwner = fixture.path('workspaces.mjs');
   await build({ entryPoints: [join(repositoryRoot, 'packages/cli-common/src/workspaces/index.ts')],
     outfile: workspaceOwner, bundle: true, platform: 'node', format: 'esm', conditions: ['happier-source'], logLevel: 'silent' });
-  const { resolveInternalWorkspacePackageNameClosure, resolveWorkspaceBundlesFromPackageJson } =
-    await import(pathToFileURL(workspaceOwner).href);
+  const { materializePrepublicationWorkspacePackageRoots, resolveInternalWorkspacePackageNameClosure,
+    resolveWorkspaceBundlesFromPackageJson } = await import(pathToFileURL(workspaceOwner).href);
   const closure = resolveInternalWorkspacePackageNameClosure({ repoRoot: repositoryRoot,
-    packageNames: [pluginSdkManifest.name, ...pluginSdkManifest.bundledDependencies] });
+    packageNames: [deploymentPackageName] });
   const hostBundles = resolveWorkspaceBundlesFromPackageJson({ repoRoot: repositoryRoot,
     hostPackageDir: join(repositoryRoot, 'apps/cli') });
   assert.ok(closure.every(name => hostBundles.some(bundle => bundle.packageName === name)),
-    'the real CLI declares the SDK bundled workspace closure');
-  // Emit only this public SDK's real closure, without unrelated CLI SDK roots.
+    'the real CLI declares the deployments authoring closure');
+  // Capture the real deployments closure without unrelated authoring roots.
   await writeFile(join(projectDir, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', bundledDependencies: closure }));
   const imports = closure.flatMap(name => {
     const workspace = workspacePackages.get(name);
@@ -252,7 +252,7 @@ test('source author runtime emits the real plugin-sdk to agents closure for the 
       .map(dependency => ({ path: dependency.name, resolveFrom: join(workspace.root, 'package.json') }));
   });
   await captureRuntimeDependencies({ imports, outputDir: runtimeDir, sourceRepoDir: repositoryRoot,
-    manifestPath: join(repositoryRoot, 'packages/plugin-sdk/package.json') });
+    manifestPath: join(repositoryRoot, 'packages/deployments/package.json') });
   await writeFile(fixture.path('bundle/source-bundle.json'), JSON.stringify({ runtimeDir, cliDir: runtimeDir }));
 
   await emitSourceAuthorPackages({ repoDir: repositoryRoot, sourceRepoDir: repositoryRoot, projectDir, runtimeDir,
@@ -273,4 +273,30 @@ test('source author runtime emits the real plugin-sdk to agents closure for the 
   assert.equal(agentsRoot, join(runtimeDir, 'authoring/node_modules/@happier-dev/agents'));
   assert.equal(JSON.parse(await readFile(join(agentsRoot, 'package.json'))).name, '@happier-dev/agents');
   assert.ok((await readFile(join(agentsRoot, 'dist/index.js'))).length > 0, 'the physical agents package contains emitted code');
+
+  const ownersDir = fixture.path('author-owners');
+  await build({ entryPoints: {
+    'source-declarations': join(repositoryRoot, 'apps/cli/src/plugins/authoring/sourceDeclarations.ts'),
+    'tool-entrypoints': join(repositoryRoot, 'apps/cli/src/plugins/authoring/toolEntrypoints.ts'),
+  }, outdir: ownersDir, outExtension: { '.js': '.mjs' },
+    bundle: true, platform: 'node', format: 'esm', conditions: ['happier-source'], logLevel: 'silent' });
+  const materializedRoot = fixture.path('materialized/node_modules');
+  const bundledRoot = join(runtimeDir, 'authoring/node_modules');
+  const materialized = materializePrepublicationWorkspacePackageRoots({ rootPackageNames: [deploymentPackageName],
+    bundles: closure.map(packageName => ({ packageName, srcDir: join(bundledRoot, packageName),
+      destDir: join(materializedRoot, packageName) })) });
+  const packageRoots = materialized.map(packageName => join(materializedRoot, packageName));
+  // The Stack test needs the source loader, but the standalone author package
+  // must resolve its own dependencies without the checkout's workspace hooks.
+  await runCapture(process.execPath, ['--input-type=module', '-e', `
+    import { emitSourceAuthorDeclarations } from ${JSON.stringify(pathToFileURL(join(ownersDir, 'source-declarations.mjs')).href)};
+    import { resolveNativeTypeScriptBin } from ${JSON.stringify(pathToFileURL(join(ownersDir, 'tool-entrypoints.mjs')).href)};
+    import { runCapture } from ${JSON.stringify(new URL('../utils/proc/proc.mjs', import.meta.url).href)};
+    const compiler = resolveNativeTypeScriptBin(${JSON.stringify(repositoryRoot)});
+    await emitSourceAuthorDeclarations(${JSON.stringify(packageRoots)}, async (projectPath, workingDirectory) => {
+      await runCapture(process.execPath, [compiler, '-p', projectPath], { cwd: workingDirectory, env: process.env });
+    }, { sourceRuntimeRoot: ${JSON.stringify(runtimeDir)} });
+  `], { cwd: fixture.path('materialized'), env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' } });
+  const declarations = await readFile(join(materializedRoot, deploymentPackageName, 'dist/index.d.ts'), 'utf8');
+  assert.match(declarations, /readDeploymentDatabaseSizesV1/u);
 });
