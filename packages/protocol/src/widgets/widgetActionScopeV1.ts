@@ -32,8 +32,11 @@ export function readWidgetActionAccountScopeAdmissionV1(
   const contextHomeId = context.serverIdentityId ?? context.serverId;
   if (!isWidgetActionServerInScopeV1(scope, surface.serverId) || contextHomeId && !isWidgetActionServerInScopeV1(scope, contextHomeId))
     return failure('server_target_mismatch');
-  if (scope.accountId !== surface.accountId && !(surface.owner.kind === 'project' && surface.artifactId || surface.owner.kind === 'workBoard'))
+  const requesterAccountId = context.externalActionExecutionAuthorization?.binding.accountId ?? scope.accountId;
+  if (requesterAccountId !== surface.accountId && !(surface.owner.kind === 'project' && surface.artifactId || surface.owner.kind === 'workBoard'))
     return failure('account_target_mismatch');
+  // A shared placement can name another owner. Its host still opens it as the requester.
+  if (scope.accountId !== requesterAccountId) return failure('widget_scope_unavailable');
   return { ok: true, scope };
 }
 
