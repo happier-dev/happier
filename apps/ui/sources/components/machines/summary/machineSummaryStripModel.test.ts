@@ -96,7 +96,7 @@ describe('the Machine summary value convention', () => {
         }));
         expect(instruments.memory.tone).toBe('crit');
         expect(instruments.memory.figure).toBe('95%');
-        expect(instruments.memory.exact).toContain(t('machineSummary.pressure.critical'));
+        expect(instruments.memory.exact).toContain(t('machineVitals.memory.levels.critical'));
         // The line reads like CPU's and the meters' fill: in use, so tight memory draws high, never along the floor.
         expect(instruments.memory.line).toEqual([0.9375, 0.95]);
     });
