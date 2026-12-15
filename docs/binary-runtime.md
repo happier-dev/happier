@@ -1868,7 +1868,9 @@ uses the scoped temp directory. The disk cache releases completed transform
 payloads after successful writes and serves warm payloads from disk across
 process restarts. When the scoped directory cannot be created, the CLI logs the
 failure and uses in-process transforms. Finite CLI commands in mutable checkouts
-use the shared tsx disk cache. Source tools use in-process transforms. Installed
+use the shared tsx disk cache. Source tools use in-process transforms. During a multi-plugin publication,
+isolated inspectors reuse tsx transforms within that render's private scratch
+directory. The gate removes it when the render ends. Installed
 runtime artifacts use built JavaScript. Public/npm preparation
 explicitly requests `--package-artifacts` when installed plugin manifests and
 runtime bytes must be materialized. Its workspace compilation and strict declaration

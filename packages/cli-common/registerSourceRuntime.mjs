@@ -141,7 +141,9 @@ const isDaemonHostedCli = isCliEntrypoint && !isRevisionCli && (await import(
 // cache directory and retirement, and mutable checkouts use ignored state.
 const oneShot = process.env.HAPPIER_SOURCE_RUNTIME_ONE_SHOT === '1';
 const useScopedCache = !oneShot && (isRevisionCli || isDaemonHostedCli);
-let scopedCacheRoot;
+// Plugin publication starts many isolated inspectors in one disposable tree.
+// Only its owner supplies a directory retired with that publication.
+let scopedCacheRoot = oneShot ? process.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR || undefined : undefined;
 if (useScopedCache) {
   const cacheRoot = isRevisionCli ? join(repoDir, '.happier-tsx-cache') : join(repoDir, '.happier', 'tsx-cache');
   try {
@@ -151,7 +153,7 @@ if (useScopedCache) {
     console.error(`[source-runtime] scoped tsx cache unavailable (${error?.code ?? 'mkdir_failed'})`);
   }
 }
-const cacheTransforms = !oneShot && (useScopedCache ? scopedCacheRoot !== undefined : isCliEntrypoint);
+const cacheTransforms = scopedCacheRoot || (!oneShot && !useScopedCache && isCliEntrypoint);
 if (cacheTransforms) delete process.env.TSX_DISABLE_CACHE;
 else process.env.TSX_DISABLE_CACHE = '1';
 let tsconfig = process.env.TSX_TSCONFIG_PATH || undefined;

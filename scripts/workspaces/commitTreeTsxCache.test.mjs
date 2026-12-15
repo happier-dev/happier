@@ -63,12 +63,26 @@ test('disposable publication CLI transforms do not index or populate the host ca
   const entry = join(cli, 'index.mjs');
   writeFileSync(entry, "console.log((await import('./value.mts')).Value.answer);");
   writeFileSync(join(cli, 'value.mts'), 'export enum Value { answer = 42 }');
-  const run = oneShot => execFileSync(process.execPath, ['--import', join(common, 'registerSourceRuntime.mjs'), entry], {
+  const run = (oneShot, extra = {}) => execFileSync(process.execPath, ['--import', join(common, 'registerSourceRuntime.mjs'), entry], {
     cwd: root, encoding: 'utf8',
-    env: { ...process.env, NODE_OPTIONS: '', TMPDIR: root, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: oneShot },
+    env: { ...process.env, NODE_OPTIONS: '', TMPDIR: root, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: oneShot, ...extra },
   });
   assert.equal(run('1').trim(), '42');
   assert.deepEqual(readdirSync(tsxRoot), []);
-  assert.equal(run('').trim(), '42');
+  // Isolated plugin inspectors reuse the same source inside one publication.
+  const scoped = join(root, 'publication');
+  mkdirSync(scoped);
+  const published = { HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: scoped };
+  assert.equal(run('1', published).trim(), '42');
+  const cache = join(scoped, `tsx-${process.geteuid()}`);
+  assert.ok(existsSync(cache) && readdirSync(cache).length, 'first inspector did not seed the private cache');
+  const writes = () => readdirSync(cache).sort().map(name => [name, statSync(join(cache, name)).mtimeMs]);
+  const first = writes();
+  assert.equal(run('1', published).trim(), '42');
+  assert.deepEqual(writes(), first, 'second inspector rewrote unchanged transforms');
+  writeFileSync(join(cli, 'value.mts'), 'export enum Value { answer = 43 }');
+  assert.equal(run('1', published).trim(), '43');
+  assert.deepEqual(readdirSync(tsxRoot), []);
+  assert.equal(run('').trim(), '43');
   assert.ok(readdirSync(tsxRoot).length > 0, 'ordinary finite CLI calls still create reusable transforms');
 });

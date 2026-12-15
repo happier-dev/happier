@@ -1492,11 +1492,16 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       tracked.some(file => file === path || file.startsWith(path + '/'))) }, async ({ dir }) => {
     await prepareGeneratedOutputInputs(dir, env);
     const before = sourceSnapshot(dir);
-    const result = await probeRuntimeImport({ entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
+    const render = env => probeRuntimeImport({
+      entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
       nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
       args: ['--root', dir, '--mode', 'write', ...workspaceArgs], cwd: dir,
       env: { ...treeEnvironment(dir, env), HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact' },
     });
+    const result = scoped && publication.selected.size === 1
+      ? await render({ ...env, HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: '' })
+      : await withEntryLoadScratch(env, defaultRoot(), scratch => render({ ...env,
+        HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: scratch.P03_COMMIT_TREE_WORK_DIR }));
     if (result.status !== 'passed') {
       let diagnostic = result.loadError?.message ?? 'No producer diagnostic';
       try {
