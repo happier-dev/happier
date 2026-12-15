@@ -31,7 +31,8 @@ export async function publishNativeAgentTerminalHostBinding(params: Readonly<{
         }),
         publishToDaemon: publishToDaemon && (async facts => {
             await publishToDaemon(facts);
-            updatedMetadata = { ...params.session.getMetadataSnapshot(), terminal };
+            const snapshot = params.session.getMetadataSnapshot();
+            updatedMetadata = snapshot ? { ...snapshot, terminal } : null;
         }),
     });
     if (updatedMetadata) await params.reportSessionMetadataToDaemon({ sessionId: params.session.sessionId, metadata: updatedMetadata });

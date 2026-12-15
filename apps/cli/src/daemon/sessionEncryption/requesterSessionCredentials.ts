@@ -576,9 +576,11 @@ async function prepareRequesterSessionBootstrapForAccount(
     let cleanup: () => Promise<void> = async () => undefined;
     // Admission already reads a fresh authority witness. Retain its Settings
     // minimum only until bootstrap; an idle encryption identity has no cursor.
-    const initializationSettingsWitness = admittedSettings ? currentness : await fetchAccountEncryptionCurrentness({
+    const fetchedSettingsWitness = admittedSettings ? null : await fetchAccountEncryptionCurrentness({
       credentials, token: credentials.token, serverBaseUrl: input.boundary.serverHttpBaseUrl, signal: currentnessSignal(),
     });
+    const initializationSettingsWitness = fetchedSettingsWitness ?? currentness;
+    const settingsVersionFloor = admittedSettings ? admittedSettings.settingsVersion : fetchedSettingsWitness?.settingsVersion;
     if (!sameRequesterAccountEncryptionCurrentness(initializationSettingsWitness, currentness)) return null;
     const isObservationCurrent = async () => {
       if (!live || currentnessSignal().aborted) return false;
@@ -604,13 +606,13 @@ async function prepareRequesterSessionBootstrapForAccount(
         mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }) });
     const accountSettingsContext = settingsWithheld
       ? runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl, () =>
-        createWithheldRequesterAccountSettings(credentials, initializationSettingsWitness.settingsVersion ?? 0))
+        createWithheldRequesterAccountSettings(credentials, settingsVersionFloor ?? 0))
       : admittedSettings ?? await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl,
       () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
         caller: 'requester_session_admission',
         signal: launchSignal, allowCacheFallback: false,
         expectedAccountEncryptionMode: currentness.mode, honorAccountSettingsModeEnv: false,
-        minSettingsVersion: initializationSettingsWitness?.settingsVersion,
+        minSettingsVersion: settingsVersionFloor,
         shouldCommit: () => !input.signal?.aborted }));
     if (accountSettingsContext.source !== 'network' || !await readPreparationCurrentness()) return null;
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,

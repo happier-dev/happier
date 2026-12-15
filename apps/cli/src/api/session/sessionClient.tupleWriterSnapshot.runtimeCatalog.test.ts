@@ -117,7 +117,7 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     });
   }
 
-  function createClient(session: ReturnType<typeof createOwnerSession>['session'],
+  function createClient(session: ConstructorParameters<typeof ApiSessionClient>[1],
     credentials: StoredCredentials = { token: 'tok', encryption: null }) {
     mockIo.mockImplementation(() => {
       const activity = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1', committedFenceMs: 1_000 });
