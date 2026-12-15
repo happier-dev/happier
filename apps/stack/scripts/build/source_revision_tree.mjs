@@ -154,7 +154,7 @@ export async function writeSourceRevisionArchive({ repoDir, revision, outputPath
   return outputPath;
 }
 
-async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi, installIdentity, env = process.env, signal, requestBaseArchive }) {
+async function buildRevisionBase({ repoDir, baseDir, descriptor, components, preparePluginUi, env = process.env, signal, requestBaseArchive }) {
   const installPins = [];
   try {
   const staging = `${baseDir}.tmp-${randomUUID()}`;
@@ -204,8 +204,9 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
     // The base mounts a pinned installation of its own revision's dependency
     // inputs, so neither a later refresh nor uncommitted dependency edits in the
     // shared checkout change (or refuse) a running tree.
-    install = installIdentity ? { identity: installIdentity, dir: revisionInstallDir(dirname(baseDir), installIdentity) }
-      : await prepareRevisionInstall({ pins: installPins, repoDir, baseDir: staging, treesRoot: dirname(baseDir), workspaceDirs, env, signal });
+    // Keep the existing install pinned even during an upgrade, while the
+    // replacement has no published base marker.
+    install = await prepareRevisionInstall({ pins: installPins, repoDir, baseDir: staging, treesRoot: dirname(baseDir), workspaceDirs, env, signal });
     workspaceLinks = await readRevisionInstallWorkspaceLinks(install.dir);
     // Executable links can point at ignored outputs shipped by their workspace.
     // Capture those outputs under the same pinned-source rules as other inputs.
@@ -237,15 +238,16 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
   // replacing any captured or mounted marker, so no dependency refresh ever runs a
   // package manager inside a tree (a half-failed one left trees with unpatched Jiti).
   await publishDependencyRefreshMarker({ installDir: baseDir, identity: install.identity });
-  // Plugin UI preparation reads the manifests this derivation places.
-  await deriveDaemonPluginPublication({ treeDir: baseDir, env, signal });
+  // A plain server needs no daemon manifests. A later guest, web export or
+  // daemon upgrades the base under the same lock before cloning it.
+  if (components.includes('daemon')) await deriveDaemonPluginPublication({ treeDir: baseDir, env, signal });
   if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal, admitted: true });
   // Clones share inodes with the base; a write-in-place would leak into every Stack.
   await setBundleReadOnly(baseDir, true);
   // The marker publishes the base; until it exists the next builder starts over.
   await chmod(baseDir, 0o755);
   await writeFile(join(baseDir, BASE_MARKER), JSON.stringify({ revision: descriptor.revision, installIdentity: install.identity,
-    components: BASE_COMPONENTS, pluginUiPrepared: preparePluginUi, builtAt: new Date().toISOString() }));
+    components, pluginUiPrepared: preparePluginUi, builtAt: new Date().toISOString() }));
   await chmod(baseDir, 0o555);
   } finally {
     await releaseRevisionInstallPins(installPins);
@@ -433,7 +435,9 @@ async function readJson(path) {
  * The requesting Stack's reference is registered under the same lock, so a
  * concurrent sweep can never delete a base a clone is about to read.
  */
-export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor, treeDir, preparePluginUi = false, env = process.env, signal, requestBaseArchive, cloneInto }) {
+export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor, treeDir, preparePluginUi = false,
+  preparePluginPublication = true, env = process.env, signal, requestBaseArchive, cloneInto }) {
+  const components = preparePluginPublication || preparePluginUi ? BASE_COMPONENTS : ['server'];
   const baseDir = join(resolve(treesRoot), descriptor.revision);
   await mkdir(treesRoot, { recursive: true });
   const needsPluginCompiler = preparePluginUi && (Object.hasOwn(descriptor.tree, DAEMON_PLUGIN_UI_LOCATORS)
@@ -442,7 +446,7 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
     const marker = await readJson(join(baseDir, BASE_MARKER));
     // Upgrade legacy installations, missing component inputs and pre-compiler bases.
     // Existing clones retain their own files and pinned installation.
-    const built = !marker?.installIdentity || !BASE_COMPONENTS.every(component => marker.components?.includes(component))
+    const built = !marker?.installIdentity || !components.every(component => marker.components?.includes(component))
       || (preparePluginUi && !marker.pluginUiPrepared);
     // Leave the revision available to server-only reloads while a cold daemon
     // compiler waits. Recheck the marker under this same lock after admission.
@@ -460,17 +464,17 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
     }
     if (built) {
       await assertSourceBundleWriteBudget(baseDir, buildEnv);
-      await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, preparePluginUi,
-        installIdentity: marker?.installIdentity, env: buildEnv, signal: buildSignal, requestBaseArchive });
+      await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, components, preparePluginUi,
+        env: buildEnv, signal: buildSignal, requestBaseArchive });
     }
     // Another preparation can upgrade this base in place. Complete the clone
     // under the same lock, before the old directory can be replaced.
     if (cloneInto) await cloneTree(baseDir, cloneInto, { base: baseDir, clone: treeDir });
+    const installIdentity = built ? (await readJson(join(baseDir, BASE_MARKER))).installIdentity : marker.installIdentity;
     if (treeDir) {
       await mkdir(`${baseDir}.refs`, { recursive: true });
-      await writeFile(referencePath(baseDir, treeDir), JSON.stringify({ treeDir, pid: process.pid }));
+      await writeFile(referencePath(baseDir, treeDir), JSON.stringify({ treeDir, pid: process.pid, installIdentity }));
     }
-    const installIdentity = built ? (await readJson(join(baseDir, BASE_MARKER))).installIdentity : marker.installIdentity;
     return { baseDir, built, installIdentity };
   });
   return await prepare(env, signal, false) ?? await runHostAdmittedTask({ className: SOURCE_RELOAD_ADMISSION_CLASS,
@@ -708,7 +712,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   treeDir = resolve(treeDir);
   let descriptor = await readTreeDescriptor(descriptorPath);
   const staging = `${treeDir}.tmp-${randomUUID()}`;
-  const prepareBase = () => prepareSourceRevisionBase({ repoDir, treesRoot, descriptor, treeDir, preparePluginUi,
+  const prepareBase = () => prepareSourceRevisionBase({ repoDir, treesRoot, descriptor, treeDir, preparePluginUi, preparePluginPublication,
     env, signal, requestBaseArchive, cloneInto: staging });
   let base;
   let overlaid = 0;

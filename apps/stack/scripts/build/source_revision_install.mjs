@@ -8,7 +8,7 @@ import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRun
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { inspectDependencyInputs, inspectDependencyRefresh, resolveDependencyInstallRoot } from '../utils/proc/dependency_refresh.mjs';
+import { inspectDependencyInputs, inspectDependencyRefresh, resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { CURRENT_GENERATION_LINK, createDependencyGeneration, readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../utils/proc/dependency_generations.mjs';
 import { resolveServerGeneratedClients } from './server_generated_clients.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
@@ -406,12 +406,7 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
       // since this sweep took its inventory. Observe that transfer under the
       // same install lock used by the finite reader's registration.
       if ((await readBundleInstallReferences(treesRoot, retiredBundles)).has(name)) return;
-      for (const entry of await readdir(treesRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !/^[a-f0-9]{40,64}$/.test(entry.name)) continue;
-        const marker = await readFile(join(treesRoot, entry.name, INSTALL_MARKER), 'utf8')
-          .then(JSON.parse, error => error.code === 'ENOENT' ? null : Promise.reject(error));
-        if (marker?.installIdentity === name && !retiredBases.includes(join(treesRoot, entry.name))) return;
-      }
+      if (await revisionTreesUseInstall(treesRoot, name, retiredBases)) return;
       if (processReferences === undefined) processReferences = observeSourceRuntimePaths();
       if (!processReferences || isHistoricalTreeReferenced(await realpath(dir), processReferences)) return;
       const bytes = await revisionReclaimableBytes(dir);
@@ -431,6 +426,31 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
   }
   if (!dryRun && result.roots.length) console.error(`[source-revision] reclaimed installs=${result.roots.length} bytesFreed=${result.bytes}`);
   return result;
+}
+
+async function revisionTreesUseInstall(treesRoot, identity, retiredBases) {
+  const read = path => readFile(path, 'utf8').then(JSON.parse, error => error.code === 'ENOENT' ? null : Promise.reject(error));
+  const bases = new Set();
+  for (const entry of await readdir(treesRoot, { withFileTypes: true })) {
+    const revision = entry.isDirectory() && /^([a-f0-9]{40,64})(?:\.refs)?$/.exec(entry.name)?.[1];
+    if (revision) bases.add(join(treesRoot, revision));
+  }
+  for (const base of bases) {
+    if (retiredBases.includes(base)) continue;
+    const marker = await read(join(base, INSTALL_MARKER));
+    if (marker?.installIdentity === identity) return true;
+    // Rebuilding a base can remove or replace its marker. Clones still
+    // use their original mounts, even before a pending clone is renamed.
+    const refs = `${base}.refs`;
+    for (const file of await readdir(refs).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))) {
+      const ref = await read(join(refs, file));
+      if (!ref?.treeDir) continue;
+      if (ref.installIdentity) {
+        if (ref.installIdentity === identity && (existsSync(ref.treeDir) || isPidAlive(ref.pid))) return true;
+      } else if ((await read(resolveDependencyRefreshMarkerPath(ref.treeDir)))?.identity === identity) return true;
+    }
+  }
+  return false;
 }
 
 /** Installations named by retained revision bundles (`dependencyRootDir` in

@@ -1351,18 +1351,68 @@ appendFileSync(${JSON.stringify(log)}, version + '\\n');
   const stackBaseDir = fixture.path('stacks/qa');
   const { descriptorPath } = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
     overlay: [input], outputDir: fixture.path('descriptors') });
-  const prepare = components => prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir, descriptorPath, components,
+  const prepare = (components, revision = descriptorPath) => prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir, descriptorPath: revision, components,
     env: { ...process.env, HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') }, logger: { error() {} } });
+  const version = async role => JSON.parse(await readFile(join(role.sourceTree.dir, 'packages/plugins/example/.happier-plugin/plugin.json'), 'utf8')).version;
+  const plain = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
+    overlay: [], outputDir: fixture.path('plain-descriptors') });
+  const first = await prepare([{ component: 'server' }], plain.descriptorPath);
+  const warm = await prepare([{ component: 'server' }]);
+  assert.equal(first.server.sourceTree.baseBuilt, true);
+  assert.equal(warm.server.sourceTree.baseBuilt, false);
+  assert.equal(fs.existsSync(log), false, 'neither a cold nor an overlaid server consumes daemon projections');
+  const upgrade = await prepare([{ component: 'server', requiresWebExport: true }], plain.descriptorPath);
+  assert.equal(await version(upgrade.server), 'base', 'a later web export needs a complete base even without an overlay');
+  const reuse = await prepare([{ component: 'server', requiresManagedGuest: true }], plain.descriptorPath);
+  assert.equal(await version(reuse.server), 'base');
+  assert.equal(await readFile(log, 'utf8'), 'base\n');
   const { server, daemon } = await prepare([{ component: 'server' }, { component: 'daemon' }]);
   assert.equal(await readFile(join(server.sourceTree.dir, input), 'utf8'), 'overlay');
-  const version = async role => JSON.parse(await readFile(join(role.sourceTree.dir, 'packages/plugins/example/.happier-plugin/plugin.json'), 'utf8')).version;
   assert.equal(await version(daemon), 'overlay');
-  assert.equal(await readFile(log, 'utf8'), 'base\noverlay\n', 'one shared base and one daemon derivation');
+  assert.equal(await readFile(log, 'utf8'), 'base\nbase\noverlay\n', 'one shared UI-ready base and one daemon derivation');
   const web = await prepare([{ component: 'server', requiresWebExport: true }]);
   assert.equal(await version(web.server), 'overlay');
   const guest = await prepare([{ component: 'server', requiresManagedGuest: true }]);
   assert.equal(await version(guest.server), 'overlay');
-  assert.equal(await readFile(log, 'utf8'), 'base\noverlay\noverlay\noverlay\n');
+  assert.equal(await readFile(log, 'utf8'), 'base\nbase\noverlay\noverlay\noverlay\n');
+});
+
+test('a failed web upgrade keeps the earlier server clone’s installed dependencies through reclamation', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t);
+  const generator = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
+  await mkdir(dirname(join(repoDir, generator)), { recursive: true });
+  await writeFile(join(repoDir, generator), 'throw new Error("failed publication fixture");');
+  await promisify(execFile)('git', ['-C', repoDir, 'add', generator]);
+  await promisify(execFile)('git', ['-C', repoDir, 'commit', '--quiet', '-m', 'failing generator']);
+  await mkdir(join(repoDir, 'node_modules/fixture-dep'), { recursive: true });
+  await writeFile(join(repoDir, 'node_modules/fixture-dep/package.json'), JSON.stringify({ name: 'fixture-dep' }));
+  const treesRoot = sourceRevisionTreesRoot(fixture.path('stacks/server'));
+  const { descriptorPath } = await resolveSourceTreeRevision({ repoDir, treesRoot, overlay: [], outputDir: fixture.path('descriptors') });
+  const treeDir = fixture.path('stacks/server/source-runtime/tree-server');
+  const server = await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir, descriptorPath, preparePluginPublication: false });
+  const dependency = join(treeDir, 'node_modules/fixture-dep/package.json');
+  const installed = await realpath(dependency);
+  await assert.rejects(prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path('stacks/web/tree'), descriptorPath }),
+    /failed publication fixture/);
+  for (const name of ['later', 'latest']) {
+    const dir = join(treesRoot, 'installs', name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, '.happier-revision-tree.json'), JSON.stringify({ installIdentity: name }));
+  }
+  const { sweepUnreferencedInstalls } = await import('./source_revision_install.mjs');
+  await sweepUnreferencedInstalls({ treesRoot });
+  assert.equal(await realpath(dependency), installed, 'the surviving server still resolves its original install');
+  // Older clones only recorded their directory and process.
+  const refs = `${server.baseDir}.refs`;
+  const [reference] = await readdir(refs);
+  await writeFile(join(refs, reference), JSON.stringify({ treeDir, pid: process.pid }));
+  // A later builder can publish this revision with a different Node ABI.
+  await writeFile(join(server.baseDir, '.happier-revision-tree.json'), JSON.stringify({ installIdentity: 'latest' }));
+  await sweepUnreferencedInstalls({ treesRoot });
+  assert.equal(await realpath(dependency), installed, 'the replacement marker cannot retire an older clone’s mount');
+  await releaseStackSourceRevisionTree({ treeDir, treesRoot });
+  await sweepUnreferencedInstalls({ treesRoot });
+  assert.equal(fs.existsSync(join(treesRoot, 'installs', server.installIdentity)), false, 'release frees the last reference');
 });
 
 test('a revision tree publishes its derived plugin manifests to the running CLI and package paths', async t => {
