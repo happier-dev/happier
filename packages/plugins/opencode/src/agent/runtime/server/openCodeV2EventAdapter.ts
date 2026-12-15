@@ -1,5 +1,6 @@
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { projectOpenCodeV2Form, type OpenCodeV2FormProjection } from './openCodeV2Forms.js';
+import { normalizeOpenCodeV2PermissionRequest } from './openCodeV2Wire.js';
 
 /**
  * Adapts the released OpenCode V2 (v2.0.15) event vocabulary onto the internal event shape the
@@ -56,33 +57,11 @@ function deltaEvent(kind: StreamKind, data: Record<string, unknown>): OpenCodeV2
   };
 }
 
-/**
- * `Permission.Request` renamed every field Happier's permission owner reads, and its tool source
- * is `{ type, messageID, id }` rather than `{ messageID, callID }`.
- */
-export function normalizeOpenCodeV2PermissionRequest(raw: unknown): unknown {
-  const record = asRecord(raw);
-  if (!record) return raw;
-  const source = asRecord(record.source) ?? asRecord(record.tool);
-  const callID = source ? normalizeString(source.callID) || normalizeString(source.id) : '';
-  const messageID = source ? normalizeString(source.messageID) : '';
-  return {
-    id: record.id,
-    sessionID: record.sessionID,
-    permission: record.action,
-    patterns: Array.isArray(record.resources) ? record.resources : [],
-    metadata: asRecord(record.metadata) ?? {},
-    always: Array.isArray(record.save) ? record.save : [],
-    ...(normalizeString(record.message) ? { message: record.message } : {}),
-    ...(messageID && callID ? { tool: { messageID, callID } } : {}),
-  };
-}
-
 export function normalizeOpenCodeV2Event(type: string, rawData: unknown): OpenCodeV2NormalizedEvent {
   const data = asRecord(rawData);
 
   if (type === 'permission.asked') {
-    return { type: 'permission.asked', properties: normalizeOpenCodeV2PermissionRequest(rawData) };
+    return { type: 'permission.asked', properties: normalizeOpenCodeV2PermissionRequest(rawData) ?? rawData };
   }
 
   if (type === 'form.created') {

@@ -414,7 +414,6 @@ describe('normalizeOpenCodeV2InstanceEvent', () => {
         permission: 'bash',
         patterns: ['rm *'],
         metadata: { reason: 'destructive' },
-        always: [],
       },
     });
   });

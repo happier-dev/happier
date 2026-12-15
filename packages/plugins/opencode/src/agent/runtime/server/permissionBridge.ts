@@ -17,6 +17,10 @@ export type OpenCodePermissionAsk = Readonly<{
   permission: string;
   patterns: readonly string[];
   metadata?: Readonly<Record<string, unknown>>;
+  /** The tool call the request is about, when OpenCode names it. */
+  toolCallId?: string;
+  /** That call's own input (the exact command, path or URL), when the runtime has observed it. */
+  toolInput?: Readonly<Record<string, unknown>>;
 }>;
 
 /**
@@ -105,6 +109,8 @@ export function readOpenCodePermissionAsk(
     ? undefined
     : asRecord(properties.metadata);
   if (properties.metadata !== undefined && !metadata) return null;
+  const tool = asRecord(properties.tool);
+  const toolCallId = readNonBlankOpaqueIdentifier(tool?.callID);
 
   return {
     requestId,
@@ -112,7 +118,12 @@ export function readOpenCodePermissionAsk(
     permission,
     patterns,
     ...(metadata ? { metadata } : {}),
+    ...(toolCallId ? { toolCallId } : {}),
   };
+}
+
+function nonEmpty(value: Readonly<Record<string, unknown>> | undefined): Readonly<Record<string, unknown>> | undefined {
+  return value && Object.keys(value).length > 0 ? value : undefined;
 }
 
 export function buildOpenCodePermissionApprovalRequest(
@@ -131,7 +142,9 @@ export function buildOpenCodePermissionApprovalRequest(
       name: toolName,
       // The native permission envelope owns routing and reply identity. Host
       // tool policy and presentation consume its operands, not that envelope.
-      input: AgentRuntimeJsonValueSchema.parse(ask.metadata ?? { patterns: ask.patterns }),
+      // The call's own input is what will run. A shell request's resources are its parsed subcommands, and
+      // V2 sends no metadata for them, so neither alone shows the command the person is approving.
+      input: AgentRuntimeJsonValueSchema.parse(nonEmpty(ask.toolInput) ?? nonEmpty(ask.metadata) ?? { patterns: ask.patterns }),
     },
     allowSessionPersistence: true,
     nativeChoices: {

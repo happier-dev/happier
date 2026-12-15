@@ -252,10 +252,15 @@ export function normalizeOpenCodeV2PermissionRequest(
   const record = asRecord(raw);
   if (!record) return null;
   const { action, resources, ...rest } = record;
+  // `source` names the tool call whose input the request is about; V1 called it `tool`.
+  const source = asRecord(record.source);
+  const callID = readNonBlankOpaqueIdentifier(source?.id);
+  const messageID = readNonBlankOpaqueIdentifier(source?.messageID);
   return {
     ...rest,
     permission: action,
     patterns: resources,
+    ...(callID ? { tool: { callID, ...(messageID ? { messageID } : {}) } } : {}),
   };
 }
 

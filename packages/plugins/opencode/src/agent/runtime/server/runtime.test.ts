@@ -32,6 +32,8 @@ import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/test
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
+import { formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import type { InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
 
 const readyMcpRegistration = Promise.resolve({
   requiredHappier: { status: 'ready' as const },
@@ -2927,6 +2929,41 @@ describe('createOpenCodeServerRuntime', () => {
       await runtime.resetOrDisposeRuntime();
       await session.close();
     }
+  });
+
+  it.each([undefined, { reason: 'dynamic' }])('asks to approve the exact shell command of a live V2 request (metadata %s)', async (metadata) => {
+    const permissionRequests: InteractionTransientApprovalAuthorRequestV1[] = [];
+    const { ctx } = createContextFixture();
+    ctx.sessions.current.permissions.requestDecision = async (request) => {
+      permissionRequests.push(request);
+      return { requestId: 'approval-denied', kind: 'approval', status: 'declined' };
+    };
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client });
+    const command = 'git status && rm -rf build > out.log';
+    const call = { sessionID: 'ses-1', assistantMessageID: 'msg-shell', id: 'call-shell' };
+    // OpenCode 2.5.1: the shell tool's input carries the command; its permission request names that call as its
+    // source and lists the parsed subcommands as resources, with no metadata unless the scanner gave up.
+    for (const [type, data] of [
+      ['session.tool.input.started', { ...call, name: 'shell' }],
+      ['session.tool.called', { ...call, input: { command, description: 'Check and clean' }, executed: false }],
+      ['permission.asked', { id: 'per_shell', sessionID: 'ses-1', action: 'shell', resources: ['git status', 'rm -rf build'],
+        source: { type: 'tool', messageID: call.assistantMessageID, id: call.id }, ...(metadata ? { metadata } : {}) }],
+    ] as const) {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await runtime.handleProviderEvent({ payload: { type: normalized.type, properties: normalized.properties } });
+    }
+    const subject = permissionRequests[0]?.subject;
+    if (subject?.kind !== 'tool') throw new Error('Expected one tool approval');
+    expect(subject.input).toEqual({ command, description: 'Check and clean' });
+    expect(formatPermissionRequestSummary({ toolName: subject.name, toolInput: subject.input })).toBe(`Run: ${command}`);
+    expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({ sessionId: 'ses-1', requestId: 'per_shell', reply: 'reject' });
+
+    // The same call's directory access is a different permission: it keeps the directories it asks for.
+    const directory = normalizeOpenCodeV2Event('permission.asked', { id: 'per_dir', sessionID: 'ses-1', action: 'external_directory',
+      resources: ['/srv/shared/*'], source: { type: 'tool', messageID: call.assistantMessageID, id: call.id } });
+    await runtime.handleProviderEvent({ payload: { type: directory.type, properties: directory.properties } });
+    expect(permissionRequests[1]?.subject).toEqual({ kind: 'tool', name: 'external_directory', input: { patterns: ['/srv/shared/*'] } });
   });
 
   it('bridges OpenCode permission asks through the session permission service and replies once', async () => {

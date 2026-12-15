@@ -1593,7 +1593,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (childRequestSessionId && !ownsNativeSession(childRequestSessionId)) return;
     const childAttention = providerNativeChildSessions.get(childRequestSessionId)?.attentionAbortController;
     const isChildRequest = childAttention !== undefined;
-    const ask = readOpenCodePermissionAsk(properties, isChildRequest ? childRequestSessionId : state.providerSessionId);
+    const parsedAsk = readOpenCodePermissionAsk(properties, isChildRequest ? childRequestSessionId : state.providerSessionId);
+    const askSessionId = parsedAsk?.providerSessionId ?? state.providerSessionId;
+    const sourcePart = parsedAsk?.toolCallId && askSessionId
+      ? nativeToolParts.get(readOpenCodeToolCallKey({ sessionID: askSessionId, callID: parsedAsk.toolCallId }))
+      : undefined;
+    // OpenCode names the enclosing call as the source of nested asks (a Code Mode program, or a shell command's
+    // directory access); only a call of the requested tool itself is what the person is approving.
+    const toolInput = sourcePart?.tool === parsedAsk?.permission ? asRecord(sourcePart?.state.input) : null;
+    const ask = parsedAsk && toolInput ? { ...parsedAsk, toolInput } : parsedAsk;
     if (!ask) {
       const requestId = readOpenCodePermissionRequestId(properties);
       if (!requestId || !rememberPermissionRequest(requestId)) return;
