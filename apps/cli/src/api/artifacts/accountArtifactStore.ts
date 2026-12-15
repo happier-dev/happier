@@ -1044,8 +1044,9 @@ export function createAccountArtifactStore(params: Readonly<{
     if (options?.approvalSessionIds !== undefined) url.searchParams.set('approvalSessionIds', JSON.stringify(options.approvalSessionIds));
     if (options?.unclassified) url.searchParams.set('unclassified', String(options.unclassified));
     if (options?.ownerAccountId) url.searchParams.set('ownerAccountId', options.ownerAccountId);
+    // Home verifies the signed path against the request URL, query included.
     const response = await axios.get(url.toString(), { headers: authorizationHeaders
-      ? await authorizationHeaders({ method: 'GET', path: url.pathname }) : headers(),
+      ? await authorizationHeaders({ method: 'GET', path: `${url.pathname}${url.search}` }) : headers(),
       ...(options?.signal ? { signal: options.signal } : {}), validateStatus: () => true });
     options?.signal?.throwIfAborted();
     if (response.status < 200 || response.status >= 300) {

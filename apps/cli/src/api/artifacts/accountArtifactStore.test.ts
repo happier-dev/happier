@@ -743,8 +743,11 @@ describe('createAccountArtifactStore', () => {
     expect(getAccountEncryptionMode).not.toHaveBeenCalled();
     expect(mockGet).toHaveBeenCalledTimes(1);
     expect(mockPost).toHaveBeenCalledTimes(1);
+    // Home verifies the signed path against the request URL, so the list query is signed too.
+    const listed = new URL(mockGet.mock.calls[0]![0]);
+    expect(listed.search).not.toBe('');
     expect(mockGet.mock.calls[0]?.[1].headers).toMatchObject({
-      'x-happier-action-execution-authorization': 'signed:GET:/v1/artifacts',
+      'x-happier-action-execution-authorization': `signed:GET:${listed.pathname}${listed.search}`,
     });
     expect(mockPost.mock.calls[0]?.[2].headers).toMatchObject({
       'x-happier-action-execution-authorization': 'signed:POST:/v1/artifacts/read',
