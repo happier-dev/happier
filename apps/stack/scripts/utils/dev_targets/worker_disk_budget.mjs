@@ -77,6 +77,7 @@ function observeFilesystemSpace(parent, path) {
   const result = spawnSync('df', ['-Pk', parent], { encoding: 'utf8' });
   let totalBytes;
   let availableBytes;
+  let filesystem;
   if (result.error?.code === 'ENOENT') {
     const { bsize, blocks, bavail } = statfsSync(parent);
     totalBytes = bsize * blocks;
@@ -85,11 +86,12 @@ function observeFilesystemSpace(parent, path) {
     const fields = result.stdout?.trim().split('\n').at(-1)?.trim().split(/\s+/);
     totalBytes = Number(fields?.[1]) * 1024;
     availableBytes = Number(fields?.[3]) * 1024;
+    filesystem = fields?.slice(5).join(' ');
   }
   if (!Number.isSafeInteger(totalBytes) || !Number.isSafeInteger(availableBytes) || totalBytes <= 0 || availableBytes < 0) {
     throw new Error(`worker free-space observation unavailable for ${path}`);
   }
-  return { totalBytes, availableBytes };
+  return { totalBytes, availableBytes, ...(filesystem ? { filesystem } : {}) };
 }
 
 export function observeWorkerFilesystem(path) {
@@ -272,7 +274,14 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
       process.stdout.write(JSON.stringify(result) + '\n');
       // Placement consumes the same class decision without reclaiming or
       // entering admission. Status/diagnostic callers retain their JSON API.
-      if (args.includes('--check')) process.exitCode = result.admitted ? 0 : 76;
+      if (args.includes('--check')) {
+        if (!result.admitted) {
+          for (const fs of result.filesystems) {
+            process.stderr.write(`HSTACK_WORKER_DISK_REFUSED filesystem=${fs.hostFilesystem ?? fs.filesystem ?? fs.path} freeBytes=${fs.availableBytes} floorBytes=${options.minimumFreeBytes} requiredAdditionalBytes=${result.requiredAdditionalBytes}\n`);
+          }
+        }
+        process.exitCode = result.admitted ? 0 : 76;
+      }
     }
     return result;
   } catch (error) {

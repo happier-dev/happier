@@ -172,6 +172,12 @@ test('read-only disk checks refuse exhausted filesystems without running reclama
     });
     assert.equal(result.status, free > 1_886_444 ? 0 : 76, result.stderr);
     assert.equal(JSON.parse(result.stdout).admitted, free > 1_886_444);
+    if (free > 1_886_444) {
+      assert.equal(result.stderr, '');
+    } else {
+      assert.match(result.stderr, new RegExp(
+        `^HSTACK_WORKER_DISK_REFUSED filesystem=/ freeBytes=${free * 1024} floorBytes=0 requiredAdditionalBytes=1931718656$`, 'm'));
+    }
     assert.equal(await readFile(reads, 'utf8'), 'x', 'one filesystem observation, no reclaim/reobservation at placement');
   }
 });

@@ -1874,6 +1874,13 @@ report_placement_exclusion() {
     "$1" "$2" "${heavyweight_placement_class:-$command_class}" >&2
 }
 
+report_disk_probe_refusal() {
+  awk -v target="$1" '/^HSTACK_WORKER_DISK_REFUSED / {
+    sub(/^HSTACK_WORKER_DISK_REFUSED /, "")
+    print "HSTACK_PLACEMENT_DISK target=" target " " $0
+  }' "$2" >&2
+}
+
 report_insufficient_memory_capacity() {
   printf '[preferred-execution] insufficient memory capacity on %s for %s (requires=%s KiB; total/achievable KiB=%s)\n' \
     "$1" "$heavyweight_placement_class" "$(printf '%s\n' "$2" | awk -v floor="$minimum_memory_capacity_kib" '{print ($27 ~ /^[0-9]+$/ && $27 > 0 ? $27 : floor)}')" \
@@ -1927,9 +1934,10 @@ probe_target() {
     cached_available=${cached%% *}
     if [ "$cached_available" = 1 ]; then
       # Cached load can rank the worker, but only current disk can admit it.
-      remote_load_probe "$number" disk-only >/dev/null 2>&1
+      remote_load_probe "$number" disk-only >/dev/null 2>"$probe_tmp/diagnostics/$number.stderr"
       load_probe_status=$?
       if [ "$load_probe_status" -ne 0 ]; then
+        [ "$load_probe_status" -ne 76 ] || report_disk_probe_refusal "$name" "$probe_tmp/diagnostics/$number.stderr"
         printf '%s %s 0 - 1 %s\n' "$number" "$name" "$(placement_probe_failure_reason "$load_probe_status")"
         return
       fi
@@ -1956,16 +1964,17 @@ EOF
   fi
   target_unavailable_reason=prerequisite
   if [ "$select_git_worker" = 1 ] || sync_is_available "$name" "$number"; then
-    if [ -n "$runtime_build_target" ]; then
-      observation=$(remote_load_probe "$number")
-    else
-      observation=$(remote_load_probe "$number" 2>/dev/null)
-    fi
+    observation=$(remote_load_probe "$number" 2>"$probe_tmp/diagnostics/$number.stderr")
     load_probe_status=$?
     if [ "$load_probe_status" -eq 124 ]; then
       # A slow response is specific to this selection, so leave no cache entry.
       printf '%s %s 0 - 1 probe-timeout\n' "$number" "$name"
       return
+    fi
+    if [ "$load_probe_status" -eq 76 ]; then
+      report_disk_probe_refusal "$name" "$probe_tmp/diagnostics/$number.stderr"
+    elif [ -n "$runtime_build_target" ]; then
+      cat "$probe_tmp/diagnostics/$number.stderr" >&2
     fi
     sample=
     runtime_worker_target=-
@@ -2078,6 +2087,10 @@ cancel_probe_phase() {
 trap cleanup_probe_tmp EXIT
 trap 'cancel_probe_phase 130' INT TERM
 trap 'cancel_probe_phase 129' HUP
+if ! mkdir -- "$probe_tmp/diagnostics"; then
+  printf '%s\n' '[preferred-execution] command target probe diagnostics directory is unavailable' >&2
+  exit 1
+fi
 number=1
 while [ "$number" -le "$target_count" ]; do
   if { [ -n "$explicit_target_number" ] && [ "$number" -eq "$explicit_target_number" ]; } || \

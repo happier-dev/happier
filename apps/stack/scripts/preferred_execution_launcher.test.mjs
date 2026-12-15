@@ -2606,7 +2606,7 @@ async function placementFleet(t, samples, { diskFloors = {}, belowDiskFloor = tr
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
   await executable(join(fixture.binDir, 'ssh'), `#!/bin/sh
 case "$*" in
-${Object.entries(diskFloors).map(([name, floor]) => `  *${name}-host*--minimum-free-bytes=${floor}*)\n    [ ! -e "$LOW_DISK" ] || exit 76\n    case "$*" in *getconf*) printf '%s\\n' '${samples[name]}' ;; esac ;;`).join('\n')}
+${Object.entries(diskFloors).map(([name, floor]) => `  *${name}-host*--minimum-free-bytes=${floor}*)\n    if [ -e "$LOW_DISK" ]; then printf "%s\\n" 'HSTACK_WORKER_DISK_REFUSED filesystem=/mnt/c freeBytes=21440266240 floorBytes=${floor} requiredAdditionalBytes=1073741824' >&2; exit 76; fi\n    case "$*" in *getconf*) printf '%s\\n' '${samples[name]}' ;; esac ;;`).join('\n')}
   *getconf*) case "$*" in
 ${names.map(name => `    *${name}-host*) printf '%s\\n' '${samples[name]}' ;;`).join('\n')}
   esac ;;
@@ -2755,6 +2755,36 @@ test('AUTO routes away when the remote disk check refuses its configured host fl
   assert.equal(result.stdout, 'remote:nl1\n');
 });
 
+test('placement excludes only the workers whose transport or disk probe failed', { skip: process.platform !== 'linux' }, async t => {
+  const available = placementSample({ availableKiB: gibKiB(16) });
+  const fixture = await placementFleet(t, {
+    'closed-link': available,
+    'low-disk': available,
+    roomy: available,
+  }, { diskFloors: { 'low-disk': 25_000_000_000 } });
+  const ssh = join(fixture.binDir, 'ssh');
+  const normalSsh = join(fixture.binDir, 'normal-ssh');
+  await executable(normalSsh, await readFile(ssh, 'utf8'));
+  await executable(ssh, `#!/bin/sh
+case "$*" in
+  *closed-link-host*getconf*)
+    printf '%s\\n' 'Connection closed by 10.1.2.3 port 65535' >&2
+    exit 255 ;;
+  *low-disk-host*getconf*)
+    printf '%s\\n' 'HSTACK_WORKER_DISK_REFUSED filesystem=/mnt/c freeBytes=21440266240 floorBytes=25000000000 requiredAdditionalBytes=1073741824' >&2
+    exit 76 ;;
+esac
+exec ${JSON.stringify(normalSsh)} "$@"
+`);
+  const result = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:roomy\n');
+  assert.match(result.stderr, /HSTACK_PLACEMENT_DISK target=low-disk filesystem=\/mnt\/c freeBytes=21440266240 floorBytes=25000000000 requiredAdditionalBytes=1073741824/);
+  const exclusions = [...result.stderr.matchAll(/^HSTACK_PLACEMENT_EXCLUDED target=(\S+) reason=(\S+)/gm)]
+    .map(([, target, reason]) => [target, reason]).sort();
+  assert.deepEqual(exclusions, [['closed-link', 'unreachable'], ['low-disk', 'disk']]);
+});
+
 test('an unclassified AUTO cache hit rechecks the disk floor before dispatch', async t => {
   const fixture = await placementFleet(t, {
     nl3: placementSample({ availableKiB: gibKiB(16) }),
@@ -2768,6 +2798,7 @@ test('an unclassified AUTO cache hit rechecks the disk floor before dispatch', a
   const refused = run();
   assert.notEqual(refused.status, 0, refused.stderr);
   assert.match(refused.stderr, /^HSTACK_PLACEMENT_EXCLUDED target=nl3 reason=disk class=unclassified$/m);
+  assert.match(refused.stderr, /HSTACK_PLACEMENT_DISK target=nl3 filesystem=\/mnt\/c freeBytes=21440266240 floorBytes=25000000000 requiredAdditionalBytes=1073741824/);
   assert.equal(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), 'nl3\n');
 
   await unlink(fixture.invocation.env.LOW_DISK);
