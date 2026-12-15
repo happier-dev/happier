@@ -39,46 +39,108 @@ function integrationConfigs(workspace, script) {
 
 const diagnostic = error => redactFailureDiagnostic(error?.message ?? String(error)).replace(/\s+/gu, ' ');
 
-async function runFocusedVitest(root, file, configs) {
+function addVitestResult(results, file, row) {
+  const previous = results.get(file);
+  if (!previous || row.status === 'fail' || (row.status === 'unavailable' && previous.status === 'pass')) {
+    results.set(file, row);
+  }
+}
+
+async function runVitestConfig(createVitest, root, config, files, results, replay) {
+  const requested = new Set(files);
+  const independent = new Set();
+  const ambiguous = [];
+  const unavailable = (file, error) => addVitestResult(results, file, { status: 'unavailable', detail: diagnostic(error) });
+  const vitest = await createVitest('test', { root, config, run: true, watch: false, allowOnly: false, fileParallelism: false });
+  try {
+    const specs = (await vitest.globTestSpecifications(files)).filter(spec => requested.has(resolve(spec.moduleId)));
+    if (!specs.length) return;
+    if (files.length > 1) {
+      for (const spec of specs) {
+        if (spec.project.config.isolate === false) independent.add(resolve(spec.moduleId));
+      }
+    }
+    const projects = new Map();
+    for (const spec of specs) {
+      if (independent.has(resolve(spec.moduleId)) || (replay && replay.name !== spec.project.name)) continue;
+      if (!projects.has(spec.project)) projects.set(spec.project, []);
+      projects.get(spec.project).push(spec);
+    }
+    if (projects.size) await vitest.init();
+    for (const [owner, project] of projects) {
+      try {
+        const { unhandledErrors } = await vitest.runTestSpecifications(project);
+        const unattributed = unhandledErrors.filter(error => !error.VITEST_TEST_PATH);
+        const candidates = new Set();
+        // Only a matching rejection from this project explains a batch error.
+        if (replay) {
+          for (const error of unattributed) {
+            const index = replay.errors.findIndex(original => original.type === error.type && original.message === error.message);
+            if (index !== -1) replay.errors.splice(index, 1);
+          }
+        }
+        for (const spec of project) {
+          const file = resolve(spec.moduleId);
+          const module = spec.testModule;
+          const completed = module ? [...module.children.allTests()].filter(test => test.diagnostic()) : [];
+          const failed = completed.find(test => test.result().state === 'failed');
+          if (failed) {
+            addVitestResult(results, file, { status: 'fail', detail: diagnostic(failed.result().errors[0] ?? 'Vitest test failed.') });
+            continue;
+          }
+          const error = unhandledErrors.find(error => error.VITEST_TEST_PATH && resolve(error.VITEST_TEST_PATH) === file)
+            ?? module?.errors()[0];
+          if (error || module?.state() === 'failed') {
+            unavailable(file, error ?? `Suite setup failed in ${config}.`);
+            continue;
+          }
+          // A pathless worker error can invalidate an apparent pass. Isolate
+          // only those ambiguous results, keeping assertions and setup failures.
+          const passed = completed.some(test => test.result().state === 'passed');
+          if (unattributed.length && files.length > 1 && project.length > 1 && passed) candidates.add(file);
+          else if (unattributed.length) unavailable(file, unattributed[0]);
+          else if (passed) addVitestResult(results, file, { status: 'pass' });
+        }
+        if (candidates.size) ambiguous.push({ name: owner.name, files: candidates, errors: unattributed });
+      } catch (error) {
+        for (const spec of project) unavailable(resolve(spec.moduleId), error);
+      }
+    }
+  } finally {
+    await vitest.close();
+  }
+  const runAlone = (file, group) => runVitestConfig(createVitest, root, config, [file], results, group)
+    .catch(error => unavailable(file, error));
+  for (const file of independent) await runAlone(file);
+  for (const group of ambiguous) {
+    for (const file of group.files) await runAlone(file, group);
+    // Passing in isolation does not explain an error observed in the batch.
+    if (group.errors.length) for (const file of group.files) unavailable(file, group.errors[0]);
+  }
+}
+
+async function runFocusedVitest(root, files, configs) {
   const require = createRequire(join(root, 'package.json'));
   const { createVitest } = await import(pathToFileURL(require.resolve('vitest/node')).href);
   const cwd = process.cwd();
   const previousExit = process.exitCode;
-  let passed = false;
-  let unavailable;
+  const results = new Map();
   try {
     process.chdir(root);
     for (const config of configs) {
       try {
-        const vitest = await createVitest('test', { root, config, run: true, watch: false, allowOnly: false });
-        try {
-          const specs = (await vitest.globTestSpecifications([file])).filter(spec => resolve(spec.moduleId) === file);
-          if (!specs.length) continue;
-          await vitest.init();
-          const { testModules, unhandledErrors } = await vitest.runTestSpecifications(specs);
-          const tests = testModules.flatMap(module => [...module.children.allTests()]);
-          // Collection and suite-setup failures can mark the module failed without a test outcome.
-          const completed = tests.filter(test => test.diagnostic());
-          const failed = completed.find(test => test.result().state === 'failed');
-          if (failed) return { status: 'fail', detail: diagnostic(failed.result().errors[0] ?? 'Vitest test failed.') };
-          const error = unhandledErrors[0] ?? testModules.flatMap(module => module.errors())[0];
-          if (error || testModules.some(module => module.state() === 'failed')) {
-            unavailable ??= error ? diagnostic(error) : `Suite setup failed in ${config}.`;
-          }
-          passed ||= completed.some(test => test.result().state === 'passed');
-        } finally {
-          await vitest.close();
-        }
+        await runVitestConfig(createVitest, root, config, files, results);
       } catch (error) {
-        unavailable ??= diagnostic(error);
+        for (const file of files) addVitestResult(results, file, { status: 'unavailable', detail: diagnostic(error) });
       }
     }
   } finally {
     process.exitCode = previousExit;
     process.chdir(cwd);
   }
-  if (unavailable || !passed) return { status: 'unavailable', detail: unavailable ?? 'No owning Vitest project ran a test in this file.' };
-  return { status: 'pass' };
+  return files.map(file => results.get(file) ?? {
+    status: 'unavailable', detail: 'No owning Vitest project ran a test in this file.',
+  });
 }
 
 export async function runChangedTests({ worktree, installDir, tree, files }) {
@@ -97,6 +159,7 @@ export async function runChangedTests({ worktree, installDir, tree, files }) {
 async function runFiles(worktree, dirs, files, tree) {
   const load = path => import(pathToFileURL(join(worktree, 'scripts/testing', path)).href);
   const rows = [];
+  const vitestBatches = new Map();
   let lanes;
   let uiPreparation;
   const unitPreparation = new Map();
@@ -145,7 +208,12 @@ async function runFiles(worktree, dirs, files, tree) {
             }
             await unitPreparation.get(ownerDir);
           }
-          rows.push({ file, ...await runFocusedVitest(root, join(worktree, file), configs) });
+          const key = JSON.stringify([root, configs]);
+          if (!vitestBatches.has(key)) vitestBatches.set(key, { root, configs, files: [], indices: [] });
+          const batch = vitestBatches.get(key);
+          batch.files.push(file);
+          batch.indices.push(rows.length);
+          rows.push({ file });
         } catch (error) {
           rows.push({ file, status: 'unavailable', detail: diagnostic(error) });
         }
@@ -166,6 +234,15 @@ async function runFiles(worktree, dirs, files, tree) {
       const unavailable = error.signal || (error.code && error.exitCode == null) || /no test files matched|failed to initialize projects/iu.test(detail);
       rows.push({ file, status: unavailable ? 'unavailable' : 'fail', detail });
     }
+  }
+  for (const { root, configs, files, indices } of vitestBatches.values()) {
+    let results;
+    try {
+      results = await runFocusedVitest(root, files.map(file => join(worktree, file)), configs);
+    } catch (error) {
+      results = files.map(() => ({ status: 'unavailable', detail: diagnostic(error) }));
+    }
+    indices.forEach((index, i) => Object.assign(rows[index], results[i]));
   }
   return rows;
 }

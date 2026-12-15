@@ -12,11 +12,17 @@ test('the exact-tree runner uses the owning projects and separates assertion and
   const worktree = await mkdtemp(join(tmpdir(), 'happier-changed-vitest-'));
   t.after(() => rm(worktree, { recursive: true, force: true }));
   const files = [
-    ...['passing', 'assertion', 'collection'].map(name => `apps/cli/src/${name}.test.ts`),
+    ...['passing', 'assertion', 'collection', 'isolated'].map(name => `apps/cli/src/${name}.test.ts`),
     'apps/server/sources/generated-client.integration.spec.ts',
     'apps/cli/src/native.global.test.ts',
     'apps/ui/sources/components/atmosphere/backdrop.test.ts',
     'apps/ui/sources/components/atmosphere/backdropSecond.test.ts',
+    'apps/cli/src/once.other.test.ts',
+    'apps/cli/src/worker.other.test.ts',
+    'apps/cli/src/healthy.other.test.ts',
+    'apps/cli/src/second.global.test.ts',
+    'apps/cli/src/first.shared.test.ts',
+    'apps/cli/src/second.shared.test.ts',
   ];
   const treeFiles = {
     'package.json': '{"name":"verification-fixture","type":"module","workspaces":["apps/*"]}',
@@ -24,20 +30,29 @@ test('the exact-tree runner uses the owning projects and separates assertion and
     'pnpm-workspace.yaml': "packages:\n  - 'apps/*'\n",
     'apps/cli/package.json': '{"name":"@fixture/cli","type":"module","scripts":{"test":"vitest run"}}',
     'apps/cli/vitest.config.ts': `export default { test: { projects: [
-      { test: { name: 'selected', include: ['src/*.test.ts'], exclude: ['src/*.global.test.ts'] }, define: { FIXTURE_OWNER: '"selected"' } },
+      { test: { name: 'selected', include: ['src/*.test.ts'], exclude: ['src/*.global.test.ts', 'src/*.shared.test.ts', 'src/*.other.test.ts'], globalSetup: './count-global-setup.ts' }, define: { FIXTURE_OWNER: '"selected"' } },
       { test: { name: 'other', include: ['src/*.other.test.ts'] } },
       { test: { name: 'native', include: ['src/*.global.test.ts'], globalSetup: './global-setup.ts' } },
+      { test: { name: 'shared', include: ['src/*.shared.test.ts'], isolate: false } },
+      { test: { name: 'transient', include: ['src/transient/*.test.ts'] } },
+      { test: { name: 'mixed', include: ['src/mixed/*.test.ts'] } },
     ] } };`,
-    [files[0]]: "import { expect, test } from 'vitest'; test('uses the owner', () => expect(FIXTURE_OWNER).toBe('selected'));",
+    'apps/cli/count-global-setup.ts': "import { appendFileSync } from 'node:fs'; export default function setup() { appendFileSync('selected-setup-count.txt', 'started\\n'); }",
+    [files[0]]: "import { expect, test } from 'vitest'; test('uses the owner', () => { expect(FIXTURE_OWNER).toBe('selected'); expect(globalThis.__isolatedFile).toBeUndefined(); globalThis.__isolatedFile = 'passing'; });",
     [files[1]]: "import { expect, test } from 'vitest'; test('real red', () => expect(1).toBe(2));",
     [files[2]]: "import './unavailable-setup.ts'; import { test } from 'vitest'; test('cannot collect', () => {});",
+    [files[3]]: "import { expect, test } from 'vitest'; test('isolates files in the same project', () => { expect(globalThis.__isolatedFile).toBeUndefined(); globalThis.__isolatedFile = 'second'; });",
     'apps/server/package.json': '{"name":"@fixture/server","type":"module","scripts":{"test:integration":"vitest run -c vitest.integration.config.ts"}}',
     'apps/server/vitest.integration.config.ts': "export default { test: { include: ['sources/*.integration.spec.ts'] } };",
-    [files[3]]: `import { beforeAll, test } from 'vitest';
+    [files[4]]: `import { beforeAll, test } from 'vitest';
 beforeAll(() => { throw new Error('fixture worker is missing a generated client'); });
 test('cannot reach the body', () => { throw new Error('unreachable'); });`,
-    [files[4]]: "import { test } from 'vitest'; test('cannot start', () => {});",
-    'apps/cli/global-setup.ts': "export default function setup() { throw new Error('native helper absent'); }",
+    [files[5]]: "import { test } from 'vitest'; test('cannot start', () => {});",
+    'apps/cli/global-setup.ts': `import { appendFileSync } from 'node:fs';
+export default function setup() {
+  appendFileSync('failed-setup-count.txt', 'x');
+  throw new Error('native helper absent');
+}`,
     'apps/ui/package.json': '{"name":"@fixture/ui","type":"module","scripts":{"test":"vitest run"}}',
     'apps/ui/vitest.config.ts': "export default { test: { include: ['sources/**/*.test.ts'] } };",
     // The checked tree supplies its own producer. The lease-free fixture
@@ -49,9 +64,46 @@ export async function prepareSourceUiAssets({ uiPackageDir }) {
   await writeFile(join(uiPackageDir, 'sources/components/atmosphere/backdropWorkletCore.generated.js'),
     'export const core = "exact-tree artifact";', { flag: 'wx' });
 }`,
-    [files[5]]: "import { expect, test } from 'vitest'; import { core } from './backdropWorkletCore.generated'; test('reads generated worklet', () => expect(core).toBe('exact-tree artifact'));",
-    [files[6]]: "import { expect, test } from 'vitest'; import { core } from './backdropWorkletCore.generated'; test('shares generated worklet', () => expect(core).toBe('exact-tree artifact'));",
+    [files[6]]: "import { expect, test } from 'vitest'; import { core } from './backdropWorkletCore.generated'; test('reads generated worklet', () => expect(core).toBe('exact-tree artifact'));",
+    [files[7]]: "import { expect, test } from 'vitest'; import { core } from './backdropWorkletCore.generated'; test('shares generated worklet', () => expect(core).toBe('exact-tree artifact'));",
+    [files[8]]: `import { appendFileSync, existsSync } from 'node:fs';
+import { expect, test } from 'vitest';
+test('first execution fails', () => {
+  const repeated = existsSync('attempts.txt');
+  appendFileSync('attempts.txt', 'x');
+  expect(repeated).toBe(true);
+});`,
+    // Vitest can attach a test path to an Error object but not to a primitive rejection.
+    [files[9]]: `import { test } from 'vitest';
+test('reports an unhandled worker error', async () => {
+  void Promise.reject('unattributed worker rejection');
+  await new Promise(resolve => setImmediate(resolve));
+});`,
+    [files[10]]: "import { test } from 'vitest'; test('unaffected by a worker error in another file', () => {});",
+    [files[11]]: "import { test } from 'vitest'; test('cannot start either', () => {});",
+    ...Object.fromEntries(files.slice(-2).map(file => [file,
+      "import { expect, test } from 'vitest'; test('preserves independent runs for non-isolated projects', () => { expect(globalThis.__sharedFile).toBeUndefined(); globalThis.__sharedFile = true; });"])),
   };
+  // A clean isolated replay cannot explain an earlier pathless rejection.
+  // An unrelated confirmed assertion in that same project cannot explain it either.
+  const ambiguous = [];
+  for (const project of ['transient', 'mixed']) {
+    const worker = `apps/cli/src/${project}/worker.test.ts`;
+    const peer = `apps/cli/src/${project}/peer.test.ts`;
+    ambiguous.push(worker, peer);
+    treeFiles[peer] = treeFiles[files[10]];
+    treeFiles[worker] = `import { existsSync, writeFileSync } from 'node:fs';
+import { test } from 'vitest';
+test('rejects on the first run only', async () => {
+  if (existsSync('${project}.attempt')) return;
+  writeFileSync('${project}.attempt', 'x');
+  void Promise.reject('unattributed worker rejection');
+  await new Promise(resolve => setImmediate(resolve));
+});`;
+  }
+  const confirmed = 'apps/cli/src/mixed/assertion.test.ts';
+  treeFiles[confirmed] = treeFiles[files[1]];
+  files.push(...ambiguous, confirmed);
   for (const [file, contents] of Object.entries(treeFiles)) {
     const target = join(worktree, file);
     await mkdir(dirname(target), { recursive: true });
@@ -77,8 +129,18 @@ export async function prepareSourceUiAssets({ uiPackageDir }) {
   assert.equal(result.status, 0, result.stderr);
   const report = JSON.parse(result.stdout.split('\n').find(line => line.startsWith('RESULT ')).slice(7));
   assert.deepEqual(report.rows.map(({ file, status }) => [relative(worktree, join(worktree, file)).replaceAll('\\', '/'), status]),
-    [[files[0], 'pass'], [files[1], 'fail'], [files[2], 'unavailable'], [files[3], 'unavailable'], [files[4], 'unavailable'],
-      [files[5], 'pass'], [files[6], 'pass']], result.stdout);
-  assert.match(report.rows[3].detail, /fixture worker is missing a generated client/u);
-  assert.match(report.rows[4].detail, /native helper absent/u);
+    [[files[0], 'pass'], [files[1], 'fail'], [files[2], 'unavailable'], [files[3], 'pass'], [files[4], 'unavailable'], [files[5], 'unavailable'],
+      [files[6], 'pass'], [files[7], 'pass'], [files[8], 'fail'], [files[9], 'unavailable'],
+      [files[10], 'pass'], [files[11], 'unavailable'], [files[12], 'pass'], [files[13], 'pass'],
+      ...ambiguous.map(file => [file, 'unavailable']), [confirmed, 'fail']], result.stdout);
+  for (const row of report.rows.filter(row => ambiguous.includes(row.file))) {
+    assert.match(row.detail, /unattributed worker rejection/u);
+  }
+  assert.match(report.rows[4].detail, /fixture worker is missing a generated client/u);
+  assert.match(report.rows[5].detail, /native helper absent/u);
+  assert.match(report.rows[9].detail, /unattributed worker rejection/u);
+  assert.equal(await readFile(join(worktree, 'apps/cli/attempts.txt'), 'utf8'), 'x', 'a recorded assertion must not be retried');
+  assert.equal(await readFile(join(worktree, 'apps/cli/failed-setup-count.txt'), 'utf8'), 'x', 'failed project setup applies to every file');
+  const starts = (await readFile(join(worktree, 'apps/cli/selected-setup-count.txt'), 'utf8')).trim().split('\n').length;
+  assert.equal(starts, 1, 'compatible files should start the owning Vitest project once');
 });
