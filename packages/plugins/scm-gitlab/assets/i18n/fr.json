@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PR et tickets",
   "plugins.gitlab.settings.sources.subtitle": "Choisis les comptes et projets GitLab affichés dans PR et tickets.",
   "plugins.gitlab.ui.mutations.failure.code": "Code",
-  "plugins.triage.readPartial": "Affiche ce qui a été lu jusqu'à présent"
+  "plugins.triage.readPartial": "Affiche ce qui a été lu jusqu'à présent",
+  "plugins.triage.reviewSkip.title": "Revue ignorée",
+  "plugins.triage.reviewSkip.reason.baseRef": "La branche de base {base} n’est pas {patterns}, les branches examinées selon {source}.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "La branche de base n’est pas {patterns}, les branches examinées selon {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "L’auteur est {actual}, et seules les demandes de fusion de {allowed} sont examinées selon {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Seules les demandes de fusion de {allowed} sont examinées selon {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab n’a pas indiqué le type de compte de cet auteur, et seules les demandes de fusion de {allowed} sont examinées selon {source}.",
+  "plugins.triage.reviewSkip.reason.draft": "C’est un brouillon, et les brouillons sont ignorés selon {source}.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Chaque fichier modifié correspond à un chemin ignoré selon {source}.",
+  "plugins.triage.reviewSkip.source.baseCommit": "les règles de revue du dépôt",
+  "plugins.triage.reviewSkip.source.projectAutomation": "cette automatisation",
+  "plugins.triage.reviewSkip.author.human": "une personne",
+  "plugins.triage.reviewSkip.author.bot": "un bot",
+  "plugins.triage.reviewSkip.authors.human": "personnes",
+  "plugins.triage.reviewSkip.authors.bot": "bots",
+  "plugins.triage.reviewSkip.authors.unsupported": "autres comptes",
+  "plugins.triage.reviewSkip.reviewAnyway": "Examiner quand même",
+  "plugins.triage.reviewSkip.editAutomation": "Modifier l’automatisation"
 }

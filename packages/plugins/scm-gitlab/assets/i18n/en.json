@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PRs & Issues",
   "plugins.gitlab.settings.sources.subtitle": "Choose which GitLab accounts and projects appear in PRs & Issues.",
   "plugins.gitlab.ui.mutations.failure.code": "Code",
-  "plugins.triage.readPartial": "Showing what was read so far"
+  "plugins.triage.readPartial": "Showing what was read so far",
+  "plugins.triage.reviewSkip.title": "Review skipped",
+  "plugins.triage.reviewSkip.reason.baseRef": "The base branch {base} isn’t {patterns}, the branches reviewed under {source}.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "The base branch isn’t {patterns}, the branches reviewed under {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "The author is {actual}, and only merge requests by {allowed} are reviewed under {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Only merge requests by {allowed} are reviewed under {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab did not report this author’s account type, and only merge requests by {allowed} are reviewed under {source}.",
+  "plugins.triage.reviewSkip.reason.draft": "It’s a draft, and drafts are skipped under {source}.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Every changed file matches a path ignored under {source}.",
+  "plugins.triage.reviewSkip.source.baseCommit": "the repository’s review rules",
+  "plugins.triage.reviewSkip.source.projectAutomation": "this automation",
+  "plugins.triage.reviewSkip.author.human": "a person",
+  "plugins.triage.reviewSkip.author.bot": "a bot",
+  "plugins.triage.reviewSkip.authors.human": "people",
+  "plugins.triage.reviewSkip.authors.bot": "bots",
+  "plugins.triage.reviewSkip.authors.unsupported": "other accounts",
+  "plugins.triage.reviewSkip.reviewAnyway": "Review anyway",
+  "plugins.triage.reviewSkip.editAutomation": "Edit the automation"
 }

@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PR-y i zgłoszenia",
   "plugins.gitlab.settings.sources.subtitle": "Wybierz konta i projekty GitLab wyświetlane w sekcji PR-ów i zgłoszeń.",
   "plugins.gitlab.ui.mutations.failure.code": "Kod",
-  "plugins.triage.readPartial": "Pokażemy, co udało nam się odczytać do tej pory"
+  "plugins.triage.readPartial": "Pokażemy, co udało nam się odczytać do tej pory",
+  "plugins.triage.reviewSkip.title": "Przegląd pominięty",
+  "plugins.triage.reviewSkip.reason.baseRef": "Gałąź bazowa {base} to nie {patterns}, czyli gałęzie przeglądane według {source}.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "Gałąź bazowa to nie {patterns}, czyli gałęzie przeglądane według {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "Autor to {actual}, a według {source} przeglądane są tylko merge requesty od {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Według {source} przeglądane są tylko merge requesty od {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab nie podał typu konta tego autora, a według {source} przeglądane są tylko merge requesty od {allowed}.",
+  "plugins.triage.reviewSkip.reason.draft": "To wersja robocza, a według {source} wersje robocze są pomijane.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Każdy zmieniony plik pasuje do ścieżki ignorowanej według {source}.",
+  "plugins.triage.reviewSkip.source.baseCommit": "reguł przeglądu repozytorium",
+  "plugins.triage.reviewSkip.source.projectAutomation": "tej automatyzacji",
+  "plugins.triage.reviewSkip.author.human": "osoba",
+  "plugins.triage.reviewSkip.author.bot": "bot",
+  "plugins.triage.reviewSkip.authors.human": "osób",
+  "plugins.triage.reviewSkip.authors.bot": "botów",
+  "plugins.triage.reviewSkip.authors.unsupported": "innych kont",
+  "plugins.triage.reviewSkip.reviewAnyway": "Przejrzyj mimo to",
+  "plugins.triage.reviewSkip.editAutomation": "Edytuj automatyzację"
 }

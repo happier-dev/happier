@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PR e segnalazioni",
   "plugins.gitlab.settings.sources.subtitle": "Scegli gli account e i progetti GitLab da mostrare in PR e segnalazioni.",
   "plugins.gitlab.ui.mutations.failure.code": "Codice",
-  "plugins.triage.readPartial": "Mostrando ciò che è stato letto finora"
+  "plugins.triage.readPartial": "Mostrando ciò che è stato letto finora",
+  "plugins.triage.reviewSkip.title": "Revisione saltata",
+  "plugins.triage.reviewSkip.reason.baseRef": "Il branch di base {base} non è {patterns}, i branch revisionati secondo {source}.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "Il branch di base non è {patterns}, i branch revisionati secondo {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "L’autore è {actual}, e secondo {source} si revisionano solo le richieste di merge di {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Secondo {source} si revisionano solo le richieste di merge di {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab non ha indicato il tipo di account di questo autore, e secondo {source} si revisionano solo le richieste di merge di {allowed}.",
+  "plugins.triage.reviewSkip.reason.draft": "È una bozza, e secondo {source} le bozze si saltano.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Ogni file modificato corrisponde a un percorso ignorato secondo {source}.",
+  "plugins.triage.reviewSkip.source.baseCommit": "le regole di revisione del repository",
+  "plugins.triage.reviewSkip.source.projectAutomation": "questa automazione",
+  "plugins.triage.reviewSkip.author.human": "una persona",
+  "plugins.triage.reviewSkip.author.bot": "un bot",
+  "plugins.triage.reviewSkip.authors.human": "persone",
+  "plugins.triage.reviewSkip.authors.bot": "bot",
+  "plugins.triage.reviewSkip.authors.unsupported": "altri account",
+  "plugins.triage.reviewSkip.reviewAnyway": "Revisiona comunque",
+  "plugins.triage.reviewSkip.editAutomation": "Modifica l’automazione"
 }

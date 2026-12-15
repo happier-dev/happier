@@ -128,7 +128,7 @@ const reviewEvidencePackage = await prepareReviewEvidenceAppPackage();
 await prepareSessionFilesViewTestkit();
 // Load the composed Review surfaces before timing the mounted journey.
 const { AppShellPluginUiProjectionProvider } = await import('../../../../../ui/sources/components/appShell/plugins/AppShellPluginUiProjection');
-const { GithubHappierReviewSummary } = await import('../../../../../../packages/plugins/scm-github/src/ui/detail/happierReviewSummary');
+const { TriageHappierReviewSummary } = await import('../../../../../../packages/triage-sources/src/ui/happierReviewSummary');
 const { ReviewDetail, readReviewDetailInput } = await import('../../../../../../packages/plugins/triage/src/reviews/detail');
 const { createBoundPluginSurfaceController } = await import('../../../../../ui/sources/components/plugins/surfaces/boundPluginSurfaceController');
 const { createPluginUiPrivatePresentationHost } = await import('../../../../../ui/sources/components/plugins/surfaces/pluginUiPrivatePresentationHost');
@@ -831,7 +831,7 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
                 const context = { plugin: { id: pluginId, version }, surface, hostApi: native.api, signal: new AbortController().signal };
                 const screen = await fixture.render(React.createElement(PluginUiProviderInternal, { hostApi: native.api, context: surface,
                     presentationHost },
-                    placement === 'PR' ? React.createElement(GithubHappierReviewSummary, { admittedReview: second })
+                    placement === 'PR' ? React.createElement(TriageHappierReviewSummary, { admittedReview: second })
                         : React.createElement(ReviewDetail, { context, input })));
                 try {
                     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:embedded'), placement).not.toBeNull());
@@ -1264,7 +1264,7 @@ it('persists a mounted gutter comment through a cold PR read while keeping Viewe
     const { Button } = await import('@happier-dev/plugin-ui/components');
     const { ArtifactView } = await import('../../../../../ui/sources/components/artifacts/ArtifactView');
     const { router } = await import('expo-router');
-    const { GithubHappierReviewSummary } = await import('../../../../../../packages/plugins/scm-github/src/ui/detail/happierReviewSummary');
+    const { TriageHappierReviewSummary } = await import('../../../../../../packages/triage-sources/src/ui/happierReviewSummary');
     const { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/scm-github/src/triage/contribution');
     const { PLUGIN_MANIFEST: githubManifest } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
     const { createBoundPluginSurfaceController } = await import('../../../../../ui/sources/components/plugins/surfaces/boundPluginSurfaceController');
@@ -1418,7 +1418,7 @@ it('persists a mounted gutter comment through a cold PR read while keeping Viewe
                             mount: { kind: 'destination', destination: { pluginId: githubManifest.id, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 }, container: 'appPage' }, target: { kind: 'app' } });
                         const native = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
                             handleRequest: controller.hostApi.handleRequest, installedMethods: controller.installedMethods });
-                        const pr = await fixture.render(React.createElement(PluginUiProvider, { hostApi: native.api, context: surface }, React.createElement(GithubHappierReviewSummary, { admittedReview: binding })));
+                        const pr = await fixture.render(React.createElement(PluginUiProvider, { hostApi: native.api, context: surface }, React.createElement(TriageHappierReviewSummary, { admittedReview: binding })));
                         try {
                             // Gutter comments are comments, not structured finding rows. The
                             // actual PR entry opens their existing Review rather than inventing a finding.

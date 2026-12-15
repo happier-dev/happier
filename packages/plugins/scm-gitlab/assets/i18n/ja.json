@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PR と課題",
   "plugins.gitlab.settings.sources.subtitle": "PR と課題に表示する GitLab アカウントとプロジェクトを選択します。",
   "plugins.gitlab.ui.mutations.failure.code": "コード",
-  "plugins.triage.readPartial": "これまでに読み取ったものを表示しています"
+  "plugins.triage.readPartial": "これまでに読み取ったものを表示しています",
+  "plugins.triage.reviewSkip.title": "レビューはスキップされました",
+  "plugins.triage.reviewSkip.reason.baseRef": "ベースブランチ {base} は、{source}でレビュー対象のブランチ（{patterns}）ではありません。",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "ベースブランチは、{source}でレビュー対象のブランチ（{patterns}）ではありません。",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "作成者は{actual}ですが、{source}では{allowed}のマージリクエストだけがレビュー対象です。",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "{source}では{allowed}のマージリクエストだけがレビュー対象です。",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab からこの作成者のアカウント種別が報告されず、{source}では{allowed}のマージリクエストだけがレビュー対象です。",
+  "plugins.triage.reviewSkip.reason.draft": "ドラフトのため、{source}ではスキップされます。",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "変更されたすべてのファイルが、{source}で無視されるパスに一致します。",
+  "plugins.triage.reviewSkip.source.baseCommit": "リポジトリのレビュールール",
+  "plugins.triage.reviewSkip.source.projectAutomation": "このオートメーション",
+  "plugins.triage.reviewSkip.author.human": "人",
+  "plugins.triage.reviewSkip.author.bot": "ボット",
+  "plugins.triage.reviewSkip.authors.human": "人",
+  "plugins.triage.reviewSkip.authors.bot": "ボット",
+  "plugins.triage.reviewSkip.authors.unsupported": "その他のアカウント",
+  "plugins.triage.reviewSkip.reviewAnyway": "それでもレビュー",
+  "plugins.triage.reviewSkip.editAutomation": "オートメーションを編集"
 }

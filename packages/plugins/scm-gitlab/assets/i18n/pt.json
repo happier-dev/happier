@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PRs e problemas",
   "plugins.gitlab.settings.sources.subtitle": "Escolha as contas e os projetos GitLab apresentados em PRs e problemas.",
   "plugins.gitlab.ui.mutations.failure.code": "Código",
-  "plugins.triage.readPartial": "Mostrando o que foi lido até agora"
+  "plugins.triage.readPartial": "Mostrando o que foi lido até agora",
+  "plugins.triage.reviewSkip.title": "Revisão ignorada",
+  "plugins.triage.reviewSkip.reason.baseRef": "A branch base {base} não é {patterns}, as branches revisadas segundo {source}.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "A branch base não é {patterns}, as branches revisadas segundo {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "O autor é {actual}, e segundo {source} só são revisadas solicitações de fusão de {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Segundo {source}, só são revisadas solicitações de fusão de {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "O GitLab não informou o tipo de conta deste autor, e segundo {source} só são revisadas solicitações de fusão de {allowed}.",
+  "plugins.triage.reviewSkip.reason.draft": "É um rascunho, e segundo {source} rascunhos são ignorados.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Todos os arquivos alterados correspondem a um caminho ignorado segundo {source}.",
+  "plugins.triage.reviewSkip.source.baseCommit": "as regras de revisão do repositório",
+  "plugins.triage.reviewSkip.source.projectAutomation": "esta automação",
+  "plugins.triage.reviewSkip.author.human": "uma pessoa",
+  "plugins.triage.reviewSkip.author.bot": "um bot",
+  "plugins.triage.reviewSkip.authors.human": "pessoas",
+  "plugins.triage.reviewSkip.authors.bot": "bots",
+  "plugins.triage.reviewSkip.authors.unsupported": "outras contas",
+  "plugins.triage.reviewSkip.reviewAnyway": "Revisar mesmo assim",
+  "plugins.triage.reviewSkip.editAutomation": "Editar a automação"
 }

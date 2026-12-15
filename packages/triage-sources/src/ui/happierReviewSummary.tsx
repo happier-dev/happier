@@ -13,29 +13,34 @@ import {
   usePluginTranslation,
   type HappierReviewSummaryHandle,
 } from '@happier-dev/plugin-ui/components';
-import { useTriageDetailReviewAnyway, useTriagePageRefresh } from '@happier-dev/triage-sources/ui';
+import { useTriagePageRefresh } from './activityAgent.js';
+import { useTriageDetailReviewAnyway } from './detailPanelNavigation.js';
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
-type GithubReviewSkipV1 = NonNullable<TriageDetailSurfaceInputV1['reviewSkip']>;
+type TriageReviewSkipSummaryV1 = NonNullable<TriageDetailSurfaceInputV1['reviewSkip']>;
 type Translate = ReturnType<typeof usePluginTranslation>;
 
 /**
- * The PR Overview's Review region: the latest skip Triage recorded for the observed head, then the admitted
- * Review it superseded, if any. An unbound PR opens no Review reader and draws nothing.
+ * A pull or merge request's Review region, shared by every forge: the latest skip Triage recorded for the
+ * observed head, then the admitted Review it superseded, if any. An unbound request opens no Review reader and
+ * draws nothing. A recorded draft skip steps aside once the forge says the request is no longer a draft.
  */
-export function GithubHappierReviewSummary({ admittedReview, observedHead, reviewSkip, draft }: Readonly<{
+export function TriageHappierReviewSummary({ admittedReview, observedHead, reviewSkip, draft, requestKind = 'pullRequest' }: Readonly<{
   admittedReview?: TriageDetailSurfaceInputV1['admittedReview'];
   observedHead?: string;
-  reviewSkip?: GithubReviewSkipV1;
+  reviewSkip?: TriageReviewSkipSummaryV1;
   draft?: boolean;
+  /** What the forge calls the request, for the skip sentence that names it (GitLab: merge requests). */
+  requestKind?: 'pullRequest' | 'mergeRequest';
 }>): React.ReactElement | null {
-  const skip = reviewSkip?.reason === 'draft' && draft !== true ? undefined : reviewSkip;
+  const skip = reviewSkip?.reason === 'draft' && draft === false ? undefined : reviewSkip;
   if (admittedReview === undefined && skip === undefined) return null;
   return (
     <>
-      {skip === undefined ? null : <SkippedReviewSummary skip={skip} />}
+      {skip === undefined ? null : <SkippedReviewSummary skip={skip} requestKind={requestKind} />}
       {admittedReview === undefined ? null : <AdmittedReviewSummary key={admittedReview.reviewId}
-        reviewId={admittedReview.reviewId} roundOrdinal={admittedReview.roundOrdinal} observedHead={observedHead} />}
+        reviewId={admittedReview.reviewId} roundOrdinal={admittedReview.roundOrdinal}
+        {...(observedHead === undefined ? {} : { observedHead })} />}
     </>
   );
 }
@@ -46,7 +51,7 @@ function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead }: Readonl
   const summary = React.useRef<HappierReviewSummaryHandle>(null);
   const refresh = React.useCallback(async () => { await summary.current?.refresh(); }, []);
   useTriagePageRefresh(refresh);
-  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{ roundOrdinal, observedHead }} />;
+  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{ roundOrdinal, ...(observedHead === undefined ? {} : { observedHead }) }} />;
 }
 
 /**
@@ -54,7 +59,7 @@ function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead }: Readonl
  * recorded reason as its one fact. Skipping is not a failure, so the sentence stays quiet. Review anyway is
  * the frame's own manual Review start; Edit the automation opens the Automation whose run asked.
  */
-function SkippedReviewSummary({ skip }: Readonly<{ skip: GithubReviewSkipV1 }>): React.ReactElement {
+function SkippedReviewSummary({ skip, requestKind }: Readonly<{ skip: TriageReviewSkipSummaryV1; requestKind: 'pullRequest' | 'mergeRequest' }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const { locale } = useSurfaceContext();
@@ -80,11 +85,11 @@ function SkippedReviewSummary({ skip }: Readonly<{ skip: GithubReviewSkipV1 }>):
     <>
       {reviewAnyway === null ? null : (
         <Button size="small" variant="secondary" onPress={reviewAnyway}
-          title={text('plugins.github.ui.reviewSkip.reviewAnyway', 'Review anyway')} />
+          title={text('plugins.triage.reviewSkip.reviewAnyway', 'Review anyway')} />
       )}
       {automationId === undefined ? null : (
         <Button size="small" variant="plain" onPress={() => { void editAutomation(); }}
-          title={text('plugins.github.ui.reviewSkip.editAutomation', 'Edit the automation')} />
+          title={text('plugins.triage.reviewSkip.editAutomation', 'Edit the automation')} />
       )}
     </>
   );
@@ -93,8 +98,8 @@ function SkippedReviewSummary({ skip }: Readonly<{ skip: GithubReviewSkipV1 }>):
       <Stack gap="small" style={{ paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
         paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx }}>
         <HappierReviewSummary heading={text('happier.plugin-ui.review.heading', 'Review')} subject={null}
-          glance={{ sentence: text('plugins.github.ui.reviewSkip.title', 'Review skipped'), tone: 'quiet',
-            facts: [describeReviewSkip(skip, text, locale)] }}
+          glance={{ sentence: text('plugins.triage.reviewSkip.title', 'Review skipped'), tone: 'quiet',
+            facts: [describeReviewSkip(skip, text, locale, requestKind)] }}
           rows={[]} reviewers="" actions={actions} />
       </Stack>
     </HappierPageSheet>
@@ -102,49 +107,58 @@ function SkippedReviewSummary({ skip }: Readonly<{ skip: GithubReviewSkipV1 }>):
 }
 
 /** The recorded reason in words, naming the rule field and where it was set; never a raw id. */
-function describeReviewSkip(skip: GithubReviewSkipV1, text: Translate, locale: string): string {
+function describeReviewSkip(skip: TriageReviewSkipSummaryV1, text: Translate, locale: string, requestKind: 'pullRequest' | 'mergeRequest'): string {
   const { rules, occurrence } = skip;
-  const source = (field: keyof GithubReviewSkipV1['rules']['provenance']) =>
+  const source = (field: keyof TriageReviewSkipSummaryV1['rules']['provenance']) =>
     rules.provenance[field] === 'projectAutomation'
-      ? text('plugins.github.ui.reviewSkip.source.projectAutomation', 'this automation')
-      : text('plugins.github.ui.reviewSkip.source.baseCommit', 'the repository’s review rules');
+      ? text('plugins.triage.reviewSkip.source.projectAutomation', 'this automation')
+      : text('plugins.triage.reviewSkip.source.baseCommit', 'the repository’s review rules');
   switch (skip.reason) {
     case 'baseRef': {
       const values = { patterns: formatDisjunction(rules.baseRefs ?? [], locale), source: source('baseRefs') };
       return occurrence.baseRef === undefined
-        ? text('plugins.github.ui.reviewSkip.reason.baseRefUnknown', 'The base branch isn’t {patterns}, the branches reviewed under {source}.', values)
-        : text('plugins.github.ui.reviewSkip.reason.baseRef', 'The base branch {base} isn’t {patterns}, the branches reviewed under {source}.',
+        ? text('plugins.triage.reviewSkip.reason.baseRefUnknown', 'The base branch isn’t {patterns}, the branches reviewed under {source}.', values)
+        : text('plugins.triage.reviewSkip.reason.baseRef', 'The base branch {base} isn’t {patterns}, the branches reviewed under {source}.',
           { ...values, base: occurrence.baseRef });
     }
     case 'authorKind': {
       const allowed = formatDisjunction((rules.authorKinds ?? []).map(kind => authorsWord(kind, text)), locale);
       const values = { allowed, source: source('authorKinds') };
+      // GitLab can leave an author unclassified; the sentence says so instead of describing the account.
+      if (requestKind === 'mergeRequest' && occurrence.authorKind === 'unsupported') {
+        return text('plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest',
+          'GitLab did not report this author’s account type, and only merge requests by {allowed} are reviewed under {source}.', values);
+      }
+      if (requestKind === 'mergeRequest') return occurrence.authorKind === undefined
+        ? text('plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest', 'Only merge requests by {allowed} are reviewed under {source}.', values)
+        : text('plugins.triage.reviewSkip.reason.authorKindMergeRequest', 'The author is {actual}, and only merge requests by {allowed} are reviewed under {source}.',
+          { ...values, actual: authorWord(occurrence.authorKind, text) });
       return occurrence.authorKind === undefined
-        ? text('plugins.github.ui.reviewSkip.reason.authorKindUnknown', 'Only pull requests by {allowed} are reviewed under {source}.', values)
-        : text('plugins.github.ui.reviewSkip.reason.authorKind', 'The author is {actual}, and only pull requests by {allowed} are reviewed under {source}.',
+        ? text('plugins.triage.reviewSkip.reason.authorKindUnknown', 'Only pull requests by {allowed} are reviewed under {source}.', values)
+        : text('plugins.triage.reviewSkip.reason.authorKind', 'The author is {actual}, and only pull requests by {allowed} are reviewed under {source}.',
           { ...values, actual: authorWord(occurrence.authorKind, text) });
     }
     case 'draft':
-      return text('plugins.github.ui.reviewSkip.reason.draft', 'It’s a draft, and drafts are skipped under {source}.', { source: source('skipDrafts') });
+      return text('plugins.triage.reviewSkip.reason.draft', 'It’s a draft, and drafts are skipped under {source}.', { source: source('skipDrafts') });
     case 'noReviewablePaths':
-      return text('plugins.github.ui.reviewSkip.reason.noReviewablePaths', 'Every changed file matches a path ignored under {source}.',
+      return text('plugins.triage.reviewSkip.reason.noReviewablePaths', 'Every changed file matches a path ignored under {source}.',
         { source: source('ignorePaths') });
   }
 }
 
-type AuthorKind = NonNullable<GithubReviewSkipV1['occurrence']['authorKind']>;
+type AuthorKind = NonNullable<TriageReviewSkipSummaryV1['occurrence']['authorKind']>;
 function authorWord(kind: AuthorKind, text: Translate): string {
   switch (kind) {
-    case 'human': return text('plugins.github.ui.reviewSkip.author.human', 'a person');
-    case 'bot': return text('plugins.github.ui.reviewSkip.author.bot', 'a bot');
-    case 'unsupported': return text('plugins.github.ui.reviewSkip.author.unsupported', 'an account Happier can’t classify');
+    case 'human': return text('plugins.triage.reviewSkip.author.human', 'a person');
+    case 'bot': return text('plugins.triage.reviewSkip.author.bot', 'a bot');
+    case 'unsupported': return text('plugins.triage.reviewSkip.author.unsupported', 'an account Happier can’t classify');
   }
 }
 function authorsWord(kind: AuthorKind, text: Translate): string {
   switch (kind) {
-    case 'human': return text('plugins.github.ui.reviewSkip.authors.human', 'people');
-    case 'bot': return text('plugins.github.ui.reviewSkip.authors.bot', 'bots');
-    case 'unsupported': return text('plugins.github.ui.reviewSkip.authors.unsupported', 'other accounts');
+    case 'human': return text('plugins.triage.reviewSkip.authors.human', 'people');
+    case 'bot': return text('plugins.triage.reviewSkip.authors.bot', 'bots');
+    case 'unsupported': return text('plugins.triage.reviewSkip.authors.unsupported', 'other accounts');
   }
 }
 

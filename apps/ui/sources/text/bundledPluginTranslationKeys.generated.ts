@@ -3354,23 +3354,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.reviewAwaited'
     | 'plugins.github.ui.reviewDecision'
     | 'plugins.github.ui.reviewRequestedFrom'
-    | 'plugins.github.ui.reviewSkip.author.bot'
-    | 'plugins.github.ui.reviewSkip.author.human'
-    | 'plugins.github.ui.reviewSkip.author.unsupported'
-    | 'plugins.github.ui.reviewSkip.authors.bot'
-    | 'plugins.github.ui.reviewSkip.authors.human'
-    | 'plugins.github.ui.reviewSkip.authors.unsupported'
-    | 'plugins.github.ui.reviewSkip.editAutomation'
-    | 'plugins.github.ui.reviewSkip.reason.authorKind'
-    | 'plugins.github.ui.reviewSkip.reason.authorKindUnknown'
-    | 'plugins.github.ui.reviewSkip.reason.baseRef'
-    | 'plugins.github.ui.reviewSkip.reason.baseRefUnknown'
-    | 'plugins.github.ui.reviewSkip.reason.draft'
-    | 'plugins.github.ui.reviewSkip.reason.noReviewablePaths'
-    | 'plugins.github.ui.reviewSkip.reviewAnyway'
-    | 'plugins.github.ui.reviewSkip.source.baseCommit'
-    | 'plugins.github.ui.reviewSkip.source.projectAutomation'
-    | 'plugins.github.ui.reviewSkip.title'
     | 'plugins.github.ui.reviewState.approved'
     | 'plugins.github.ui.reviewState.changes_requested'
     | 'plugins.github.ui.reviewState.commented'
@@ -4825,6 +4808,26 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.resource.unavailable'
     | 'plugins.triage.resource.unavailableDescription'
     | 'plugins.triage.review.relationNotRecorded'
+    | 'plugins.triage.reviewSkip.author.bot'
+    | 'plugins.triage.reviewSkip.author.human'
+    | 'plugins.triage.reviewSkip.author.unsupported'
+    | 'plugins.triage.reviewSkip.authors.bot'
+    | 'plugins.triage.reviewSkip.authors.human'
+    | 'plugins.triage.reviewSkip.authors.unsupported'
+    | 'plugins.triage.reviewSkip.editAutomation'
+    | 'plugins.triage.reviewSkip.reason.authorKind'
+    | 'plugins.triage.reviewSkip.reason.authorKindMergeRequest'
+    | 'plugins.triage.reviewSkip.reason.authorKindUnknown'
+    | 'plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest'
+    | 'plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest'
+    | 'plugins.triage.reviewSkip.reason.baseRef'
+    | 'plugins.triage.reviewSkip.reason.baseRefUnknown'
+    | 'plugins.triage.reviewSkip.reason.draft'
+    | 'plugins.triage.reviewSkip.reason.noReviewablePaths'
+    | 'plugins.triage.reviewSkip.reviewAnyway'
+    | 'plugins.triage.reviewSkip.source.baseCommit'
+    | 'plugins.triage.reviewSkip.source.projectAutomation'
+    | 'plugins.triage.reviewSkip.title'
     | 'plugins.triage.reviews.unavailable'
     | 'plugins.triage.sessionLinks.alreadyLinked'
     | 'plugins.triage.sessionLinks.approved'
@@ -9272,23 +9275,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.reviewAwaited",
   "plugins.github.ui.reviewDecision",
   "plugins.github.ui.reviewRequestedFrom",
-  "plugins.github.ui.reviewSkip.author.bot",
-  "plugins.github.ui.reviewSkip.author.human",
-  "plugins.github.ui.reviewSkip.author.unsupported",
-  "plugins.github.ui.reviewSkip.authors.bot",
-  "plugins.github.ui.reviewSkip.authors.human",
-  "plugins.github.ui.reviewSkip.authors.unsupported",
-  "plugins.github.ui.reviewSkip.editAutomation",
-  "plugins.github.ui.reviewSkip.reason.authorKind",
-  "plugins.github.ui.reviewSkip.reason.authorKindUnknown",
-  "plugins.github.ui.reviewSkip.reason.baseRef",
-  "plugins.github.ui.reviewSkip.reason.baseRefUnknown",
-  "plugins.github.ui.reviewSkip.reason.draft",
-  "plugins.github.ui.reviewSkip.reason.noReviewablePaths",
-  "plugins.github.ui.reviewSkip.reviewAnyway",
-  "plugins.github.ui.reviewSkip.source.baseCommit",
-  "plugins.github.ui.reviewSkip.source.projectAutomation",
-  "plugins.github.ui.reviewSkip.title",
   "plugins.github.ui.reviewState.approved",
   "plugins.github.ui.reviewState.changes_requested",
   "plugins.github.ui.reviewState.commented",
@@ -10743,6 +10729,26 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.resource.unavailable",
   "plugins.triage.resource.unavailableDescription",
   "plugins.triage.review.relationNotRecorded",
+  "plugins.triage.reviewSkip.author.bot",
+  "plugins.triage.reviewSkip.author.human",
+  "plugins.triage.reviewSkip.author.unsupported",
+  "plugins.triage.reviewSkip.authors.bot",
+  "plugins.triage.reviewSkip.authors.human",
+  "plugins.triage.reviewSkip.authors.unsupported",
+  "plugins.triage.reviewSkip.editAutomation",
+  "plugins.triage.reviewSkip.reason.authorKind",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest",
+  "plugins.triage.reviewSkip.reason.authorKindUnknown",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest",
+  "plugins.triage.reviewSkip.reason.baseRef",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown",
+  "plugins.triage.reviewSkip.reason.draft",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths",
+  "plugins.triage.reviewSkip.reviewAnyway",
+  "plugins.triage.reviewSkip.source.baseCommit",
+  "plugins.triage.reviewSkip.source.projectAutomation",
+  "plugins.triage.reviewSkip.title",
   "plugins.triage.reviews.unavailable",
   "plugins.triage.sessionLinks.alreadyLinked",
   "plugins.triage.sessionLinks.approved",

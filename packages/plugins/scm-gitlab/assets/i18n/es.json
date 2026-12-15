@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PR e incidencias",
   "plugins.gitlab.settings.sources.subtitle": "Elige qué cuentas y proyectos de GitLab aparecen en PR e incidencias.",
   "plugins.gitlab.ui.mutations.failure.code": "Código",
-  "plugins.triage.readPartial": "Mostrando lo leído hasta ahora"
+  "plugins.triage.readPartial": "Mostrando lo leído hasta ahora",
+  "plugins.triage.reviewSkip.title": "Revisión omitida",
+  "plugins.triage.reviewSkip.reason.baseRef": "La rama base {base} no es {patterns}, las ramas que se revisan según {source}.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "La rama base no es {patterns}, las ramas que se revisan según {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "El autor es {actual}, y según {source} solo se revisan solicitudes de fusión de {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Según {source}, solo se revisan solicitudes de fusión de {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab no indicó el tipo de cuenta de este autor, y según {source} solo se revisan solicitudes de fusión de {allowed}.",
+  "plugins.triage.reviewSkip.reason.draft": "Es un borrador, y según {source} los borradores se omiten.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Cada archivo modificado coincide con una ruta ignorada según {source}.",
+  "plugins.triage.reviewSkip.source.baseCommit": "las reglas de revisión del repositorio",
+  "plugins.triage.reviewSkip.source.projectAutomation": "esta automatización",
+  "plugins.triage.reviewSkip.author.human": "una persona",
+  "plugins.triage.reviewSkip.author.bot": "un bot",
+  "plugins.triage.reviewSkip.authors.human": "personas",
+  "plugins.triage.reviewSkip.authors.bot": "bots",
+  "plugins.triage.reviewSkip.authors.unsupported": "otras cuentas",
+  "plugins.triage.reviewSkip.reviewAnyway": "Revisar de todos modos",
+  "plugins.triage.reviewSkip.editAutomation": "Editar la automatización"
 }

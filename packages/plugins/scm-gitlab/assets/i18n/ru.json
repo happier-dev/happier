@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PR и задачи",
   "plugins.gitlab.settings.sources.subtitle": "Выберите учетные записи и проекты GitLab, которые будут отображаться в разделе PR и задач.",
   "plugins.gitlab.ui.mutations.failure.code": "Код",
-  "plugins.triage.readPartial": "Показано, что было прочитано"
+  "plugins.triage.readPartial": "Показано, что было прочитано",
+  "plugins.triage.reviewSkip.title": "Ревью пропущено",
+  "plugins.triage.reviewSkip.reason.baseRef": "Базовая ветка {base} — не {patterns}, то есть не ветка, которую проверяют согласно {source}.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "Базовая ветка — не {patterns}, то есть не ветка, которую проверяют согласно {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "Автор — {actual}, а согласно {source} проверяются только мерж-реквесты от {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Согласно {source} проверяются только мерж-реквесты от {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab не сообщил тип аккаунта этого автора, а согласно {source} проверяются только мерж-реквесты от {allowed}.",
+  "plugins.triage.reviewSkip.reason.draft": "Это черновик, а согласно {source} черновики пропускаются.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Каждый изменённый файл попадает под путь, игнорируемый согласно {source}.",
+  "plugins.triage.reviewSkip.source.baseCommit": "правилам ревью репозитория",
+  "plugins.triage.reviewSkip.source.projectAutomation": "этой автоматизации",
+  "plugins.triage.reviewSkip.author.human": "человек",
+  "plugins.triage.reviewSkip.author.bot": "бот",
+  "plugins.triage.reviewSkip.authors.human": "людей",
+  "plugins.triage.reviewSkip.authors.bot": "ботов",
+  "plugins.triage.reviewSkip.authors.unsupported": "других аккаунтов",
+  "plugins.triage.reviewSkip.reviewAnyway": "Всё равно проверить",
+  "plugins.triage.reviewSkip.editAutomation": "Изменить автоматизацию"
 }

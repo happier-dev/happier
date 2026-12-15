@@ -838,7 +838,7 @@ Review projection and localized words, then pass its result to the summary's
 Keep loading and unavailable presentation beside the summary, and use
 `host.openResource({ kind: 'artifact', artifactId: reviewId })` for its open
 action. When the containing item has no saved Review relation, omit the summary
-and its Resource subscription. The bundled [GitHub PR summary](../plugins/scm-github/src/ui/detail/happierReviewSummary.tsx)
+and its Resource subscription. The shared [pull and merge request summary](../triage-sources/src/ui/happierReviewSummary.tsx)
 demonstrates this composition.
 
 ### Bot identity and page layout (0.3 development source)

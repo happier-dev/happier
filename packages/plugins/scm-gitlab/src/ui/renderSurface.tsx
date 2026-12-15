@@ -32,7 +32,7 @@
 
 import * as React from 'react';
 import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
-import { TriageSourceReadFailureDetails } from '@happier-dev/triage-sources/ui';
+import { TriageHappierReviewSummary, TriageSourceReadFailureDetails } from '@happier-dev/triage-sources/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
@@ -44,8 +44,6 @@ import {
   Button,
   EmptyState,
   ErrorState,
-  HappierReviewSummaryHost,
-  type HappierReviewSummaryHandle,
   Item,
   ItemGroup,
   List,
@@ -472,8 +470,8 @@ function OverviewPanel({
               )}
             </Stack>
           )}
-        {input.observation.entryRef.kindId === 'merge-request' && input.admittedReview
-          ? <AdmittedHappierReviewSummary key={input.admittedReview.reviewId} binding={input.admittedReview}
+        {input.observation.entryRef.kindId === 'merge-request' && (input.admittedReview || input.reviewSkip)
+          ? <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip} requestKind="mergeRequest"
               observedHead={input.observation.snapshot.reviewRevision?.headSha} />
           : null}
         {story ? null : <GitlabMutationControls input={input} />}
@@ -1260,22 +1258,13 @@ function MergeRequestReviewHeader({ input, proposals, approvals }: Readonly<{
   const [publishing, setPublishing] = React.useState(false);
   return (
     <Stack gap="large">
-      {input.admittedReview && !publishing ? <AdmittedHappierReviewSummary key={input.admittedReview.reviewId}
-        binding={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} /> : null}
+      {input.admittedReview && !publishing ? <TriageHappierReviewSummary admittedReview={input.admittedReview}
+        observedHead={input.observation.snapshot.reviewRevision?.headSha} /> : null}
       <GitlabMergeRequestPublicationControls input={input} proposals={proposals} open={publishing} onOpenChange={setPublishing} />
       {publishing ? null : approvals === undefined
         ? <StandaloneApprovalsSection input={input} /> : <ApprovalsSection controller={approvals} />}
     </Stack>
   );
-}
-
-function AdmittedHappierReviewSummary({ binding, observedHead }: Readonly<{
-  binding: NonNullable<TriageDetailSurfaceInputV1['admittedReview']>; observedHead?: string;
-}>): React.ReactElement {
-  const summary = React.useRef<HappierReviewSummaryHandle>(null);
-  const refresh = React.useCallback(async () => { await summary.current?.refresh(); }, []);
-  useTriagePageRefresh(refresh);
-  return <HappierReviewSummaryHost ref={summary} reviewId={binding.reviewId} pullRequest={{ roundOrdinal: binding.roundOrdinal, observedHead }} />;
 }
 
 /** The non-host Reviews tab: the approvals and the discussions walk, on the shared stream. */

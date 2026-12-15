@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PRs & Tickets",
   "plugins.gitlab.settings.sources.subtitle": "Wähle aus, welche GitLab-Konten und -Projekte unter PRs & Tickets angezeigt werden.",
   "plugins.gitlab.ui.mutations.failure.code": "Code",
-  "plugins.triage.readPartial": "Bisher gelesene Inhalte werden angezeigt"
+  "plugins.triage.readPartial": "Bisher gelesene Inhalte werden angezeigt",
+  "plugins.triage.reviewSkip.title": "Review übersprungen",
+  "plugins.triage.reviewSkip.reason.baseRef": "Der Basis-Branch {base} ist nicht {patterns}, die Branches, die laut {source} geprüft werden.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "Der Basis-Branch ist nicht {patterns}, die Branches, die laut {source} geprüft werden.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "Der Autor ist {actual}, und laut {source} werden nur Merge Requests von {allowed} geprüft.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Laut {source} werden nur Merge Requests von {allowed} geprüft.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab hat den Kontotyp dieses Autors nicht gemeldet, und laut {source} werden nur Merge Requests von {allowed} geprüft.",
+  "plugins.triage.reviewSkip.reason.draft": "Es ist ein Entwurf, und laut {source} werden Entwürfe übersprungen.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Jede geänderte Datei passt zu einem Pfad, der laut {source} ignoriert wird.",
+  "plugins.triage.reviewSkip.source.baseCommit": "den Review-Regeln des Repositorys",
+  "plugins.triage.reviewSkip.source.projectAutomation": "dieser Automatisierung",
+  "plugins.triage.reviewSkip.author.human": "eine Person",
+  "plugins.triage.reviewSkip.author.bot": "ein Bot",
+  "plugins.triage.reviewSkip.authors.human": "Personen",
+  "plugins.triage.reviewSkip.authors.bot": "Bots",
+  "plugins.triage.reviewSkip.authors.unsupported": "anderen Konten",
+  "plugins.triage.reviewSkip.reviewAnyway": "Trotzdem prüfen",
+  "plugins.triage.reviewSkip.editAutomation": "Automatisierung bearbeiten"
 }

@@ -10,7 +10,7 @@ import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { GithubHappierReviewSummary } from '../../../../scm-github/src/ui/detail/happierReviewSummary.js';
+import { TriageHappierReviewSummary } from '@happier-dev/triage-sources/ui';
 import { TriageAgentStep, TriagePermissionCard } from './storyRail.js';
 
 /**
@@ -104,7 +104,7 @@ it('reads a selected PR Review once when the Overview has no linked Sessions, an
     return (
       <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration }}>
         <Button title="Refresh" onPress={() => setRefreshGeneration(previous => previous + 1)} />
-        <GithubHappierReviewSummary admittedReview={{ reviewId, roundOrdinal: 1 }} />
+        <TriageHappierReviewSummary admittedReview={{ reviewId, roundOrdinal: 1 }} />
         <TriageAgentStep sessions={[]} hasMore={false} live={{ status: 'ready', state: null }}
           reviewId={reviewId} reviewEntry={{ kind: 'pullRequest', url: 'https://example.test/pull/5' }} />
       </TriageActivityAgentProvider>

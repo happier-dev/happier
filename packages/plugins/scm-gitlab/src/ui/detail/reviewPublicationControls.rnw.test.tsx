@@ -381,6 +381,19 @@ describe('mounted GitLab Review publication controls', () => {
     expect(reads()[afterOverview]?.input).not.toHaveProperty('sessionId');
   });
 
+  it.each([
+    ['unsupported', 'human', 'GitLab did not report this author’s account type, and only merge requests by people are reviewed under the repository’s review rules.'],
+    ['bot', 'human', 'The author is a bot, and only merge requests by people are reviewed under the repository’s review rules.'],
+    ['human', 'bot', 'The author is a person, and only merge requests by bots are reviewed under the repository’s review rules.'],
+  ] as const)('says why Triage skipped this merge request’s Review, through the shared skip summary (author %s)', async (authorKind, reviewed, reason) => {
+    const rules = { authorKinds: [reviewed], ignorePaths: ['docs/**'], baseRevision: BASE,
+      provenance: { authorKinds: 'baseCommit', ignorePaths: 'projectAutomation' } } as const;
+    const detail = await mountRenderedDetail({ ...INPUT, panel: 'overview',
+      reviewSkip: { headSha: HEAD, reason: 'authorKind', rules, occurrence: { authorKind } } } as TriageDetailSurfaceInputV1);
+    await expect(detail.getByText('Review skipped')).resolves.toBeDefined();
+    await expect(detail.getByText(reason)).resolves.toBeDefined();
+  });
+
   it.each(['overview', 'activity'] as const)('opens the admitted persisted finding through the production merge request summary and shared body (%s)', async panel => {
     const detail = await mountRenderedDetail({ ...INPUT, panel,
       admittedReview: { reviewId: 'embedded-review', roundOrdinal: 1 } });

@@ -378,5 +378,22 @@
   "plugins.gitlab.settings.sources": "PR i incidències",
   "plugins.gitlab.settings.sources.subtitle": "Tria els comptes i projectes de GitLab que es mostren a PR i incidències.",
   "plugins.gitlab.ui.mutations.failure.code": "Codi",
-  "plugins.triage.readPartial": "Mostrant el que s'ha llegit fins avui"
+  "plugins.triage.readPartial": "Mostrant el que s'ha llegit fins avui",
+  "plugins.triage.reviewSkip.title": "Revisió omesa",
+  "plugins.triage.reviewSkip.reason.baseRef": "La branca base {base} no és {patterns}, les branques que es revisen segons {source}.",
+  "plugins.triage.reviewSkip.reason.baseRefUnknown": "La branca base no és {patterns}, les branques que es revisen segons {source}.",
+  "plugins.triage.reviewSkip.reason.authorKindMergeRequest": "L’autor és {actual}, i segons {source} només es revisen peticions de fusió de {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnknownMergeRequest": "Segons {source}, només es revisen peticions de fusió de {allowed}.",
+  "plugins.triage.reviewSkip.reason.authorKindUnreportedMergeRequest": "GitLab no ha indicat el tipus de compte d’aquest autor, i segons {source} només es revisen peticions de fusió de {allowed}.",
+  "plugins.triage.reviewSkip.reason.draft": "És un esborrany, i segons {source} els esborranys s’ometen.",
+  "plugins.triage.reviewSkip.reason.noReviewablePaths": "Cada fitxer modificat coincideix amb un camí ignorat segons {source}.",
+  "plugins.triage.reviewSkip.source.baseCommit": "les regles de revisió del repositori",
+  "plugins.triage.reviewSkip.source.projectAutomation": "aquesta automatització",
+  "plugins.triage.reviewSkip.author.human": "una persona",
+  "plugins.triage.reviewSkip.author.bot": "un bot",
+  "plugins.triage.reviewSkip.authors.human": "persones",
+  "plugins.triage.reviewSkip.authors.bot": "bots",
+  "plugins.triage.reviewSkip.authors.unsupported": "altres comptes",
+  "plugins.triage.reviewSkip.reviewAnyway": "Revisa igualment",
+  "plugins.triage.reviewSkip.editAutomation": "Edita l’automatització"
 }
