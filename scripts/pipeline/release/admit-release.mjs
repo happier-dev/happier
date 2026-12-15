@@ -10,6 +10,7 @@ import { resolveSourceBumpPlan } from './resolve-bump-plan.mjs';
 import { RELEASE_PRODUCT_MANIFESTS, resolveReleaseGraphProducts } from './release-graph.mjs';
 import { releaseTargets } from './component-registry.mjs';
 import { selectsMobileNative } from './lib/ui-release-selection.mjs';
+import { resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { resolvePublishedCandidate, validateCandidateVersions } from './verify-release-candidate-identity.mjs';
 import { assertCliCiWaiver, resolveReleaseCiWaiver, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs, validateReleaseOverrideReason } from './validate-release-dispatch.mjs';
 import { requiredReleaseCiLanes, verifyCanonicalCiEvidence } from './verify-existing-ci.mjs';
@@ -104,7 +105,7 @@ function assertNoHostedCoordinator(repository, environment) {
   if (overlap) throw new Error(`[release] a hosted coordinator is already running for ${environment}`);
 }
 
-async function admitExactRelease(input, { validateSource } = {}) {
+async function admitExactRelease(input, { validateSource, devRollingSources } = {}) {
   const { entry, repository, environment, sourceSha, repoRoot, controlSha } = input;
   const ciRunId = String(input.ciRunId ?? '');
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repository) || !SHA.test(sourceSha)) {
@@ -165,6 +166,18 @@ async function admitExactRelease(input, { validateSource } = {}) {
     repoRoot, remoteUrl: 'origin', sourceRef: hotfix ? promotionSourceRef : `refs/heads/${promotionSourceRef}`,
     authorizedSha: sourceSha, allowSourceAncestor: true,
   });
+  if (dev && !nodeIngress) {
+    const rollingSources = devRollingSources ?? resolveDevReleasePlanningRefs(repoRoot).rollingSources;
+    for (const sha of new Set(rollingSources.filter(Boolean))) {
+      if (sha === source.sha) continue;
+      try {
+        execFileSync('git', ['merge-base', '--is-ancestor', sha, source.sha], { cwd: repoRoot, stdio: 'pipe' });
+      } catch (error) {
+        if (error.status !== 1) throw error;
+        throw new Error(`[release] refusing a non-forward dev promotion from ${sha} to ${source.sha}`);
+      }
+    }
+  }
   const ci = ciWaiver ? null : await verifyCanonicalCiEvidence({
     repository, sourceSha: source.sha, sourceBranch, runId: ciRunId,
     sourceProfile: input.ciSourceProfile ?? input.profile, requiredLanes: requiredReleaseCiLanes(input.profile), requiredGates: input.requiredGates,
@@ -277,5 +290,3 @@ export async function admitNpmRelease(input, { resolveCandidate = resolvePublish
   }));
   return { tag, versions };
 }
-
-/** @param {Record<string, string | undefined>} env */

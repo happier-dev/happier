@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // @ts-check
 
-import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { assertReleaseRingActive } from './lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
-import { analyzeHotfixRelease, resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
+import { resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
 import { resolvePackagePublicationTargets } from './resolve-bump-plan.mjs';
 import { releaseTargets } from './component-registry.mjs';
 import { validateReleaseValidationRefinements } from '../release-validation/resolve-validation-plan.mjs';
@@ -207,24 +206,24 @@ export function validateReleaseDispatchFromEnvironment(env) {
     overrideReason: env.OVERRIDE_REASON,
   });
   return { ...result, forceDeploy: env.FORCE_DEPLOY === 'true',
-    publishUiWeb: env.VALIDATION_PROFILE === 'hotfix' && env.RELEASE_DISPATCH_ADMITTED !== 'true'
+    publishUiWeb: env.VALIDATION_PROFILE === 'hotfix'
       ? env.HOTFIX_PUBLISH_UI_WEB === 'true' : env.PUBLISH_UI_WEB !== 'false' };
 }
 
-/** Hosted admission uses the same canonical analysis as the public planner. */
-export async function admitHostedReleaseDispatch(env, repositoryRoot = process.cwd()) {
+/** Hosted admission consumes the analysis from the read-only runner. */
+export function admitHostedReleaseDispatch(env, { repositoryRoot, hotfixAnalysis }) {
   const result = validateReleaseDispatchFromEnvironment(env);
-  if (env.VALIDATION_PROFILE !== 'hotfix' || env.RELEASE_DISPATCH_ADMITTED === 'true') return {
-    ...result, baseSha: text(env.PLANNING_BASE_SHA) || (env.RELEASE_DISPATCH_ADMITTED === 'true' ? ''
-      : resolveRemoteReleasePlanningRefs({repoRoot: repositoryRoot, branchNames: [result.baseRef], tagPrefixes: []}).branches[result.baseRef]),
-    uiExpoAction: text(env.UI_EXPO_ACTION) || 'none',
-    desktopMode: text(env.DESKTOP_MODE) || 'none',
+  if (env.VALIDATION_PROFILE !== 'hotfix') return {
+    ...result,
+    baseSha: resolveRemoteReleasePlanningRefs({ repoRoot: repositoryRoot, branchNames: [result.baseRef], tagPrefixes: [] }).branches[result.baseRef],
   };
-  const source = await resolveAuthorizedReleaseSource({
-    repoRoot: repositoryRoot, remoteUrl: 'origin', sourceRef: result.sourceRef,
-    authorizedSha: text(env.AUTHORIZED_PROMOTION_SOURCE_SHA), allowSourceAncestor: true,
-  });
-  const analysis = await analyzeHotfixRelease({ repositoryRoot, baseRef: result.baseRef, head: source.sha, repository: env.GITHUB_REPOSITORY });
-  return { ...result, baseSha: analysis.base, ...resolveHotfixReleasePlan(analysis, result.deployTargets, {uiExpoAction: text(env.UI_EXPO_ACTION), desktopMode: text(env.DESKTOP_MODE),
-    prepared: Boolean(text(env.HMAINT_OPERATION_ID)), publishUiWeb: result.publishUiWeb }) };
+  if (!hotfixAnalysis) throw new Error('[release] missing isolated hotfix analysis');
+  const analysis = JSON.parse(hotfixAnalysis);
+  if (analysis?.head !== result.sourceRef || analysis.baseRef !== result.baseRef || !SHA.test(analysis.base)) {
+    throw new Error('[release] isolated hotfix analysis does not match the authorized source SHA and base ref');
+  }
+  return { ...result, baseSha: analysis.base, ...resolveHotfixReleasePlan(analysis, result.deployTargets, {
+    uiExpoAction: result.uiExpoAction, desktopMode: result.desktopMode,
+    prepared: Boolean(text(env.HMAINT_OPERATION_ID)), publishUiWeb: result.publishUiWeb,
+  }) };
 }

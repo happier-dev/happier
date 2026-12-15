@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { admitRelease } from './admit-release.mjs';
+import { validateReleaseDispatchFromEnvironment } from './validate-release-dispatch.mjs';
+import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
 
 const base = {
   sourceSha: 'a'.repeat(40),
@@ -132,7 +134,6 @@ test('a valid approved intent cannot admit different local control or source byt
 });
 
 test('stable resume admits exact immutable versions already on main without waiving fresh version checks', async (t) => {
-  const { resolveSourceBumpPlan } = await import('./resolve-bump-plan.mjs');
   const { execFileSync } = await import('node:child_process');
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
@@ -150,10 +151,36 @@ test('stable resume admits exact immutable versions already on main without waiv
   git('add', 'apps', 'packages');
   git('commit', '-qm', 'already promoted');
   git('remote', 'add', 'origin', repoRoot);
-  const input = { repoRoot, environment: 'production', sourceSha: git('rev-parse', 'HEAD'),
-    dispatch: { baseRef: 'main', deployTargets: ['cli', 'stack', 'server_runner'], uiExpoAction: 'none', desktopMode: 'none' } };
-  assert.throws(() => resolveSourceBumpPlan(input), /without a version change/u);
-  const { bumpPlan } = resolveSourceBumpPlan({ ...input, resumeVersions: { cli: '1.2.3', stack: '1.2.3', server: '1.2.3' } });
+  const sourceSha = git('rev-parse', 'HEAD');
+  const repository = 'happier-dev/happier';
+  const classifiers = ['ui', 'server', 'cli', 'stack', 'ui_e2e', 'server_db_contract', 'release_contracts',
+    'installers_smoke', 'binary_smoke', 'cli_daemon_e2e', 'e2e_core', 'typecheck'];
+  const run = { id: 21, head_sha: sourceSha, head_branch: 'dev', head_repository: { full_name: repository },
+    path: '.github/workflows/tests.yml', event: 'push', status: 'completed', conclusion: 'success' };
+  const summary = { schemaVersion: 1, runId: '21', sourceSha, failures: [], lanes: [
+    ...DEFAULT_RELEASE_CI_LANES.map((id) => ({ id, result: 'success', ...(id === 'ci_plan' && {
+      outputs: Object.fromEntries(classifiers.map((name) => [`run_${name}`, 'false'])),
+    }) })),
+  ] };
+  writeFileSync(join(repoRoot, 'gh'), `#!/usr/bin/env node
+if (process.argv[2] === 'api') console.log(JSON.stringify(${JSON.stringify(run)}));
+else if (process.argv[2] === 'run' && process.argv[3] === 'download') {
+  require('node:fs').writeFileSync(require('node:path').join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(${JSON.stringify(summary)}));
+} else process.exit(91);
+`, { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${repoRoot}:${oldPath}`;
+  t.after(() => { process.env.PATH = oldPath; });
+  git('branch', 'dev');
+  const dispatch = validateReleaseDispatchFromEnvironment({
+    ENVIRONMENT: 'production', VALIDATION_PROFILE: 'stable', CONFIRM: 'release dev to main',
+    DEPLOY_TARGETS: 'cli,stack,server_runner', AUTHORIZED_PROMOTION_SOURCE_SHA: sourceSha, RELEASE_NOTES_ID: 'fixture',
+  });
+  const input = { repoRoot, repository, environment: 'production', sourceSha, profile: 'stable',
+    entry: 'hosted', ciRunId: '21', dispatch,
+    sourceValidation: { validatedSourceSha: sourceSha, sourceContractsResult: 'success' } };
+  await assert.rejects(admitRelease(input), /without a version change/u);
+  const { bumpPlan } = await admitRelease({ ...input, resumeVersions: { cli: '1.2.3', stack: '1.2.3', server: '1.2.3' } });
   assert.equal(bumpPlan.publish_cli, true);
   assert.equal(bumpPlan.publish_stack, true);
   assert.equal(bumpPlan.publish_server_runtime_needed, true);

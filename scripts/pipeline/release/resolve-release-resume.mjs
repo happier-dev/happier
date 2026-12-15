@@ -349,14 +349,8 @@ function resolveOperationResume({ status: value, expected }) {
   const observed = Object.create(null);
   const completed = Object.create(null);
   const hostedRuns = Object.create(null);
-  let risks = status.verificationRisks;
   for (const surface of status.surfaces) {
     const id = requiredString(surface.id, 'resume node ID');
-    // Pre-cutover checkpoints stored the risks on a no-op status node.
-    if (id === 'terminal:status') {
-      risks ??= surface.identity?.verificationRisks;
-      continue;
-    }
     if (Object.hasOwn(observed, id)) throw new Error(`[release] duplicate node in local status: ${id}`);
     const identity = asRecord(surface.identity ?? {}, 'resume node identity');
     observed[id] = { result: surface.result, identity };
@@ -371,8 +365,36 @@ function resolveOperationResume({ status: value, expected }) {
       hostedRuns[id] = hostedRun;
     }
   }
-  const verificationRisks = risks === undefined ? undefined : parseReleaseVerificationRisks(risks);
+  const verificationRisks = status.verificationRisks === undefined ? undefined : parseReleaseVerificationRisks(status.verificationRisks);
   return { sourceSha, controlSha, ciRunId, verificationRisks, nodeIds: Object.keys(observed), completed, hostedRuns, observed };
+}
+
+function validateHostedResumeStatus(value, run, expected) {
+  const status = asRecord(value, 'resume status');
+  if (status.schemaVersion !== 1 || status.kind !== 'happier.release-status.v1') {
+    throw new Error('[release] resume status uses an unsupported schema');
+  }
+  if (status.channel !== expected.channel) {
+    throw new Error('[release] resume status channel does not match the requested channel');
+  }
+  const statusSourceSha = requiredSha(status.sourceSha, 'resume status source SHA');
+  if (expected.sourceSha && statusSourceSha !== requiredSha(expected.sourceSha, 'expected source SHA')) {
+    throw new Error('[release] resume status source SHA does not match the authorized source SHA');
+  }
+  const statusRun = asRecord(status.run, 'resume status run');
+  const originRun = asRecord(run, 'origin run');
+  if (statusRun.id !== originRun.id || statusRun.url !== originRun.html_url) {
+    throw new Error('[release] resume status run identity does not match the origin run');
+  }
+  const statusOperationId = status.operationId === undefined ? '' : requiredString(status.operationId, 'resume status operation');
+  const expectedOperationId = expected.operationId ?? '';
+  if (statusOperationId !== expectedOperationId) {
+    throw new Error('[release] resume status operation does not match the requested operation');
+  }
+  if (!Array.isArray(status.surfaces)) {
+    throw new Error('[release] resume status surfaces must be an array');
+  }
+  return { status, statusSourceSha, originRun, expectedOperationId };
 }
 
 export function resolveReleaseResume(input) {
@@ -387,32 +409,9 @@ export function resolveReleaseResume(input) {
   if (downloadedDigest !== inspected.artifactDigest) {
     throw new Error('[release] downloaded resume status artifact digest does not match GitHub metadata');
   }
-  const status = asRecord(input.status, 'resume status');
-  if (status.schemaVersion !== 1 || status.kind !== 'happier.release-status.v1') {
-    throw new Error('[release] resume status uses an unsupported schema');
-  }
-  if (status.channel !== input.expected.channel) {
-    throw new Error('[release] resume status channel does not match the requested channel');
-  }
-  const statusSourceSha = requiredSha(status.sourceSha, 'resume status source SHA');
-  if (input.expected.sourceSha && statusSourceSha !== requiredSha(input.expected.sourceSha, 'expected source SHA')) {
-    throw new Error('[release] resume status source SHA does not match the authorized source SHA');
-  }
-  const statusRun = asRecord(status.run, 'resume status run');
-  const originRun = asRecord(input.originRun, 'origin run');
+  const { status, statusSourceSha, originRun, expectedOperationId } = validateHostedResumeStatus(input.status, input.originRun, input.expected);
   /** @type {number | undefined} */
   let desktopOriginRunId;
-  if (statusRun.id !== originRun.id || statusRun.url !== originRun.html_url) {
-    throw new Error('[release] resume status run identity does not match the origin run');
-  }
-  const statusOperationId = status.operationId === undefined ? '' : requiredString(status.operationId, 'resume status operation');
-  const expectedOperationId = input.expected.operationId ?? '';
-  if (statusOperationId !== expectedOperationId) {
-    throw new Error('[release] resume status operation does not match the requested operation');
-  }
-  if (!Array.isArray(status.surfaces)) {
-    throw new Error('[release] resume status surfaces must be an array');
-  }
 
   /** @type {Record<'cli' | 'stack' | 'server' | 'ui-web', string>} */
   const versions = { cli: '', stack: '', server: '', 'ui-web': '' };
@@ -672,6 +671,11 @@ export async function readHostedReleaseResume({ repository, channel, runId, sour
     await downloadReleaseResumeArtifact({ repository, artifactId: inspected.artifactId,
       digest: inspected.artifactDigest, archivePath, capture });
     const status = JSON.parse(String(capture('unzip', ['-p', archivePath, 'release-status.json'], { encoding: 'utf8' })));
+    if (!graph && operationId && status?.terminal === 'failed' && status.surfaces?.length === 1
+        && status.surfaces[0]?.id === 'source_ci_admission') {
+      validateHostedResumeStatus(status, originRun, expected);
+      return {};
+    }
     const jobs = api(`${route}/jobs?filter=latest&per_page=50`, true);
     return { legacy: resolveReleaseResume({ originRun, artifacts, status, jobs,
       downloadedDigest: inspected.artifactDigest, expected,

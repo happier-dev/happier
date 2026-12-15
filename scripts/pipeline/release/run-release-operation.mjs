@@ -210,18 +210,17 @@ function hostedAdmissionStatus(request, env, id, result) {
 }
 
 export async function writeHostedReleaseStatus({ operationDir, env }) {
+  const request = env.INPUTS && hostedReleaseIdentityFromEnvironment(env);
   const file = join(operationDir, 'release-status.json');
   if (existsSync(file)) {
     const status = await readJson(file);
-    const request = env.INPUTS && hostedReleaseIdentityFromEnvironment(env);
     if (request) status.run.name = hostedRunIdentity(request, env).name;
-    await writePublicReleaseStatus(operationDir, status);
+    if (!request?.dryRun) await writePublicReleaseStatus(operationDir, status);
     const summary = renderHostedReleaseSummary(status);
     if (summary) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
-  } else if (env.INPUTS && !existsSync(join(operationDir, 'public', 'release-status.json'))) {
+  } else if (request && !request.dryRun && !existsSync(join(operationDir, 'public', 'release-status.json'))) {
     // Admission may fail before the runner can checkpoint. A bound hmaint
     // request still has enough identity to report that failure.
-    const request = hostedReleaseIdentityFromEnvironment(env);
     if (operationPattern.test(request.operationId ?? '') && /^[0-9a-f]{40}$/u.test(request.sourceSha ?? '') && request.environment) {
       await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(request, env, 'source_ci_admission', 'failed'));
     }
@@ -277,6 +276,7 @@ export async function runReleaseOperation(input, {
 }) {
   let hostedStatus = null;
   let legacy;
+  let devRollingSources;
   if (mode === 'hosted') {
     const { repository, environment: channel } = input;
     const rerun = { id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT) };
@@ -290,7 +290,7 @@ export async function runReleaseOperation(input, {
     }
   }
   if (mode === 'hosted' && input.inputs) {
-    input = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy });
+    ({ devRollingSources, ...input } = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy }));
     if (input.skip) {
       console.log(input.skip);
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, input.skip + '\n');
@@ -397,7 +397,7 @@ export async function runReleaseOperation(input, {
         ciRunId: input.ciRunId || resume?.ciRunId,
         sourceSha: input.sourceSha || resume?.sourceSha,
         controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
-      }, { validateSource });
+      }, { validateSource, devRollingSources });
       if (mode === 'hosted') {
         const identity = hostedRunIdentity(input, process.env);
         // Manual and nightly checkpoints use a synthetic operation ID, which

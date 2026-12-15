@@ -136,3 +136,10 @@ export function resolveRemoteReleasePlanningRefs(opts) {
 
   return { branches, tags };
 }
+
+/** @param {string} repoRoot */
+export function resolveDevReleasePlanningRefs(repoRoot) {
+  const rollingRefs = ['cli', 'stack', 'server', 'ui-web'].map((product) => `${product}-dev`);
+  const { branches, tags } = resolveRemoteReleasePlanningRefs({ repoRoot, branchNames: ['dev'], tagPrefixes: rollingRefs });
+  return { head: branches.dev, rollingSources: rollingRefs.map((ref) => tags[ref]) };
+}

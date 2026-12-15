@@ -37,9 +37,9 @@ test('hotfix pushes always produce contracts and classifier-selected source lane
 
 test('hotfix preflight prepares cached package-manager downloads before exact native comparison without a competing 15-minute cutoff', async () => {
   const {jobs} = await workflow('release.yml');
-  const preflight = jobs.coordinator;
+  const preflight = jobs.hotfix_analysis;
   assert.equal(preflight.steps.some(step => /^actions\/cache(?:@|\/save@)/u.test(step.uses ?? '')), false, 'admission may restore caches but must never persist snapshot writes');
-  const dispatch = preflight.steps.findIndex(step => step.id === 'run');
+  const dispatch = preflight.steps.findIndex(step => step.id === 'analyze');
   const corepack = preflight.steps.findIndex(step => step.uses === './.github/actions/enable-corepack-yarn');
   const cache = preflight.steps.findIndex(step => step.uses?.startsWith('actions/cache/restore@'));
   assert.ok(corepack >= 0 && corepack < dispatch);

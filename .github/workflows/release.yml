@@ -165,9 +165,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  hotfix_analysis:
+    name: Analyze hotfix scope and native baselines
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.nodes == '' && inputs.channel != 'dev' && inputs.validation_profile == 'hotfix' }}
+    outputs:
+      analysis: ${{ steps.analyze.outputs.analysis }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout trusted workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Bind analysis to trusted workflow control
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          REQUESTED_CONTROL_SHA: ${{ inputs.workflow_control_sha }}
+          CONTROL_SHA: ${{ job.workflow_sha }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: node scripts/pipeline/release/prepare-hosted-release.mjs --check-control
+      - uses: ./.github/actions/enable-corepack-yarn
+      - name: Locate native comparison downloads
+        id: downloads
+        run: echo "path=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
+      - name: Restore native comparison dependency downloads
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.downloads.outputs.path }}
+          key: yarn-downloads-v2-${{ runner.os }}-${{ hashFiles('yarn.lock', '.yarnrc*') }}
+          restore-keys: yarn-downloads-v2-${{ runner.os }}-
+      - name: Analyze the exact hotfix candidate
+        id: analyze
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUTS: ${{ toJSON(inputs) }}
+        run: node scripts/pipeline/release/prepare-hosted-release.mjs --analyze-hotfix
+
   coordinator:
     name: Run the release graph
-    if: ${{ inputs.nodes == '' }}
+    needs: [hotfix_analysis]
+    # A failed analysis still gets the bound admission-failure status.
+    if: ${{ !cancelled() && inputs.nodes == '' }}
     environment: release-shared
     runs-on: ubuntu-24.04
     permissions:
@@ -198,18 +245,6 @@ jobs:
           team_slug: release-admins
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-      - uses: ./.github/actions/enable-corepack-yarn
-      - name: Locate native comparison downloads
-        if: inputs.validation_profile == 'hotfix'
-        id: downloads
-        run: echo "path=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
-      - name: Restore native comparison dependency downloads
-        if: inputs.validation_profile == 'hotfix'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ steps.downloads.outputs.path }}
-          key: yarn-downloads-v2-${{ runner.os }}-${{ hashFiles('yarn.lock', '.yarnrc*') }}
-          restore-keys: yarn-downloads-v2-${{ runner.os }}-
       - name: Execute the release graph
         id: run
         env:
@@ -218,6 +253,7 @@ jobs:
           RELEASE_BOT_PRIVATE_KEY: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
           INPUTS: ${{ toJSON(inputs) }}
           CONTROL_SHA: ${{ job.workflow_sha }}
+          HOTFIX_ANALYSIS: ${{ needs.hotfix_analysis.result == 'success' && needs.hotfix_analysis.outputs.analysis || '' }}
           RELEASE_SYNC_DEV_FROM_MAIN: ${{ vars.RELEASE_SYNC_DEV_FROM_MAIN }}
         run: node scripts/pipeline/run.mjs release --run hosted --out "$RUNNER_TEMP/release-operation"
       - name: Project recorded release outcomes
@@ -226,7 +262,7 @@ jobs:
           INPUTS: ${{ toJSON(inputs) }}
         run: node scripts/pipeline/run.mjs release --run hosted --project-status --out "$RUNNER_TEMP/release-operation"
       - name: Upload maintainer release status
-        if: always()
+        if: ${{ always() && inputs.dry_run != true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ (github.event_name == 'schedule' || inputs.channel == 'dev') && 'happier-release-status-dev' || 'happier-release-status' }}

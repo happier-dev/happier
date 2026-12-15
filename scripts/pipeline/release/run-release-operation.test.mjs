@@ -13,7 +13,7 @@ import { planGraph, RELEASE_NODES, resolveReleaseGraphProducts } from './release
 import { runRelease } from './release-runner.mjs';
 import { createReleaseNodeExecutor } from './release-node.mjs';
 import { resolveReleaseResume } from './resolve-release-resume.mjs';
-import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedReleaseRequestFromEnvironment, projectHostedReleaseNodeInputs, runHostedNodes, writeHostedReleaseStatus } from './run-release-operation.mjs';
+import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedReleaseRequestFromEnvironment, projectHostedReleaseNodeInputs, runHostedNodes, runReleaseOperation, writeHostedReleaseStatus } from './run-release-operation.mjs';
 import { prepareHostedRelease } from './prepare-hosted-release.mjs';
 import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
 
@@ -151,6 +151,32 @@ test('hosted admission failure still publishes the bound hmaint verdict', async 
   await assert.rejects(readFile(join(operationDir, 'release-status.json')), { code: 'ENOENT' });
 });
 
+test('a hosted dry run can render its graph without publishing an hmaint verdict', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-public-dry-run-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const repository = 'happier-dev/happier';
+  const operationId = 'rel_dry_run_fixture';
+  const sourceSha = 'a'.repeat(40);
+  const summary = join(operationDir, 'summary');
+  const env = {
+    GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: '147', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_STEP_SUMMARY: summary,
+    INPUTS: JSON.stringify({ environment: 'production', dry_run: true,
+      authorized_promotion_source_sha: sourceSha, hmaint_operation_id: operationId, hmaint_attempt_id: 'attempt_1' }),
+  };
+  await writeHostedReleaseStatus({ operationDir, env });
+  await assert.rejects(readFile(join(operationDir, 'public', 'release-status.json')), { code: 'ENOENT' });
+  await runRelease({
+    mode: 'hosted', dryRun: true, operationDir,
+    admit: () => ({ environment: 'production', profile: 'hotfix', sourceSha, operationId,
+      bumpPlan: { publish_cli_binaries: true }, versions: { cli: '1.2.3' },
+      run: { id: 147, name: operationId, url: `https://github.com/${repository}/actions/runs/147`, controlSha: sourceSha, ciRunId: '23' } }),
+    dispatch: async (nodes) => Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha }])),
+  });
+  assert.equal(JSON.parse(await readFile(join(operationDir, 'release-status.json'), 'utf8')).terminal, 'complete');
+  await writeHostedReleaseStatus({ operationDir, env });
+  await assert.rejects(readFile(join(operationDir, 'public', 'release-status.json')), { code: 'ENOENT' });
+});
+
 test('approved production CI waivers run server-only and web-only releases through hosted admission and node ingress, never locally', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'release-ci-waiver-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -266,6 +292,28 @@ test('approved production CI waivers run server-only and web-only releases throu
       assert.equal(hosted.sourceBinarySmokeValidated, false);
     });
   }
+  await t.test('the hosted operation records waived validation suite IDs and the reason', async () => {
+    const summary = join(dir, 'waiver-summary');
+    t.mock.method(console, 'log', () => {});
+    for (const [key, value] of Object.entries({ GITHUB_STEP_SUMMARY: summary, GITHUB_RUN_ID: '147', GITHUB_RUN_ATTEMPT: '1' })) {
+      const old = process.env[key];
+      process.env[key] = value;
+      t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+    }
+    const env = {
+      GITHUB_REPOSITORY: repository, GITHUB_REF_NAME: 'dev', CONTROL_SHA: sha,
+      INPUTS: JSON.stringify({ environment: 'production', validation_profile: 'stable', confirm: 'release dev to main',
+        authorized_promotion_source_sha: sha, deploy_targets: 'docs', waive_ci: true,
+        hmaint_operation_id: operationId, hmaint_attempt_id: 'attempt_1', release_notes_id: 'fixture',
+        waive_validation_suites: 'cli-update', override_reason: reason, dry_run: true }),
+    };
+    await runReleaseOperation({ ...hostedReleaseRequestFromEnvironment(env),
+      sourceValidation: { validatedSourceSha: sha, sourceContractsResult: 'success', gates: { trustRoots: 'success' } },
+    }, { repoRoot: root, mode: 'hosted', operationDir: join(dir, 'waiver-report-operation') });
+    const text = await readFile(summary, 'utf8');
+    assert.ok(text.includes('cli-update'));
+    assert.ok(text.includes(reason));
+  });
   await t.test('refusals', async () => {
     await assert.rejects(admitRelease({ ...localRequest('server_runner'), resumeNodeIds: ['cli:validate'] }),
       /waive_ci cannot be used when CLI is selected/);
@@ -505,10 +553,11 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
   }
   git('init', '-b', 'main');
   const packageVersion = (version) => JSON.stringify({ version });
+  const nativeInstall = join(dir, 'native-install');
   const baseSha = await commit({
     'apps/ui/package.json': JSON.stringify({ version: '1.2.3', happierExpoRuntimeVersion: 'runtime' }),
     'apps/ui/eas.json': JSON.stringify({ build: { production: {} } }),
-    'scripts/ci/yarn-install-with-retry.sh': '#!/bin/sh\nexit 0\n',
+    'scripts/ci/yarn-install-with-retry.sh': `#!/bin/sh\ntouch '${nativeInstall}'\n`,
     'apps/cli/package.json': packageVersion('1.2.3'),
     'apps/stack/package.json': packageVersion('1.2.3'),
     'apps/ui/CHANGELOG.md': '## Release fixture - 2026-12-15\n\n<!-- happier-release-note-projections:v1\n{"expo":{"message":"Fixture notes."}}\n-->\n\nFixture notes.\n',
@@ -617,16 +666,55 @@ else process.exit(91);
 `, { mode: 0o755 });
   }
   const ids = (admitted) => planGraph(admitted).map(({ id }) => id);
+  async function prepareHotfix(inputs, bindAnalysis = (analysis) => analysis) {
+    const env = { ...process.env, GITHUB_REPOSITORY: repository, GITHUB_REF_NAME: 'dev', GITHUB_EVENT_NAME: 'workflow_dispatch',
+      CONTROL_SHA: changed, INPUTS: JSON.stringify(inputs), GITHUB_OUTPUT: join(dir, 'hotfix-analysis-output'),
+    };
+    await rm(env.GITHUB_OUTPUT, { force: true });
+    const isolated = spawnSync(process.execPath, [join(repoRoot, 'scripts/pipeline/release/prepare-hosted-release.mjs'), '--analyze-hotfix'], {
+      cwd: root, encoding: 'utf8', env,
+    });
+    assert.equal(isolated.status, 0, isolated.stderr);
+    const analysis = JSON.parse((await readFile(env.GITHUB_OUTPUT, 'utf8')).trim().slice('analysis='.length));
+    await rm(nativeInstall, { force: true });
+    const prepared = await prepareHostedRelease(hostedReleaseRequestFromEnvironment(env), {
+      repoRoot: root, env: { ...env, HOTFIX_ANALYSIS: JSON.stringify(bindAnalysis(analysis)), RELEASE_BOT_PRIVATE_KEY: 'fixture-key' },
+    });
+    await assert.rejects(readFile(nativeInstall), { code: 'ENOENT' }, 'the coordinator repeated the native comparison');
+    return prepared;
+  }
   async function hosted(sourceSha, publishUiWeb, deployTargets = 'server_runner,ui', uiExpoAction = 'none') {
     const inputs = request(sourceSha, publishUiWeb, deployTargets).dispatchPlan.hostedDispatch.inputs;
     inputs.ui_expo_action = uiExpoAction;
-    const hosted = hostedReleaseRequestFromEnvironment({
-      GITHUB_REPOSITORY: repository, GITHUB_REF_NAME: 'dev', CONTROL_SHA: changed, INPUTS: JSON.stringify(inputs),
-    });
-    const prepared = await prepareHostedRelease(hosted, { repoRoot: root, env: { ...process.env, GITHUB_REPOSITORY: repository,
-      GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_NAME: 'dev' } });
-    return admitRelease({ ...prepared, entry: 'hosted', repoRoot: root });
+    return admitRelease({ ...await prepareHotfix(inputs), entry: 'hosted', repoRoot: root });
   }
+
+  await t.test('hosted CLI refuses missing hotfix analysis before reading native baselines or installing', async () => {
+    await serveCi(changed);
+    const inputs = request(changed, true, 'cli,server,server_runner,ui,docs,website').dispatchPlan.hostedDispatch.inputs;
+    inputs.ui_expo_action = 'ota';
+    inputs.dry_run = true;
+    const result = spawnSync(process.execPath, ['scripts/pipeline/run.mjs', 'release', '--run', 'hosted',
+      '--out', join(dir, 'missing-hotfix-analysis')], {
+      cwd: repoRoot, encoding: 'utf8',
+      env: { ...process.env, HAPPIER_PIPELINE_REPO_ROOT: root, GITHUB_REPOSITORY: repository,
+        GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_NAME: 'dev', GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1',
+        CONTROL_SHA: changed, INPUTS: JSON.stringify(inputs), HOTFIX_ANALYSIS: '', RELEASE_BOT_PRIVATE_KEY: 'fixture-key' },
+    });
+    await assert.rejects(readFile(nativeInstall), { code: 'ENOENT' }, 'the coordinator reached the native install boundary');
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /missing isolated hotfix analysis/u);
+  });
+
+  await t.test('the isolated output is bound to the exact candidate and base ref', async () => {
+    await serveCi(changed);
+    const inputs = request(changed, true, 'cli,server,server_runner,ui,docs,website').dispatchPlan.hostedDispatch.inputs;
+    inputs.ui_expo_action = 'ota';
+    for (const override of [{ head: serverOnly }, { baseRef: 'cli-v1.2.3' }]) {
+      await assert.rejects(prepareHotfix(inputs, (analysis) => ({ ...analysis, ...override })),
+        /does not match the authorized source SHA and base ref/u);
+    }
+  });
 
   async function localCli(args, grant) {
     const packet = join(dir, 'approved.json');
@@ -780,10 +868,7 @@ else process.exit(91);
     ]) {
       await serveCi(serverOnly, lanes);
       const inputs = request(serverOnly, false, 'server,server_runner').dispatchPlan.hostedDispatch.inputs;
-      const prepared = await prepareHostedRelease(hostedReleaseRequestFromEnvironment({
-        GITHUB_REPOSITORY: repository, GITHUB_REF_NAME: 'dev', CONTROL_SHA: changed, INPUTS: JSON.stringify(inputs),
-      }), { repoRoot: root, env: { ...process.env, GITHUB_REPOSITORY: repository,
-        GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_NAME: 'dev' } });
+      const prepared = await prepareHotfix(inputs);
       let selection;
       const admitted = await admitRelease({ ...prepared, entry: 'hosted', repoRoot: root, risks }, {
         validateSource: async (input) => {

@@ -50,6 +50,13 @@ identifies affected products and validates the UI and store scope. If it reports
 `HOTFIX_SCOPE_CHANGED`, prepare the revised scope and obtain approval for it.
 The hotfix promotes the approved source to `main` and leaves `dev` alone.
 
+On GitHub, a separate read-only hotfix analysis job compares the candidate
+and native baselines before the coordinator starts the graph. That job has no
+release environment and receives only the read-only workflow token. The
+coordinator uses its result for the approved source SHA and base tag. If the
+comparison fails, inspect the analysis job and use **Re-run failed jobs** after
+correcting the cause.
+
 Native scope compares production fingerprints and runtimes with each platform's
 latest proven store-build source. Equal native inputs and runtime allow OTA.
 A runtime change requires a store build, and changed native inputs require a
@@ -77,8 +84,9 @@ release inputs and overrides are reserved for the approved release path.
 The schedule selects the newest completed successful canonical dev push CI
 whose source is on dev. That source may be an ancestor of current HEAD. A run
 with no certified source waits, and the schedule reports when the certified
-source is already current. An older candidate cannot move a rolling tag
-backward. A manual request can repair the current publication.
+source is already current. Dev admission on both hosts refuses to resume or
+publish an older source that would rewind a rolling tag. A manual request can
+repair the current publication.
 
 From the Mac, use
 `node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>`.
@@ -524,7 +532,10 @@ The operation checkpoint is saved at
 `~/.happier/release-operations/<operation>/release-status.json`.
 It records hosted runs by ID so resume can reattach, and a published immutable
 candidate is verified before it is reused. For a hosted release, the coordinator
-reads the graph operation checkpoint from the original release run.
+reads the graph operation checkpoint from the original release run. If that
+run recorded only a failed source admission, retrying the same bound operation
+starts a fresh attempt. Hosted dry runs keep the build checkpoint and job summary
+without publishing a maintainer release verdict.
 
 The release graph passes verified product versions to Docker and Homebrew.
 The hosted channel uses the recorded graph outcomes for its final verification,

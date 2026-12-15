@@ -12,7 +12,7 @@ import {
   readHostedReleaseResume,
   resolveReleaseResume,
 } from './resolve-release-resume.mjs';
-import { applyLegacyResume } from './run-release-operation.mjs';
+import { applyLegacyResume, writeHostedReleaseStatus } from './run-release-operation.mjs';
 import { planGraph } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
 import { projectPublicReleaseStatus } from './summarize-release-status.mjs';
@@ -1073,6 +1073,29 @@ function serveHostedOrigin(t, run, artifactName, checkpoint, jobs = [], includeA
   };
 }
 
+test('F4 an admission-only hmaint status restarts fresh after checking origin, source and operation', async (t) => {
+  const run = originRun({ path: '.github/workflows/release.yml', conclusion: 'failure' });
+  const operationId = 'rel_failed_hotfix';
+  const operationDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-admission-resume-'));
+  t.after(() => fs.rmSync(operationDir, { recursive: true, force: true }));
+  await writeHostedReleaseStatus({ operationDir, env: {
+    GITHUB_REPOSITORY: REPOSITORY, GITHUB_RUN_ID: String(run.id), GITHUB_EVENT_NAME: 'workflow_dispatch',
+    INPUTS: JSON.stringify({ environment: 'production', authorized_promotion_source_sha: SOURCE_SHA,
+      hmaint_operation_id: operationId, hmaint_attempt_id: 'attempt_1' }),
+  } });
+  const summary = JSON.parse(fs.readFileSync(path.join(operationDir, 'public', 'release-status.json'), 'utf8'));
+  assert.equal(summary.terminal, 'failed');
+  assert.deepEqual(summary.surfaces.map(({ id }) => id), ['source_ci_admission']);
+  const request = { repository: REPOSITORY, channel: 'production', runId: RUN_ID, sourceSha: SOURCE_SHA, operationId };
+  const capture = serveHostedOrigin(t, run, 'happier-release-status', summary);
+  assert.deepEqual(await readHostedReleaseResume({ ...request, capture }), {});
+  await assert.rejects(readHostedReleaseResume({ ...request, capture, sourceSha: 'b'.repeat(40) }), /source SHA/u);
+  await assert.rejects(readHostedReleaseResume({ ...request, capture, operationId: 'rel_other_hotfix' }), /requested operation/u);
+  await assert.rejects(readHostedReleaseResume({ ...request,
+    capture: serveHostedOrigin(t, run, 'happier-release-status', { ...summary, run: { ...summary.run, id: run.id + 1 } }),
+  }), /run identity/u);
+});
+
 test('F4 cancelled hosted origin resumes from the runner checkpoint and reattaches to the exact npm run', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-checkpoint-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -1112,10 +1135,6 @@ test('F4 cancelled hosted origin resumes from the runner checkpoint and reattach
     expected: { repository: REPOSITORY, operationId, channel: 'production', sourceSha: SOURCE_SHA } });
   assert.deepEqual(resume.hostedRuns['npm:publish'], npmRun);
   assert.equal(resume.verificationRisks.cliUpgrade, true);
-  const historical = { ...graph, verificationRisks: undefined, surfaces: [...graph.surfaces,
-    { id: 'terminal:status', result: 'success', identity: { verificationRisks: graph.verificationRisks } }] };
-  const expected = { repository: REPOSITORY, operationId, channel: 'production', sourceSha: SOURCE_SHA };
-  assert.deepEqual(resolveReleaseResume({ operationOrigin: true, status: historical, expected }), resume);
   assert.equal(resume.completed['cli:publish'].version, version);
 
   const observed = [];

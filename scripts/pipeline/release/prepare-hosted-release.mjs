@@ -1,11 +1,13 @@
+import { appendFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
-import { admitHostedReleaseDispatch, RELEASE_CONTROL_BRANCHES, validateReleaseEntryInputs } from './validate-release-dispatch.mjs';
+import { admitHostedReleaseDispatch, RELEASE_CONTROL_BRANCHES, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs } from './validate-release-dispatch.mjs';
 import { resolveNormalReleaseProfile } from '../release-validation/resolve-profile.mjs';
 import { computeChangedComponents } from './compute-changed-components.mjs';
-import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
+import { analyzeHotfixRelease } from './analyze-release-change.mjs';
+import { resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 
 export function hostedReleaseIdentityFromEnvironment(env) {
   const inputs = JSON.parse(env.INPUTS ?? '{}');
@@ -16,6 +18,7 @@ export function hostedReleaseIdentityFromEnvironment(env) {
     environment: dev ? 'dev' : inputs.environment,
     sourceSha: dev ? inputs.source_ref : inputs.authorized_promotion_source_sha,
     operationId: inputs.hmaint_operation_id, scheduled, inputs,
+    dryRun: inputs.dry_run === true || inputs.dry_run === 'true',
   };
 }
 
@@ -30,20 +33,37 @@ export function hostedReleaseRequestFromEnvironment(env) {
     workflowRef: env.GITHUB_REF_NAME, controlSha: env.CONTROL_SHA,
     ciRunId: inputs.ci_run_id, resumeRunId: inputs.resume_run_id,
     releaseNotesId: inputs.release_notes_id, syncDev: !env.RELEASE_SYNC_DEV_FROM_MAIN || env.RELEASE_SYNC_DEV_FROM_MAIN === 'true',
-    dryRun: inputs.dry_run === true || inputs.dry_run === 'true',
   };
 }
 
-const devRollingRefs = ['cli', 'stack', 'server', 'ui-web'].map((product) => `${product}-dev`);
+function dispatchEnvironment(request, env) {
+  return { ...env,
+    ...Object.fromEntries(Object.entries(request.inputs).map(([key, value]) => [key.toUpperCase(), String(value)])),
+    VALIDATION_PROFILE: request.profile,
+  };
+}
+
+async function analyzeHostedHotfix(env, repoRoot) {
+  const request = hostedReleaseRequestFromEnvironment(env);
+  validateReleaseEntryInputs(request.inputs);
+  if (request.profile !== 'hotfix') throw new Error('[release] isolated hotfix analysis requires the hotfix profile');
+  const dispatch = validateReleaseDispatchFromEnvironment(dispatchEnvironment(request, env));
+  const { sha } = await resolveAuthorizedReleaseSource({
+    repoRoot, remoteUrl: 'origin', sourceRef: dispatch.sourceRef, authorizedSha: dispatch.sourceRef, allowSourceAncestor: true,
+  });
+  const { base, head, hotfixScope } = await analyzeHotfixRelease({
+    repositoryRoot: repoRoot, baseRef: dispatch.baseRef, head: sha, repository: request.repository,
+  });
+  return { baseRef: dispatch.baseRef, base, head, hotfixScope };
+}
 
 export async function prepareHostedRelease(request, { repoRoot, graph, legacy, env = process.env }) {
   const { inputs, repository, environment, scheduled } = request;
   if (!scheduled) validateReleaseEntryInputs(inputs);
   if (environment !== 'dev') {
-    const dispatch = await admitHostedReleaseDispatch({ ...env,
-      ...Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key.toUpperCase(), String(value)])),
-      VALIDATION_PROFILE: request.profile,
-    }, repoRoot);
+    const dispatch = admitHostedReleaseDispatch(dispatchEnvironment(request, env), {
+      repositoryRoot: repoRoot, hotfixAnalysis: env.HOTFIX_ANALYSIS,
+    });
     return { ...request, dispatch, sourceSha: request.sourceSha || graph?.sourceSha || legacy?.sourceSha
       || (await resolveAuthorizedReleaseSource({ repoRoot, sourceRef: dispatch.sourceRef, remoteUrl: 'origin' })).sha };
   }
@@ -55,8 +75,7 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
     .some((page) => page.workflow_runs.some(({ display_title }) => display_title.startsWith('RELEASE — Publish')))) {
     return { skip: 'Nightly skipped because a release is in progress.' };
   }
-  const refs = resolveRemoteReleasePlanningRefs({ repoRoot, branchNames: ['dev'], tagPrefixes: devRollingRefs });
-  const head = refs.branches.dev;
+  const { head, rollingSources } = resolveDevReleasePlanningRefs(repoRoot);
   const resumeSource = graph?.sourceSha ?? legacy?.sourceSha;
   if (request.sourceSha && resumeSource && request.sourceSha !== resumeSource) {
     throw new Error('[release] resume source does not match the requested dev source');
@@ -79,26 +98,20 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
     sourceSha = head;
   }
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('[release] missing exact dev source');
-  const tags = devRollingRefs.map((ref) => refs.tags[ref]);
-  for (const sha of new Set(tags.filter(Boolean))) {
-    if (sha === sourceSha) continue;
-    const comparison = gh(`repos/${repository}/compare/${sha}...${sourceSha}`);
-    if (comparison.status !== 'ahead') throw new Error(`[release] refusing a non-forward dev promotion from ${sha} to ${sourceSha}`);
-  }
-  if (scheduled && !graph && tags.every((sha) => sha === sourceSha)) {
+  if (scheduled && !graph && rollingSources.every((sha) => sha === sourceSha)) {
     return { ...request, sourceSha,
       decision: sourceSha === head ? 'already_current' : 'blocked_ci',
       skip: sourceSha === head ? `Nightly ${head} is already promoted.`
       : `Nightly is waiting for dev HEAD ${head} to finish CI.` };
   }
   // Diff against the last promoted web source as in the previous dev planner.
-  const baseline = tags.at(-1);
+  const baseline = rollingSources.at(-1);
   await resolveAuthorizedReleaseSource({ repoRoot, sourceRef: 'refs/heads/dev', remoteUrl: 'origin',
     authorizedSha: sourceSha, allowSourceAncestor: true });
   const risks = legacy?.verificationRisks ?? computeChangedComponents({ repoRoot, head: sourceSha,
     baseRefs: [baseline ?? git('rev-list', '--max-parents=0', sourceSha).split('\n').at(-1)],
   }).risks;
-  return { ...request, sourceSha, ciRunId, devHeadSha: head,
+  return { ...request, sourceSha, ciRunId, devHeadSha: head, devRollingSources: rollingSources,
     ciSourceProfile: 'stable', sourceProofPolicy: 'production',
     risks: { ...risks, mysqlContract: false, platformServices: false },
     releaseMessage: 'Automated nightly dev release.', expoReleaseMessage: 'Automated nightly dev release.',
@@ -120,7 +133,13 @@ export function assertTrustedReleaseWorkflow(env) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { values } = parseArgs({ options: { 'check-control': { type: 'boolean' } } });
-  if (!values['check-control']) throw new Error('[release] --check-control is required');
-  assertTrustedReleaseWorkflow(process.env);
+  const { values } = parseArgs({ options: { 'check-control': { type: 'boolean' }, 'analyze-hotfix': { type: 'boolean' } } });
+  if (values['check-control']) {
+    assertTrustedReleaseWorkflow(process.env);
+  } else if (values['analyze-hotfix']) {
+    const analysis = await analyzeHostedHotfix(process.env, process.cwd());
+    appendFileSync(process.env.GITHUB_OUTPUT, `analysis=${JSON.stringify(analysis)}\n`);
+  } else {
+    throw new Error('[release] --check-control or --analyze-hotfix is required');
+  }
 }

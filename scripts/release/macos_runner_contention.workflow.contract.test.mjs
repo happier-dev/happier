@@ -1,9 +1,10 @@
-import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { runRelease } from '../pipeline/release/release-runner.mjs';
 import { runReleaseOperation } from '../pipeline/release/run-release-operation.mjs';
 import { assertTrustedReleaseWorkflow, prepareHostedRelease } from '../pipeline/release/prepare-hosted-release.mjs';
 
@@ -41,11 +42,13 @@ test('hosted dev admits forward sources, waits for exact CI, and never rewinds o
   const dir = mkdtempSync(join(tmpdir(), 'nightly-dev-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, 'gh');
+  const repoRoot = join(dir, 'source');
+  mkdirSync(repoRoot);
   const repository = 'happier-dev/happier';
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
-    ...args], { cwd: dir, encoding: 'utf8' }).trim();
+    ...args], { cwd: repoRoot, encoding: 'utf8' }).trim();
   git('init', '-qb', 'dev');
-  git('remote', 'add', 'origin', dir);
+  git('remote', 'add', 'origin', repoRoot);
   git('commit', '-qm', 'previous', '--allow-empty');
   const previous = git('rev-parse', 'HEAD');
   for (const product of ['cli', 'stack', 'server', 'ui-web']) git('tag', `${product}-dev`);
@@ -71,15 +74,34 @@ console.log(JSON.stringify(result));
       { sourceSha: previous, ciRunId: '30' }],
   ]) {
     serve(runs);
-    const prepared = await prepareHostedRelease(request, { repoRoot: dir, env });
+    const prepared = await prepareHostedRelease(request, { repoRoot, env });
     for (const [key, value] of Object.entries(expected)) assert.equal(prepared[key], value, key);
   }
   for (const product of ['cli', 'stack', 'server', 'ui-web']) git('tag', '-f', `${product}-dev`, current);
   serve([ci(31, current)]);
-  assert.equal((await prepareHostedRelease(nightly, { repoRoot: dir, env })).decision, 'already_current');
-  await t.test('rejects a rewind from a graph checkpoint', async () => {
-    await assert.rejects(prepareHostedRelease(nightly, { repoRoot: dir, env,
-      graph: { sourceSha: previous, run: { ciRunId: '30' } } }), /non-forward dev promotion/u);
+  assert.equal((await prepareHostedRelease(nightly, { repoRoot, env })).decision, 'already_current');
+  await t.test('local and hosted operation resumes reject an older source after a later promotion', async (t) => {
+    const oldPath = process.env.PATH;
+    process.env.PATH = env.PATH;
+    t.after(() => { process.env.PATH = oldPath; });
+    const operationId = 'rel_dev_resume_fixture';
+    const request = { repository, environment: 'dev', profile: 'integrated',
+      sourceSha: previous, controlSha: current, ciRunId: '30', operationId };
+    for (const mode of ['local', 'hosted']) {
+      await t.test(mode, async () => {
+        const operationDir = join(dir, mode);
+        await runRelease({
+          mode, platform: 'darwin', operationDir, admittedNodeIds: ['cli:build-darwin-arm64'],
+          admit: () => ({ ...request, versions: { cli: '1.2.3-dev.1' } }),
+          execute: async () => ({ sourceSha: previous }),
+          dispatch: async (nodes) => Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha: previous }])),
+        });
+        const hostedInputs = { channel: 'dev', source_ref: previous, ci_run_id: '30' };
+        const resumed = mode === 'hosted' ? { ...request, inputs: hostedInputs } : request;
+        await assert.rejects(runReleaseOperation(resumed, { repoRoot, mode, operationDir,
+          resumeOperation: operationId }), /non-forward dev promotion/u);
+      });
+    }
   });
 
   await t.test('a waiting nightly can be run again without a checkpoint', async () => {
@@ -93,7 +115,7 @@ console.log(JSON.stringify(result));
     }
     for (const attempt of ['1', '2']) {
       process.env.GITHUB_RUN_ATTEMPT = attempt;
-      await assert.rejects(runReleaseOperation(nightly, { repoRoot: dir, mode: 'hosted', operationDir }), /waiting for completed canonical dev CI/u);
+      await assert.rejects(runReleaseOperation(nightly, { repoRoot, mode: 'hosted', operationDir }), /waiting for completed canonical dev CI/u);
       assert.equal(existsSync(join(operationDir, 'release-status.json')), false, 'idle status is not a checkpoint');
     }
   });

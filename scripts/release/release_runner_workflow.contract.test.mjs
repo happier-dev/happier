@@ -42,7 +42,7 @@ test('F2 the release trigger enters one coordinator and has no legacy channel sc
   assert.ok(on.schedule.length);
   assert.ok(on.workflow_dispatch);
   assert.deepEqual(Object.keys(jobs).filter((id) => !id.startsWith('release_node_')), [
-    'coordinator', 'admit_release_node',
+    'hotfix_analysis', 'coordinator', 'admit_release_node',
   ]);
   assert.ok(jobs.coordinator.steps.some(({ run }) => run?.startsWith('node scripts/pipeline/run.mjs release --run hosted ')));
   for (const [id, job] of Object.entries(jobs)) {
@@ -63,7 +63,7 @@ test('F2 the release trigger enters one coordinator and has no legacy channel sc
   ]) {
     assert.equal(name(publicStatus, inputs, event), channel === 'dev' ? 'happier-release-status-dev' : 'happier-release-status');
     assert.equal(name(checkpoint, inputs, event), `cli-release-operation-${channel}`);
-    assert.equal(publicStatus.if, 'always()');
+    assert.equal(Boolean(evaluate(publicStatus.if, inputs, {}, { event_name: event })), true);
   }
   const sourceLeaf = workflow('release-source-validation');
   assert.deepEqual(Object.keys(sourceLeaf.on), ['workflow_dispatch']);
@@ -80,6 +80,50 @@ test('F2 the release trigger enters one coordinator and has no legacy channel sc
   for (const name of ['release-channel.yml', 'release-channel-plan.yml', 'release-graph.yml']) {
     await assert.rejects(readFile(new URL(name, workflows)), { code: 'ENOENT' });
   }
+});
+
+test('hotfix analysis runs on a read-only runner and the coordinator receives only a successful result', () => {
+  const { jobs } = workflow('release');
+  const analysis = Object.entries(jobs).filter(([, job]) => job.steps?.some(
+    (step) => step.run?.includes('--analyze-hotfix')));
+  assert.equal(analysis.length, 1);
+  const [[id, job]] = analysis;
+  assert.equal(job.environment, undefined);
+  assert.deepEqual(job.permissions, { actions: 'read', contents: 'read' });
+  assert.equal(JSON.stringify(job).includes('RELEASE_BOT_'), false);
+  assert.deepEqual(jobs.coordinator.needs, [id]);
+  const run = jobs.coordinator.steps.find((step) => step.id === 'run');
+  const output = 'isolated analysis';
+  const env = (result) => ({ [id]: { result, outputs: { analysis: output } } });
+  for (const [inputs, event, result, analyzes, coordinates] of [
+    [{ nodes: '', validation_profile: 'hotfix' }, 'workflow_dispatch', 'success', true, true],
+    [{ nodes: '', validation_profile: 'stable' }, 'workflow_dispatch', 'skipped', false, true],
+    [{ nodes: '' }, 'schedule', 'skipped', false, true],
+    [{ nodes: '', validation_profile: 'hotfix' }, 'workflow_dispatch', 'failure', true, true],
+    [{ nodes: 'server:build', validation_profile: 'hotfix' }, 'workflow_dispatch', 'skipped', false, false],
+  ]) {
+    assert.equal(Boolean(evaluate(job.if, inputs, env(result), { event_name: event })), analyzes);
+    assert.equal(Boolean(evaluate(jobs.coordinator.if, inputs, env(result), { event_name: event })), coordinates);
+    assert.equal(evaluate(run.env.HOTFIX_ANALYSIS, inputs, env(result)), result === 'success' ? output : '');
+  }
+  assert.ok(job.steps.some((step) => step.uses?.startsWith('actions/cache/restore@')));
+  assert.ok(!jobs.coordinator.steps.some((step) => step.uses?.startsWith('actions/cache/restore@')));
+  for (const key of [id, 'coordinator']) {
+    const steps = jobs[key].steps;
+    const pinned = steps.findIndex((step) => step.run?.includes('--check-control'));
+    const execution = steps.findIndex((step) => step.run?.includes(key === id ? '--analyze-hotfix' : 'release --run hosted '));
+    assert.ok(pinned >= 0 && pinned < execution);
+    if (key === 'coordinator') {
+      const guard = steps.findIndex((step) => step.uses?.endsWith('/release-actor-guard'));
+      assert.ok(pinned < guard && guard < execution);
+    }
+  }
+});
+
+test('hosted dry runs skip the maintainer artifact upload even when a projection is present', () => {
+  const upload = workflow('release').jobs.coordinator.steps.find(({ with: inputs }) => inputs?.path?.endsWith('/public/release-status.json'));
+  assert.equal(Boolean(evaluate(upload.if, { dry_run: true }, {})), false);
+  assert.equal(Boolean(evaluate(upload.if, { dry_run: false }, {})), true);
 });
 
 test('F2 the coordinator links every recorded hosted placement, including pending npm', () => {
