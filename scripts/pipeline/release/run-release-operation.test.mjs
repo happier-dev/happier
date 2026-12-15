@@ -83,6 +83,52 @@ test('the scheduled dev request with empty deploy targets still selects CLI and 
   }
 });
 
+test('nightly waits for the current dev push CI and carries its exact result', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'nightly-ci-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-b', 'dev');
+  git('commit', '--allow-empty', '-m', 'dev head');
+  git('remote', 'add', 'origin', dir);
+  const sha = git('rev-parse', 'HEAD');
+  const repository = 'happier-dev/happier';
+  const run = { id: 21, head_sha: sha, head_branch: 'dev', event: 'push' };
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_EVENT_NAME: 'schedule', GITHUB_REPOSITORY: repository };
+  const request = hostedReleaseRequestFromEnvironment(env);
+  const watched = join(dir, 'watched');
+  await writeFile(join(dir, 'gh'), `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const route = args[1] ?? '';
+if (args[0] === 'run' && route === 'watch' && args[2] === '21') fs.writeFileSync(${JSON.stringify(watched)}, '21');
+else if (args.includes('--paginate')) console.log('[{"workflow_runs":[]}]');
+else if (route.includes('/workflows/tests.yml/runs?')) {
+  const query = new URLSearchParams(route.split('?')[1]);
+  const runs = !query.has('status') && query.get('head_sha') === '${sha}' ? [${JSON.stringify(run)}] : [];
+  console.log(JSON.stringify({ workflow_runs: runs.map((run) => ({ ...run, status: process.env.CI_STATUS })) }));
+} else if (route.endsWith('/actions/runs/21')) {
+  console.log(JSON.stringify(fs.existsSync(${JSON.stringify(watched)})
+    ? { status: 'completed', conclusion: process.env.CI_CONCLUSION }
+    : { status: process.env.CI_STATUS }));
+} else process.exit(83);
+`, { mode: 0o755 });
+  await t.test('queued CI succeeds', async () => {
+    const prepared = await prepareHostedRelease(request, { repoRoot: dir, env: { ...env, CI_STATUS: 'queued', CI_CONCLUSION: 'success' } });
+    assert.equal(prepared.sourceSha, sha);
+    assert.equal(prepared.ciRunId, '21');
+    assert.equal(prepared.skip, undefined);
+    assert.equal(await readFile(watched, 'utf8'), '21');
+  });
+  await t.test('running CI fails', async () => {
+    await rm(watched, { force: true });
+    await assert.rejects(prepareHostedRelease(request, { repoRoot: dir,
+      env: { ...env, CI_STATUS: 'in_progress', CI_CONCLUSION: 'failure' },
+    }), { conclusion: 'failure', message: /Hosted run .*\/21 ended failure/u });
+    assert.equal(await readFile(watched, 'utf8'), '21');
+  });
+});
+
 test('publication waits for the issue snapshot even when no binary publication is selected', () => {
   const npmOnly = planGraph({ environment: 'production', profile: 'hotfix', bumpPlan: { publish_cli: true } });
   assert.ok(!npmOnly.some(({ id }) => id === 'cli:publish'));

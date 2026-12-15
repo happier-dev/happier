@@ -2,6 +2,7 @@ import { appendFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { awaitHostedRun } from '../deploy/dispatch-and-await-run.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { admitHostedReleaseDispatch, RELEASE_CONTROL_BRANCHES, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs } from './validate-release-dispatch.mjs';
 import { resolveNormalReleaseProfile } from '../release-validation/resolve-profile.mjs';
@@ -80,6 +81,19 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
   }
   let sourceSha = graph?.sourceSha || legacy?.sourceSha || request.sourceSha;
   let ciRunId = request.ciRunId || (graph?.run.ciRunId && String(graph.run.ciRunId));
+  if (scheduled && !ciRunId && (!sourceSha || sourceSha === devPlanningRefs.head)) {
+    const head = devPlanningRefs.head;
+    const { workflow_runs: runs } = gh(
+      `repos/${repository}/actions/workflows/tests.yml/runs?branch=dev&event=push&head_sha=${head}&per_page=100`);
+    const [active] = runs.filter((run) => run.head_sha === head && run.head_branch === 'dev' && run.event === 'push'
+      && ['queued', 'in_progress', 'pending', 'requested', 'waiting'].includes(run.status))
+      .sort((a, b) => b.id - a.id);
+    if (active) {
+      await awaitHostedRun({ id: active.id, url: `https://github.com/${repository}/actions/runs/${active.id}` }, { repository, env });
+      sourceSha = head;
+      ciRunId = String(active.id);
+    }
+  }
   if (!ciRunId) {
     const { workflow_runs: runs } = gh(
       `repos/${repository}/actions/workflows/tests.yml/runs?branch=dev&event=push&status=success${sourceSha ? `&head_sha=${sourceSha}` : ''}&per_page=100`);
