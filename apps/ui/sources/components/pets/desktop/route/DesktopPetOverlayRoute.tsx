@@ -516,6 +516,7 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
                     onQuickReply={actions.quickReply}
                     onInteractionLayoutChange={invalidateNativeLayoutState}
                     externalActiveSessionId={nativeHoveredSessionId}
+                    capsuleOpacity={localSettings.desktopPetOverlayCapsuleOpacity}
                     style={trayStyle}
                 />
             ) : null}

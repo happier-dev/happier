@@ -55,6 +55,7 @@ const localSettingsState = vi.hoisted(() => ({
     petsSelectedPetOverride: { kind: 'inherit' } as TestPetsSelectedPetOverride,
     petsCompanionSizeScale: 1,
     petsAnimationSpeeds: { idle: 1, 'running-right': 1, 'running-left': 1, waving: 1, jumping: 1, failed: 1, waiting: 1, running: 1, review: 1 },
+    desktopPetOverlayCapsuleOpacity: 0.65,
 }));
 const accountSettingsState = vi.hoisted(() => ({
     petsEnabled: false,
@@ -323,6 +324,7 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
                 petsCompanionSizeScale: localSettingsState.petsCompanionSizeScale,
                 petsAnimationSpeeds: localSettingsState.petsAnimationSpeeds,
                 petsDetectCodexPets: localSettingsState.petsDetectCodexPets,
+                desktopPetOverlayCapsuleOpacity: localSettingsState.desktopPetOverlayCapsuleOpacity,
                 desktopPetOverlayEnabledOverride: 'inherit',
                 desktopPetOverlayVisibilityModeOverride: 'inherit',
                 desktopPetOverlayAnchor: 'bottomRight',
@@ -391,6 +393,7 @@ describe('PetsSettingsScreen', () => {
         localSettingsState.petsSelectedPetOverride = { kind: 'inherit' };
         localSettingsState.petsCompanionSizeScale = 1;
         localSettingsState.petsAnimationSpeeds = { ...defaultAnimationSpeeds };
+        localSettingsState.desktopPetOverlayCapsuleOpacity = 0.65;
         accountSettingsState.petsEnabled = false;
         applySettingsSpy.mockClear();
         applyLocalSettingsSpy.mockClear();
@@ -604,6 +607,32 @@ describe('PetsSettingsScreen', () => {
             desktopPetOverlayAnchor: 'bottomRight',
         });
         expect(resetDesktopPetOverlayPositionMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('adjusts desktop capsule opacity as a device-local overlay preference', async () => {
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        const slider = screen.findByTestId('settings-pets-desktop-overlay-capsule-opacity');
+        const track = screen.findByTestId('settings-pets-desktop-overlay-capsule-opacity-track');
+
+        expect(slider).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-capsule-opacity-value')?.props.children).toBe('65%');
+
+        await act(async () => {
+            invokeTestInstanceHandler(track, 'onLayout', {
+                nativeEvent: { layout: { width: 200, height: 36, x: 0, y: 0 } },
+            });
+        });
+        await act(async () => {
+            invokeTestInstanceHandler(track, 'onResponderGrant', {
+                nativeEvent: { locationX: 200 },
+            });
+        });
+
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            desktopPetOverlayCapsuleOpacity: 1,
+        });
     });
 
     it('opens the pets docs help entry from settings', async () => {

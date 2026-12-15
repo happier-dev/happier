@@ -3876,6 +3876,8 @@ export const ca: TranslationStructure = {
         desktopOverlayVisibilityModeSubtitle: 'Tria quan apareix la mascota d’escriptori localment.',
         desktopOverlayResetPositionTitle: 'Restableix la posició',
         desktopOverlayResetPositionSubtitle: 'Torna a moure la superposició a la cantonada inferior dreta.',
+        desktopOverlayCapsuleOpacityTitle: "Opacitat de les càpsules",
+        desktopOverlayCapsuleOpacitySubtitle: "Opacitat de fons de les càpsules de sessió; el text no canvia.",
         overrideInherit: 'Valor del compte',
         overrideEnabled: 'Activat',
         overrideDisabled: 'Desactivat',

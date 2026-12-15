@@ -4418,6 +4418,8 @@ export const it: TranslationStructure = {
     desktopOverlayVisibilityModeSubtitle: 'Scegli quando la mascotte desktop appare localmente.',
     desktopOverlayResetPositionTitle: 'Ripristina posizione',
     desktopOverlayResetPositionSubtitle: 'Riporta la sovrapposizione nell’angolo in basso a destra.',
+    desktopOverlayCapsuleOpacityTitle: "Opacità delle capsule",
+    desktopOverlayCapsuleOpacitySubtitle: "Opacità di sfondo delle capsule di sessione; il testo resta opaco.",
     overrideInherit: 'Valore account',
     overrideEnabled: 'Attivato',
     overrideDisabled: 'Disattivato',

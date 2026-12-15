@@ -3790,6 +3790,8 @@ export const de: TranslationStructure = {
         desktopOverlayVisibilityModeSubtitle: 'Lege fest, wann das Desktop-Pet lokal erscheint.',
         desktopOverlayResetPositionTitle: 'Position zurücksetzen',
         desktopOverlayResetPositionSubtitle: 'Das Overlay zurück in die untere rechte Ecke setzen.',
+        desktopOverlayCapsuleOpacityTitle: "Kapsel-Deckkraft",
+        desktopOverlayCapsuleOpacitySubtitle: "Hintergrunddeckkraft der Sitzungskapseln; Text bleibt vollständig deckend.",
         overrideInherit: 'Konto-Standard',
         overrideEnabled: 'Aktiviert',
         overrideDisabled: 'Deaktiviert',

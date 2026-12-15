@@ -3779,6 +3779,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 		        desktopOverlayVisibilityModeSubtitle: '選擇桌面寵物在本機何時顯示。',
 		        desktopOverlayResetPositionTitle: '重設位置',
 		        desktopOverlayResetPositionSubtitle: '將浮層移回右下角。',
+		        desktopOverlayCapsuleOpacityTitle: "膠囊不透明度",
+		        desktopOverlayCapsuleOpacitySubtitle: "工作階段膠囊的背景不透明度；文字保持完全不透明。",
 		        overrideInherit: '帳戶值',
 		        overrideEnabled: '已啟用',
 		        overrideDisabled: '已停用',

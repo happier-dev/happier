@@ -4065,6 +4065,8 @@ export const es: TranslationStructure = {
     desktopOverlayVisibilityModeSubtitle: 'Elige cuándo aparece la mascota de escritorio localmente.',
     desktopOverlayResetPositionTitle: 'Restablecer posición',
     desktopOverlayResetPositionSubtitle: 'Devuelve la superposición a la esquina inferior derecha.',
+    desktopOverlayCapsuleOpacityTitle: "Opacidad de las cápsulas",
+    desktopOverlayCapsuleOpacitySubtitle: "Opacidad de fondo de las cápsulas de sesión; el texto permanece opaco.",
     overrideInherit: 'Valor de la cuenta',
     overrideEnabled: 'Activado',
     overrideDisabled: 'Desactivado',

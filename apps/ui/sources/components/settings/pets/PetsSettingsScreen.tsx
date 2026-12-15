@@ -469,6 +469,8 @@ export function PetsSettingsScreen() {
                     desktopOverlayVisibilityModeOpen={desktopOverlayVisibilityModeOpen}
                     desktopPetOverlayEnabledOverride={localSettings.desktopPetOverlayEnabledOverride}
                     desktopPetOverlayVisibilityModeOverride={localSettings.desktopPetOverlayVisibilityModeOverride}
+                    desktopPetOverlayCapsuleOpacity={localSettings.desktopPetOverlayCapsuleOpacity}
+                    onDesktopOverlayCapsuleOpacityChange={(value) => applyLocalSettings({ desktopPetOverlayCapsuleOpacity: value })}
                     onDefaultEnabledChange={(value) => applySettings({ petsDesktopOverlayDefaultEnabled: value })}
                     onDesktopOverlayOverrideChange={(override) => applyLocalSettings({ desktopPetOverlayEnabledOverride: override })}
                     onDesktopOverlayOverrideOpenChange={setDesktopOverlayOverrideOpen}

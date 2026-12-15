@@ -123,6 +123,7 @@ function PetAppShellCompanionRuntime(props: Readonly<{
 }>): React.ReactElement {
     const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
     const petsAnimationSpeeds = useLocalSetting('petsAnimationSpeeds');
+    const desktopPetOverlayCapsuleOpacity = useLocalSetting('desktopPetOverlayCapsuleOpacity');
     const spritesheetSource = usePetSpritesheetSource(props.source, DEFAULT_BUILT_IN_PET_ID);
     const drag = useAppShellPetDrag();
     const geometry = React.useMemo(
@@ -207,6 +208,7 @@ function PetAppShellCompanionRuntime(props: Readonly<{
                     onOpenItem={handleOpenTrayItem}
                     onDismissItem={dismissTrayItem}
                     onQuickReply={handleQuickReply}
+                    capsuleOpacity={desktopPetOverlayCapsuleOpacity}
                     style={[
                         styles.tray,
                         { bottom: geometry.windowHeight + 18 },

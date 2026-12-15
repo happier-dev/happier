@@ -3790,6 +3790,8 @@ export const fr: TranslationStructure = {
         desktopOverlayVisibilityModeSubtitle: 'Choisis quand le pet desktop apparaît localement.',
         desktopOverlayResetPositionTitle: 'Réinitialiser la position',
         desktopOverlayResetPositionSubtitle: 'Ramène l’overlay dans le coin en bas à droite.',
+        desktopOverlayCapsuleOpacityTitle: "Opacité des capsules",
+        desktopOverlayCapsuleOpacitySubtitle: "Opacité du fond des capsules de session ; le texte reste opaque.",
         overrideInherit: 'Défaut du compte',
         overrideEnabled: 'Activé',
         overrideDisabled: 'Désactivé',

@@ -4022,6 +4022,8 @@ export const ru: TranslationStructure = {
     desktopOverlayVisibilityModeSubtitle: 'Выберите, когда локально показывать питомца на рабочем столе.',
     desktopOverlayResetPositionTitle: 'Сбросить позицию',
     desktopOverlayResetPositionSubtitle: 'Вернуть оверлей в правый нижний угол.',
+    desktopOverlayCapsuleOpacityTitle: "Непрозрачность капсул",
+    desktopOverlayCapsuleOpacitySubtitle: "Непрозрачность фона капсул сессий; текст остаётся полностью непрозрачным.",
     overrideInherit: 'Значение аккаунта',
     overrideEnabled: 'Включено',
     overrideDisabled: 'Отключено',

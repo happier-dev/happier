@@ -4100,6 +4100,8 @@ export const pl: TranslationStructure = {
     desktopOverlayVisibilityModeSubtitle: 'Wybierz, kiedy lokalnie pokazywać zwierzaka na pulpicie.',
     desktopOverlayResetPositionTitle: 'Resetuj pozycję',
     desktopOverlayResetPositionSubtitle: 'Przenieś nakładkę z powrotem do prawego dolnego rogu.',
+    desktopOverlayCapsuleOpacityTitle: "Przezroczystość kapsuł",
+    desktopOverlayCapsuleOpacitySubtitle: "Przezroczystość tła kapsuł sesji; tekst pozostaje w pełni nieprzezroczysty.",
     overrideInherit: 'Wartość konta',
     overrideEnabled: 'Włączone',
     overrideDisabled: 'Wyłączone',

@@ -17,6 +17,7 @@ import { Text, TextInput } from '@/components/ui/text/Text';
 import { normalizeKeyboardKeyPressEvent } from '@/keyboard/events';
 import { t } from '@/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
+import { applyPetCompanionCapsuleOpacityToColor } from '@/sync/domains/pets/companionCapsuleOpacity';
 
 import { styles } from './petCompanionActivityTrayStyles';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -86,6 +87,7 @@ export type PetCompanionActivityTrayProps = Readonly<{
     onQuickReply: (item: PetCompanionTrayItem, message: string) => void | Promise<void>;
     onInteractionLayoutChange?: () => void;
     externalActiveSessionId?: string | null;
+    capsuleOpacity?: number;
     style?: StyleProp<ViewStyle>;
 }>;
 
@@ -158,6 +160,7 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     onOpen: (item: PetCompanionTrayItem) => void | Promise<void>;
     onDismiss: (item: PetCompanionTrayItem) => void;
     onQuickReply: (item: PetCompanionTrayItem, message: string) => void | Promise<void>;
+    capsuleOpacity?: number;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const [draft, setDraft] = React.useState('');
@@ -165,13 +168,23 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     const statusLabel = resolveStatusLabel(props.item.status);
     const statusColor = resolveStatusColor(props.item.status, theme);
     const statusIcon = resolveStatusIcon(props.item.status);
-    const bubbleTheme = theme.colors.desktopPetOverlay?.bubble ?? {
+    const baseBubbleTheme = theme.colors.desktopPetOverlay?.bubble ?? {
         background: theme.colors.surface.base,
         backgroundPressed: theme.colors.surface.pressed,
         text: theme.colors.text.primary,
         textSecondary: theme.colors.text.secondary,
         controlBackground: theme.colors.surface.base,
         controlBackgroundPressed: theme.colors.surface.pressed,
+    };
+    const bubbleTheme = {
+        ...baseBubbleTheme,
+        background: applyPetCompanionCapsuleOpacityToColor(baseBubbleTheme.background, props.capsuleOpacity),
+        backgroundPressed: applyPetCompanionCapsuleOpacityToColor(baseBubbleTheme.backgroundPressed, props.capsuleOpacity),
+        controlBackground: applyPetCompanionCapsuleOpacityToColor(baseBubbleTheme.controlBackground, props.capsuleOpacity),
+        controlBackgroundPressed: applyPetCompanionCapsuleOpacityToColor(
+            baseBubbleTheme.controlBackgroundPressed,
+            props.capsuleOpacity,
+        ),
     };
     const primaryButtonTheme = theme.colors.button.primary;
     const writingDirection = I18nManager.isRTL ? 'rtl' : 'ltr';
@@ -527,6 +540,7 @@ export function PetCompanionActivityTray(props: PetCompanionActivityTrayProps): 
                         onOpen={props.onOpenItem}
                         onDismiss={props.onDismissItem}
                         onQuickReply={props.onQuickReply}
+                        capsuleOpacity={props.capsuleOpacity}
                     />
                 ))}
             </ScrollView>

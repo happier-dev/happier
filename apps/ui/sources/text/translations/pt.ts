@@ -4188,6 +4188,8 @@ export const pt: TranslationStructure = {
     desktopOverlayVisibilityModeSubtitle: 'Escolha quando a mascote de desktop aparece localmente.',
     desktopOverlayResetPositionTitle: 'Redefinir posição',
     desktopOverlayResetPositionSubtitle: 'Move a sobreposição de volta para o canto inferior direito.',
+    desktopOverlayCapsuleOpacityTitle: "Opacidade das cápsulas",
+    desktopOverlayCapsuleOpacitySubtitle: "Opacidade do fundo das cápsulas de sessão; o texto permanece opaco.",
     overrideInherit: 'Valor da conta',
     overrideEnabled: 'Ativado',
     overrideDisabled: 'Desativado',

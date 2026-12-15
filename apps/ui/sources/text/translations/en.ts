@@ -3790,6 +3790,8 @@ export const en = {
         desktopOverlayVisibilityModeSubtitle: 'Choose when the desktop pet appears locally.',
         desktopOverlayResetPositionTitle: 'Reset position',
         desktopOverlayResetPositionSubtitle: 'Move the overlay back to the bottom-right corner.',
+        desktopOverlayCapsuleOpacityTitle: "Capsule opacity",
+        desktopOverlayCapsuleOpacitySubtitle: "Background opacity of session capsules; text stays fully opaque.",
         overrideInherit: 'Account default',
         overrideEnabled: 'Enabled',
         overrideDisabled: 'Disabled',

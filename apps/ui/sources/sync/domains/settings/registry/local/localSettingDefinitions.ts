@@ -9,6 +9,10 @@ import {
     PetCompanionAnimationSpeedsSchema,
 } from '@/sync/domains/pets/companionAnimationSpeeds';
 import {
+    PET_COMPANION_CAPSULE_OPACITY_DEFAULT,
+    PetCompanionCapsuleOpacitySchema,
+} from '@/sync/domains/pets/companionCapsuleOpacity';
+import {
     PET_COMPANION_SIZE_SCALE_DEFAULT,
     normalizePetCompanionSizeScale,
 } from '@/sync/domains/pets/companionSizeScale';
@@ -441,6 +445,12 @@ export const LOCAL_SETTING_DEFINITIONS = defineSettingDefinitions({
         schema: PetCompanionAnimationSpeedsSchema,
         default: PET_COMPANION_ANIMATION_SPEEDS_DEFAULT,
         description: 'Device-local playback speed per pet animation state',
+        storageScope: 'local',
+    },
+    desktopPetOverlayCapsuleOpacity: {
+        schema: PetCompanionCapsuleOpacitySchema,
+        default: PET_COMPANION_CAPSULE_OPACITY_DEFAULT,
+        description: 'Device-local capsule background opacity for the desktop pet overlay',
         storageScope: 'local',
     },
     petsDetectCodexPets: {

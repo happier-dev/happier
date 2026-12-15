@@ -4366,6 +4366,8 @@ localTailscale: {
     desktopOverlayVisibilityModeSubtitle: 'デスクトップペットをローカルで表示するタイミングを選びます。',
     desktopOverlayResetPositionTitle: '位置をリセット',
     desktopOverlayResetPositionSubtitle: 'オーバーレイを右下隅に戻します。',
+    desktopOverlayCapsuleOpacityTitle: "カプセルの不透明度",
+    desktopOverlayCapsuleOpacitySubtitle: "セッションカプセルの背景の不透明度。テキストは不透明のままです。",
     overrideInherit: 'アカウント値',
     overrideEnabled: '有効',
     overrideDisabled: '無効',

@@ -26,6 +26,7 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
             running: 1,
             review: 1,
         });
+        expect(LOCAL_SETTING_DEFINITIONS.desktopPetOverlayCapsuleOpacity.default).toBe(0.65);
         expect(LOCAL_SETTING_DEFINITIONS.petsDetectCodexPets.default).toBe(true);
         expect(LOCAL_SETTING_DEFINITIONS.desktopPetOverlayEnabledOverride.default).toBe('inherit');
         expect(LOCAL_SETTING_DEFINITIONS.desktopPetOverlayVisibilityModeOverride.default).toBe('inherit');
@@ -112,5 +113,16 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
             jumping: 1,
             waving: 1,
         });
+    });
+
+    it('stores capsule opacity with 0–100% bounds and safe fallback', () => {
+        const schema = LOCAL_SETTING_DEFINITIONS.desktopPetOverlayCapsuleOpacity.schema;
+
+        expect(schema.parse(0)).toBe(0);
+        expect(schema.parse(0.65)).toBe(0.65);
+        expect(schema.parse(1)).toBe(1);
+        expect(schema.parse(-1)).toBe(0.65);
+        expect(schema.parse(2)).toBe(0.65);
+        expect(schema.parse('opaque')).toBe(0.65);
     });
 });

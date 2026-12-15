@@ -3967,6 +3967,8 @@ export const zhHans: TranslationStructure = {
     desktopOverlayVisibilityModeSubtitle: '选择桌面宠物在本机何时显示。',
     desktopOverlayResetPositionTitle: '重置位置',
     desktopOverlayResetPositionSubtitle: '将悬浮层移回右下角。',
+    desktopOverlayCapsuleOpacityTitle: "胶囊不透明度",
+    desktopOverlayCapsuleOpacitySubtitle: "会话胶囊的背景不透明度；文字保持完全不透明。",
     overrideInherit: '账户值',
     overrideEnabled: '已启用',
     overrideDisabled: '已停用',

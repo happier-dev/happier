@@ -128,6 +128,7 @@ type NativePetCompanionInteractiveLayerProps = Readonly<{
     petsCompanionPosition: ReturnType<typeof useLocalSetting<'petsCompanionPosition'>>;
     petsCompanionSizeScale: ReturnType<typeof useLocalSetting<'petsCompanionSizeScale'>>;
     petsAnimationSpeeds: ReturnType<typeof useLocalSetting<'petsAnimationSpeeds'>>;
+    desktopPetOverlayCapsuleOpacity: ReturnType<typeof useLocalSetting<'desktopPetOverlayCapsuleOpacity'>>;
     reducedMotion: boolean;
     safeAreaInsets: ReturnType<typeof useSafeAreaInsets>;
     spritesheetSource: ReturnType<typeof usePetSpritesheetSource>;
@@ -240,6 +241,7 @@ const NativePetCompanionInteractiveLayer = React.memo(function NativePetCompanio
                             onOpenItem={handleOpenTrayItem}
                             onDismissItem={props.dismissTrayItem}
                             onQuickReply={handleQuickReply}
+                            capsuleOpacity={props.desktopPetOverlayCapsuleOpacity}
                         />
                     </PetNoDragRegion>
                 ) : null}
@@ -298,6 +300,7 @@ function NativePetCompanionActivityLayer(props: Readonly<{
     const petsCompanionPosition = useLocalSetting('petsCompanionPosition');
     const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
     const petsAnimationSpeeds = useLocalSetting('petsAnimationSpeeds');
+    const desktopPetOverlayCapsuleOpacity = useLocalSetting('desktopPetOverlayCapsuleOpacity');
     const applyLocalSettings = useApplyLocalSettings();
     const dimensions = useWindowDimensions();
     const safeAreaInsets = useSafeAreaInsets();
@@ -317,6 +320,7 @@ function NativePetCompanionActivityLayer(props: Readonly<{
             petsCompanionPosition={petsCompanionPosition}
             petsCompanionSizeScale={petsCompanionSizeScale}
             petsAnimationSpeeds={petsAnimationSpeeds}
+            desktopPetOverlayCapsuleOpacity={desktopPetOverlayCapsuleOpacity}
             reducedMotion={reducedMotion}
             safeAreaInsets={safeAreaInsets}
             spritesheetSource={spritesheetSource}

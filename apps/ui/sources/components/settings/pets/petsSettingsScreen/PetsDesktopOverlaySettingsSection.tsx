@@ -13,6 +13,7 @@ import {
     isDesktopPetOverlayVisibilityModeOverride,
     isPetEnabledOverride,
 } from './helpers';
+import { PetCapsuleOpacitySlider } from './PetCapsuleOpacitySlider';
 import type {
     DesktopPetOverlayVisibilityModeOverride,
     PetEnabledOverride,
@@ -24,11 +25,13 @@ type PetsDesktopOverlaySettingsSectionProps = Readonly<{
     desktopOverlayVisibilityModeOpen: boolean;
     desktopPetOverlayEnabledOverride: PetEnabledOverride;
     desktopPetOverlayVisibilityModeOverride: DesktopPetOverlayVisibilityModeOverride;
+    desktopPetOverlayCapsuleOpacity: number;
     onDefaultEnabledChange: (enabled: boolean) => void;
     onDesktopOverlayOverrideChange: (override: PetEnabledOverride) => void;
     onDesktopOverlayOverrideOpenChange: (open: boolean) => void;
     onDesktopOverlayVisibilityModeOverrideChange: (override: DesktopPetOverlayVisibilityModeOverride) => void;
     onDesktopOverlayVisibilityModeOpenChange: (open: boolean) => void;
+    onDesktopOverlayCapsuleOpacityChange: (value: number) => void;
     onResetPosition: () => void;
     overrideItems: DropdownMenuItem[];
     visibilityModeItems: DropdownMenuItem[];
@@ -91,6 +94,10 @@ export function PetsDesktopOverlaySettingsSection(props: PetsDesktopOverlaySetti
                     rowKind="item"
                 />
             </View>
+            <PetCapsuleOpacitySlider
+                value={props.desktopPetOverlayCapsuleOpacity}
+                onValueChange={props.onDesktopOverlayCapsuleOpacityChange}
+            />
             <Item
                 testID="settings-pets-desktop-overlay-reset-position"
                 title={t('settingsPets.desktopOverlayResetPositionTitle')}
