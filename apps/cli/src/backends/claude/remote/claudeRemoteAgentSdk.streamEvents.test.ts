@@ -288,14 +288,21 @@ describe('claudeRemoteAgentSdk stream events', () => {
         });
     });
 
-    it('streams an exact steer action into the active Agent SDK turn without interrupting it', async () => {
+    it('streams a steer without interrupting and publishes the earlier tool call and result before its acceptance', async () => {
         let nextMessageCall = 0;
         let receivedSecondPrompt: any = null;
         let secondPromptArrivedBeforeResult = false;
         const steerabilityChanges: boolean[] = [];
         const interrupt = vi.fn(async () => {});
-        const accepted = vi.fn();
-        const onMessage = vi.fn();
+        const published: string[] = [];
+        const accepted = vi.fn(({ userMessageLocalIds }: { userMessageLocalIds: readonly string[] }) => {
+            published.push(...userMessageLocalIds);
+        });
+        const onMessage = vi.fn((message: SDKMessage) => {
+            if (message.type === 'assistant' || message.type === 'user') {
+                published.push(`${message.type}:${message.uuid}`);
+            }
+        });
         const createQuery = vi.fn((params: any) => ({
             async *[Symbol.asyncIterator]() {
                 const promptIterator = (params.prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
@@ -310,6 +317,27 @@ describe('claudeRemoteAgentSdk stream events', () => {
                 if (second !== timeout && !second.done) {
                     receivedSecondPrompt = second.value;
                     secondPromptArrivedBeforeResult = true;
+                    const streamRow = {
+                        type: 'stream_event',
+                        session_id: 'native-session',
+                        parent_tool_use_id: null,
+                    };
+                    yield {
+                        ...streamRow,
+                        event: {
+                            type: 'content_block_start',
+                            content_block: { type: 'tool_use', id: 'incumbent-tool', name: 'Read', input: {} },
+                        },
+                    };
+                    yield { ...streamRow, event: { type: 'content_block_stop' } };
+                    yield {
+                        ...streamRow,
+                        event: {
+                            type: 'content_block_start',
+                            content_block: { type: 'tool_result', tool_use_id: 'incumbent-tool', content: 'done' },
+                        },
+                    };
+                    yield { ...streamRow, event: { type: 'content_block_stop' } };
                     yield { ...(second.value as object), isReplay: true, session_id: 'native-session' };
                 }
                 yield { type: 'result' } as any;
@@ -362,7 +390,8 @@ describe('claudeRemoteAgentSdk stream events', () => {
         expect(interrupt).not.toHaveBeenCalled();
         expect(steerabilityChanges).toContain(true);
         expect(accepted.mock.calls.map(([outcome]) => outcome.userMessageLocalIds)).toEqual([['initial-local'], ['steer-local']]);
-        expect(onMessage.mock.calls.some(([message]) => message.type === 'user')).toBe(false);
+        // The native prompt echoes are suppressed. The tool rows retain their order ahead of the steer.
+        expect(published).toEqual(['initial-local', 'assistant:incumbent-tool', 'user:incumbent-tool', 'steer-local']);
     });
 
     it('interrupts the active Agent SDK turn before streaming an exact interrupt-and-send action', async () => {

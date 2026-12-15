@@ -1933,6 +1933,48 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                     ...(typeof launchEffort === 'string' ? { reasoningEffort: launchEffort } : {}),
                 });
             }
+            // If we reconstructed tool blocks from stream events, prefer the assembled SDK message when it arrives
+            // (avoid double-emitting the same tool_use/tool_result).
+            //
+            // Important: Claude Code can emit system/status/progress messages between stream_event stop and the
+            // assembled assistant/user message. Do not flush pending tool blocks on those intermediary messages.
+            // Publish earlier buffered output before a native echo or result settles Pending input.
+            const incomingMessageType = (message as any)?.type;
+            if (incomingMessageType === 'assistant' || incomingMessageType === 'user' || incomingMessageType === 'result') {
+                flushBufferedStreamEventAssistantMessage(message);
+                for (const [key, pendingToolUseMessage] of Array.from(pendingToolUseMessages.entries())) {
+                    if (messageContainsToolUseId(message, pendingToolUseMessage.toolUseId)) {
+                        pendingToolUseMessages.delete(key);
+                    } else if (
+                        incomingMessageType === 'user'
+                        && pendingToolResultMessages.get(key)?.toolUseId !== pendingToolUseMessage.toolUseId
+                        && !messageContainsToolResultForToolUseId(message, pendingToolUseMessage.toolUseId)
+                    ) {
+                        // Keep buffering until the assembled call arrives or a matching result proves it ran.
+                        continue;
+                    } else {
+                        const deduped = stripSeenToolBlocksFromMessage(pendingToolUseMessage.message, seen);
+                        if (deduped) {
+                            emitMessage(deduped, { defaultUuid: pendingToolUseMessage.toolUseId });
+                            recordSeenToolBlocks(deduped, seen);
+                        }
+                        pendingToolUseMessages.delete(key);
+                    }
+                }
+                for (const [key, pendingToolResultMessage] of Array.from(pendingToolResultMessages.entries())) {
+                    if (messageContainsToolResultForToolUseId(message, pendingToolResultMessage.toolUseId)) {
+                        pendingToolResultMessages.delete(key);
+                    } else {
+                        const deduped = stripSeenToolBlocksFromMessage(pendingToolResultMessage.message, seen);
+                        if (deduped) {
+                            emitMessage(deduped, { defaultUuid: pendingToolResultMessage.toolUseId });
+                            recordSeenToolBlocks(deduped, seen);
+                        }
+                        pendingToolResultMessages.delete(key);
+                    }
+                }
+            }
+
             const isAcceptedPromptEcho = promptSettlements.observeProviderMessage(message);
             const inboundType = (() => {
                 if (!message || typeof message !== 'object') return 'unknown';
@@ -2203,49 +2245,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 }
 
                 continue;
-            }
-
-            // If we reconstructed tool blocks from stream events, prefer the assembled SDK message when it arrives
-            // (avoid double-emitting the same tool_use/tool_result).
-            //
-            // Important: Claude Code can emit system/status/progress messages between stream_event stop and the
-            // assembled assistant/user message. Do not flush pending tool blocks on those intermediary messages.
-            const incomingMessageType = (message as any)?.type;
-            if (incomingMessageType === 'assistant' || incomingMessageType === 'user' || incomingMessageType === 'result') {
-                flushBufferedStreamEventAssistantMessage(message);
-            }
-            if (incomingMessageType === 'assistant' || incomingMessageType === 'user' || incomingMessageType === 'result') {
-                for (const [key, pendingToolUseMessage] of Array.from(pendingToolUseMessages.entries())) {
-                    if (messageContainsToolUseId(message, pendingToolUseMessage.toolUseId)) {
-                        pendingToolUseMessages.delete(key);
-                    } else if (incomingMessageType === 'user' && !messageContainsToolResultForToolUseId(message, pendingToolUseMessage.toolUseId)) {
-                    // Not a boundary that implies the tool ran (tool_result) and not the assembled tool_use;
-                    // keep buffering so we can still dedupe when the assistant tool_use arrives.
-                        continue;
-                    } else {
-                        const deduped = stripSeenToolBlocksFromMessage(pendingToolUseMessage.message, seen);
-                        if (deduped) {
-                            emitMessage(deduped, { defaultUuid: pendingToolUseMessage.toolUseId });
-                            recordSeenToolBlocks(deduped, seen);
-                        }
-                        pendingToolUseMessages.delete(key);
-                    }
-                }
-            }
-
-            if (incomingMessageType === 'assistant' || incomingMessageType === 'user' || incomingMessageType === 'result') {
-                for (const [key, pendingToolResultMessage] of Array.from(pendingToolResultMessages.entries())) {
-                    if (messageContainsToolResultForToolUseId(message, pendingToolResultMessage.toolUseId)) {
-                        pendingToolResultMessages.delete(key);
-                    } else {
-                        const deduped = stripSeenToolBlocksFromMessage(pendingToolResultMessage.message, seen);
-                        if (deduped) {
-                            emitMessage(deduped, { defaultUuid: pendingToolResultMessage.toolUseId });
-                            recordSeenToolBlocks(deduped, seen);
-                        }
-                        pendingToolResultMessages.delete(key);
-                    }
-                }
             }
 
                 const sdkMessage = message as SDKMessage;

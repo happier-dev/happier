@@ -269,6 +269,10 @@ and legacy remote runners pass the launcher message queue; its unified terminal 
 does not. A producer without an order, and any other settlement re-offered after
 reconnection, commits as soon as it can.
 
+The Agent SDK runner publishes buffered tool calls and results before an SDK echo
+or attributed result reports acceptance. Publishing these rows enters the launcher
+queue without waiting for relay acknowledgements.
+
 The session runner records each scheduled retry in its file log. When an accepted
 row remains unresolved after a non-retryable outcome, it records a file-only info
 diagnostic with the session and `localId`. This includes server no-ops or
