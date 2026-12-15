@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
+import { createDeferred } from '@/testkit/async/deferred';
 import { OutgoingMessageQueue } from '../utils/OutgoingMessageQueue';
 import { createClaudeRemoteStreamedTranscriptSession } from './createClaudeRemoteStreamedTranscriptSession';
 
@@ -164,6 +165,119 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
 
         expect(relayOrder.slice(0, 2)).toEqual(['tool-call', 'tool-result']);
         expect(relayOrder.slice(2)).toContain('text:final answer');
+    });
+
+    it('replays text after reconnection without waiting behind transcript rows queued on the old connection', async () => {
+        const relayOrder: string[] = [];
+        const toolCallAck = createDeferred<void>();
+        const messageQueue = new OutgoingMessageQueue(async (message: { uuid: string }) => {
+            relayOrder.push(message.uuid);
+            await toolCallAck.promise;
+        });
+        // The first text commit was in flight on the connection that dropped.
+        const lostCommit = createDeferred<void>();
+        let replayReady: ((signal: AbortSignal) => Promise<void>) | null = null;
+        let connectionEpoch = 1;
+        const session = createClaudeRemoteStreamedTranscriptSession({
+            sendAgentMessage: vi.fn(),
+            sendAgentMessageCommitted: async (_provider, body) => {
+                const row = `text:${body.type === 'message' ? body.message : body.type}`;
+                relayOrder.push(row);
+                if (row === 'text:first answer' && relayOrder.indexOf(row) === relayOrder.length - 1) {
+                    await lostCommit.promise;
+                }
+            },
+            // Streaming text goes live; only each segment's final snapshot is committed here.
+            sendAgentMessageEphemeral: () => ({ accepted: true, epoch: connectionEpoch }),
+            getEphemeralStreamConnectionEpoch: () => connectionEpoch,
+            subscribeToTranscriptReplayReady: (listener) => {
+                replayReady = listener;
+                return () => {
+                    replayReady = null;
+                };
+            },
+        }, messageQueue);
+        let segment = 0;
+        const writer = createStreamedTranscriptWriter({
+            provider: 'claude' as any,
+            session,
+            makeLocalId: () => `segment-${++segment}`,
+            initialCheckpointDelayMs: 10_000,
+            checkpointIntervalMs: 10_000,
+            checkpointMinChars: 999,
+        });
+
+        writer.appendAssistantDelta('first answer');
+        await writer.flushAllThroughDurableAdmission({ reason: 'tool-call-boundary' });
+        messageQueue.enqueue({ type: 'assistant', uuid: 'tool-call', message: { role: 'assistant', content: [] } });
+        writer.appendAssistantDelta('second answer');
+        await writer.flushAllThroughDurableAdmission({ reason: 'tool-call-boundary' });
+        await flushTranscriptCommitMicrotasks();
+        if (!replayReady) throw new Error('the writer did not subscribe to reconnection replay');
+
+        // The session reconnects, and pending input waits for this replay. The tool call row behind the
+        // lost commit stays unacknowledged.
+        connectionEpoch = 2;
+        const replay = (replayReady as (signal: AbortSignal) => Promise<void>)(new AbortController().signal);
+        lostCommit.reject(new Error('Socket not connected'));
+        const outcome = await Promise.race([
+            replay.then(() => 'replayed'),
+            new Promise((resolve) => setTimeout(resolve, 200, 'waiting behind the tool call')),
+        ]);
+
+        expect(outcome).toBe('replayed');
+        expect(relayOrder.filter((row) => row === 'text:first answer')).toHaveLength(2);
+        expect(relayOrder).toContain('text:second answer');
+        toolCallAck.resolve();
+        await messageQueue.flush();
+    });
+
+    it('keeps queued text behind earlier rows when readiness is replayed on the same connection', async () => {
+        const relayOrder: string[] = [];
+        const toolCallAck = createDeferred<void>();
+        const messageQueue = new OutgoingMessageQueue(async (message: { uuid: string }) => {
+            relayOrder.push(message.uuid);
+            if (message.uuid === 'tool-call') await toolCallAck.promise;
+        });
+        let replayReady: ((signal: AbortSignal) => Promise<void>) | null = null;
+        const session = createClaudeRemoteStreamedTranscriptSession({
+            sendAgentMessage: vi.fn(),
+            sendAgentMessageCommitted: async (_provider, body) => {
+                relayOrder.push(`text:${body.type === 'message' ? body.message : body.type}`);
+            },
+            sendAgentMessageEphemeral: () => ({ accepted: true, epoch: 1 }),
+            getEphemeralStreamConnectionEpoch: () => 1,
+            subscribeToTranscriptReplayReady: (listener) => {
+                replayReady = listener;
+                return () => {
+                    replayReady = null;
+                };
+            },
+        }, messageQueue);
+        const writer = createStreamedTranscriptWriter({
+            provider: 'claude' as any,
+            session,
+            makeLocalId: () => 'segment-1',
+            initialCheckpointDelayMs: 10_000,
+            checkpointIntervalMs: 10_000,
+            checkpointMinChars: 999,
+        });
+
+        messageQueue.enqueue({ type: 'assistant', uuid: 'tool-call', message: { role: 'assistant', content: [] } });
+        messageQueue.enqueue({ type: 'user', uuid: 'tool-result', message: { role: 'user', content: [] } });
+        writer.appendAssistantDelta('answer');
+        await writer.flushAllThroughDurableAdmission({ reason: 'tool-call-boundary' });
+        await vi.waitFor(() => expect(relayOrder).toEqual(['tool-call']));
+        if (!replayReady) throw new Error('the writer did not subscribe to readiness replay');
+
+        // Readiness converges again on the same connection, whose acknowledgements still arrive.
+        const replay = (replayReady as (signal: AbortSignal) => Promise<void>)(new AbortController().signal);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(relayOrder).toEqual(['tool-call']);
+
+        toolCallAck.resolve();
+        await replay;
+        expect(relayOrder).toEqual(['tool-call', 'tool-result', 'text:answer']);
     });
 
     it('proxies optional ephemeral delta sends and connection epochs when the session client supports them', () => {

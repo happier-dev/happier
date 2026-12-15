@@ -255,13 +255,15 @@ runtime replacement, and close retain their existing cancellation fences.
 
 The relay orders the transcript by commit sequence. A runtime that queues its own
 transcript rows passes that queue to the session client as its producer's
-`transcriptCommitOrder`. An accepted input's settlement then runs in that queue: it
-commits after the rows the runtime produced before accepting the input, and the
-runtime's later rows wait until it ends by committing, reaching a non-retryable
-outcome, or losing its connection or runtime authority. Claude's Agent SDK and legacy
-remote runners pass the launcher message queue; its unified terminal runner does not.
-A producer without an order, and a settlement re-offered after reconnection, commits
-as soon as it can.
+`transcriptCommitOrder`. An accepted input's settlement takes its place in that queue
+when the input is accepted, so it commits after the rows the runtime produced before
+accepting the input. The runtime's later rows wait for its first attempt only; a retry
+runs outside the queue. While it waits, a re-offer after reconnection skips it. It
+reads its session and runtime authority when it starts; if the connection has dropped
+by then, it gives up its place and the next reconnection re-offers it. Claude's Agent
+SDK and legacy remote runners pass the launcher message queue; its unified terminal
+runner does not. A producer without an order, and any other settlement re-offered
+after reconnection, commits as soon as it can.
 
 The session runner records each scheduled retry in its file log. When an accepted
 row remains unresolved after a non-retryable outcome, it records a file-only info

@@ -527,6 +527,13 @@ export async function claudeRemoteLauncher(
         await abortFuture?.promise;
     }
 
+    // Rows of the aborted turn can still be queued; the notice commits after them.
+    function sendAbortNotice(): void {
+        void messageQueue.runInOrder(async () => {
+            session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+        }).catch((error) => logger.debug('[remote]: failed to send the abort notice (non-fatal)', { error }));
+    }
+
 	    async function doAbort() {
 	        logger.debug('[remote]: doAbort');
             session.noteUserAbortRequested();
@@ -552,10 +559,7 @@ export async function claudeRemoteLauncher(
             }
             await recordUnifiedPromptTurnCancelled?.();
             session.abortCurrentTaskTurn();
-            // The interrupted text can still be queued behind earlier rows; the notice follows it.
-            void messageQueue.runInOrder(async () => {
-                session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
-            }).catch((error) => logger.debug('[remote]: failed to send the abort notice (non-fatal)', { error }));
+            sendAbortNotice();
             return;
         }
 	        session.noteUserAbortRequested();
@@ -2320,7 +2324,7 @@ export async function claudeRemoteLauncher(
                 session.consumeOneTimeFlags();
                 
                 if (!exitReason && abortController.signal.aborted) {
-                    session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+                    sendAbortNotice();
                 }
                 if (!exitReason && session.queue.isClosed()) {
                     exitReason = 'exit';
@@ -2401,7 +2405,7 @@ export async function claudeRemoteLauncher(
                     // The launcher or canonical runner lifecycle already owns teardown.
                 } else if (abortError || executionErrorAfterUserAbort) {
                     if (controller.signal.aborted) {
-                        session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+                        sendAbortNotice();
                     }
                     if (errorDisposition === 'preserve-resume-and-wait') {
                         // Aborting a resumed turn must not silently replace its conversation. Wait

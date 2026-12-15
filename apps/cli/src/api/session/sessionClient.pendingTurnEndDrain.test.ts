@@ -2318,6 +2318,50 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect((client as any).canonicalPendingDeliveryByLocalId.has('ordered-prompt')).toBe(false);
   });
 
+  it('holds the transcript queue for one settlement attempt and retries behind later output', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 1,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    await waitForCurrentPendingInputContract(client);
+    materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('retried-prompt'));
+    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
+
+    const relayOrder: string[] = [];
+    const transcriptQueue = new OutgoingMessageQueue(async (row: { id: string }) => {
+      relayOrder.push(row.id);
+    });
+    resolveAcceptedPendingDeliveryMock
+      .mockImplementationOnce(async () => {
+        relayOrder.push('settlement');
+        throw new PendingQueueAcceptedSettlementError('transaction-unavailable', 250, 'req-retried-prompt');
+      })
+      .mockImplementationOnce(async () => {
+        relayOrder.push('settlement-retry');
+        return {
+          didResolve: true,
+          pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
+        };
+      });
+    const observe = client.bindProviderInputOutcomeProducer({
+      providerId: 'codex',
+      mode: 'unifiedTerminal',
+      matchesCurrentSession: () => true,
+      transcriptCommitOrder: transcriptQueue,
+    });
+
+    transcriptQueue.enqueue({ id: 'row-before' });
+    observe({ kind: 'accepted', localId: 'retried-prompt' });
+    transcriptQueue.enqueue({ id: 'row-after' });
+    await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('retried-prompt'));
+    await transcriptQueue.flush();
+
+    // A retryable failure releases the queue: later output does not wait for the retry.
+    expect(relayOrder).toEqual(['row-before', 'settlement', 'row-after', 'settlement-retry']);
+  });
+
   it('keeps a queued accepted settlement in its place when the session reconnects before it starts', async () => {
     const client = await createClient({
       latestTurnStatus: 'completed',
@@ -2369,6 +2413,57 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('reconnected-prompt'));
     expect(relayOrder).toEqual(['row-before', 'reconnected-prompt', 'row-after']);
     expect(resolveAcceptedPendingDeliveryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a queued settlement that starts while disconnected to the next reconnect', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 1,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    await waitForCurrentPendingInputContract(client);
+    materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('offline-prompt'));
+    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
+
+    const relayOrder: string[] = [];
+    const earlierRowAck = createDeferred<void>();
+    const transcriptQueue = new OutgoingMessageQueue(async (row: { id: string }) => {
+      relayOrder.push(row.id);
+      if (row.id === 'row-before') await earlierRowAck.promise;
+    });
+    resolveAcceptedPendingDeliveryMock.mockImplementationOnce(async () => {
+      relayOrder.push('offline-prompt');
+      return {
+        didResolve: true,
+        pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
+      };
+    });
+    const observe = client.bindProviderInputOutcomeProducer({
+      providerId: 'codex',
+      mode: 'unifiedTerminal',
+      matchesCurrentSession: () => true,
+      transcriptCommitOrder: transcriptQueue,
+    });
+
+    transcriptQueue.enqueue({ id: 'row-before' });
+    observe({ kind: 'accepted', localId: 'offline-prompt' });
+    transcriptQueue.enqueue({ id: 'row-after' });
+    await waitUntil(() => relayOrder.length === 1);
+
+    // The connection drops before the settlement's turn comes, so it cannot settle and gives up its place.
+    if (!sessionSocketStub) throw new Error('missing session socket');
+    sessionSocketStub.connected = false;
+    earlierRowAck.resolve();
+    await transcriptQueue.flush();
+    expect(relayOrder).toEqual(['row-before', 'row-after']);
+    expect(resolveAcceptedPendingDeliveryMock).not.toHaveBeenCalled();
+
+    if (!supervisorOnConnected) throw new Error('missing supervised reconnect callback');
+    sessionSocketStub.connected = true;
+    await supervisorOnConnected();
+    await waitUntil(() => !(client as any).canonicalPendingDeliveryByLocalId.has('offline-prompt'));
+    expect(relayOrder).toEqual(['row-before', 'row-after', 'offline-prompt']);
   });
 
   it('retries only the exact accepted settlement at typed 503 delay without changing socket health', async () => {

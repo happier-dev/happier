@@ -1784,6 +1784,7 @@ export class ApiSessionClient extends EventEmitter {
     private async resolveAcceptedCanonicalPendingDelivery(
         localId: string,
         authority: AcceptedCanonicalPendingDeliveryOperationAuthority,
+        onRetryScheduled?: () => void,
     ): Promise<void> {
         if (this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId)) return;
         this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.add(localId);
@@ -1896,6 +1897,7 @@ export class ApiSessionClient extends EventEmitter {
                         retryAfterMs,
                         error: serializedError,
                     });
+                    onRetryScheduled?.();
                     await delayUnrefAbortable(retryAfterMs, authority.abortSignal);
                 } else {
                     return;
@@ -5678,11 +5680,24 @@ export class ApiSessionClient extends EventEmitter {
             const order = producer.transcriptCommitOrder;
             if (order) {
                 // The settlement commits the input's transcript row, so it waits behind the output the
-                // runtime produced first. It reads authority when it starts, which can follow a reconnect.
-                this.trackAcceptedCanonicalPendingDeliveryResolution(localId, order.runInOrder(async () => {
+                // runtime produced first. Reserving it keeps a reconnect re-offer from committing it
+                // ahead of that output; it reads authority when it starts. The order holds it for one
+                // attempt: a retry must not hold the runtime's later output.
+                this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.add(localId);
+                void order.runInOrder(() => new Promise<void>((releaseOrder) => {
+                    this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.delete(localId);
                     const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration);
-                    if (authority) await this.resolveAcceptedCanonicalPendingDelivery(localId, authority);
-                }));
+                    if (!authority) return releaseOrder();
+                    const settlement = this.resolveAcceptedCanonicalPendingDelivery(localId, authority, releaseOrder);
+                    void settlement.then(() => releaseOrder(), () => releaseOrder());
+                    this.trackAcceptedCanonicalPendingDeliveryResolution(localId, settlement);
+                })).catch((error) => {
+                    logger.infoFile('[pendingQueue] accepted provider delivery settlement could not start', {
+                        sessionId: this.sessionId,
+                        localId,
+                        error: serializeAxiosErrorForLog(error),
+                    });
+                });
                 return;
             }
             const authority = this.captureAcceptedCanonicalPendingDeliveryOperationAuthority(producerGeneration);

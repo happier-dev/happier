@@ -933,6 +933,74 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
+  it('commits the abort notice after the interrupted turn rows still awaiting acknowledgement', async () => {
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    const commits: string[] = [];
+    const assistantRowAck = createDeferred<void>();
+    let abortHandler: RpcHandler | undefined;
+    vi.mocked(session.client.rpcHandlerManager.registerHandler).mockImplementation((method: string, handler: RpcHandler) => {
+      if (method === 'abort') abortHandler = handler;
+    });
+    Object.assign(session.client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+      // The relay commit is the boundary: the assistant row is still waiting for its acknowledgement.
+      sendClaudeSessionMessageCommittedExact: async (row: { type?: unknown }) => {
+        commits.push(`row:${String(row.type)}`);
+        if (row.type === 'assistant') await assistantRowAck.promise;
+      },
+      sendSessionEvent: (event: { type: string; message?: string }) => {
+        if (event.type === 'message') commits.push(`notice:${event.message}`);
+      },
+    });
+    const interrupted = createDeferred<void>();
+    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt, options }) => {
+      // Only the external SDK query is replaced; the runner, launcher queue and abort handler stay real.
+      const abortController = options?.abortController;
+      if (!(abortController instanceof AbortController)) throw new Error('SDK query requires an abortController');
+      const abortSignal = abortController.signal;
+      return {
+        async *[Symbol.asyncIterator]() {
+          if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
+          const first = await prompt[Symbol.asyncIterator]().next();
+          if (first.done) throw new Error('Expected first queued prompt');
+          yield { type: 'assistant', uuid: 'assistant-before-abort', session_id: 'claude-current', parent_tool_use_id: null,
+            message: { role: 'assistant', content: [{ type: 'text', text: 'Partial answer' }] } };
+          await interrupted.promise;
+          await new Promise<void>((resolve) => {
+            if (abortSignal.aborted) return resolve();
+            abortSignal.addEventListener('abort', () => resolve(), { once: true });
+          });
+        },
+        interrupt: async () => interrupted.resolve(undefined),
+        close: () => {},
+        setPermissionMode: async () => {}, setModel: async () => {}, setMaxThinkingTokens: async () => {},
+        supportedCommands: async () => [], supportedModels: async () => [],
+      } as unknown as Query;
+    };
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
+      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
+    ));
+    session.queue.push('hello', { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false },
+      { userMessageLocalId: 'abort-notice-order' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await vi.waitFor(() => expect(commits).toContain('row:assistant'));
+      if (!abortHandler) throw new Error('the launcher did not register its abort handler');
+      await abortHandler();
+      expect(commits).not.toContain('notice:Aborted by user');
+
+      assistantRowAck.resolve(undefined);
+      await vi.waitFor(() => expect(commits).toContain('notice:Aborted by user'));
+      expect(commits.indexOf('row:assistant')).toBeLessThan(commits.indexOf('notice:Aborted by user'));
+    } finally {
+      assistantRowAck.resolve(undefined);
+      termination.abort('test-finished');
+      await launcher;
+    }
+  });
+
   it.each([false, true])('surfaces idle process cleanup failure and exits without replacement when issue publication fails: %s', async (publicationFails) => {
     const { session } = createHarness();
     const transcriptDir = await mkdtemp(join(tmpdir(), 'claude-cleanup-health-'));

@@ -235,11 +235,13 @@ into the existing session commit queue, while acknowledgement settles in the wri
 turn-end flushes await settlement and return the durable delivery summaries.
 
 Claude's Agent SDK remote runner commits streamed text through the launcher's message
-queue, behind the SDK rows produced before it, and the launcher sends its abort notice
+queue, behind the SDK rows produced before it, and the launcher sends its abort notices
 through the same queue. Tool boundaries, turn interrupts, and results that leave queued
 prompts running wait only until the text is queued, because its acknowledgement waits
 for every earlier row. Other turn-end flushes and the teardown flush still wait for
-acknowledgement.
+acknowledgement. A text commit that failed retries outside the queue, and reconnection
+starts the text commits still waiting in it, ahead of earlier queued rows, because
+pending input waits for the writer's replay.
 
 In development source, ACP output observations enter the existing session mutation
 journal with explicit external provenance. Assistant and thinking snapshots,
