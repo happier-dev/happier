@@ -482,6 +482,48 @@ describe('machine RPC replay of a deferred Workflow-origin approval', () => {
     });
   });
 
+  it('keeps one effect when an executed approval is replayed after re-registration, and none under another Account', async () => {
+    const artifactId = await createApprovedWorkflowApproval(daemonWorkflowCurrentness());
+    await expect(registerProductionApprovalHandlers()({ artifactId })).resolves.toMatchObject({
+      ok: true, result: { status: 'executed' } });
+
+    // A fresh Workflow runtime, executor and RPC registration. Another Account is signed in first,
+    // then the requester again.
+    const other = { ...credentials, token: syntheticAccountToken('other-account') };
+    files.readStoredCredentials.mockResolvedValue(other);
+    const foreignRequests: string[] = [];
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (config?.headers?.Authorization === `Bearer ${other.token}`) foreignRequests.push(String(url));
+      return get(url, config);
+    });
+    const post = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+      if (config?.headers?.Authorization === `Bearer ${other.token}`) foreignRequests.push(String(url));
+      return post(url, body, config);
+    });
+    const request = vi.mocked(axios.request).getMockImplementation()!;
+    vi.mocked(axios.request).mockImplementation(async config => {
+      if (config.headers?.Authorization === `Bearer ${other.token}`) foreignRequests.push(String(config.url));
+      return request(config);
+    });
+    const restarted = new Map<string, (input: unknown) => Promise<unknown>>();
+    registerApprovalRpcHandlers({
+      actionExecutor: workflowExecutor(daemonWorkflowCurrentness()),
+      rpcHandlerManager: { registerHandler: (method, handler) => { restarted.set(method, handler); } },
+    });
+
+    const replay = restarted.get(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)!;
+    await expect(replay({ artifactId })).resolves.toMatchObject({ ok: false, effectAttempted: false, errorCode: 'account_mismatch' });
+    expect(poolDeletes).toEqual([APPROVED_POOL_DELETE]);
+
+    files.readStoredCredentials.mockResolvedValue(credentials);
+    const replayed = await replay({ artifactId });
+    expect(replayed, JSON.stringify({ replayed, unexpectedHttpPaths })).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(poolDeletes).toEqual([APPROVED_POOL_DELETE]);
+    expect(foreignRequests).toEqual([]);
+  });
+
   it('finishes approved admitted work after credential revocation without rereading the token inventory', async () => {
     const workflowAcceptedAuthorizationCurrentness = daemonWorkflowCurrentness();
     const artifactId = await createApprovedWorkflowApproval(workflowAcceptedAuthorizationCurrentness);
