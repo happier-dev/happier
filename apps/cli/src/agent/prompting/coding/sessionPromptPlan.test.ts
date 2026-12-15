@@ -148,7 +148,7 @@ describe('session prompt-plan producer', () => {
     await expect(resolve()).rejects.toMatchObject({ code: 'project_prompt_entry_unavailable', retryable: false });
   });
 
-  it('places the daemon-rendered Account and Session attachments around the Project prompt and keeps their refusals typed', async ({ onTestFinished }) => {
+  it('preserves daemon refusal for a protected Session’s Prompt Library attachments', async ({ onTestFinished }) => {
     const sessionId = 'protected-library-session';
     const enqueue = vi.fn(async () => ({ persisted: true as const, delivered: false as const }));
     const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
@@ -157,26 +157,11 @@ describe('session prompt-plan producer', () => {
     const resolve = createProtectedPromptPlan(sessionId, enqueue, async (demand, signal) => demand.kind === 'session_project_prompt'
       ? { kind: 'session_project_prompt', blocks: ['Project: use the fixtures.'], designPrompt: null }
       : await readSources(demand, signal));
-    const ready = (incomplete = false) => ({ kind: 'prompt_library_sources' as const, sources: { status: 'ready' as const,
-      inheritedBlocks: ['Account: answer in French.'], sessionBlocks: ['Session: memory notes.'], incomplete } });
-    readSources.mockResolvedValueOnce(ready());
-    const prompt = await resolve();
-    const order = ['Account: answer in French.', 'Project: use the fixtures.', 'Session: memory notes.'].map(text => prompt.indexOf(text));
-    expect(order.every(index => index >= 0)).toBe(true);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(readSources).toHaveBeenCalledWith({ kind: 'prompt_library_sources' }, expect.any(AbortSignal));
-    expect(enqueue).not.toHaveBeenCalled();
-
-    // A missing optional attachment and an unavailable daemon read both continue with the existing notice.
-    readSources.mockResolvedValueOnce(ready(true));
-    expect(await resolve()).toContain('Account: answer in French.');
-    expect(enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ capabilityNoticeV1: {
-      v: 1, items: [expect.objectContaining({ code: 'prompt_library_unavailable' })],
-    } }), undefined, { awaitDelivery: false });
     readSources.mockRejectedValueOnce(new PluginError({ code: 'requester_admitted_facts_unavailable', retryable: false }));
     const omitted = await resolve();
     expect(omitted).not.toContain('Account: answer in French.');
     expect(omitted).toContain('Project: use the fixtures.');
+    expect(readSources).toHaveBeenCalledWith({ kind: 'prompt_library_sources' }, expect.any(AbortSignal));
 
     // A refused attachment keeps the ordinary typed outcome: retry when unavailable, refuse otherwise.
     readSources.mockResolvedValueOnce({ kind: 'prompt_library_sources', sources: { status: 'refused', reason: 'unavailable' } });

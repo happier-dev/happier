@@ -2,6 +2,15 @@ import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { createSessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { accountSettingsParse, buildBackendTargetKeyV2, renderSessionRoleBlockV1 } from '@happier-dev/protocol';
+import { createAdmittedRoleOverridesSource } from '@/session/roles/admittedRoleOverrides';
+import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
+import { createRoleSourceReader } from '@/session/roles/roleSources';
+import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -24,8 +33,20 @@ function promptDoc(id: string, markdown: string) {
     body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) }),
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
 }
-const entry = (artifactId: string) => ({ id: artifactId, ref: { kind: 'doc' as const, artifactId }, enabled: true,
-  required: true, placement: 'system_append' as const });
+const entry = (artifactId: string, required = true) => ({ id: artifactId, ref: { kind: 'doc' as const, artifactId }, enabled: true,
+  required, placement: 'system_append' as const });
+
+function connectAdmittedFacts(
+  h: Awaited<ReturnType<typeof createInstalledProjectAgentDaemonFixture>>,
+): NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']> {
+  return async (demand, signal) => {
+    signal?.throwIfAborted();
+    const result = await h.dispatch({ kind: 'admitted_facts.read', demand });
+    if (!result.ok) throw new PluginError(result.error);
+    if (result.result.kind !== 'admitted_facts') throw new Error('Expected admitted daemon facts');
+    return result.result.facts;
+  };
+}
 
 it('renders a placed Session runner’s Account and Session attachments with its requester’s custody and refuses another person’s Session', async () => {
   const homeServerIdentityId = 'srv_prompt_sources';
@@ -36,16 +57,31 @@ it('renders a placed Session runner’s Account and Session attachments with its
   // The runner holds only Session credentials; its daemon renders with the requester's own.
   expect(h.requester.bootstrap.attribution.accountId).toBe('requester');
   expect(h.requester.bootstrap.credentials.token).not.toBe('custodian-token');
-  const docs = new Map([['account-doc', promptDoc('account-doc', 'ACCOUNT_RULE')], ['session-doc', promptDoc('session-doc', 'SESSION_NOTE')]]);
+  const docs = new Map([
+    ['account-doc', promptDoc('account-doc', 'ACCOUNT_RULE')],
+    ['project-doc', promptDoc('project-doc', 'PROJECT_RULE')],
+    ['session-doc', promptDoc('session-doc', 'SESSION_NOTE')],
+  ]);
+  const attribution = h.requester.bootstrap.attribution;
+  const projectKey = 'project';
+  const organizationKey = { kind: 'project-organization', serverId: homeServerIdentityId, projectKey } as const;
+  const workspaceRow = createPlainProjectAccountRefRow({
+    id: 'workspace', serverId: homeServerIdentityId, machineId: 'machine', rootPath: h.cwd, projectKey, createdAtMs: 1,
+  }, 1);
+  const projectRow = { key: organizationKey, revision: 1,
+    content: { t: 'plain', v: { key: organizationKey, value: { promptStack: [entry('project-doc')] } } } };
+  const metadata = createTestMetadata({ machineId: 'machine', path: h.cwd, workspaceId: 'workspace' });
   const readHome = vi.mocked(axios.get).getMockImplementation()!;
   const writeHome = vi.mocked(axios.post).getMockImplementation()!;
   let foreignOwner = false;
+  let missingOptional = false;
   const libraryReaders: unknown[] = [];
   vi.mocked(axios.get).mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
     if (path === `/v2/sessions/${h.sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
       id: h.sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
-      metadata: JSON.stringify({ ...createTestMetadata({ machineId: 'machine' }), work: { promptStack: [entry('session-doc')] } }),
+      projectKey, metadata: JSON.stringify({ ...metadata, work: { promptStack: missingOptional
+        ? [entry('session-doc'), entry('optional-missing', false)] : [entry('session-doc')] } }),
       share: foreignOwner ? { accessLevel: 'view', canApprovePermissions: false } : null,
     }) } };
     if (path === '/v1/account/entity-rows/prompt-library') {
@@ -58,13 +94,21 @@ it('renders a placed Session runner’s Account and Session attachments with its
     }
     return await readHome(url, config);
   });
-  vi.mocked(axios.post).mockImplementation(async (url, body, config) => new URL(String(url)).pathname === '/v1/artifacts/read'
-    ? artifactReadResponse(body, artifactId => docs.get(artifactId) ?? null)
-    : await writeHome(url, body, config));
+  vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/artifacts/read') return artifactReadResponse(body, artifactId => docs.get(artifactId) ?? null);
+    if (path === '/v1/account/project-rows/read' || path === '/v1/account/project-rows/list') {
+      expect(config?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
+      return projectAccountRowsReadHttpResponse([workspaceRow, projectRow], String(url), body);
+    }
+    return await writeHome(url, body, config);
+  });
   const read = () => h.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'prompt_library_sources' } });
 
   const facts = await read();
-  const sources = (facts as { result: { facts: { sources: { inheritedBlocks: string[]; sessionBlocks: string[] } } } }).result.facts.sources;
+  if (!facts.ok || facts.result.kind !== 'admitted_facts' || facts.result.facts.kind !== 'prompt_library_sources'
+    || facts.result.facts.sources.status !== 'ready') throw new Error('Expected ready Prompt Library sources');
+  const sources = facts.result.facts.sources;
   expect(sources).toMatchObject({ status: 'ready', incomplete: false });
   expect(sources.inheritedBlocks.join('\n')).toContain('ACCOUNT_RULE');
   expect(sources.inheritedBlocks.join('\n')).not.toContain('SESSION_NOTE');
@@ -72,9 +116,93 @@ it('renders a placed Session runner’s Account and Session attachments with its
   expect(libraryReaders.length).toBeGreaterThan(0);
   expect(new Set(libraryReaders)).toEqual(new Set([`Bearer ${h.requester.bootstrap.credentials.token}`]));
 
+  const enqueue = vi.fn(async () => ({ persisted: true as const, delivered: false as const }));
+  const unexpected = async () => { throw new Error('Unexpected plugin operation'); };
+  const readFacts = connectAdmittedFacts(h);
+  const preparePrompt = () => createSessionPromptPlanResolver({
+    opts: {
+      credentials: bindRequesterSessionCredentialScope({ token: 'placed-runner-token', encryption: null }, {
+        serverId: attribution.serverId, serverHttpBaseUrl: h.requester.bootstrap.serverHttpBaseUrl,
+        requesterSession: { sessionId: h.sessionId, attribution },
+      }),
+      accountSettingsContext: {
+        source: 'network', sessionHostLaunchOnly: true, settings: accountSettingsParse({}),
+        settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [], whenRefreshed: null,
+      },
+    },
+    session: { sessionId: h.sessionId, getMetadataSnapshot: () => metadata,
+      getProjectKey: () => projectKey, enqueueSessionEventCommitted: enqueue },
+    agentId: h.retainedAgent.agentId, machineId: 'machine', directory: h.cwd,
+    serverId: attribution.serverId, memoryRecallGuidanceEnabled: false, readNativeSessionId: () => 'native',
+    daemonBridge: {
+      resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+      resolveAgentComposition: unexpected, resolveComposerReference: unexpected, resolveComposerAttachment: unexpected,
+      afterComposerAttachmentMessageAccepted: unexpected, transformAgentContext: unexpected,
+      transformSessionInput: unexpected, transformAgentRequest: unexpected,
+      async readAdmittedFacts(demand, signal) {
+        expect(signal).toBeInstanceOf(AbortSignal);
+        return await readFacts(demand, signal);
+      },
+    },
+  })();
+  const prompt = await preparePrompt();
+  const order = ['ACCOUNT_RULE', 'PROJECT_RULE', 'SESSION_NOTE'].map(text => prompt.indexOf(text));
+  expect(order[0], 'admitted Account context').toBeGreaterThanOrEqual(0);
+  expect(order[1], 'admitted Project context').toBeGreaterThanOrEqual(0);
+  expect(order[2], 'admitted Session context').toBeGreaterThanOrEqual(0);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
+  expect(enqueue).not.toHaveBeenCalled();
+
+  missingOptional = true;
+  expect(await preparePrompt()).toContain('ACCOUNT_RULE');
+  expect(enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ capabilityNoticeV1: {
+    v: 1, items: [expect.objectContaining({ code: 'prompt_library_unavailable' })],
+  } }), undefined, { awaitDelivery: false });
+
   // A Session its requester no longer owns gets the typed refusal and no library read.
   foreignOwner = true;
   const reads = libraryReaders.length;
   expect(await read()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
   expect(libraryReaders).toHaveLength(reads);
+});
+
+it('renders a protected Session Role using the overrides produced for its requester', async () => {
+  const homeServerIdentityId = 'srv_role_overrides';
+  const readers: unknown[] = [];
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    homeServerIdentityId,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeServerIdentityId }),
+    async readAdditionalHttpResponse(url, config) {
+      if (new URL(url).pathname !== '/v1/account/entity-rows/prompt-library') return undefined;
+      readers.push(config?.headers?.Authorization);
+      return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key,
+        revision: 1,
+        content: { t: 'plain', v: key === 'role-overrides' ? { key, value: { v: 1, overrides: {
+          builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'REQUESTER_OVERRIDE' },
+        } } } : emptyPromptLibraryRecordV1(key) },
+      })) } };
+    },
+  });
+  const { attribution, credentials } = h.requester.bootstrap;
+  expect(attribution.accountId).toBe('requester');
+  expect(credentials.token).not.toBe('custodian-token');
+
+  const readFacts = vi.fn(connectAdmittedFacts(h));
+  const source = createAdmittedRoleOverridesSource(readFacts, attribution.accountId);
+  const role = createSessionRoleContext({
+    readMetadata: () => ({ work: { sessionRolesV1: { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: '' } } }),
+    readOrganization: async () => ({}),
+    readRoleSources: createRoleSourceReader({}),
+    readDefaultEngine: () => ({ agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }) }),
+    readAccountRoleOverrides: source.read,
+    prepareAccountRoleOverrides: source.prepare,
+  });
+
+  const context = await role.resolvePromptContext();
+  expect(context).toBeDefined();
+  expect(renderSessionRoleBlockV1(context!)).toContain('REQUESTER_OVERRIDE');
+  expect(role.readWorkspaceWrites()).toBe('deny');
+  expect(readFacts.mock.calls.map(([demand]) => demand)).toEqual([{ kind: 'role_overrides' }]);
+  expect(new Set(readers)).toEqual(new Set([`Bearer ${credentials.token}`]));
 });

@@ -423,26 +423,21 @@ describe('session role prompt-plan context', () => {
     await expect(owner.resolvePromptContext()).rejects.toMatchObject({ code: 'role_overrides_unavailable' });
     resetActiveAccountSettingsSnapshotForTests();
   });
-  it('takes a protected runner’s Role overrides from the daemon for its requester and keeps refusals typed', async () => {
+  it('refuses a protected Session Role override for a different or withheld requester', async () => {
     // The protected Session runner never holds an Account snapshot; the daemon request is the process boundary.
     resetActiveAccountSettingsSnapshotForTests();
-    const demands: string[] = [];
-    let answer: (() => RunnerAdmittedFacts) = () => ({ kind: 'role_overrides', accountId: 'requester', overrides: { status: 'ready', overrides: {
-      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'REQUESTER_OVERRIDE' } } } });
+    let answer: () => RunnerAdmittedFacts;
     const ownerFor = () => {
-      const source = createAdmittedRoleOverridesSource(async demand => { demands.push(demand.kind); return answer(); }, 'requester');
+      const source = createAdmittedRoleOverridesSource(async () => answer(), 'requester');
       return createSessionRoleContext({ readMetadata: () => ({ work: { sessionRolesV1: { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: '' } } }),
         readOrganization: async () => ({}), readRoleSources: async () => ({ status: 'ready', entries: [], diagnostics: [] }),
         readDefaultEngine: () => defaultEngine, readAccountRoleOverrides: source.read, prepareAccountRoleOverrides: source.prepare });
     };
-    expect(renderSessionRoleBlockV1((await ownerFor().resolvePromptContext())!)).toContain('REQUESTER_OVERRIDE');
-    expect(demands).toEqual(['role_overrides']);
-    expect(getActiveAccountSettingsSnapshot()).toBeNull();
-
     // Another person's overrides never serve this requester.
     answer = () => ({ kind: 'role_overrides', accountId: 'someone-else', overrides: { status: 'ready', overrides: {
       builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'OTHER_OVERRIDE' } } } });
     await expect(ownerFor().resolvePromptContext()).rejects.toMatchObject({ code: 'role_overrides_unavailable' });
+    expect(getActiveAccountSettingsSnapshot()).toBeNull();
 
     // A withheld requester keeps the daemon's typed refusal instead of a retired-scope label.
     answer = () => { throw Object.assign(new Error('withheld'), { code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE }); };
