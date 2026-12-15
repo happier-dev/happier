@@ -12663,6 +12663,8 @@ export async function startDaemonSessionControlRuntime(
                 serverBaseUrl: serverHttpBaseUrl, ...(signal ? { signal } : {}) })).mode,
             resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
             machineId: params.machineId,
+            anotherAccountSession: requesterRuntime !== null
+              && requesterRuntime.bootstrap.attribution.accountId !== params.externalActionAccountId,
             initialStartDiagnostic: { phase: 'requester_runtime',
               elapsedMs: Math.max(0, Date.now() - requesterStartedAt), requesterRuntimeBound: Boolean(requesterRuntime) },
             postAgentDiscussionMessage: async (request, witness, options) => await relayDiscussionAgentPublication(

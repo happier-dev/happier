@@ -131,6 +131,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined | Promise<CliServerFeaturesSnapshot | undefined>;
   /** The installed daemon producer, independent of optional public-API proof. */
   machineId?: string;
+  /** This Session belongs to another Account than this Machine's owner. */
+  anotherAccountSession?: boolean;
   /** Content-free observations from the startup requester-runtime binding. */
   initialStartDiagnostic?: ActionStartDiagnosticV1;
   createExecutor: (getCurrentTurnWorkDepth: (turnId?: string) => number | undefined,
@@ -218,6 +220,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         surface: operationSurface,
         authority: 'account_automation',
       }, undefined, undefined, operation.input);
+    // Evaluating the proposal already reads its source as this Machine's owner, and Home
+    // refuses another Account's install here anyway. Give Home's refusal before that read.
+    if (proposesPluginInstallApproval && params.anotherAccountSession) {
+      return { ok: false, errorCode: 'unsupported_operation', error: 'unsupported_operation' };
+    }
     const witness = operation.witness;
     const caller = AgentStartSessionCallerV1Schema.safeParse(witness.agentStartCaller);
     if (!caller.success || caller.data.sessionId !== authority.sessionId
