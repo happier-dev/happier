@@ -561,11 +561,13 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       : ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) ? node.propertyName ?? node.name
       : ts.isIndexedAccessTypeNode(node) && ts.isLiteralTypeNode(node.indexType) ? node.indexType.literal
       : (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) ? node.name : undefined;
+    // One text hit justifies the compiler probe. Once it is needed, let the
+    // committed type eliminate healthy members before scanning producer text.
     const probes = new Map();
     const collect = node => {
       const name = propertyName(node);
       if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))
-          && matchesDirtyMemberDemand(name.text, dirty)) probes.set(probeKey(node), name.text);
+          && (probes.size || matchesDirtyMemberDemand(name.text, dirty))) probes.set(probeKey(node), name.text);
       ts.forEachChild(node, collect);
     };
     collect(source);
@@ -648,7 +650,8 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     for (const plan of plans) {
       const missing = new Set();
       committed.visit(plan, 0, (key, type, member) => {
-        if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member) missing.add(key);
+        if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member
+          && matchesDirtyMemberDemand(plan.probes.get(key), plan.dirty)) missing.add(key);
       });
       if (!missing.size) continue;
       working ??= compileMemberProbes(plans, [dirty], false);

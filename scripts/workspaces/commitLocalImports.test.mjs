@@ -120,20 +120,23 @@ test('repeated binding and member demand scans each dirty producer once and reta
   await write(presets, 'export const value = { existing: 1 };\n');
   const base = commit('apps/ui');
   const consumers = [hook, query];
+  await write(failure, "import { value } from './machinePresetsResource.js'; export const absent = value.notInEither;");
   await Promise.all(consumers.map(file => write(file, [
     "import { value } from './machinePresetsResource.js';",
-    "export const used = [value.added, value['added'], value.existing, value.unknown, added(), added()];",
+    "export const used = [value.added, value['added'], value.existing, value.unknown, value.late, added(), added()];",
   ].join('\n'))));
-  const tree = commit(...consumers);
-  const overlay = 'export const value = { existing: 1, added: 2 };\nexport function added() {}\n';
+  const tree = commit(...consumers, failure);
+  const overlay = 'export const value = { existing: 1, added: 2, late: 3 };\nexport function added() {}\n';
   await write(presets, overlay);
 
   // Count reads of the actual dirty producer rather than using a host-dependent timer.
   const includes = String.prototype.includes;
   let scans = 0;
+  let healthyScans = 0;
   let result;
   String.prototype.includes = function(needle, ...args) {
     if (String(this) === overlay && needle === 'added') scans++;
+    if (String(this) === overlay && needle === 'existing') healthyScans++;
     return includes.call(this, needle, ...args);
   };
   try { result = commitLocalImportClosure({ repo, base, tree }); }
@@ -142,8 +145,10 @@ test('repeated binding and member demand scans each dirty producer once and reta
   assert.deepEqual(result.findings, consumers.flatMap(file => [
     `uncommitted producer export: ${file} calls added from ${presets}`,
     `uncommitted producer member: ${file} uses added from ${presets}`,
+    `uncommitted producer member: ${file} uses late from ${presets}`,
   ]).sort());
   assert.equal(scans, 1);
+  assert.equal(healthyScans, 0, 'a committed member after the first hit needs no dirty source scan');
 });
 
 test('c456ebb6c75: a new call cannot rely on an import only in the checkout', async t => {
