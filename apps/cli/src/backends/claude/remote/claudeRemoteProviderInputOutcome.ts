@@ -91,7 +91,7 @@ export function createClaudeRemoteProviderInputOutcomeBridge(
  */
 export function createClaudeRemoteUnifiedProviderInputOutcomeGeneration(
   client: object,
-  options?: Readonly<{ isCurrentRuntimeMode?: (() => boolean) | undefined }>,
+  options?: Parameters<typeof createClaudeUnifiedProviderInputOutcomeBridge>[1],
 ): ClaudeUnifiedProviderInputOutcomeBridge {
   return createClaudeUnifiedProviderInputOutcomeBridge(client, options);
 }

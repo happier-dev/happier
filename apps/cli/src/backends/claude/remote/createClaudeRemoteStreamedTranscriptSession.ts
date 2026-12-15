@@ -72,10 +72,7 @@ export function createClaudeRemoteStreamedTranscriptSession(
     const subscribeToReplayReady = client.subscribeToTranscriptReplayReady?.bind(client);
     // Streamed text is produced after SDK rows already queued, so a segment's first commit waits
     // behind them. Once it settles, the segment's later commits go at once: the relay updates the
-    // row in place, and a retry's turn has passed while the rows still queued came after it. A
-    // readiness replay also starts the text still queued: pending input waits for that replay, and
-    // rows sent on an old connection can wait for acknowledgements that never arrive.
-    const queuedTextCommits = new Set<() => void>();
+    // row in place, and a retry's turn has passed while the rows still queued came after it.
     // An id stays here from when its segment's first commit settles until its final snapshot
     // commits, so a segment whose final snapshot never commits keeps one entry.
     const startedTextLocalIds = new Set<string>();
@@ -91,27 +88,10 @@ export function createClaudeRemoteStreamedTranscriptSession(
             else startedTextLocalIds.delete(opts.localId);
         };
         if (startedTextLocalIds.has(opts.localId)) return commit();
-        return new Promise<void>((resolve, reject) => {
-            let committed: Promise<void> | null = null;
-            const start = () => {
-                queuedTextCommits.delete(start);
-                committed ??= commit().then(resolve, reject);
-                return committed;
-            };
-            queuedTextCommits.add(start);
-            transcriptOrder.runInOrder(start).catch(reject);
-        });
+        return transcriptOrder.runInOrder(commit);
     };
     return {
-        ...(subscribeToReplayReady
-            ? {
-                subscribeToTranscriptReplayReady: (listener: (signal: AbortSignal) => Promise<void>) =>
-                    subscribeToReplayReady((signal) => {
-                        for (const start of [...queuedTextCommits]) start();
-                        return listener(signal);
-                    }),
-            }
-            : {}),
+        ...(subscribeToReplayReady ? { subscribeToTranscriptReplayReady: subscribeToReplayReady } : {}),
         sendAgentMessage: (provider, body, opts) => client.sendAgentMessage(provider, body, opts),
         ...(typeof client.sendAgentMessageCommitted === 'function' ? { sendAgentMessageCommitted: commitText } : {}),
         ...(typeof client.enqueueAgentMessageCommitted === 'function'

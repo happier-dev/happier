@@ -2118,7 +2118,10 @@ export async function claudeRemoteLauncher(
                         }>;
                         const providerInputOutcomes = createClaudeRemoteUnifiedProviderInputOutcomeGeneration(
                             session.client,
-                            { isCurrentRuntimeMode: () => mode?.claudeUnifiedTerminalEnabled === true },
+                            {
+                                isCurrentRuntimeMode: () => mode?.claudeUnifiedTerminalEnabled === true,
+                                transcriptCommitOrder: messageQueue,
+                            },
                         );
                         const surfaceGenerationUnifiedTerminalRuntimeIssue = async (
                             error: unknown,

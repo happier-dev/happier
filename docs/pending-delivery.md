@@ -264,14 +264,16 @@ by then, it gives up its place and the next reconnection re-offers it. If the ru
 is terminating by then, it does not start either, and close keeps the accepted
 delivery for exact reconciliation. Termination ends the client's authority over
 settlements; it does not cancel a settlement request already sent, which can still
-commit on the server while the client no longer acts on its result. Claude's Agent SDK
-and legacy remote runners pass the launcher message queue; its unified terminal runner
-does not. A producer without an order, and any other settlement re-offered after
+commit on the server while the client no longer acts on its result. The Agent SDK,
+legacy remote runner, and Unified Terminal launched in remote mode share the
+launcher's message queue. Standalone Unified Terminal projects its own transcript.
+A producer without an order, and any other settlement re-offered after
 reconnection, commits as soon as it can.
 
 The Agent SDK runner publishes buffered tool calls and results before an SDK echo
 or attributed result reports acceptance. Publishing these rows enters the launcher
-queue without waiting for relay acknowledgements.
+queue without waiting for relay acknowledgements. Retained streamed text whose
+first write is already queued keeps that place when relay readiness returns.
 
 The session runner records each scheduled retry in its file log. When an accepted
 row remains unresolved after a non-retryable outcome, it records a file-only info

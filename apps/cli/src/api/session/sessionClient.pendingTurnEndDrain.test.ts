@@ -3,6 +3,7 @@ import axios from 'axios';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
+import { createClaudeRemoteUnifiedProviderInputOutcomeGeneration } from '@/backends/claude/remote/claudeRemoteProviderInputOutcome';
 import { createClaudeUnifiedInputArbiter } from '@/backends/claude/unifiedTerminal/createClaudeUnifiedInputArbiter';
 import { createClaudeUnifiedPendingQueuePump } from '@/backends/claude/unifiedTerminal/createClaudeUnifiedPendingQueuePump';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -2265,12 +2266,12 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect(hasProviderInputAcceptance(client, 'new-server-local')).toBe(true);
   });
 
-  it('settles an accepted input after the output its runtime queued first and before later output', async () => {
+  it('settles a remote Unified prompt between earlier and later queued output', async () => {
     const client = await createClient({
       latestTurnStatus: 'completed',
       pendingCount: 1,
       pendingVersion: 1,
-      metadata: { deliveredUserMessageSeqV1: 0 },
+      metadata: { deliveredUserMessageSeqV1: 0, flavor: 'claude' },
     });
     await waitForCurrentPendingInputContract(client);
     materializeNextMock.mockResolvedValueOnce(createProviderDeliveryMaterializeResult('ordered-prompt'));
@@ -2292,15 +2293,13 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
         pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
       };
     });
-    const observe = client.bindProviderInputOutcomeProducer({
-      providerId: 'codex',
-      mode: 'unifiedTerminal',
-      matchesCurrentSession: () => true,
+    const outcome = createClaudeRemoteUnifiedProviderInputOutcomeGeneration(client, {
+      isCurrentRuntimeMode: () => true,
       transcriptCommitOrder: transcriptQueue,
     });
 
     transcriptQueue.enqueue({ id: 'row-before' });
-    observe({ kind: 'accepted', localId: 'ordered-prompt' });
+    outcome.observeAccepted({ userMessageLocalIds: ['ordered-prompt'] });
     transcriptQueue.enqueue({ id: 'row-after' });
     await waitUntil(() => relayOrder.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 10));
