@@ -986,7 +986,16 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 if (runtimeInputs.kind !== 'ready') throw Object.assign(new Error(runtimeInputs.code), {
                     code: runtimeInputs.code, runtimeFailure: runtimeInputs });
                 const listenerRootPath = current.plan.workspace.rootPath;
-                const preparedEnvironment = await prepareProjectLaunchEnvironment({ workspace: current.plan.workspace,
+                const workspace = current.plan.workspace;
+                const serviceWorkspace = {
+                    id: workspace.id,
+                    serverId: workspace.serverId,
+                    machineId: 'kind' in workspace && workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId,
+                    rootPath: workspace.rootPath,
+                    createdAtMs: workspace.createdAtMs,
+                    ...(workspace.projectKey ? { projectKey: workspace.projectKey } : {}),
+                };
+                const preparedEnvironment = await prepareProjectLaunchEnvironment({ workspace: { rootPath: listenerRootPath },
                     requirements: current.plan.manifest?.environmentVariables ?? [],
                     originalEnvironment: current.plan.preparedLaunchInput.originalEnvironment,
                     projectEnvironment: current.plan.configEnvironment, runtimeEnvironment: runtimeInputs.runtimeEnvironment,
@@ -997,14 +1006,14 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         requester: { accountId: ingress.machineAdmission!.actorAccountId,
                             installationId: ingress.machineAdmission!.installationId },
                         executionPlacement: { mode: current.processMode.kind === 'native' ? 'native' as const : 'spawn' as const,
-                            machineId: current.plan.workspace.machineId,
+                            machineId: serviceWorkspace.machineId,
                             // The admitted Docker engine can run outside the daemon's network namespace.
                             ...(builtinNative ? { hostLoopback: 'unverified' as const } : {}) },
                         assignedPorts: runtimeInputs.assignment.listenerPorts,
                         requestListenerPorts: listenerKeys => getHostWorktreePortsOwner().assign({
                             rootPath: listenerRootPath, listenerKeys, signal }),
                         prepareServiceLaunchEnvironments: environmentInput => registry.prepareServiceLaunchEnvironments!({
-                            ...environmentInput, workspace: current.plan.workspace, ...(restoring ? { restoreDatabaseMembersOnly: true as const } : {}) },
+                            ...environmentInput, workspace: serviceWorkspace, ...(restoring ? { restoreDatabaseMembersOnly: true as const } : {}) },
                             { ...context, machineAdmission: reviewInputs.ingress.machineAdmission,
                                 verifyMachineAdmissionCurrent: reviewInputs.ingress.verifyMachineAdmissionCurrent,
                                 callerInputAuthorization: reviewInputs.ingress.callerInputAuthorization,

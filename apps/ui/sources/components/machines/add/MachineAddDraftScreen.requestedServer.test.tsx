@@ -71,7 +71,7 @@ const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
 
 afterEach(() => {
   standardCleanup();
-  updateMachineAddFlowDraft(current => ({ ...current, serverId: undefined }));
+  updateMachineAddFlowDraft(current => ({ ...current, serverId: null }));
   localParams.current = {};
   capturedFlowServerIds.length = 0;
 });
