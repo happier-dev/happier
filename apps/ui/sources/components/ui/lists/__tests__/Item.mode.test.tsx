@@ -266,6 +266,14 @@ describe('Item mode prop', () => {
         expect(screen.findAllByProps({ name: 'caret-right' })).toHaveLength(0);
     });
 
+    it('draws no chevron on a checkbox row: a press toggles it in place instead of opening a page', async () => {
+        const { Item } = await import('../Item');
+        const screen = await renderScreen(
+            <Item title="Selectable profile" onPress={() => {}} accessibilityRole="checkbox" accessibilityChecked={false} />,
+        );
+        expect(screen.findAllByProps({ name: 'caret-right' })).toHaveLength(0);
+    });
+
     it('keeps the chevron alongside a rightElement when keepChevronWithRightElement is set', async () => {
         const { Item } = await import('../Item');
         const screen = await renderScreen(

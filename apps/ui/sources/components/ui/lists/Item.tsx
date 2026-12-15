@@ -1286,7 +1286,8 @@ function ItemRow(props: ItemProps & Readonly<{
         hasPrimaryAction: isInteractive,
         hasAccessory: Boolean(rightElement),
         accessoryOutsidePressable: rightElementOutsidePressable,
-        showNavigationAccessory: showChevron,
+        // A checkbox row (a list in selection mode) toggles in place: the chevron would promise a page.
+        showNavigationAccessory: showChevron && !isCheckboxRole,
         keepNavigationAccessoryWithAccessory: keepChevronWithRightElement,
         // A section's last row never draws a hairline, even when a wrapping row component did not
         // forward the `showDivider` its group injected (the row's position is the group's fact).
