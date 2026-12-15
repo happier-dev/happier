@@ -1418,9 +1418,14 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
   return { files, inputs, verified, actionRoutingMs: timings.actionRoutingMs };
 }
 
+// The workspace tooling directory supplies production helpers to the writers.
+// An explicit input (or a wider capture such as the plugin writer's scripts tree) still wins.
+const workspaceToolTest = path => path.startsWith('scripts/workspaces/') && TEST_FILE_RE.test(path);
+
 export function recordedGeneratedInputsChanged(inputs, paths) {
   return paths.some(path => /(?:^|\/)\.gitattributes$/u.test(path)
-    || inputs.some(input => path === input || path.startsWith(input + '/')));
+    || inputs.some(input => path === input || (path.startsWith(input + '/')
+      && (input !== 'scripts/workspaces' || !workspaceToolTest(path)))));
 }
 
 export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs, git = gitAt(repo) }) {

@@ -791,11 +791,14 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
   });
 }
 
-for (const mode of ['source only', 'stale copies', 'generated-only repair']) {
+for (const mode of ['source only', 'stale copies', 'generated-only repair', 'workspace test', 'workspace helper']) {
   test('an Action source packet publishes its generated DTO and type map or names stale copies (' + mode + ')', async t => {
     allowFixtureCapture(t);
     const input = 'packages/protocol/src/actions/specs/example.ts';
     const dto = 'packages/plugin-sdk/src/actions/dtos/example.generated.ts';
+    const helper = 'scripts/workspaces/lock.mjs';
+    const testFile = 'scripts/workspaces/lock.test.mjs';
+    const replay = mode.startsWith('workspace ');
     const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
     const source = value => 'export type Example = ' + JSON.stringify(value) + ';';
     const { repo, git, base, commit } = fixture(t, {
@@ -807,7 +810,9 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair']) {
       'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
       'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
       'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
-      'apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs': 'export const suffix = "";',
+      [helper]: 'export const suffix = "";',
+      [testFile]: 'export const sample = 1;',
+      'apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs': 'export { suffix } from "../../../../../scripts/workspaces/lock.mjs";',
       'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
         import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
         import { resolve } from 'node:path';
@@ -833,14 +838,32 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair']) {
         candidate = commit(map, source('stale packet'));
       }
     }
-    const result = await finalizeFrozenCommit({ repo, candidate, ref });
+    let parent = base;
+    if (replay) {
+      git('read-tree', base);
+      parent = mode === 'workspace test'
+        ? commit(testFile, 'export const sample = 2;')
+        : commit(helper, 'export const suffix = " /* updated */";');
+    }
+    const log = t.mock.method(console, 'error');
+    let turns = 0;
+    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (_, run) => {
+      if (++turns === 1 && replay) git('update-ref', ref, parent, base);
+      return run();
+    });
     if (mode === 'stale copies') {
       assert.equal(result.gate?.verdict, 'refused', JSON.stringify(result));
       for (const path of [dto, map]) assert.ok(result.gate.findings.some(finding => finding.includes(path)));
       assert.equal(git('rev-parse', ref), base);
     } else {
       assert.ok(result.commit, JSON.stringify(result));
-      for (const path of [dto, map]) assert.equal(git('show', result.commit + ':' + path), source('after'));
+      assert.equal(result.head, parent);
+      const suffix = mode === 'workspace helper' ? ' /* updated */' : '';
+      for (const path of [dto, map]) assert.equal(git('show', result.commit + ':' + path), source('after') + suffix);
+      if (replay) {
+        const renders = log.mock.calls.filter(({ arguments: [line] }) => String(line).includes('"segment":"runtime-generated"'));
+        assert.equal(renders.length, mode === 'workspace helper' ? 2 : 1);
+      }
     }
   });
 }
