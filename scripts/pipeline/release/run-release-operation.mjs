@@ -41,7 +41,9 @@ function hasCommit(root, sha) {
 }
 
 export async function materialize(root, sha, directory, env, withGit) {
-  const fetchCommit = (cwd) => runReleaseProcess('git', ['fetch', '--no-tags', '--depth=1', 'origin', sha], { cwd, env });
+  // Only an already-shallow worker limits depth; a full checkout must stay full.
+  const fetchCommit = (cwd) => runReleaseProcess('git', ['fetch', '--no-tags',
+    ...(git(cwd, 'rev-parse', '--is-shallow-repository') === 'true' ? ['--depth=1'] : []), 'origin', sha], { cwd, env });
   if (!hasCommit(root, sha)) await fetchCommit(root);
   if (withGit) {
     await runReleaseProcess('git', ['clone', '--shared', '--no-checkout', '--', root, directory], { cwd: root, env });

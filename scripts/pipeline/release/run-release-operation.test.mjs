@@ -55,6 +55,15 @@ test('materialize reads the exact admitted source from a shallow control checkou
       }
     });
   }
+
+  await t.test('a full local checkout keeps its history', async () => {
+    const root = join(dir, 'full-worker');
+    git(dir, 'clone', '--branch=dev', '--single-branch', pathToFileURL(origin).href, root);
+    assert.throws(() => git(root, 'cat-file', '-e', sourceSha));
+    await materialize(root, sourceSha, join(root, 'candidate'), process.env, false);
+    assert.equal(await readFile(join(root, 'candidate', 'payload'), 'utf8'), 'candidate');
+    assert.equal(git(root, 'rev-parse', '--is-shallow-repository'), 'false');
+  });
 });
 
 async function nodeRequestFromWorkflow(workflow, inputs, repository) {

@@ -67,6 +67,18 @@ test('a different triggering actor fails npm packing before candidate work', asy
   assert.equal(spawnSync('bash', ['-e', '-c', guard.run], { encoding: 'utf8' }).status, 1);
 });
 
+test('every OIDC publish job refuses a different triggering actor before any other step', async () => {
+  const { jobs } = await loadWorkflow();
+  const [packGuard] = jobs.release.steps;
+  const publishers = Object.entries(jobs).filter(([, job]) => job.permissions?.['id-token'] === 'write');
+  assert.ok(publishers.length > 0);
+  for (const [name, job] of publishers) {
+    const [first] = job.steps;
+    assert.equal(first.if, packGuard.if, `${name} must start with the triggering-actor refusal`);
+    assert.equal(spawnSync('bash', ['-e', '-c', first.run], { encoding: 'utf8' }).status, 1, `${name} refusal fails`);
+  }
+});
+
 test('every npm credential-bearing job executes workflow-SHA control and only publishes opaque tarballs', async () => {
   const workflow = await loadWorkflow();
 

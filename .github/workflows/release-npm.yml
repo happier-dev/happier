@@ -186,6 +186,13 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # A failed-job rerun of this job alone skips the pack job's refusal.
+      - name: Refuse a different triggering actor
+        if: ${{ github.triggering_actor != github.actor }}
+        shell: bash
+        run: |
+          echo "::error::This npm release attempt has a different triggering actor. Start a new authorized release attempt."
+          exit 1
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -225,6 +232,13 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # A failed-job rerun of this job alone skips the pack job's refusal.
+      - name: Refuse a different triggering actor
+        if: ${{ github.triggering_actor != github.actor }}
+        shell: bash
+        run: |
+          echo "::error::This npm release attempt has a different triggering actor. Start a new authorized release attempt."
+          exit 1
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -264,6 +278,13 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # A failed-job rerun of this job alone skips the pack job's refusal.
+      - name: Refuse a different triggering actor
+        if: ${{ github.triggering_actor != github.actor }}
+        shell: bash
+        run: |
+          echo "::error::This npm release attempt has a different triggering actor. Start a new authorized release attempt."
+          exit 1
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
