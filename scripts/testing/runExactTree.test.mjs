@@ -147,16 +147,30 @@ test('rejects a patch that cannot apply exactly and a component outside the tree
 
 function prepareCliWorkerFixture(repo) {
   writeFileSync(join(repo, 'apps/cli/package.json'), '{"name":"cli-fixture"}');
-  // The selected CLI tree also supplies the Server provider generator.
+  prepareServerProviderFixture(repo);
+}
+
+function prepareServerProviderFixture(repo) {
+  // The selected tree supplies the Server provider generator.
   const proc = join(repo, 'apps/stack/scripts/utils/proc');
   mkdirSync(proc, { recursive: true });
   writeFileSync(join(proc, 'pm.mjs'), 'export async function ensureServerGeneratedProviderOutputs() {}');
 }
 
-async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [] } = {}) {
+test('reserves Go only for the effective core-slow config on the composed Vitest route', t => {
+  const component = 'packages/tests';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = args => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, '--', ...args]);
+  const runner = ['env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1', 'node', 'scripts/run-vitest-with-heartbeat.mjs'];
+  assert.equal(input([...runner, '--config', 'vitest.core.slow.config.ts']).requiredTools, 'go');
+  assert.equal(input([...runner, '--config', 'vitest.core.slow.config.ts', '--config=vitest.core.config.ts']).requiredTools, undefined);
+  assert.equal(input(['node', 'some-other-script.mjs', '--config=vitest.core.slow.config.ts']).requiredTools, undefined);
+});
+
+async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [], inputCommand = command } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource });
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
-    '--red-patch', patch, '--patch', greenPatch, ...command]);
+    '--red-patch', patch, '--patch', greenPatch, ...inputCommand]);
   const remote = join(repo, 'worker.git');
   git('init', '--bare', '--quiet', remote);
   const gitIdentity = ['-c', 'user.name=Exact Tree Test', '-c', 'user.email=exact-tree@example.invalid'];
@@ -361,6 +375,77 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
     assert.equal(result.status, 0, output);
     assert.deepEqual(output.match(/^NATIVE_TOOLS=.+$/gmu), Array(2).fill('NATIVE_TOOLS=go:' + expected));
   });
+});
+
+workerTest('prepares packages/tests before running an exact raw core-slow command', async t => {
+  const inputCommand = ['--', process.execPath, 'scripts/run-vitest-with-heartbeat.mjs', '--config=./vitest.core.slow.config.ts'];
+  const { request, start } = await workerFixture(t, {
+    component: 'packages/tests',
+    inputCommand,
+    setupSource(repo) {
+      prepareServerProviderFixture(repo);
+      mkdirSync(join(repo, 'packages/tests/scripts'));
+      writeFileSync(join(repo, 'packages/tests/scripts/run-vitest-with-heartbeat.mjs'), `
+        import { execFileSync } from 'node:child_process';
+        import { readFileSync } from 'node:fs';
+        import { renderBackdrop } from '../../../apps/ui/renderBackdrop.mjs';
+        console.log(renderBackdrop());
+        console.log(execFileSync('../../apps/cli/session-exit-helper', { encoding: 'utf8' }).trim());
+        process.exitCode = readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
+      `);
+      mkdirSync(join(repo, 'apps/ui'), { recursive: true });
+      writeFileSync(join(repo, 'apps/ui/renderBackdrop.mjs'), "export { renderBackdrop } from './backdropWorkletCore.generated.mjs';");
+      const directory = join(repo, 'apps/stack/scripts/utils/dev_targets');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'remote_validation_workspace.mjs'), `
+        import assert from 'node:assert/strict';
+        import { mkdirSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir, validationKind, preparationScope, requiredTools }) {
+          assert.deepEqual([componentRelativeDir, validationKind, preparationScope, requiredTools],
+            ['packages/tests', 'source-test', 'host-native', 'go']);
+          writeFileSync(join(repoDir, 'apps/ui/backdropWorkletCore.generated.mjs'),
+            "export const renderBackdrop = () => 'BACKDROP_IMPORTED';");
+          mkdirSync(join(repoDir, 'apps/cli'), { recursive: true });
+          writeFileSync(join(repoDir, 'apps/cli/session-exit-helper'),
+            '#!/bin/sh\\nprintf "%s\\\\n" SESSION_EXIT_HELPER_RAN\\n', { mode: 0o755 });
+        }
+      `);
+    },
+  });
+  let output = '';
+  const result = await start(request.command, undefined, data => { output += data; });
+  assert.equal(result.status, 0, output);
+  assert.equal(request.requiredTools, 'go');
+  assert.equal(output.match(/^BACKDROP_IMPORTED$/gmu)?.length, 2, output);
+  assert.equal(output.match(/^SESSION_EXIT_HELPER_RAN$/gmu)?.length, 2, output);
+});
+
+workerTest('keeps redacted preparation stderr when exact phase scratch is reclaimed', async t => {
+  const { start } = await workerFixture(t, { component: 'packages/tests', setupSource: prepareServerProviderFixture });
+  let output = '';
+  const result = await start(['env', 'HAPPIER_E2E_LOGS_DIR=phase-logs', 'HAPPIER_API_TOKEN=opaque-fixture-secret', process.execPath, '-e', `
+    const { mkdirSync, writeFileSync, readFileSync } = require('node:fs');
+    const { resolve } = require('node:path');
+    if (readFileSync('value', 'utf8') !== 'red\\n') {
+      const setup = resolve(process.env.HAPPIER_E2E_LOGS_DIR, 'vitest-global-setup/core-slow');
+      mkdirSync(setup, { recursive: true });
+      writeFileSync(resolve(setup, 'server.sharedDeps.stderr.log'),
+        'EARLIER\\n' + 'x'.repeat(20000) + '\\nERR_PNPM_RECURSIVE_RUN_FIRST_FAIL protocol build\\nAPI_TOKEN=exact-fixture-secret\\nreceived ' + process.env.HAPPIER_API_TOKEN + '\\n');
+      writeFileSync(resolve(setup, 'server.sharedDeps.stdout.log'), 'unrelated stdout');
+      mkdirSync(resolve('../../.project/tmp/unrelated'), { recursive: true });
+      writeFileSync(resolve('../../.project/tmp/unrelated/other.stderr.log'), 'unrelated stderr');
+      console.log('SCRATCH=' + process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP);
+    }
+    process.exitCode = 1;
+  `], undefined, data => { output += data; });
+  assert.notEqual(result.status, 0, output);
+  const scratch = output.match(/^SCRATCH=(.+)$/mu)?.[1];
+  assert.ok(scratch, output);
+  assert.equal(existsSync(scratch), false);
+  assert.match(output, /GREEN[\s\S]*server\.sharedDeps\.stderr\.log[\s\S]*ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL protocol build/u);
+  assert.match(output, /API_TOKEN=<redacted>/u);
+  assert.doesNotMatch(output, /exact-fixture-secret|opaque-fixture-secret|EARLIER|unrelated (?:std(?:out|err))/u);
 });
 
 workerTest('removes a RED tree with read-only directories and still runs GREEN', async t => {

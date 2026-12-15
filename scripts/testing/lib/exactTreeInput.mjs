@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 
@@ -17,6 +17,37 @@ const options = {
 function relativePath(path) {
   return path && !isAbsolute(path) && !path.includes('\\') &&
     path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+// The raw source recipe uses env assignments ahead of the Vitest runner.
+export function readExactTreeCommand(command) {
+  if (basename(command[0] ?? '') !== 'env') return { argv: command, environment: {} };
+  const environment = {};
+  let index = 1;
+  for (; index < command.length; index += 1) {
+    const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/su.exec(command[index]);
+    if (!assignment) break;
+    environment[assignment[1]] = assignment[2];
+  }
+  return { argv: command.slice(index), environment };
+}
+
+function runsCoreSlow(command, cwd) {
+  const { argv } = readExactTreeCommand(command);
+  const [executable = '', first = '', second = ''] = argv;
+  const tool = basename(executable);
+  const heartbeat = ['node', 'nodejs'].includes(tool)
+    && resolve(cwd, first) === join(cwd, 'scripts/run-vitest-with-heartbeat.mjs');
+  const vitest = tool === 'vitest' || (tool === 'pnpm' && first === 'exec' && second === 'vitest');
+  if (!heartbeat && !vitest) return false;
+  const args = argv.slice(heartbeat ? 2 : tool === 'vitest' ? 1 : 3);
+  let config;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--config' || (!heartbeat && arg === '-c')) config = args[++index];
+    else if (arg.startsWith('--config=')) config = arg.slice('--config='.length);
+  }
+  return Boolean(config && resolve(cwd, config) === join(cwd, 'vitest.core.slow.config.ts'));
 }
 
 export function prepareExactTreeInput(cwd, argv) {
@@ -75,8 +106,10 @@ export function prepareExactTreeInput(cwd, argv) {
   }
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
   const resourceClass = values.class ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[preparationComponent] ?? 'focused-validation');
-  const requiredTools = preparationComponent === 'apps/cli' ? 'go' : undefined;
+  const coreSlow = component === 'packages/tests' && runsCoreSlow(command, join(repo, component));
+  const requiredTools = preparationComponent === 'apps/cli' || coreSlow ? 'go' : undefined;
   return { repo, base, red, green, component, preparationComponent, resourceClass, requiredTools, tests,
+    ...(coreSlow ? { preparationScope: 'host-native' } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),
     command: command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests] };
 }

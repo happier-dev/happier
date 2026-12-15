@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { constants } from 'node:fs';
+import { open, readFile, realpath } from 'node:fs/promises';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
-import { runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
-import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
+import { prepareExactTreeInput, readExactTreeCommand } from './lib/exactTreeInput.mjs';
 import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './lib/testFileNames.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -63,8 +64,47 @@ async function assertWorkerDisk(scratch) {
   if (availableBytes < floor) throw new Error(`Worker scratch has ${availableBytes} bytes free; ${floor} required`);
 }
 
+// Match the existing process diagnostic budget. Read only the end of the
+// phase-owned Vitest setup logs, and omit a leading partial line.
+const PREPARATION_DIAGNOSTIC_BYTES = 16_000;
+
+const CORE_SLOW_PREPARATION_LOGS = [
+  'cli.buildShared.stderr.log',
+  'cli.sourceDevSharedDepsCheck.stderr.log',
+  'cli.bundledPluginProjectionsCheck.stderr.log',
+  'cli.build.stderr.log',
+  'server.sharedDeps.stderr.log',
+];
+
+async function reportCoreSlowPreparationFailure(source, cwd, phase, env) {
+  const logsRoot = env.HAPPIER_E2E_LOGS_DIR?.trim();
+  const directory = await realpath(join(logsRoot ? resolve(cwd, logsRoot) : join(source, '.project/tmp'),
+    'vitest-global-setup/core-slow'));
+  // An external logs root survives checkout cleanup and remains with its owner.
+  if (!directory.startsWith(await realpath(source) + sep)) return;
+  for (const name of CORE_SLOW_PREPARATION_LOGS) {
+    const file = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      .catch(error => {
+        if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error;
+      });
+    if (!file) continue;
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || !stat.size) continue;
+      const bytes = Buffer.alloc(Math.min(stat.size, PREPARATION_DIAGNOSTIC_BYTES));
+      const offset = stat.size - bytes.length;
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
+      const text = bytes.toString('utf8', 0, bytesRead);
+      const newline = offset ? text.indexOf('\n') : -1;
+      const completeLines = offset && newline < 0 ? '' : text.slice(newline + 1);
+      const diagnostic = redactFailureDiagnostic(completeLines, env);
+      if (diagnostic) console.error(`[exact-tree] ${phase} preparation stderr (${name}):\n${diagnostic}`);
+    } finally { await file.close(); }
+  }
+}
+
 async function runAdmittedPhase([name, tree, revision, expected, requestedAt, selection], signal) {
-  const { component, preparationComponent, requiredTools, command, tests } = await readWorkerRequest();
+  const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, command, tests } = await readWorkerRequest();
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
   const source = join(scratch, name);
@@ -80,11 +120,11 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, se
     await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true, signal }, async ({ borrowed, env }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
-      if (tests.length || cli || preparationComponent === 'apps/ui') {
+      if (tests.length || cli || requestedPreparationScope || preparationComponent === 'apps/ui') {
         const { prepareRemoteValidationWorkspace, sourceTestNativeScope } = await import(pathToFileURL(
           join(source, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs'),
         ).href);
-        let preparationScope;
+        let preparationScope = requestedPreparationScope;
         if (cli && !tests.length) preparationScope = 'host-native';
         else if (cli && selection === '--regular-tests') {
           // Only the submitted tree knows its target consumers. Older trees prepare all targets.
@@ -96,8 +136,22 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, se
           preparationScope, env, signal });
       }
       const report = tests.length ? join(scratch, `${name}.json`) : '';
-      await runTest({ phase: name, expected: Number(expected), cwd, report, tests, command, component,
-        env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
+      try {
+        await runTest({ phase: name, expected: Number(expected), cwd, report, tests, command, component,
+          env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
+      } catch (error) {
+        if (preparationComponent === 'packages/tests') {
+          const { environment } = readExactTreeCommand(command);
+          const diagnosticEnv = { ...env, ...environment };
+          try { await reportCoreSlowPreparationFailure(source, cwd, name, diagnosticEnv); }
+          catch (diagnosticError) {
+            if (diagnosticError.code !== 'ENOENT') {
+              console.error(`[exact-tree] ${name} could not read preparation stderr: ${redactFailureDiagnostic(diagnosticError.message, diagnosticEnv)}`);
+            }
+          }
+        }
+        throw error;
+      }
     });
   } finally {
     // Drop this phase's bytes before the next phase can wait for admission.
