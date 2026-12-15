@@ -2436,8 +2436,45 @@ test('a sample for a routed command answers the floor the broker would reserve f
   };
   assert.equal((await sample(['pnpm', 'exec', 'vitest', 'run', 'sources/a.test.ts'])).identityFloorKiB, 1.5 * gib,
     'a recorded identity is sized by its recorded peak, as its reservation will be');
-  assert.equal((await sample(['node', 'unrecorded.mjs'])).identityFloorKiB, 1.5 * gib,
-    'an unrecorded identity takes the same related record the reservation would');
+  assert.equal((await sample(['node', 'unrecorded.mjs'])).identityFloorKiB, 20 * gib,
+    'an unrecorded app compiler projects the same cold envelope its reservation uses');
+});
+
+test('a newly classified full CLI compile waits for its declared envelope before it can learn its own peak', linux, async t => {
+  const gib = 1024 * 1024;
+  let availableMemoryKiB = 14 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 64 * gib }),
+    admitDisk: () => ({ admitted: true }),
+  });
+  const resourceClass = 'compilation-cli';
+  const component = 'apps/cli';
+  const entry = 'bash alpha15-verdict.sh';
+  const projects = ['apps/cli'];
+  const identity = { className: 'compilation', resourceClass, component, entry, projects };
+  const declaredFloor = HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB;
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [JSON.stringify(['focused-validation-cli', component, entry, projects])]: [159_708],
+    [JSON.stringify([resourceClass, component, 'node cli-harness.mjs', projects])]: [159_708],
+  }));
+
+  const waiting = await acquire(root, declaredFloor, t, { ...identity, queueFirst: true });
+  const sample = await requestAdmissionSample(root);
+  assert.equal(sample.activeCount, 0, '14 GiB does not fit the declared compiler envelope');
+  assert.equal(sample.waitingCount, 1, 'the compile keeps its queue turn');
+  assert.equal(sample.queuedMemoryKiB, declaredFloor, 'another workload cannot size the full CLI compile');
+
+  availableMemoryKiB = 20 * gib;
+  await requestAdmissionSample(root);
+  const first = await waiting.admit();
+  assert.equal(first.reserved.floorKiB, declaredFloor);
+  await first.report({ kind: 'slot-working-set', ...identity, peakKiB: Math.round(16.49 * gib) });
+  await first.release();
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+
+  const next = await (await acquire(root, declaredFloor, t, identity)).admit();
+  assert.equal(next.reserved.floorKiB, 16.5 * gib, 'the same correctly declared command can use its own working-set peak');
+  await next.release();
 });
 
 test('unprofiled package builds keep the measured cold floor despite smaller related builds', linux, async t => {

@@ -161,16 +161,17 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   'gate-declaration-comparison': declarationComparisonResources,
   // Final replay runs entry loads and declaration comparison serially under one slot.
   'gate-final-recheck': declarationComparisonResources,
-  'compilation-ui': { memoryKiB: 20 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
+  // A small harness in the same project cannot size an unseen full app compiler.
+  'compilation-ui': { memoryKiB: 20 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
   // 2026-11-27 nl3 replay, UI declaration preparation, job cgroup memory.peak.
   // Cover the simultaneous preparation and workspace builds with 20% headroom,
   // rounded up to whole GiB. Evidence: P03-GATE-DECL/ui-typecheck-nl3-process-rss.jsonl.
   'compilation-ui-tsrs': {
     memoryKiB: Math.ceil((10_678_538_240 / 1024) * 1.2 / (1024 * 1024)) * (1024 * 1024),
-    cpuCores: 17, diskClass: 'compilation',
+    cpuCores: 17, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true,
   },
-  'compilation-cli': { memoryKiB: 15 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
-  'compilation-server': { memoryKiB: 16 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
+  'compilation-cli': { memoryKiB: 15 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
+  'compilation-server': { memoryKiB: 16 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation', coldMemoryRequiresExactIdentity: true },
 });
 
 export function resolveNodeOldSpaceMiB(className, memoryLimitBytes = Infinity) {
