@@ -33,6 +33,8 @@ import {
 import { claimSessionRunnerOwnership, withSessionRunnerOwnership } from '@/daemon/sessionRunnerLock';
 import { readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { endSessionCommand } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import { isSessionAccountWithheld, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
+import { readRequiredStartupMachineId } from '@/agent/runtime/startup/readRequiredStartupMachineId';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { promptSecret } from '@/terminal/prompts/promptSecret';
 import {
@@ -327,7 +329,12 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         backendId,
       });
 
-      let credentials = params.context.sessionStart?.credentials
+      // Decided by the daemon that launched this Session; nothing below may load the installed Account for it.
+      const accountWithheld = isSessionAccountWithheld();
+      const sessionStart: CommandContext['sessionStart'] = accountWithheld
+        ? { credentials: WITHHELD_SESSION_CREDENTIALS, machineId: await readRequiredStartupMachineId(), daemonAdmitted: true }
+        : params.context.sessionStart;
+      let credentials = sessionStart?.credentials
         ?? await readStoredCredentials().catch(returnNullOnCliReloginRequired);
       let machineId: string;
       if (!credentials) {
@@ -335,7 +342,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         credentials = auth.credentials;
         machineId = auth.machineId;
       } else {
-        machineId = params.context.sessionStart?.machineId
+        machineId = sessionStart?.machineId
           ?? (await (await import('@/ui/auth')).ensureMachineIdForCredentials(credentials)).machineId;
         if (
           shouldAutoStartDaemonAfterAuth({
@@ -350,7 +357,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         }
       }
 
-      let accountSettingsContext: AccountSettingsContext | null = params.context.sessionStart?.accountSettingsContext ?? null;
+      let accountSettingsContext: AccountSettingsContext | null = sessionStart?.accountSettingsContext ?? null;
       recordStartupPhase('credentials_and_machine');
       const profileAgentId =
         params.agentIdForAccountSettings
@@ -360,13 +367,13 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const requester = credentials.requesterSessionCredentialScope?.requesterSession;
       const isHostedOwnEncryptedRequester = hostedScope && startedBy === 'daemon' && credentials.encryption && requester
         && requester.machineAdmission?.custodianAccountId === requester.attribution.accountId;
-      if (params.context.sessionStart?.settingsCustody === 'launch' || isHostedOwnEncryptedRequester) {
-        const floor = params.context.sessionStart?.accountSettingsVersionFloor;
+      if (sessionStart?.settingsCustody === 'launch' || isHostedOwnEncryptedRequester) {
+        const floor = sessionStart?.accountSettingsVersionFloor;
         if (floor === undefined || !accountSettingsContext || accountSettingsContext.settingsVersion < floor || profileQuery) {
           const { createSessionLaunchSettingsStaleError } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
           throw createSessionLaunchSettingsStaleError();
         }
-      } else if (!accountSettingsContext && (params.agentIdForAccountSettings || params.loadAccountSettings || profileQuery)) {
+      } else if (!accountWithheld && !accountSettingsContext && (params.agentIdForAccountSettings || params.loadAccountSettings || profileQuery)) {
         const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
         const accountSettingsBootstrapMode = profileQuery ? 'blocking' : 'fast';
         const snapshot = await bootstrapAccountSettingsContext({
@@ -376,11 +383,11 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           refresh: resolveSessionStartAccountSettingsRefreshMode({
             mode: accountSettingsBootstrapMode,
             refreshRequested: parsed.refreshSettings,
-            minSettingsVersion: params.context.sessionStart?.accountSettingsVersionFloor ?? null,
+            minSettingsVersion: sessionStart?.accountSettingsVersionFloor ?? null,
           }),
           // A hosted Session never runs on Settings older than its daemon admitted.
-          ...(params.context.sessionStart?.accountSettingsVersionFloor === undefined ? {}
-            : { minSettingsVersion: params.context.sessionStart.accountSettingsVersionFloor }),
+          ...(sessionStart?.accountSettingsVersionFloor === undefined ? {}
+            : { minSettingsVersion: sessionStart.accountSettingsVersionFloor }),
         });
         accountSettingsContext = await resolveSessionStartAccountSettingsContext({
           startedBy,
@@ -393,7 +400,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         normalizedExistingSessionId || `direct-${randomUUID()}`;
       recordStartupPhase('account_settings');
       const catalogAgentId = params.agentIdForAccountSettings ?? null;
-      let selectedProfile = params.context.sessionStart?.selectedProfile ?? null;
+      let selectedProfile = sessionStart?.selectedProfile ?? null;
       if (!selectedProfile && profileQuery && accountSettingsContext) {
         const selection = await (await import('@/settings/profiles/resolveProfileForAgent')).resolveAccountProfileForSessionStart({
           query: profileQuery, backendTarget: modelSelectionBackendTargetInput, credentials, accountSettingsContext,
@@ -1084,10 +1091,9 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
       const sessionHostBridge = getSessionHostBridge();
       recordStartupPhase('launch_options');
-      const admittedStartup = params.context.sessionStart;
       const hostOptions = {
         localWorkflow: !bootstrap && startedBy !== 'daemon' && !normalizedExistingSessionId,
-        ...(admittedStartup?.daemonAdmitted ? { admittedMachineId: admittedStartup.machineId } : {}),
+        ...(sessionStart?.daemonAdmitted ? { admittedMachineId: sessionStart.machineId } : {}),
       };
       if (foregroundAdmissionClaim) {
         await sessionHostBridge.runSessionCommand(

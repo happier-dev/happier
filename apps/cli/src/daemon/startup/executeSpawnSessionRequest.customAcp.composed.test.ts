@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { ChildProcess, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -74,7 +74,7 @@ import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/m
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { logger } from '@/ui/logger';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
@@ -114,6 +114,13 @@ import { readStoredCredentialsForServerId, sameStoredCredentials, writeStoredCre
 import { createRequesterSessionRuntimeContext } from '../sessionEncryption/createRequesterSessionRuntimeContext';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { readOrCreateInstallationIdentity } from '../identity/store';
+import { readInstallationXWingPublicKey } from '../identity/readInstallationXWingPublicKey';
+import { recordPairedInstallationBinding } from '../machineIdentity/pairedInstallationBinding';
+import { encodeBase64, encrypt } from '@/api/encryption';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof, RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -3864,6 +3871,113 @@ describe('Custom ACP fresh daemon launch composition', () => {
       throw new Error('A disabled backend must never reach runner admission');
     }));
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: 'backend_disabled' });
+  });
+
+  // Another person's Restricted start arrives signed for this installation; the
+  // installed Account only carries it. Every name and value here is synthetic.
+  async function launchForAnotherPerson(selection: Partial<ExecuteSpawnSessionRequestParams['options']>,
+    installed: ExecuteSpawnSessionRequestParams['credentials'] = storage.credentials) {
+    const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+    const snapshot = getActiveAccountSettingsSnapshot();
+    if (!snapshot) throw new Error('Expected the fixture Account Settings snapshot');
+    setActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: snapshot.settingsVersion + 1, settings: accountSettingsParse({
+      backendEnabledByTargetKey: { [buildBackendTargetKeyV2(claude)]: false },
+    }) });
+    const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
+    const homeWrites = vi.mocked(axios.post);
+    const writeHome = homeWrites.getMockImplementation()!;
+    let births = 0, sharedHostUses = 0;
+    // The daemon's warm Session host holds the installed Account's sign-in.
+    const sharedHost = async (): Promise<never> => { sharedHostUses += 1; throw new Error('This Session must not join the shared host'); };
+    homeWrites.mockImplementation(async (url, body, config) => {
+      if (new URL(String(url)).pathname !== '/v1/sessions') return await writeHome(url, body, config);
+      births += 1;
+      throw new axios.AxiosError('refused by the fixture Home', 'ERR_BAD_REQUEST', undefined, undefined,
+        { ...homeResponse({ error: 'forbidden' }), status: 403 });
+    });
+    const readsBefore = vi.mocked(axios.get).mock.calls.length;
+    const input = params('alpha', async () => { throw new Error('This launch must settle before runner admission'); });
+    const binding = { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      accountId: 'another-person', custodianAccountId: 'df38-owner', serverIdentityId: 'srv_df38_owner', machineId: 'df38-machine',
+      installationId: 'df38-installation', requestId: 'another-person-start', requestEnvelopeDigest: 'a'.repeat(64),
+      target: { kind: 'machine', machineId: 'df38-machine' }, restrictedTarget: true } as const;
+    try {
+      const result = await executeSpawnSessionRequest({ ...input, credentials: installed, freshCallerDemand: new AbortController().signal,
+        sessionHost: { prestart: sharedHost, addSession: sharedHost, setIdleWarmth: sharedHost,
+          readIdleHost: sharedHost, stopIdleHost: sharedHost, adoptReattachedSessions: sharedHost },
+        processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'owner-native' },
+        options: { ...input.options, agentTarget: claude, terminal: { mode: 'plain' }, ...selection,
+          ...(selection.existingSessionId ? {} : { spawnActionContext: { externalActionExecutionAuthorization: { v: 1,
+            token: 'home-signed-spawn', binding, requesterHttpProjection: { accountId: binding.accountId, serverId: 'df38-home',
+              serverIdentityId: binding.serverIdentityId, serverHttpBaseUrl: configuration.serverUrl,
+              accountEncryptionMode: 'plain', isCurrent: async () => true, createRequestHeaders: async () => ({}) } } } }) },
+      });
+      const ownerReads = vi.mocked(axios.get).mock.calls.slice(readsBefore).map(([url]) => new URL(String(url)).pathname)
+        .filter(path => /\/(?:settings|entity-rows|connect)(?:\/|$)/u.test(path));
+      return { result, births, ownerReads, sharedHostUses };
+    } finally { homeWrites.mockImplementation(writeHome); }
+  }
+
+  it.each([
+    { label: 'no sign-in selected', selection: {},
+      refusal: { errorCode: 'agent_signed_out', errorMessage: "Sign in to Agent 'claude' before starting a session." } },
+    { label: 'a connected account selected', selection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } } },
+      refusal: { errorDetail: { code: 'connected_account_session_binding_unavailable', message: expect.stringContaining("'work'") } } },
+    { label: 'a launch profile selected', selection: { profileId: 'owner-profile' },
+      refusal: { errorMessage: expect.stringContaining('its instructions and skills stay in your library'),
+        errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { profileId: 'owner-profile' } } } },
+    // The Machine owner has 'alpha' in their own catalog; it is not the other person's definition.
+    { label: 'a custom Agent that only the Machine owner defined',
+      selection: { agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'alpha' }) },
+      refusal: { errorMessage: 'The selected Custom ACP definition is unavailable.', errorDetail: { code: 'ACP_CATALOG_UNAVAILABLE' } } },
+  ])("refuses another person's Restricted start with $label before a Session exists", async ({ selection, refusal }) => {
+    const { result, ...reached } = await launchForAnotherPerson(selection);
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...refusal });
+    expect(reached).toEqual({ births: 0, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it("starts another person's Session from its own key without reading the Machine owner's Settings", async () => {
+    const { result, ...reached } = await launchForAnotherPerson({ environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } });
+    // The owner disabled this Agent for themselves; the launch still reaches its one birth, which the fixture Home refuses.
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+    expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it("refuses to reopen another person's Session on a Restricted installation without the key it started with", async () => {
+    const sessionId = 'canotherpersonreopen00001';
+    const accountId = 'df38-owner';
+    const identity = await readOrCreateInstallationIdentity();
+    const scope = { v: 1 as const, homeId: 'srv_df38_owner', machineId: 'df38-machine', installationId: identity.installationId };
+    const installed = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'installation-sign-in', restrictedMachine: scope,
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+    // The approver signs this installation; the production pairing owner records it.
+    const expected = { ...scope, accountId, installationEd25519Pk: identity.publicKey, installationXWingPk: await readInstallationXWingPublicKey(identity) };
+    const recoverySecret = randomBytes(32);
+    const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+    const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
+    const installation = await signMachineInstallationBindingV1({ payload: expected, recoverySecret, accountMlDsa65Pk, randomBytes });
+    if (!installation || !await recordPairedInstallationBinding({ binding: installation, token: installed.token,
+      homeServerIdentityId: scope.homeId, accountMlDsa65PublicKey })) throw new Error('Expected the Restricted installation to be paired');
+    await updateMachineRegistration(current => ({ ...current, accountId, machineId: scope.machineId, confirmedByServer: true }));
+    const dataKey = new Uint8Array(randomBytes(32));
+    const envelope = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: installation, expected, accountMlDsa65Pk,
+      scope: { purpose: 'session', sessionId }, randomBytes });
+    if (!envelope) throw new Error('Expected the Session key sealed to this installation');
+    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null, share: null,
+      metadata: encodeBase64(encrypt(dataKey, 'dataKey', { flavor: 'claude', path: storage.home, host: 'fixture-machine' })) });
+    const reads = vi.mocked(axios.get);
+    const readHome = reads.getMockImplementation()!;
+    reads.mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${sessionId}`) return homeResponse({ session, accessKey: { machineEnvelope: encodeBase64(envelope) } });
+      // A Home answers this read only for the present person, never for a Restricted Machine's own sign-in.
+      if (path === '/v1/account/encryption/currentness') return homeResponse({ error: 'present_user_required' }, 403);
+      return await readHome(url, config);
+    });
+    const { result, ...reached } = await launchForAnotherPerson({ existingSessionId: sessionId }, installed);
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: 'agent_signed_out' });
+    expect(reached).toEqual({ births: 0, ownerReads: [], sharedHostUses: 0 });
   });
 
   // A daemon prepares every launch under its own credentials. When the ambient

@@ -58,9 +58,11 @@ export async function settleStoppedConnectedServiceMaterializedHome(input: Reado
   /** The materialized store root the identity root must sit physically inside. */
   containmentRoot: string;
   probe: boolean;
+  /** The home of another person's Session goes only with that Session. */
+  retainedForSession?: boolean;
   remove(): Promise<void>;
 }>): Promise<void> {
-  if (input.probe || !await isConnectedServiceMaterializedHomeRetainedOnExit(input)) {
+  if (input.probe || !input.retainedForSession && !await isConnectedServiceMaterializedHomeRetainedOnExit(input)) {
     await input.remove();
     return;
   }

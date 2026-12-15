@@ -32,6 +32,7 @@ import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvir
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { readSessionTargetWorkspacePlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
 import { issueAgentNativeLaunchQualifierForHost, captureAgentNativeLaunchAuthorityForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -5217,7 +5218,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 if (!sourceCustody) {
                     throw new Error('Plugin External Sessions require Agent source custody');
                 }
-                const readsConnectedProfiles = hasConnectedServiceProfileSourceInstances(params.agent);
+                const readsConnectedProfiles = !isSessionAccountWithheld() && hasConnectedServiceProfileSourceInstances(params.agent);
                 let lifecyclePromise: ReturnType<typeof createLiveConfiguredPluginExternalSessionsAdapter> | null = null;
                 let externalSessionsDisposed = false;
                 const createExternalSessions = () => openPhases.measureHostService('external_sessions', () => createLiveConfiguredPluginExternalSessionsAdapter({
@@ -5320,7 +5321,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 // second Session. A linked Session already carries its identity.
                 let identityRecordedFor: string | null = null;
                 observeProviderSessionId = (nativeSessionId) => {
-                    if (boundExternalSessionSource || identityRecordedFor === nativeSessionId) return;
+                    // The identity index belongs to an Account; a Session without one has nowhere to record it.
+                    if (isSessionAccountWithheld() || boundExternalSessionSource || identityRecordedFor === nativeSessionId) return;
                     identityRecordedFor = nativeSessionId;
                     void recordHostedExternalSessionIdentity({
                         credentials: params.sessionInput.credentials,

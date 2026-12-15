@@ -304,7 +304,7 @@ describe('commitDaemonLaunchSession', () => {
             expect(order).toEqual(['birth', 'receipt', 'grant read', 'grant read', 'placed attach', 'socket proof']);
             expect(result).toMatchObject({ ok: true, session: { sessionId,
               restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' },
-              attachPayload: { encryptionMode: mode, restrictedSessionRuntime: { sessionId, machineId, proof: socketProof },
+              attachPayload: { encryptionMode: mode, restrictedSessionRuntime: { sessionId, machineId, machineBearer: token, proof: socketProof },
                 snapshot: { metadataLayoutVersion: 1, agentState: { controlledByUser: false } } },
             } });
             if (result.ok) expect(result.session.options.secretReferenceOverlay).toBeUndefined();

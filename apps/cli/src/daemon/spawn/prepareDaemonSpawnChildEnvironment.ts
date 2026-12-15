@@ -8,6 +8,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
 import { configuration } from '@/configuration';
+import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { buildToolIdleTimeoutEnvironmentOverlay, type MachineResourcesPolicyReader } from '@/processes/toolIdleTimeouts';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { MaterializedManagedPurposeLaunch, PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
@@ -28,6 +29,7 @@ import type { resolveConnectedServiceAuthForSpawn } from '../connectedServices/r
 import { withConnectedServiceMaterializationIdentityEnv } from '../connectedServices/materialization/identity';
 import { buildTrackedSessionRespawnEnvironmentVariables } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { resolveSpawnChildEnvironment, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
+import { allowsNativeAccountCredentials } from './scopedSessionLaunch';
 import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
 import {
     HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY,
@@ -63,6 +65,10 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     pluginRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry;
     processEnv: NodeJS.ProcessEnv;
     nativeAccountSettings?: Readonly<Record<string, unknown>>;
+    /** False when the Machine's native Agent sign-in is not this launch's own; omitted follows the requester bootstrap. */
+    allowNativeAccountCredentials?: boolean;
+    /** Another person's Session started without their sign-in: its process must not find the installed one. */
+    withholdSessionAccount?: boolean;
     connectedServiceAuth: ConnectedServiceAuth;
     connectedServiceMaterializationIdentity: ConnectedServiceMaterializationIdentityV1 | null;
     providerBindingAttempt: ProviderSpawnAuthorizationAttempt | null;
@@ -129,8 +135,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         logInfo: (message) => logger.info(message),
         logWarn: (message) => logger.warn(message),
         connectedServiceAuth: input.connectedServiceAuth,
-        ...(input.options.requesterSessionBootstrap
-            ? { allowNativeAccountCredentials: input.options.requesterSessionBootstrap.allowNativeAccountCredentials === true } : {}),
+        allowNativeAccountCredentials: input.allowNativeAccountCredentials ?? allowsNativeAccountCredentials(input.options),
         ...(input.managedPurpose
             ? {
                 providerBindingContext: { v: 1 as const, agentTargetKey: input.managedPurpose.agentTargetKey,
@@ -255,6 +260,8 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         if (!input.options.existingSessionId) throw new Error('requester_session_custody_requires_committed_session');
         extraEnvForChild.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE = input.options.requesterSessionCredentialFile;
         extraEnvForChild.HAPPIER_SESSION_REQUESTER_SESSION_ID = input.options.existingSessionId;
+    } else if (input.withholdSessionAccount) {
+        extraEnvForChild.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE = WITHHELD_SESSION_ACCOUNT;
     }
     delete extraEnvForChild[SESSION_HOLDER_ADOPT_ENV_KEY];
     if (input.options.adoptSessionHolder) {

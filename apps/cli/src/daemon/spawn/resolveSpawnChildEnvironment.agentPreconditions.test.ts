@@ -398,6 +398,27 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
       if (requester.ok) expect(requester.unsetEnvKeys).toContain('OPENAI_API_KEY');
       const requesterParams = { ...params, allowNativeAccountCredentials: false,
         connectedServiceAuth: { ...params.connectedServiceAuth, targetMaterializedRoot: connectedHome } };
+      // The owner's shell also exports names no Agent declares. None reaches a launch without the
+      // owner's sign-in, and a launch value that differs only by case does not let one through.
+      const ownerExports = { UNDECLARED_TOOL_KEY: 'owner', SOME_TOOL_CONFIG: '/owner/tool', NODE_OPTIONS: '--require=/owner/hook.cjs',
+        HAPPIER_CLAUDE_CONFIG_DIR: '/owner/claude', HAPPIER_API_TOKEN: 'owner', HAPPIER_CODEX_PROVIDER_API_KEY: 'owner',
+        HAPPIER_OPENCODE_SERVER_URL: 'http://owner-opencode.invalid', HAPPIER_SERVER_AUTH_KEYRING: 'owner', HAPPIER_SERVER_STORAGE_KEYRING: 'owner',
+        HAPPIER_STACK_DEV_AUTH_SECRET_KEY: 'owner', HAPPIER_GITHUB_TOKEN: 'owner',
+        HTTPS_PROXY: 'http://owner:password@proxy.invalid' };
+      const hostFacts = { LANG: 'en_US.UTF-8', TMPDIR: home, HTTP_PROXY: 'http://proxy.invalid' };
+      const ownerEnvironment = { ...params.processEnv, ...ownerExports, ...hostFacts };
+      const childEnvironment = async (launch: Parameters<typeof resolveSpawnChildEnvironment>[0]) => {
+        const child = await resolveSpawnChildEnvironment(launch);
+        if (!child.ok) throw new Error(child.errorMessage);
+        return buildSpawnChildProcessEnv({ processEnv: launch.processEnv, extraEnv: child.extraEnvForChild, unsetEnvKeys: child.unsetEnvKeys });
+      };
+      const builtUp = await childEnvironment({ ...requesterParams, processEnv: ownerEnvironment,
+        profileEnvironmentVariables: { undeclared_tool_key: 'mine', MY_VALUE: 'mine' } });
+      expect(Object.values(builtUp).filter(value => (Object.values(ownerExports) as string[]).includes(value))).toEqual([]);
+      expect(builtUp).toMatchObject({ ...hostFacts, MY_VALUE: 'mine', CODEX_HOME: connectedHome });
+      // The owner's own start keeps its whole environment.
+      expect(await childEnvironment({ ...params, processEnv: ownerEnvironment })).toMatchObject({
+        UNDECLARED_TOOL_KEY: 'owner', SOME_TOOL_CONFIG: '/owner/tool' });
       const requesterWithInheritedAlias = await resolveSpawnChildEnvironment({ ...requesterParams,
         daemonSpawnHooks: { augmentEnv: () => ({ openai_api_key: 'custodian-key' }) },
       });

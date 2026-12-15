@@ -2,6 +2,7 @@ import { isPermissionMode } from '@/api/types';
 import {
     SPAWN_SESSION_ERROR_CODES,
     projectDaemonSpawnUnavailable,
+    projectSpawnValidationFailure,
     type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
 import {
@@ -445,6 +446,9 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
             context?.localActionContext?.externalActionExecutionAuthorization
             && context?.localActionContext?.originalActionEnvelope,
         );
+        // The Machine's ingress admitted a Restricted start as one signed pair; it launches scoped from that pair alone.
+        const restrictedLocalActionPair = hasLocalActionPair
+            && context?.localActionContext?.externalActionExecutionAuthorization?.binding.restrictedTarget === true;
         const localActionContext = context?.localActionContext && !hasLocalActionPair
             ? {
                 ...context.localActionContext,
@@ -458,7 +462,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                     actionId: 'session.spawn_new', externalActionExecutionAuthorization: context!.callerInputAuthorization }),
                 ...(hostReviewedChild ? { hostReviewedChild } : {}),
             }
-            : hostReviewedChild
+            : hostReviewedChild || restrictedLocalActionPair
                 ? {
                     ...buildActionExecutorContextForRpc({
                         ...context,
@@ -470,9 +474,19 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                         serverId: params.serverId ?? context?.localActionContext?.serverId,
                         actionId: 'session.spawn_new',
                     }),
-                    hostReviewedChild,
+                    ...(hostReviewedChild ? { hostReviewedChild } : {}),
                 }
                 : undefined;
+        // An admitted requester who isn't this Machine's owner launches only as themselves: a Restricted
+        // start from its scoped pair, a Full start from its own Account context. Never as the owner's own start.
+        const admitted = (context?.callerInputAuthorization ?? context?.localActionContext?.externalActionExecutionAuthorization)?.binding;
+        if (admitted && (admitted.restrictedTarget === true || admitted.accountId !== admitted.custodianAccountId)) {
+            const scoped = spawnActionContext?.externalActionExecutionAuthorization?.binding;
+            const launchesAsRequester = (scoped?.accountId === admitted.accountId
+                && (admitted.restrictedTarget !== true || scoped.restrictedTarget === true))
+                || (admitted.restrictedTarget !== true && requesterWorkAttribution?.accountId === admitted.accountId);
+            if (!launchesAsRequester) return projectSpawnValidationFailure('credential_scope_denied');
+        }
         const buildBaseSpawnOptions = (resolvedDirectory: string): SpawnSessionOptions => ({
             ...admittedSpawnOptions,
             ...(spawnActionContext ? { spawnActionContext } : {}),

@@ -690,7 +690,9 @@ Use the OpenCode Agent target when selecting its supported Connected Accounts.
 In 0.3 development, requester launches that cannot inherit the custodian's native
 Account state use the shared native-home materializer with an isolated `HOME`.
 The Custom ACP contribution declares no native configuration, state or credential
-files to import into that home.
+files to import into that home. Because nothing in it is declared, a reopening keeps
+the existing home as the Agent left it instead of replacing it. On Windows the launch
+also points `USERPROFILE` at that home.
 
 In 0.3 development, configured definitions carry a typed `launch` (`command`,
 `npm`, `archive`, or `uv`); the stored reader folds predecessor `command`/`args`

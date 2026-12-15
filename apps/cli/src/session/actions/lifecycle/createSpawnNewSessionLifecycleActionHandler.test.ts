@@ -1033,4 +1033,51 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
       effectAttempted: false,
     });
   });
+
+  describe('another person started on this Machine', () => {
+    const input = { directory: '/repo', backendTarget: { kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const } };
+    const target = { kind: 'machine' as const, machineId: 'owner-machine' };
+    const originalActionEnvelope = { v: 1 as const, requestId: 'restricted-start', target, input };
+    const admit = (starter: 'restricted guest' | 'full guest' | 'owner') => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-root', binding: {
+      serverIdentityId: 'home', accountId: starter === 'owner' ? 'owner' : 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+      actionId: 'session.spawn_new', requestId: 'restricted-start', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+      machineId: 'owner-machine', custodianAccountId: 'owner', installationId: 'owner-installation', target, accountEncryptionMode: 'plain',
+      ...(starter === 'restricted guest' ? { restrictedTarget: true } : {}),
+    } });
+    // Process launch is the boundary: each case records whether, and with what scope, the daemon was asked to start.
+    const run = async (context: Parameters<ReturnType<typeof createSpawnNewSessionLifecycleActionHandler>>[1]) => {
+      const launched: SpawnSessionOptions[] = [];
+      const handler = createSpawnNewSessionLifecycleActionHandler({ serverId: 'home', spawnSession: async options => {
+        launched.push(options);
+        return { type: 'success', sessionId: 'started' };
+      } });
+      return { result: await handler(input, context), launched };
+    };
+    const ui = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home' };
+
+    it('launches a Restricted start scoped to its person from the pair the Machine admitted', async () => {
+      const restricted = admit('restricted guest');
+      const admitted = await run({ localActionContext: { ...ui, externalActionExecutionAuthorization: restricted, originalActionEnvelope } });
+      expect(admitted.result).toMatchObject({ type: 'success', sessionId: 'started' });
+      expect(admitted.launched[0]?.spawnActionContext?.externalActionExecutionAuthorization).toBe(restricted);
+    });
+
+    it.each([
+      ['Restricted', 'local', 'restricted guest'], ['Restricted', 'RPC', 'restricted guest'],
+      ['Full', 'local', 'full guest'], ['Full', 'RPC', 'full guest'],
+    ] as const)('refuses a %s start whose %s envelope was lost, before any launch, instead of starting it as the owner', async (_class, source, starter) => {
+      const authorization = admit(starter);
+      const lost = await run(source === 'local'
+        ? { localActionContext: { ...ui, externalActionExecutionAuthorization: authorization } }
+        : { callerInputAuthorization: authorization });
+      expect(lost.result).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+      expect(lost.launched).toEqual([]);
+    });
+
+    it("keeps the Machine owner's own start unscoped", async () => {
+      const own = await run({ localActionContext: { ...ui, externalActionExecutionAuthorization: admit('owner') } });
+      expect(own.result).toMatchObject({ type: 'success', sessionId: 'started' });
+      expect(own.launched[0]?.spawnActionContext).toBeUndefined();
+    });
+  });
 });

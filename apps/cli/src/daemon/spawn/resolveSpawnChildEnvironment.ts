@@ -39,6 +39,8 @@ import {
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { readWithheldHostEnvironmentNames } from './withheldHostEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
 import {
@@ -100,6 +102,17 @@ type ResolveSpawnChildEnvironmentFailure = {
 export type ResolveSpawnChildEnvironmentResult =
   | ResolveSpawnChildEnvironmentSuccess
   | ResolveSpawnChildEnvironmentFailure;
+
+/** Every variable the Agent declares as its own sign-in or Provider credential. */
+export function readAgentCredentialEnvironmentNames(
+  agent: ReturnType<ResolvedExecutablePluginRuntimeRegistry['contributes']['agentDefinitionsById']['get']>,
+): ReadonlySet<string> {
+  const requirements = AgentProviderRequirementsV1Schema.safeParse(agent?.definition.providerRequirements);
+  return new Set([
+    ...(agent?.cliMetadata?.auth.environmentVariables ?? []),
+    ...(requirements.success ? requirements.data.authIsolation.ownedEnvKeys : []),
+  ]);
+}
 
 export function expandSpawnProfileEnvironment(
   profileEnv: Readonly<Record<string, string>>,
@@ -810,13 +823,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       homeKey: descriptor?.nativeHome?.environmentKey,
       root: params.connectedServiceAuth?.targetMaterializedRoot,
     };
-    const rawRequirements = params.pluginRuntimeRegistry?.contributes.agentDefinitionsById.get(resolvedAgentId)?.definition.providerRequirements;
-    const requirements = AgentProviderRequirementsV1Schema.safeParse(rawRequirements);
-    const inheritedCredentialKeys = new Set([
-      ...selectedAgentCredentialEnvironmentVariables,
-      ...(requirements.success ? requirements.data.authIsolation.ownedEnvKeys : []),
-    ]);
-    for (const name of inheritedCredentialKeys) {
+    for (const name of readAgentCredentialEnvironmentNames(selectedAgent)) {
       if (Object.hasOwn(sanitizedAuthEnv, name) || Object.hasOwn(providerEnv, name) || Object.hasOwn(expandedProfileEnv, name)) continue;
       delete extraEnvForChild[name];
       providerUnsetEnvKeys.push(name);
@@ -829,11 +836,25 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     }
   }
   Object.assign(extraEnvForChild, providerEnv);
-  const unsetEnvKeys = normalizeUnsetEnvKeys([
+  const withheldIdentities = new Set(providerUnsetIdentities);
+  let unsetEnvKeys = normalizeUnsetEnvKeys([
     ...(params.connectedServiceAuth?.unsetEnvKeys ?? []),
     ...providerUnsetEnvKeys,
   ]);
   extraEnvForChild = stripUnsetEnvironmentVariables(extraEnvForChild, unsetEnvKeys);
+  if (params.allowNativeAccountCredentials === false) {
+    // Windows programs find their user folder through USERPROFILE, not HOME.
+    if (process.platform === 'win32' && requesterNativeHome?.homeKey === 'HOME' && requesterNativeHome.root) {
+      extraEnvForChild.USERPROFILE = requesterNativeHome.root;
+    }
+    const withheld = readWithheldHostEnvironmentNames({
+      processEnv: params.processEnv, launchEnvironment: extraEnvForChild,
+      ...(resolvedAgentId ? { agentCliPathKey: resolveAgentCliOverrideEnvKey(selectedAgent?.runtimeSpec?.id ?? resolvedAgentId) } : {}) });
+    unsetEnvKeys = normalizeUnsetEnvKeys([...unsetEnvKeys, ...withheld]);
+    for (const name of withheld) withheldIdentities.add(name.toLowerCase());
+    // Unsetting ignores case, so a launch value that differs only by case goes too.
+    extraEnvForChild = stripUnsetEnvironmentVariables(extraEnvForChild, unsetEnvKeys);
+  }
   // Only the actual materializer's isolated requester home can replace the
   // custodian's native login/configuration after all launch overlays and unsets.
   if (requesterNativeHome && (!requesterNativeHome.homeKey || !requesterNativeHome.root
@@ -874,7 +895,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       ...(params.happyHomeDir ? { HAPPIER_HOME_DIR: params.happyHomeDir } : {}),
   };
   for (const key of Object.keys(effectiveAgentEnvironment)) {
-    if (providerUnsetIdentities.has(key.toLowerCase())) delete effectiveAgentEnvironment[key];
+    if (withheldIdentities.has(key.toLowerCase())) delete effectiveAgentEnvironment[key];
   }
   if (params.options.handoffStateTransfer === 'existing') {
     try {

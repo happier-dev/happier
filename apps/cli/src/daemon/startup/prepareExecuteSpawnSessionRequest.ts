@@ -105,6 +105,8 @@ export type PrepareExecuteSpawnSessionRequestInput = Readonly<{
     options: SpawnSessionOptions;
     /** Account snapshot admitted by the daemon caller; never read from ambient UI/global state. */
     accountSettings?: Readonly<Record<string, unknown>>;
+    /** The credentials only carry this launch; their Account's connected defaults are not the starter's. */
+    omitConnectedServiceDefaults?: boolean;
     acpCatalogSnapshot?: AcpCatalogSnapshotV1;
     /** The captured Account caller owns async hydration and custody, not this admission projection. */
     readAcpCatalogSnapshot?(): Promise<AcpCatalogSnapshotV1>;
@@ -353,7 +355,7 @@ export async function prepareExecuteSpawnSessionRequest(
     // resumed Sessions retain their admitted identity rather than today's default.
     let connectedServicesDefaults: Awaited<ReturnType<typeof resolveSessionSpawnConnectedServicesDefaultsPayload>> = null;
     if (!normalizedExistingSessionId && !effectiveResume && catalogAgentId
-        && runtimeOptions.connectedServices === undefined) {
+        && !params.request.omitConnectedServiceDefaults && runtimeOptions.connectedServices === undefined) {
         try {
             connectedServicesDefaults = await resolveSessionSpawnConnectedServicesDefaultsPayload({
                 agentId: catalogAgentId,

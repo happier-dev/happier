@@ -11,6 +11,7 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { SessionRequesterBootstrapCredentialsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { encodeBase64 } from '@/api/encryption';
+import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { encryptSessionPayload, openSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { configuration } from '@/configuration';
 import { decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials, hasStoredSessionCredentialProvenance,
@@ -26,14 +27,18 @@ describe('requester Session private credential custody', () => {
     await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
   });
 
-  it('never falls back to custodian credentials when explicit requester custody is missing', async () => {
+  it.each([
+    { label: 'explicit requester custody is missing', selected: (directory: string) => join(directory, 'missing-bob.key') },
+    { label: 'the Session has no sign-in on this Machine', selected: () => WITHHELD_SESSION_ACCOUNT },
+  ])('never falls back to custodian credentials when $label', async ({ selected }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-requester-credentials-'));
     directories.push(directory);
     const original = configuration.privateKeyFile;
     Object.assign(configuration, { privateKeyFile: join(directory, 'alice.key') });
     await writeFile(configuration.privateKeyFile, JSON.stringify({ token: 'alice-private-bearer' }));
-    vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', join(directory, 'missing-bob.key'));
     try {
+      expect((await readStoredCredentials())?.token).toBe('alice-private-bearer');
+      vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', selected(directory));
       expect(await readStoredCredentials()).toBeNull();
       expect(await readStoredCredentialsForServerId(configuration.activeServerId)).toBeNull();
     } finally { Object.assign(configuration, { privateKeyFile: original }); }

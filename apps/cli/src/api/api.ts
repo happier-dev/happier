@@ -2017,7 +2017,7 @@ export class ApiClient {
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const capturedHomeIdentity = resolveServerProfileHomeIdentityId(serverId);
     const restrictedRuntime = readRestrictedSessionRuntime(session);
-    const token = this.credential.token;
+    const token = restrictedRuntime?.machineBearer ?? this.credential.token;
     if (restrictedRuntime && (restrictedRuntime.serverId !== serverId
       || normalizeServerHttpBaseUrl(restrictedRuntime.serverUrl) !== serverHttpBaseUrl
       || restrictedRuntime.machineId !== this.localMachineId || restrictedRuntime.sessionId !== session.id)) {
@@ -2033,7 +2033,7 @@ export class ApiClient {
         return createSessionSocketTransport({ token, serverUrl: serverHttpBaseUrl, sessionId, machineId,
           restrictedSessionExecution: restrictedRuntime.proof });
       },
-      resolveToken: async () => token,
+      resolveToken: async () => null,
     } : createAccountSessionClientTransport(token);
     const requesterScope = this.credential.requesterSessionCredentialScope;
     const requester = requesterScope?.requesterSession;
@@ -2059,7 +2059,7 @@ export class ApiClient {
       // Ordinary runners own their connection snapshot; daemon clients may inject theirs.
       resolveServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot(),
     });
-    const client: ApiSessionClient = new ApiSessionClient(this.credential.token, session, {
+    const client: ApiSessionClient = new ApiSessionClient(token, session, {
       transport,
       authenticatedAccountId,
       ...(admittedLaunch || rootlessRequester ? { protectedLaunchPlacement: admittedLaunch?.launchPlacement ?? null } : {}),

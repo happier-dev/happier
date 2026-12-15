@@ -5,6 +5,9 @@ import {
   FeaturesResponseSchema,
 } from '@happier-dev/protocol';
 
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+
 import type { Credentials } from '@/persistence';
 import { createDaemonPeerMediationObservabilityStore } from '../daemon/peer/mediation/observability/store';
 import { createPluginInvocationActionsService } from '../plugins/runtime/invocation/services/actions';
@@ -132,6 +135,29 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
       localMachineId?: string;
     }> | undefined;
     expect(options?.localMachineId).toBe('machine-local');
+  }, 60_000);
+
+  it("connects another person's Session with the Machine's bearer and offers no Account token", async () => {
+    const { ApiClient } = await import('./api');
+    const { bindRestrictedSessionRuntime } = await import('@/agent/runtime/sessionAttachPayload');
+    const { WITHHELD_SESSION_CREDENTIALS } = await import('@/agent/runtime/lifecycle/withheldSessionAccount');
+    const { configuration } = await import('@/configuration');
+    const { resolveServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
+    const api = await ApiClient.create(WITHHELD_SESSION_CREDENTIALS);
+    api.setLocalMachineId('machine');
+    const session = bindRestrictedSessionRuntime({ id: 'session_1' }, { accountId: 'another-person', sessionId: 'session_1', machineId: 'machine',
+      serverId: configuration.activeServerId, serverUrl: resolveServerHttpBaseUrl(), machineBearer: 'machine-bearer',
+      proof: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' } });
+    await api.sessionSyncClient(session as never);
+
+    const [token, , options] = apiSessionClientConstructorMock.mock.calls[0] as [string, unknown, Readonly<{
+      transport: { resolveToken(): Promise<string | null> }; metadataAuthority: unknown; authenticatedAccountId: unknown;
+    }>];
+    expect(token).toBe('machine-bearer');
+    expect(await options.transport.resolveToken()).toBeNull();
+    expect(options).toMatchObject({ metadataAuthority: { kind: 'shared_editor' }, runtimePrincipalAccountId: 'another-person' });
+    expect(options.authenticatedAccountId).toBeUndefined();
   }, 60_000);
 
   it('dispatches plugin browser actions through the current daemon route owner', async () => {

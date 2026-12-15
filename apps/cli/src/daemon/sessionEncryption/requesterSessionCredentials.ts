@@ -9,8 +9,8 @@ import { readRequesterHomeWithinActionLifetime, recordRequesterCurrentnessRefusa
   type RequesterSessionCustodyRefusalCode } from './requesterCurrentness';
 import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
 
-import { basename, join } from 'node:path';
-import { rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { readdir, rm } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { openSessionRequesterBootstrapRpcRequestV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1493,9 +1493,36 @@ async function removeRequesterSessionMaterializedHome(input: Readonly<{ happyHom
   await rm(home, { recursive: true, force: true });
 }
 
+/** A home named by its Session rather than by a recorded identity. A Session started without the
+ * requester's sign-in has no custody record, so its Account folder is found by that name. */
+async function removeSessionNamedMaterializedHomes(input: Readonly<{ happyHomeDir: string; sessionId: string }>): Promise<void> {
+  const requesterAccounts = join(resolveConnectedServicesMaterializationBaseDir(input.happyHomeDir), 'requester-accounts');
+  const accounts = await readdir(requesterAccounts).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const account of accounts.filter(name => name.startsWith('account-'))) {
+    const home = join(requesterAccounts, account, normalizeMaterializationKeyForPath(input.sessionId));
+    if (await isContainedMaterializedHomeDirectory(home, dirname(requesterAccounts))) await rm(home, { recursive: true, force: true });
+  }
+}
+
 /** Explicit custody retirement; a resumable Session's physical exit retains birth.
- * Only a deleted Session also ends the Agent home its birth recorded. */
+ * Only a deleted Session also ends its Agent home. */
 export async function retireRequesterSessionCredentialCustody(input: RequesterCredentialCustodyBinding
+  | Readonly<{ happyHomeDir: string; serverId: string; sessionId: string }>,
+  cause?: 'session_deleted'): Promise<boolean> {
+  const retired = await retireRequesterCredentialCustodyRecord(input, cause);
+  if (cause === 'session_deleted') {
+    await removeSessionNamedMaterializedHomes(input).catch((error: unknown) => {
+      logger.warn('[REQUESTER CUSTODY] Deleted Session Agent home was not removed', { sessionId: input.sessionId,
+        code: error && typeof error === 'object' && 'code' in error ? error.code : undefined });
+    });
+  }
+  return retired;
+}
+
+async function retireRequesterCredentialCustodyRecord(input: RequesterCredentialCustodyBinding
   | Readonly<{ happyHomeDir: string; serverId: string; sessionId: string }>,
   cause?: 'session_deleted'): Promise<boolean> {
   const path = requesterSessionCredentialPath('attribution' in input ? input

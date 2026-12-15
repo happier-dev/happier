@@ -4747,6 +4747,25 @@ installation's custodian receives only the resources selected by the Session
 owner. A Machine read must prove possession of the exact admitted installation
 key. A cross-Account read also requires the Session-scoped invocation authority.
 
+The daemon launches that Session with its granted values only. The installed
+Account carries the requests and supplies nothing else: no Settings, Agent
+sign-in, connected account, Provider, launch profile or Custom ACP definition
+(`apps/cli/src/daemon/spawn/scopedSessionLaunch.ts`). A start without a credential
+for its Agent is refused with `agent_signed_out` before the Session is created.
+A Custom ACP Agent declares no credential, so it starts with what it was given and
+reports its own missing sign-in. Reopening follows the same rule. The values are not
+kept after the start, so a reopening that lacks them is refused.
+
+Every launch without the Machine owner's native sign-in, Restricted or admitted,
+gets an environment built up from its own values and host facts such as the path,
+language and temporary folder
+(`apps/cli/src/daemon/spawn/withheldHostEnvironment.ts`). Any other variable the
+owner exported is withheld, whether or not an Agent declares it. The Agent's private
+home is named by the Session, kept for reopening and removed with the Session. The
+Agent still runs as the Machine's operating-system user, so a program that
+deliberately looks for the owner's real home can find it. Agent isolation on the
+Machine is what prevents that.
+
 The Restricted Workflow alpha uses a separate arming grant on the existing Automation
 definition. An author seals the selected credentials to the Account's current signed
 X-Wing public key. The context binds the Home, Account, Automation, armed revision and

@@ -5,7 +5,8 @@ import type { RunnerIsolationEnvironmentKeyV1 } from '@happier-dev/protocol/ephe
 
 import { stripInheritedConnectedServiceEnvironment } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
-import { isValidProcessEnvKey, isWindowsSystemEnvKey } from '@/utils/processEnv/environmentKeys';
+import { isValidProcessEnvKey } from '@/utils/processEnv/environmentKeys';
+import { isNeutralHostEnvKey } from '@/utils/processEnv/neutralHostEnvironment';
 import {
   resolveCanonicalAbsolutePath,
   resolveHomeDirFromEnvironment,
@@ -32,19 +33,6 @@ const RUNNER_PROCESS_STORAGE_ENVIRONMENT_KEYS = Object.freeze([
   'TMP',
   'TMPDIR',
 ] as const);
-
-const SAFE_INHERITED_ENVIRONMENT_KEYS = new Set([
-  'COLORTERM',
-  'FORCE_COLOR',
-  'LANG',
-  'NO_COLOR',
-  'NUMBER_OF_PROCESSORS',
-  'PATH',
-  'PROCESSOR_ARCHITECTURE',
-  'SHELL',
-  'TERM',
-  'TZ',
-]);
 
 function environmentKeyIdentity(key: string): string {
   return key.toUpperCase();
@@ -96,10 +84,7 @@ function buildRunnerEnvironment(input: Readonly<{
   );
   const withoutParentConnectedServices = stripInheritedConnectedServiceEnvironment(compactBase);
   const safeBase = Object.fromEntries(
-    Object.entries(withoutParentConnectedServices).filter(([key]) => {
-      const identity = environmentKeyIdentity(key);
-      return isWindowsSystemEnvKey(key) || SAFE_INHERITED_ENVIRONMENT_KEYS.has(identity) || identity.startsWith('LC_');
-    }),
+    Object.entries(withoutParentConnectedServices).filter(([key]) => isNeutralHostEnvKey(key)),
   );
   const environment = buildScopedProcessEnv({
     baseEnv: safeBase,

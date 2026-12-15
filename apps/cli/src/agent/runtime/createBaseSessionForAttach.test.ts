@@ -31,7 +31,7 @@ describe('createBaseSessionForAttach', () => {
       const { createSessionAttachFile } = await import('@/daemon/sessionAttachFile');
       const restrictedSessionRuntime = {
         accountId: 'requester', serverId: 'home', serverUrl: 'http://home.test', sessionId: 'placed', machineId: 'machine',
-        proof: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+        machineBearer: 'machine-bearer', proof: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
           [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' },
       } as const;
       const attach = async (existingSessionId: string) => {

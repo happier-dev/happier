@@ -80,7 +80,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     processEnv: NodeJS.ProcessEnv;
     launchProfileArtifacts?: ReadonlyMap<string, ArtifactSharingResourceV1>;
-    accountSettingsSnapshot?: ActiveAccountSettingsSnapshot;
+    /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
+    accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
     providerRuntimeHomeDir?: string;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
@@ -92,6 +93,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         || sourceModel.selection.modelId !== input.modelSelection?.ref.modelId)) {
         return { ok: false, result: projectSpawnValidationFailure('team_credential_provider_selection_not_current') };
     }
+    const readAccountSettingsSnapshot = input.readAccountSettingsSnapshot
+        ?? (() => input.accountSettingsSnapshot === undefined ? getActiveAccountSettingsSnapshot() : input.accountSettingsSnapshot);
     const nativePreflight = resolveAgentNativeSpawnDefinitiveRejection({
         agentId: input.catalogAgentId,
         ...(sourceModel ? { sourceModel: sourceModel.descriptor } : {}),
@@ -127,7 +130,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                     ?.authIsolation.ownedEnvKeys ?? []
                 : [],
         );
-        const accountSnapshot = input.accountSettingsSnapshot ?? getActiveAccountSettingsSnapshot();
+        const accountSnapshot = input.accountSettingsSnapshot ?? readAccountSettingsSnapshot();
         const profileValidation = validateSpawnProfileEnvironment({
             rawSettings: readProfileSettingsFromAccountSnapshot(accountSnapshot),
             profileCatalog: accountSnapshot?.profileCatalog,
@@ -171,7 +174,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         featureEnabled: input.resolveProvidersFeatureEnabled ?? (() => false),
         managedPurposeContext: { lease: appliedPluginRuntimeLease, readModelProjection: input.readModelProjection,
             readProviderSettings: () => prepareProviderSettingsForCli({
-                readSnapshot: input.readAccountSettingsSnapshot ?? (() => input.accountSettingsSnapshot ?? getActiveAccountSettingsSnapshot()),
+                readSnapshot: readAccountSettingsSnapshot,
                 operationContext: input.savedSecretOperationContext, signal: input.signal,
             }),
             happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir, signal: input.signal,
@@ -229,8 +232,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 sessionConfigOptionOverrides: input.options.sessionConfigOptionOverrides,
                 reobserveProviderCatalog: input.options.providerBindingSecurityChangeConfirmationV1 !== undefined,
                 lease: appliedPluginRuntimeLease,
-                getAccountSettingsSnapshot: input.readAccountSettingsSnapshot ?? (input.accountSettingsSnapshot
-                    ? () => input.accountSettingsSnapshot ?? null : getActiveAccountSettingsSnapshot),
+                getAccountSettingsSnapshot: readAccountSettingsSnapshot,
                 runtimeStateStore: createProviderRuntimeStateStore({
                     happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir,
                     machineId,

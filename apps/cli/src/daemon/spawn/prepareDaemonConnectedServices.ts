@@ -68,6 +68,7 @@ import type { ConnectedAccountPurposeBindingOwner } from '../connectedServices/p
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { expandSpawnProfileEnvironment } from './resolveSpawnChildEnvironment';
+import { allowsNativeAccountCredentials } from './scopedSessionLaunch';
 
 type SpawnCredentials = NonNullable<Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['credentials']>;
 type SpawnApi = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['api'];
@@ -148,7 +149,10 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     candidatePersistedSessionFile?: string | null;
     catalogAgentId: CatalogAgentId | null;
     credentials: SpawnCredentials;
-    accountSettingsSnapshot?: ActiveAccountSettingsSnapshot;
+    /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
+    accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
+    /** False when the Machine's native Agent sign-in is not this launch's own; omitted follows the requester bootstrap. */
+    allowNativeAccountCredentials?: boolean;
     activeServerDir?: string;
     qualifiedConnectedAccountApi?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['qualifiedConnectedAccountApi'];
     connectedAccountsOwner?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['connectedAccountsOwner'];
@@ -190,6 +194,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         ...input.options,
         ...(input.managedPurpose || admittedBindings.data ? { connectedServices: admittedBindings.data } : {}),
     };
+    const allowNativeAccountCredentials = input.allowNativeAccountCredentials ?? allowsNativeAccountCredentials(input.options);
     const accountPluginSettingsSource = input.options.requesterSessionBootstrap
         ? createRequesterPluginSettingsSource({ bootstrap: input.options.requesterSessionBootstrap,
             isCurrent: input.isAccountRuntimeCurrent, signal: input.signal })
@@ -277,7 +282,8 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     } : undefined;
 
     if (shouldResolveAuth && input.catalogAgentId) {
-        const activeAccountSettings = input.accountSettingsSnapshot ?? getActiveAccountSettingsSnapshot();
+        const activeAccountSettings = input.accountSettingsSnapshot === undefined
+            ? getActiveAccountSettingsSnapshot() : input.accountSettingsSnapshot;
         const spawnSharedStateContinuityRequested = resolveConnectedServicesProviderStateSharingPolicyV1(
             (activeAccountSettings?.settings as { connectedServicesProviderStateSharingSettingsV1?: unknown } | null)
                 ?.connectedServicesProviderStateSharingSettingsV1,
@@ -300,8 +306,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                 sessionDirectory: options.directory,
                 credentials: input.credentials,
                 connectedAccountsOwner: input.connectedAccountsOwner,
-                ...(input.options.requesterSessionBootstrap
-                  ? { allowNativeAccountState: input.options.requesterSessionBootstrap.allowNativeAccountCredentials === true } : {}),
+                allowNativeAccountState: allowNativeAccountCredentials,
                 ...(accountPluginSettingsSource ? { accountPluginSettingsSource } : {}),
                 ...(input.isAccountRuntimeCurrent ? { isAccountRuntimeCurrent: input.isAccountRuntimeCurrent } : {}),
                 ...(input.qualifiedConnectedAccountApi ? { qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi } : {}),
@@ -489,8 +494,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         logger.warn('[DAEMON RUN] Ignoring connected-services spawn request for configured backend target');
     }
 
-    const requiresRequesterNativeHome = Boolean(agentLaunchTarget || (input.options.requesterSessionBootstrap
-        && !input.options.requesterSessionBootstrap.allowNativeAccountCredentials));
+    const requiresRequesterNativeHome = Boolean(agentLaunchTarget || !allowNativeAccountCredentials);
     const providerNativeHomeDescriptor = !auth && !requiresRequesterNativeHome && materializationIdentity
         && input.providerMaterialization === 'spawnEnv'
         ? await catalogEntry?.getConnectedServiceStateSharingDescriptor?.() : null;
@@ -524,12 +528,18 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     }
 
     if (!auth && input.catalogAgentId && (requiresRequesterNativeHome || providerHomeSource)) {
+        const ownedHomeKey = materializationIdentity?.id || input.normalizedExistingSessionId || input.requestedSessionId;
+        // A home no Session names could be handed to the next person's launch.
+        if (!allowNativeAccountCredentials && !ownedHomeKey) {
+            return { ok: false, result: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable', 'Requester Agent credential isolation unavailable') };
+        }
         try {
             const isolated = await materializeConnectedServicesForSpawn({ agentId: input.catalogAgentId,
                 ...(agentLaunchTarget ? { agentLaunchTarget } : {}),
                 materializationKey, activeServerDir: input.activeServerDir ?? configuration.activeServerDir,
                 baseDir: input.connectedServicesMaterializationBaseDir, sessionDirectory: options.directory,
                 recordsByServiceId: new Map(), allowNativeAccountState: Boolean(providerHomeSource),
+                retainedForSession: !allowNativeAccountCredentials && Boolean(input.normalizedExistingSessionId),
                 ...(providerHomeSource ? { processEnv: providerHomeSource, nativeHomeOnly: true, signal: input.signal } : {}),
                 ...(accountPluginSettingsSource ? { accountPluginSettingsSource } : {}),
                 ...(input.isAccountRuntimeCurrent ? { isAccountRuntimeCurrent: input.isAccountRuntimeCurrent } : {}),

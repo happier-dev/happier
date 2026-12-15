@@ -32,6 +32,7 @@ import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSes
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
+import { isScopedSessionLaunch } from './scopedSessionLaunch';
 import { readRestrictedDaemonSessionEnvironment } from './readRestrictedDaemonSessionEnvironment';
 import { resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -96,7 +97,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       acceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId });
     }
   };
-  if (installedScope !== undefined || authorization?.binding.restrictedTarget === true) {
+  if (isScopedSessionLaunch({ token: input.credentials.token, options })) {
     const refuse = () => ({ ok: false as const, result: projectSpawnValidationFailure('credential_scope_denied') });
     if (!authorization || !matchesInstalledRestrictedSpawnScope(installedScope, authorization)) return refuse();
     const { token } = input.credentials;
@@ -139,7 +140,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: { sessionId: birth.sessionId, machineId: authorization.binding.machineId,
           accountId: authorization.binding.accountId, serverId: authority.projection.serverId,
-          serverUrl: authority.projection.serverHttpBaseUrl, proof: proof.data },
+          serverUrl: authority.projection.serverHttpBaseUrl, machineBearer: token, proof: proof.data },
         snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,

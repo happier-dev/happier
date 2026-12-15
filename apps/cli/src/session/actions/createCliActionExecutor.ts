@@ -56,7 +56,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ACTION_ID_FAMILIES_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>[0]
@@ -697,6 +697,16 @@ export function createCliActionHost(params: CliActionExecutorParams):
       // Contributed plugin Actions never declare the transport-only 'rpc' surface;
       // a verified same-account signed RPC options lookup resolves CLI-visible options.
       if (sameAccountSignedRpcOptions) surface = 'cli';
+    }
+    // Home signed who pressed this start on a Machine they may use with Restricted access, and this
+    // Machine's ingress verified it. The installed credential is the custodian's and can't answer that.
+    if (authorization?.binding.restrictedTarget === true
+      && authorization.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      && invocation?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      && surface === 'ui' && context?.authority === 'present_user' && context.actionCaller?.kind === 'host'
+      && readExternalActionBindingAuthority(authorization.binding) === 'present_user'
+      && readRetainedVerifiedExternalActionRequester(authorization)) {
+      authority = 'present_user';
     }
     const admittedBackupReceiverSetup = invocation
       ? readHostAdmittedBackupReceiverSetupApplyV1({ context, actionId: invocation.actionId, input: invocation.input })

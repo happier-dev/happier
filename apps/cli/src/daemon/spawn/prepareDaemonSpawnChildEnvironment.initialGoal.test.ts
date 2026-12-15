@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -56,6 +57,37 @@ describe('prepareDaemonSpawnChildEnvironment initial goal', () => {
     }));
     expect(result.trackedSpawnOptions).not.toHaveProperty('initialGoal');
     expect(result.trackedSpawnOptions.environmentVariables ?? {}).not.toHaveProperty('HAPPIER_DAEMON_INITIAL_GOAL');
+  });
+
+  it("names no sign-in for another person's Session, whatever the launch environment asks for", async () => {
+    vi.mocked(resolveSpawnChildEnvironment).mockResolvedValue({
+      ok: true,
+      expandedEnvironmentVariables: {},
+      extraEnvForChild: { HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: '/owner/access.key', HAPPIER_SESSION_REQUESTER_SESSION_ID: 'owner-session' },
+      providerEnvKeys: [],
+      cleanupOnFailure: null,
+      cleanupOnExit: null,
+    });
+    const result = await prepareDaemonSpawnChildEnvironment({
+      effectiveModelSelection: undefined,
+      options: { directory: '/tmp/repo', existingSessionId: 'session-1' },
+      withholdSessionAccount: true,
+      terminal: undefined,
+      profileEnvironmentVariables: {},
+      daemonSpawnHooks: null,
+      pluginRuntimeRegistry,
+      processEnv: {},
+      connectedServiceAuth: null,
+      connectedServiceMaterializationIdentity: null,
+      providerBindingAttempt: null,
+      providerAgentTargetKey: null,
+      providerDiagnosticRedactionLease: createProviderRedactionLease({ values: [] }),
+      launchResourceScope: createProviderLaunchResourceScope(),
+    });
+    if (!result.ok) throw new Error('Expected a prepared environment');
+    expect(result.extraEnvForChild.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE).toBe(WITHHELD_SESSION_ACCOUNT);
+    expect(result.extraEnvForChild).not.toHaveProperty('HAPPIER_SESSION_REQUESTER_SESSION_ID');
+    expect(result.trackedSpawnOptions.environmentVariables ?? {}).not.toHaveProperty('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE');
   });
 
   it('carries takeover correlation only into the first live child environment while retaining the canonical runtime descriptor', async () => {

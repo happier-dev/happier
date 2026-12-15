@@ -1,3 +1,4 @@
+import { isSessionAccountWithheld, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
 import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -1232,11 +1233,16 @@ async function runHostedSessionRuntime(
       ?? undefined,
   );
   const canonicalRuntimeOpts = createCanonicalHostSessionRuntimeRunOptions(opts);
-  const runtimeAuthority: HostSessionRuntimeAuthority = config.runtimeAuthority ?? {
+  // Another person's Session without their sign-in: this process has no Account at all.
+  const runtimeAuthority: HostSessionRuntimeAuthority = config.runtimeAuthority ?? (isSessionAccountWithheld() ? {
+    scope: 'session',
+    sessionCredentials: WITHHELD_SESSION_CREDENTIALS,
+    accountCredentials: null,
+  } : {
     scope: 'account',
     sessionCredentials: canonicalRuntimeOpts.credentials,
     accountCredentials: canonicalRuntimeOpts.credentials,
-  };
+  });
   // A restricted Session/Runner runtime must not expose the hosting Account's
   // settings through any downstream lifecycle or plugin callback. Sanitize the
   // one canonical options object once, before any settings-dependent callback
@@ -3509,7 +3515,8 @@ async function runHostedSessionRuntime(
         getHappierSessionId: () => session.sessionId,
         resolvePromptPreparation: async ({ sessionId, signal }) => {
           if (currentLifecycleSession.sessionId !== sessionId) throw new Error('Voice Session changed');
-          const credentials = runtimeAuthority.scope === 'account' ? runtimeAuthority.accountCredentials : runtimeAuthority.sessionCredentials;
+          const credentials = runtimeAuthority.scope === 'account' ? runtimeAuthority.accountCredentials
+            : isSessionAccountWithheld() ? null : runtimeAuthority.sessionCredentials;
           const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
           const serverId = credentials?.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
           const prepared = await resolveCliVoicePromptPreparation({

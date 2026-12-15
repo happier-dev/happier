@@ -30,6 +30,7 @@ import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SessionCapabilityNoticeV1Schema 
 import { logger } from '@/ui/logger';
 import { isSessionAgentChangeTitleToolAvailable, isSessionAgentToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 
 type PromptPreparationAccountSnapshot = ReturnType<typeof getActiveAccountSettingsSnapshot>;
 
@@ -204,7 +205,9 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     // transports. Join them before composition, retaining the final Account
     // fences rather than serializing these reads or reusing an older plan.
     const sessionMetadata = params.session.getMetadataSnapshot();
-    const admittedProjectKey = params.session.getProjectKey?.();
+    // Without an Account there is no Project to read, whatever the Session's metadata names.
+    const accountWithheld = isSessionAccountWithheld();
+    const admittedProjectKey = accountWithheld ? null : params.session.getProjectKey?.();
     const protectedProjectRead = params.opts.accountSettingsContext?.sessionHostLaunchOnly === true
       && params.opts.credentials.requesterSessionCredentialScope?.requesterSession?.sessionId === scope.sessionId;
     const shouldResolveComputeGuidance = admittedProjectKey !== null
@@ -284,10 +287,10 @@ export function createSessionPromptPlanResolver(params: Readonly<{
           })(),
       (async () => {
         const prepared = await prepareSessionPromptStackInputs({
-          credentials: params.opts.credentials, metadata: sessionMetadata, sessionId: params.session.sessionId,
+          credentials: accountWithheld ? undefined : params.opts.credentials, metadata: sessionMetadata, sessionId: params.session.sessionId,
           machineId: params.machineId, directory: params.directory, signal, serverId,
           operationContext, admittedProjectKey,
-          ...(protectedProjectRead ? { projectEntries: [] } : { includeProjectDesign: true, projectDesignPrompt }),
+          ...(protectedProjectRead || accountWithheld ? { projectEntries: [] } : { includeProjectDesign: true, projectDesignPrompt }),
           accountContext: { ...accountContext, settings: params.opts.accountSettingsContext?.settings ?? null },
         });
         const computeGuidance = !shouldResolveComputeGuidance

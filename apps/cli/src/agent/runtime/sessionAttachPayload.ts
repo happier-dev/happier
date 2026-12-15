@@ -54,6 +54,11 @@ const RestrictedSessionRuntimeSchema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
   serverId: z.string().check(z.minLength(1)),
   serverUrl: z.string().check(z.minLength(1)),
+  /**
+   * The Home admits this Session's connection only from its Machine, so the process holds that one bearer
+   * and opens no sign-in file for it. It comes without keys, and only the Session connection uses it.
+   */
+  machineBearer: z.string().check(z.minLength(1)),
   proof: RestrictedSessionSocketProofSchema,
 }));
 export type RestrictedSessionRuntime = z.infer<typeof RestrictedSessionRuntimeSchema>;

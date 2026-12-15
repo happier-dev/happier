@@ -10,7 +10,8 @@ import { resolveHappierRuntimeContextEnvFromConfiguration } from '@/utils/env/re
 import { supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
-const SHELL_BRIDGE_CACHE_ENV_KEYS = [
+/** What a `happier` subprocess is launched from: this installation's own paths and runtime. */
+export const HAPPIER_SUBPROCESS_ENV_KEYS = [
   'HAPPIER_HOME_DIR',
   'HOME',
   'USERPROFILE',
@@ -57,7 +58,7 @@ function buildShellBridgePrefixCacheKey(): string {
     sessionWorkingDirectory(),
     process.env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID ?? '',
   ];
-  for (const key of SHELL_BRIDGE_CACHE_ENV_KEYS) {
+  for (const key of HAPPIER_SUBPROCESS_ENV_KEYS) {
     parts.push(env[key] ?? '');
   }
   if (!posixLocalTransport) {

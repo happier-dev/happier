@@ -1,5 +1,6 @@
 import type { PermissionMode } from '@/api/types';
 import { preserveStoredCredentialsHostContext, type StoredCredentials } from '@/persistence';
+import { isSessionAccountWithheld, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import type { SessionAttachSecret } from '@/agent/runtime/sessionAttach';
@@ -130,6 +131,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function readStoredCredentials(value: unknown): StoredCredentials | null {
+    if (isSessionAccountWithheld()) return WITHHELD_SESSION_CREDENTIALS;
     if (!isRecord(value) || typeof value.token !== 'string' || value.token.length === 0) {
         return null;
     }

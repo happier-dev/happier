@@ -2,6 +2,7 @@ import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools
 import type { RequestMeta } from '@modelcontextprotocol/sdk/types.js';
 import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import type { McpServerConfig } from '@/agent';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
@@ -750,7 +751,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     managedHappierBinaryPath: params.managedHappierBinaryPath,
     mcpToolCallIdMetaKey: params.mcpToolCallIdMetaKey,
     commandMode: params.commandMode,
-    sessionCredentials: params.credentials,
+    sessionCredentials: isSessionAccountWithheld() ? null : params.credentials,
     credentials: accountCredentials,
     ...(operationContext ? { isCredentialCurrent: operationContext.isCurrent } : {}),
     authorityScope: accountCredentials ? 'account' : 'session',

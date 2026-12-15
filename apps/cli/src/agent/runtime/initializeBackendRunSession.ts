@@ -403,7 +403,7 @@ export async function initializeBackendRunSession(
         if (preservesRetainedTerminal) delete startupMetadata.terminal
       }
       const startupNowMs = nowFn()
-      const preparedStackSkills = opts.credentials ? await prepareSessionStackSkillMigration(snapshot,
+      const preparedStackSkills = opts.credentials?.token ? await prepareSessionStackSkillMigration(snapshot,
         { credentials: opts.credentials, signal: opts.signal }) : undefined
       const stackSkillMigration = preparedStackSkills?.status === 'ready' ? preparedStackSkills.migration : undefined
       const startupSelectionMetadata = stackSkillMigration ? mergeSessionMetadataForStartup({

@@ -964,6 +964,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         : {}),
       ...(launchEnvironment.unsetEnvKeys.length > 0 ? { unsetEnvKeys: launchEnvironment.unsetEnvKeys } : {}),
       targetMaterializedRoot,
+      ...(targetMaterializedRoot === params.rootDir && stateSharingDescriptor
+        && stateSharingDescriptor.config.entries.length === 0 && stateSharingDescriptor.state.entries.length === 0
+        && stateSharingDescriptor.authIsolation.secretEntries.length === 0 && !catalogEntry?.applyAccountSettings
+        ? { nativeHomeContentsUndeclared: true as const } : {}),
       requestAuthMaterializedRoot:
         params.requestAuthRequired ? params.rootDir : null,
       ...(bindingIsCurrent && materializedStateObservationBinding ? { materializedStateObservationBinding } : {}),
@@ -988,6 +992,8 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
   retainCleanup?: (cleanup: () => Promise<void>) => Promise<() => void>;
   agentId: CatalogAgentId;
   materializationKey: string;
+  /** This home belongs to the Session in `materializationKey`: kept at exit, removed when that Session is deleted. */
+  retainedForSession?: boolean;
   /** Existing admitted requester identity for shared native-home preservation. */
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   probePurpose?: 'probe';
@@ -1041,6 +1047,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
   retainCleanup?: (cleanup: () => Promise<void>) => Promise<() => void>;
   agentId: CatalogAgentId;
   materializationKey: string;
+  retainedForSession?: boolean;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   probePurpose?: 'probe';
   runtimeDescriptorV1?: RuntimeDescriptorV1;
@@ -1109,7 +1116,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
           if (await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) {
             await settleStoppedConnectedServiceMaterializedHome({ agentId: params.agentId, materializationKey: params.materializationKey,
               homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot: resolveMaterializedStoreRoot(params.baseDir),
-              probe: params.probePurpose === 'probe',
+              probe: params.probePurpose === 'probe', retainedForSession: params.retainedForSession,
               remove: createBestEffortCleanupDirectory(rootDir, undefined, { failureMode: 'reject' }) });
           }
         } catch (error) { failures.push(error); }
@@ -1263,7 +1270,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       // retirement still runs; the existing orphan sweep owns later reclamation.
       await settleStoppedConnectedServiceMaterializedHome({ agentId: params.agentId, materializationKey: params.materializationKey,
         homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot: resolveMaterializedStoreRoot(params.baseDir),
-        probe: params.probePurpose === 'probe', remove: cleanupFinalRoot });
+        probe: params.probePurpose === 'probe', retainedForSession: params.retainedForSession, remove: cleanupFinalRoot });
     })().catch((error: unknown) => {
       rootRemovalError = error;
     });
@@ -1310,6 +1317,11 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
           await ensurePrivateConnectedServiceMaterializedRoot(rootDir);
           promoted = true;
         }
+        await cleanupAttemptRoot();
+      } else if (materialized.nativeHomeContentsUndeclared && !requestAuthMaterializedRoot
+        && await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) {
+        // The Agent declares none of its files, so there is nothing to carry over or
+        // replace: its existing home is the only copy and stays as the Agent left it.
         await cleanupAttemptRoot();
       } else {
         const replaceRoot = () => replaceDirectoryAtomically({

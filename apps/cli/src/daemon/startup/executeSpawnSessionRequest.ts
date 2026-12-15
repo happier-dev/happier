@@ -174,6 +174,8 @@ import { retainCommittedTrackedSessionRpcContext } from '../sessionEncryption/wi
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/requesterSessionRuntimeDirectories';
+import { allowsNativeAccountCredentials, isScopedSessionLaunch, resolveScopedSessionCredentialRefusal } from '../spawn/scopedSessionLaunch';
 import { refuseSpawnLaunchProfile, resolveSpawnLaunchProfileDefaults } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import { readProfileSettingsFromAccountSnapshot,
     readAccountLaunchProfiles, ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -194,7 +196,6 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import { reportTemplateAcceptedVersionAfterLaunch } from '../sessions/reportTemplateAcceptedVersionAfterLaunch';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 
 /** `SpawnSessionOptions.connectedServices` is wire-typed; read its team-resource selection through the canonical schema. */
 function hasTeamResourceConnectedServiceBinding(connectedServices: unknown): boolean {
@@ -331,8 +332,9 @@ export async function executeSpawnSessionRequest(
     let options = params.options;
     const preparationSignal = options.projectSetupOperation?.signal;
     const requesterRuntime = options.requesterSessionBootstrap ? params.requesterSessionRuntimeContext : undefined;
-    const restrictedBirth = !options.existingSessionId && (readRestrictedMachineCredentialScope(params.credentials.token) !== undefined
-        || options.spawnActionContext?.externalActionExecutionAuthorization?.binding.restrictedTarget === true);
+    const scopedSession = !options.requesterSessionBootstrap && isScopedSessionLaunch({ token: params.credentials.token, options });
+    // The shared Session host holds the installed Account for its other Sessions; this one gets its own process.
+    if (scopedSession) params = { ...params, sessionHost: undefined };
     if (options.requesterSessionBootstrap) {
         if (!requesterRuntime || requesterRuntime.bootstrap !== options.requesterSessionBootstrap
             || !await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal)) {
@@ -350,7 +352,32 @@ export async function executeSpawnSessionRequest(
             managedProviderAccountAuthority: params.managedProviderAccountAuthority ?? null,
             activateSessionPurposeBindings: requesterRuntime.activateSessionPurposeBindings,
             activatePurposeBindings: requesterRuntime.activatePurposeBindings };
+    } else if (scopedSession) {
+        // Every port that would act for the installed Account is absent, not skipped reader by reader.
+        params = { ...params,
+            // The Session's own Agent home sits beside other requesters' homes: outside the owner's store and
+            // its age sweep, named by the Session, and removed with it.
+            connectedServicesMaterializationBaseDir: resolveRequesterSessionRuntimeDirectories({
+                activeServerDir: configuration.activeServerDir,
+                connectedServicesMaterializationBaseDir: params.connectedServicesMaterializationBaseDir,
+                attribution: { accountId: readAccountIdFromToken(params.credentials.token) ?? 'unknown' },
+            }).connectedServicesMaterializationBaseDir,
+            connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
+            providerAccountUsageStore: undefined, predictiveSwitchGuard: undefined,
+            createConnectedServiceLaunchAuthGroupCoordinator: undefined,
+            repairMissingConnectedServiceMaterializationIdentityForSpawn: undefined,
+            readRequesterModelProjection: undefined, projectProviderModelsForAccount: undefined,
+            readInstalledTeamCredentialProviderModel: undefined, prepareNativeTeamCredentialBinding: undefined,
+            resolveManagedPurposeBindingIntent: undefined, resolveManagedPurposeBindingIntentSelection: undefined,
+            managedProviderAccountAuthority: null, connectedAccountRequestAuth: undefined,
+            observeConnectedAccountSourceModels: undefined, prepareConnectedAccountOperationSelection: undefined,
+            activateSessionPurposeBindings: undefined, activatePurposeBindings: undefined };
     }
+    /** The one Settings source for this launch: the admitted requester's, none for a scoped Session, else the installed Account's. */
+    const readLaunchSettings = (): ActiveAccountSettingsSnapshot | null => requesterRuntime
+        ? requesterRuntime.readAccountSettingsSnapshot()
+        : scopedSession ? null : getActiveAccountSettingsSnapshot();
+    const allowNativeAccountCredentials = !scopedSession && allowsNativeAccountCredentials(options);
     const requesterAttribution = options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1;
     const credentialAccountId = readAccountIdFromToken(params.credentials.token);
     const requesterAccountId = requesterAttribution?.accountId ?? credentialAccountId;
@@ -418,17 +445,19 @@ export async function executeSpawnSessionRequest(
                     minSettingsVersion: options.accountSettingsVersionHint, signal: preparationSignal }), preparationSignal);
             preparationSignal?.throwIfAborted();
             if (!settingsCurrent) return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
-        } else await refreshAccountSettingsForSpawn(params);
+        } else if (!scopedSession) await refreshAccountSettingsForSpawn(params);
         recordPreparationPhase('account_settings');
 
         const admittedRequesterSettings = requesterRuntime?.readAccountSettingsSnapshot();
-        let activeAccountSettingsSnapshot = admittedRequesterSettings ?? getActiveAccountSettingsSnapshot();
+        let activeAccountSettingsSnapshot = admittedRequesterSettings ?? readLaunchSettings();
         const acpOperationContext = requesterRuntime?.bootstrap.savedSecretOperationContext;
         void params.checkRegistryUpdates?.()
             .catch(error => logger.warn('[DAEMON RUN] Registry update check failed before spawn', error));
         const acpScopeKey = (acpOperationContext ? acpOperationContext.readSnapshot() : activeAccountSettingsSnapshot)?.scopeKey;
         const acpLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
         const readAcpCatalogSnapshot = async (): Promise<AcpCatalogSnapshotV1> => {
+            // Custom ACP definitions live in an Account; a scoped Session carries none.
+            if (scopedSession) throw new AcpCatalogUnavailableError('definition-not-found');
             const readSnapshot = () => acpOperationContext ? acpOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
             const assertCurrent = async () => {
                 const credentialScope = acpOperationContext
@@ -456,6 +485,7 @@ export async function executeSpawnSessionRequest(
                 ...params,
                 options,
                 accountSettings: activeAccountSettingsSnapshot?.settings ?? {},
+                omitConnectedServiceDefaults: scopedSession,
                 readAcpCatalogSnapshot,
                 ...(acpOperationContext ? { operationContext: acpOperationContext } : {}),
             },
@@ -470,6 +500,10 @@ export async function executeSpawnSessionRequest(
         options = { ...options, profileId: prepared.profileId,
             ...(prepared.managedTargetPlacement ? { managedTargetPlacement: prepared.managedTargetPlacement } : {}) };
         let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
+        if (options.profileId && scopedSession) {
+            return refuseSpawnLaunchProfile({ profileId: options.profileId, reason: 'profile_catalog_unavailable',
+                catalogStatus: 'unavailable' }, `Launch profile '${options.profileId}' can't be used on another person's Machine yet: its instructions and skills stay in your library. Choose the Agent and its settings directly instead.`);
+        }
         if (options.profileId) {
             try {
                 // The daemon resolves a selected stable Launch Profile id from
@@ -485,7 +519,7 @@ export async function executeSpawnSessionRequest(
                 return refuseSpawnLaunchProfile({ profileId: options.profileId,
                     reason: error.code, catalogStatus: error.status }, error.message);
             }
-            activeAccountSettingsSnapshot = requesterRuntime?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
+            activeAccountSettingsSnapshot = readLaunchSettings();
         }
         const profileSettings = readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot);
         const launchProfileArtifacts = profilesSnapshot?.artifactsById;
@@ -640,7 +674,7 @@ export async function executeSpawnSessionRequest(
         );
         const operationContext = requesterRuntime?.bootstrap.savedSecretOperationContext;
         const projectLookupMachineId = requesterRuntime?.bootstrap.attribution.machineId ?? options.machineId ?? params.machineId;
-        const launchProject = projectLookupMachineId ? createSessionBirthProjectLookup({
+        const launchProject = projectLookupMachineId && !scopedSession ? createSessionBirthProjectLookup({
             credentials: params.credentials, operationContext, machineId: projectLookupMachineId,
             serverId: requesterRuntime?.bootstrap.attribution.serverId, signal: params.signal,
         }) : undefined;
@@ -763,7 +797,14 @@ export async function executeSpawnSessionRequest(
                 : undefined;
             recordPreparationPhase('plugin_runtime');
             let profileLaunchEnvironment = environmentVariablesValidation.env;
-            if (!restrictedBirth && options.profileId) {
+            if (scopedSession) {
+                const refusal = await resolveScopedSessionCredentialRefusal({ agentId: catalogAgentId,
+                    registry: appliedPluginRuntimeLease.registry, connectedServices: prepared.connectedServices,
+                    environmentVariables: profileLaunchEnvironment,
+                    grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay });
+                if (refusal) return await refuseSpawn(refusal);
+            }
+            if (options.profileId) {
                 if (!profilesSnapshot) throw new ProfileCatalogUnavailableError('unavailable');
                 const matchingProfiles = profilesSnapshot.visibleProfiles.filter((profile) => profile.id === options.profileId);
                 if (matchingProfiles.length === 1 && activeAccountSettingsSnapshot) {
@@ -791,7 +832,7 @@ export async function executeSpawnSessionRequest(
                                     }
                                     : {}),
                             });
-                        activeAccountSettingsSnapshot = requesterRuntime?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot();
+                        activeAccountSettingsSnapshot = readLaunchSettings();
                         profileLaunchEnvironment = Object.freeze({
                             ...profileLaunchEnvironment,
                             ...savedSecretEnvironment,
@@ -814,7 +855,7 @@ export async function executeSpawnSessionRequest(
                         { sourceProfileId: options.profileId },
                     )));
                 }
-            } else if (!restrictedBirth && options.secretReferenceOverlay) {
+            } else if (!scopedSession && options.secretReferenceOverlay) {
                 return await refuseSpawn(buildProviderSpawnErrorResult(createProviderErrorV1('provider_settings_invalid')));
             }
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
@@ -825,6 +866,9 @@ export async function executeSpawnSessionRequest(
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
                 || (retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
+            if (scopedSession && (hasTeamSelection || options.managedTargetPlacement)) {
+                return await refuseSpawn(projectSpawnValidationFailure('credential_scope_denied'));
+            }
             if (hasTeamSelection) {
                 const homeDomainAction = createAccountServerActionDeps({
                     token: params.credentials.token, credentials: params.credentials,
@@ -861,7 +905,7 @@ export async function executeSpawnSessionRequest(
                 getActiveAccountSettingsSnapshotLifetimeToken() === acpLifetimeToken
                 && getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(params.credentials);
             const { projectProviderModelsForAccount, resolveManagedPurposeBindingIntent } = params;
-            const localAdmittedProjection = !requesterRuntime && params.machineId
+            const localAdmittedProjection = !requesterRuntime && !scopedSession && params.machineId
                 && projectProviderModelsForAccount && resolveManagedPurposeBindingIntent
                 ? {
                     machineId: params.machineId,
@@ -892,17 +936,17 @@ export async function executeSpawnSessionRequest(
                     readCredentials: async () => params.credentials,
                     readAccountSettingsSnapshot: async () => requesterRuntime
                         ? requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot()
-                        : getActiveAccountSettingsSnapshot(),
+                        : readLaunchSettings(),
                     isCurrent: async () => requesterRuntime
                         ? await requesterRuntime.isCurrent()
-                        : installedAccountIsCurrent(),
+                        : !scopedSession && installedAccountIsCurrent(),
                     localAdmittedProjection,
                 }),
                 ...(requesterRuntime ? { accountSettingsSnapshot: requesterRuntime.readAccountSettingsSnapshot(),
                     readAccountSettingsSnapshot: () => requesterRuntime.bootstrap.savedSecretOperationContext.readSnapshot(),
                     providerRuntimeHomeDir: requesterRuntime.activeServerDir,
                     savedSecretOperationContext: requesterRuntime.bootstrap.savedSecretOperationContext,
-                } : {}),
+                } : scopedSession ? { accountSettingsSnapshot: null } : {}),
                 options,
                 effectiveBackendTarget: effectiveBackendTargetV2,
                 catalogAgentId,
@@ -1222,8 +1266,7 @@ export async function executeSpawnSessionRequest(
                         happyHomeDir: configuration.happyHomeDir,
                         processEnv: params.processEnv ?? process.env,
                         profileEnvironmentVariables: { ...profileLaunchEnvironment, ...terminalPresentation.environmentOverlay },
-                        allowNativeAccountCredentials: options.requesterSessionBootstrap
-                            ? options.requesterSessionBootstrap.allowNativeAccountCredentials === true : true,
+                        allowNativeAccountCredentials,
                         pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                         savedSecretOperationContext: acpOperationContext,
                     });
@@ -1390,7 +1433,8 @@ export async function executeSpawnSessionRequest(
                     connectedAccountsOwner: requesterRuntime.connectedAccountsOwner,
                     qualifiedConnectedAccountApi: requesterRuntime.qualifiedConnectedAccountApi,
                     isAccountRuntimeCurrent: requesterRuntime.bootstrap.savedSecretOperationContext.isCurrent,
-                } : {}),
+                } : scopedSession ? { accountSettingsSnapshot: null } : {}),
+                allowNativeAccountCredentials,
                 options: launchOptions,
                 onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
                 transitionAccountAdmission: transitionLaunch?.accountAdmission,
@@ -1730,6 +1774,8 @@ export async function executeSpawnSessionRequest(
                 pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                 processEnv: params.processEnv ?? process.env,
                 nativeAccountSettings: activeAccountSettingsSnapshot?.settings ?? {},
+                allowNativeAccountCredentials,
+                withholdSessionAccount: scopedSession,
                 connectedServiceAuth,
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,
