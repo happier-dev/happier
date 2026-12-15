@@ -29,7 +29,8 @@ import { createCustomAcpAdmittedRuntimeFixture } from '@/plugins/testkit/customA
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/custom-acp/src/manifest';
 import type { ResolveEngineRegistryParams } from './types';
 import { resolveBackendEngineAdapterResolution, resolveCliEngineRegistry } from './registry';
-import { resolveAccountConfiguredAcpLaunch, resolveAccountConfiguredAcpLaunchForAgent } from './accountConfiguredAcp';
+import { resolveAccountConfiguredAcpLaunch, resolveAccountConfiguredAcpLaunchForAgent, resolveAdmittedConfiguredAcpLaunchForAgent } from './accountConfiguredAcp';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createNativeAgentLaunchPreparationFixture } from './nativeAgentSession.composed.testkit';
 import { waitForCondition } from '@/testkit/async/waitFor';
@@ -438,6 +439,53 @@ describe('Account-configured ACP composed Session journey', () => {
         code: 'ACP_CATALOG_UNAVAILABLE', reason: 'managed-install-account-unavailable',
       });
     });
+  });
+
+  it('composes a daemon-admitted definition from its facts, reads launch material only at Open, and refuses another definition', async () => {
+    const selection = buildConfiguredAcpAgentSelectionV1('alpha');
+    const facts = { definitionId: 'alpha', backendId: 'alpha', name: 'alpha', title: 'Alpha', defaultModel: 'requester/model',
+      capabilities: { supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown',
+        supportsConfigOptions: 'unknown', promptImageSupport: 'no' } } as const;
+    const material = { command: process.execPath, args: ['alpha.mjs'], env: {}, launchEnv: { REQUESTER_KEY: 'requester-secret' } };
+    const daemonReads: string[] = [];
+    const admitted = (definitionId: string, answeredDefinitionId = definitionId) => resolveAdmittedConfiguredAcpLaunchForAgent({
+      identity: selection.agentTarget.identity, agentTarget: buildConfiguredAcpAgentSelectionV1(definitionId).agentTarget, facts,
+      readMaterial: async () => { daemonReads.push(answeredDefinitionId); return { definitionId: answeredDefinitionId, material }; },
+    });
+    const launch = admitted('alpha');
+    expect(launch).toMatchObject({ definitionId: 'alpha', configurationDefaults: { model: 'requester/model' },
+      sessionCapabilities: { open: ['create', 'resume'] } });
+    expect(daemonReads).toEqual([]);
+    const host = await launch!.resolveHostLaunch({ cwd: path.dirname(process.execPath) });
+    expect(host).toMatchObject({ command: process.execPath, env: expect.objectContaining({ REQUESTER_KEY: 'requester-secret' }) });
+    expect(host.args).toContain('alpha.mjs');
+    expect((() => { try { return admitted('beta'); } catch (error) { return error; } })()).toMatchObject({ reason: 'definition-mismatch' });
+    await expect(admitted('alpha', 'beta')!.resolveHostLaunch({ cwd: path.dirname(process.execPath) }))
+      .rejects.toMatchObject({ reason: 'definition-mismatch' });
+  });
+
+  it.each([
+    { requester: 'the Machine custodian', actorAccountId: 'machine-owner', reads: true },
+    { requester: 'another person', actorAccountId: 'guest', reads: false },
+  ])('expands a definition literal from the Machine environment only for its custodian ($requester)', async ({ actorAccountId, reads }) => {
+    setConfiguredAcpAccountSettings('/tmp/unused.mjs');
+    vi.stubEnv('ACP_OWNER_ONLY_KEY', 'machine-owner-secret');
+    const active = getActiveAccountSettingsSnapshot()!;
+    if (active.acpCatalog?.status !== 'ready') throw new Error('Missing catalog');
+    const credentials = { token: `${actorAccountId}-token`, encryption: null } satisfies StoredCredentials;
+    const snapshot = { ...active, scopeKey: resolveAccountSettingsScopeKey(credentials),
+      acpCatalog: { ...active.acpCatalog, record: { v: 1 as const, definitions: active.acpCatalog.record.definitions.map(definition => ({
+        ...definition, env: { COPIED: { t: 'literal' as const, v: '${ACP_OWNER_ONLY_KEY}' } },
+      })) } } };
+    homeCatalog = snapshot.acpCatalog;
+    const context = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+      machineAdmission: { actorAccountId, custodianAccountId: 'machine-owner' },
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true });
+    const launch = await resolveAccountConfiguredAcpLaunch(BACKEND_ID, context);
+    const outcome = await Promise.resolve(launch.resolveHostLaunch({ cwd: path.dirname(process.execPath) }))
+      .then(host => ({ copied: host.env?.COPIED }), (error: unknown) => ({ refused: String(error) }));
+    expect(outcome).toEqual(reads ? { copied: 'machine-owner-secret' }
+      : { refused: expect.stringContaining('env:COPIED') });
   });
 
   it('refuses a definition ID that has no declared executable Agent contribution', async () => {

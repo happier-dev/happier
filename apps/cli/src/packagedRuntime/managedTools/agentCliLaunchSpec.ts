@@ -21,6 +21,11 @@ export type AgentCliLaunchSpec = Readonly<{
   providerExitOwnership?: 'direct';
   /** GitHub CLI selected inside the admitted member's OS process. */
   memberGithubCliExecutable?: string;
+  /**
+   * The daemon-admitted Account ACP definition behind this launch. Daemon memory only:
+   * bindAgentCliLaunchSpec never copies it into the runner's non-secret binding.
+   */
+  configuredAcp?: import('@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch').AdmittedConfiguredAcpLaunch;
 }>;
 
 /**

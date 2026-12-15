@@ -1,4 +1,8 @@
 import type { ResolvedConfiguredAcpBackend } from '@/agent/acp/catalog/configured/resolveBackend';
+
+/** The non-secret definition fields a runtime definition reads; env, launch and auth are resolved elsewhere. */
+export type ConfiguredAcpDefinitionShape = Pick<ResolvedConfiguredAcpBackend,
+  'backendId' | 'name' | 'title' | 'description' | 'capabilities' | 'defaultMode' | 'defaultModel' | 'runtime'>;
 import type { AcpLaunchResolution } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 
 import type {
@@ -9,7 +13,7 @@ import { createAcpRuntimeDefinition } from './create';
 
 type ConfiguredSupportFlag = boolean | 'yes' | 'no' | 'unknown';
 
-export function configuredAcpRuntimeConfiguration(backend: ResolvedConfiguredAcpBackend) {
+export function configuredAcpRuntimeConfiguration(backend: Pick<ResolvedConfiguredAcpBackend, 'runtime'>) {
   return {
     mcp: { policy: 'pass_through' as const },
     ...(backend.runtime?.stderrRules ? { stderrRules: backend.runtime.stderrRules } : {}),
@@ -28,7 +32,7 @@ function normalizeSupportFlag(value: ConfiguredSupportFlag | undefined): boolean
 }
 
 function buildConfiguredDefinitionInit(params: Readonly<{
-  backend: ResolvedConfiguredAcpBackend;
+  backend: ConfiguredAcpDefinitionShape;
   launch: Extract<AcpLaunchResolution, { kind: 'ready' }>;
   launchEnv?: Readonly<Record<string, string>>;
 }>): AcpRuntimeDefinitionInit {
@@ -71,7 +75,7 @@ function buildConfiguredDefinitionInit(params: Readonly<{
 }
 
 export function normalizeConfiguredAcpDefinition(params: Readonly<{
-  backend: ResolvedConfiguredAcpBackend;
+  backend: ConfiguredAcpDefinitionShape;
   launch: Extract<AcpLaunchResolution, { kind: 'ready' }>;
   launchEnv?: Readonly<Record<string, string>>;
 }>): AcpRuntimeDefinition {

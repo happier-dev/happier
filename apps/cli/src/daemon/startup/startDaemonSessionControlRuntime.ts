@@ -13717,6 +13717,14 @@ export async function startDaemonSessionControlRuntime(
                   : { kind: 'execution_run_settings' as const, settings: projectProtectedSessionRunSettings(settings) }),
               } } };
             }
+            if (demand.kind === 'configured_acp_launch') {
+              // Only the launch this daemon admitted for this tracked Session, under its requester.
+              const admitted = trackedSession.runnerAgentInvocationContext?.configuredAcpLaunch;
+              if (!admitted || !await isCurrent()) return unavailable;
+              return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
+                kind: 'configured_acp_launch' as const, definitionId: admitted.definitionId, material: admitted.material,
+              } } };
+            }
             if (demand.kind === 'capability_selection') {
               const { readAdmittedCapabilitySelection } = await import('../agentRuntime/readAdmittedCapabilitySelection');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedCapabilitySelection({

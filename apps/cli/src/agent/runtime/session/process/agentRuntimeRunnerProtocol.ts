@@ -2,6 +2,7 @@ import { SessionCapabilitySelectionAuthoringV1Schema } from '@happier-dev/protoc
 import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
+import { ConfiguredAcpLaunchFactsV1Schema } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { AgentLaunchEnvironmentV1Schema, AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema, AgentSessionProviderCheckpointV1Schema, AgentSessionIdleCompactionPreferenceV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -464,6 +465,8 @@ export const AgentRuntimeRunnerBootstrapV1Schema = lazyZodSchema(() => z.strictO
     agentIsolationRuntimeHome: z.optional(BoundedPathSchema),
     /** Selected installed payload for the Agent's executable sidecars. */
     agentIsolationManagedHappierBinaryPath: z.optional(BoundedPathSchema),
+    /** A protected requester's Account ACP definition, admitted by the daemon; launch material stays daemon-held. */
+    configuredAcp: z.optional(ConfiguredAcpLaunchFactsV1Schema),
   })),
   /**
    * The secret values the daemon materialized into this launch (its launch redaction lease:

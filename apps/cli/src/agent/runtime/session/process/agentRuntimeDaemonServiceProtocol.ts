@@ -3,6 +3,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SelectedMcpFactsSchema } from './selectedSessionMcpFacts';
 import { AccountRoleOverridesReadV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { z } from 'zod/mini';
+import { ConfiguredAcpLaunchMaterialV1Schema } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 import { SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { CapabilitySelectionOwnerMetadataSchema } from '@/agent/runtime/capabilitySelectionApply';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
@@ -195,6 +196,8 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('role_overrides') }),
   /** Account, Profile and Session attachments, which the runner can't read without its owner's key. */
   z.strictObject({ kind: z.literal('prompt_library_sources') }),
+  /** The launch the daemon resolved for the tracked Session's Account ACP definition. */
+  z.strictObject({ kind: z.literal('configured_acp_launch') }),
 ]);
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   SelectedMcpFactsSchema,
@@ -215,6 +218,8 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
       incomplete: z.boolean() }),
     z.strictObject({ status: z.literal('refused'), reason: z.enum(['not_found', 'wrong_kind', 'malformed', 'locked', 'unavailable']) }),
   ]) }),
+  z.strictObject({ kind: z.literal('configured_acp_launch'), definitionId: z.string().check(z.minLength(1)),
+    material: ConfiguredAcpLaunchMaterialV1Schema }),
 ]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;

@@ -54,6 +54,15 @@ export type RunnerAgentInvocationContext = Readonly<{
   environment: Readonly<Record<string, string>>;
   /** Exact non-secret Agent CLI launch selected during spawn/admission. */
   agentCliLaunch?: BoundAgentCliLaunchSpec;
+  /**
+   * A protected requester's Account ACP launch material, admitted at spawn under that requester.
+   * Served only to this Session's claimed runner as the `configured_acp_launch` admitted fact.
+   * The one launch-time secret this context holds: daemon memory only, never a marker, bootstrap or `environment`.
+   */
+  configuredAcpLaunch?: Readonly<{
+    definitionId: string;
+    material: import('@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch').ConfiguredAcpLaunchMaterialV1;
+  }>;
   /** Provider launch binding is runner-owned and is rematerialized by live daemon service owners. */
   providerBindingActive: boolean;
   commandSecretCustody?: import('./sessions/sessionSecretRequests').SessionCommandSecretCustody;

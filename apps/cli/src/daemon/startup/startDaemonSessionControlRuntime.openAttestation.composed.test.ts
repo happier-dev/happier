@@ -446,6 +446,15 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
   });
   expect(row.metadataVersion).toBe(committedVersion);
 
+  // Account ACP launch: the runner gets only the launch this daemon admitted for this tracked Session.
+  const readConfiguredLaunch = () => fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'configured_acp_launch' } });
+  expect(await readConfiguredLaunch()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+  const configuredMaterial = { command: '/opt/requester-acp', args: ['acp'], env: {}, launchEnv: { OPENROUTER_API_KEY: 'requester-secret' } };
+  fixture.tracked.runnerAgentInvocationContext = { ...fixture.tracked.runnerAgentInvocationContext!,
+    configuredAcpLaunch: { definitionId: 'alpha', material: configuredMaterial } };
+  expect(await readConfiguredLaunch()).toEqual({ ok: true, result: { kind: 'admitted_facts',
+    facts: { kind: 'configured_acp_launch', definitionId: 'alpha', material: configuredMaterial } } });
+
   retireRequesterOnSessionRead = fixture.requester.dispose;
   expect(await fixture.dispatch({ ...publication, requestId: 'stale-requester-facts' })).toMatchObject({
     ok: false, error: { code: 'requester_session_not_current' },

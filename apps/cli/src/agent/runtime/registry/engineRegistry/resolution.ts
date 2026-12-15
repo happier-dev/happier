@@ -310,14 +310,31 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
         ...engineSurfaces,
         externalSession: registeredAgentSurfaces.externalSession,
     };
-    const configuredLaunch = agent.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)
-        ? await (await import('./accountConfiguredAcp')).resolveAccountConfiguredAcpLaunchForAgent({
+    const admittedConfiguredAcp = runnerRuntimeSource?.startupConfiguredAcp;
+    const configuredLaunch = !agent.identity || !isCustomAcpAgentContributionIdentityV1(agent.identity)
+        ? null
+        // The daemon admitted this runner's definition under its requester; the runner never re-selects it.
+        : admittedConfiguredAcp
+        ? (await import('./accountConfiguredAcp')).resolveAdmittedConfiguredAcpLaunchForAgent({
+            identity: agent.identity,
+            agentTarget: params.agentTarget,
+            startupRuntimeDescriptorV1,
+            facts: admittedConfiguredAcp,
+            readMaterial: async () => {
+                const facts = await runnerRuntimeSource.daemonTurnContributionsBridge?.readAdmittedFacts?.({ kind: 'configured_acp_launch' });
+                if (facts?.kind !== 'configured_acp_launch') {
+                    const { AcpCatalogUnavailableError } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+                    throw new AcpCatalogUnavailableError('admitted-launch-unavailable');
+                }
+                return facts;
+            },
+        })
+        : await (await import('./accountConfiguredAcp')).resolveAccountConfiguredAcpLaunchForAgent({
             identity: agent.identity,
             agentTarget: params.agentTarget,
             startupRuntimeDescriptorV1,
             savedSecretOperationContext: params.savedSecretOperationContext,
-        })
-        : null;
+        });
     const engineAdapter = await resolveBackendRuntimeCore({
         backend,
         agent: resolvedAgent,

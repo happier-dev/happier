@@ -590,6 +590,7 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
     return Object.freeze({
         ...(launch ? { startupRuntimeDescriptorV1: launch.runtimeDescriptorV1 } : {}),
         ...(launch?.terminalHostOwner ? { startupTerminalHostOwner: launch.terminalHostOwner } : {}),
+        ...(launch?.configuredAcp ? { startupConfiguredAcp: launch.configuredAcp } : {}),
         get agentContribution() {
             return claimed?.agentContribution
                 ?? bootstrapAgentContribution;

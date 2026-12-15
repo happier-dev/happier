@@ -19,7 +19,9 @@ import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendPr
 import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
-import { sessionProcessEnvironment, readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment, readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { SessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
+import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '../sessionEncryption/requesterSessionCustody';
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { accountSettingsParse, FeaturesResponseSchema, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, ExecutionRunListResponseSchema,
@@ -3617,6 +3619,126 @@ describe('Custom ACP fresh daemon launch composition', () => {
     } finally {
       await cleanup();
     }
+  });
+
+  it('resolves protected Custom ACP Start from the admitted requester and refuses the installed Account definition', async () => {
+    installPlainLaunchFeatures();
+    const installed = getActiveAccountSettingsSnapshot();
+    const installedCatalog = installed?.acpCatalog;
+    if (!installed || installedCatalog?.status !== 'ready') throw new Error('Missing installed Account catalog');
+    const requesterId = 'df38-requester';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: requesterId })).toString('base64url')}.signature`,
+      encryption: null };
+    const sessionId = 'cplaincommand00000000001';
+    const attribution = { accountId: requesterId, serverId: 'df38-home', machineId: 'df38-machine',
+      installationId: (await readOrCreateInstallationIdentity()).installationId };
+    const machineAdmission = { actorAccountId: requesterId, custodianAccountId: 'df38-owner', role: 'use' as const };
+    const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: installedCatalog.record.definitions
+      .filter(definition => definition.id === 'alpha').map(definition => ({ ...definition, defaultModel: 'requester/model' })) });
+    const catalogReaders: string[] = [];
+    let row: V2SessionByIdResponse['session'] | undefined;
+    const post = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/sessions') {
+        expect(AxiosHeaders.from(options?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+        row = createFixturePlainSession(body, sessionId);
+        return fixturePlainSessionBirthResponse(row, options);
+      }
+      if (path === `/v1/access-keys/${sessionId}/${attribution.machineId}`) return homeResponse({ accessKey: 'fixture-machine-control' });
+      return post(url, body, options);
+    });
+    onTestFinished(() => { vi.mocked(axios.post).mockImplementation(post); });
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    const reads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      const requester = AxiosHeaders.from(options?.headers).get('Authorization') === `Bearer ${credentials.token}`;
+      if (path === '/v1/account/profile') return homeResponse({ id: requester ? requesterId : machineAdmission.custodianAccountId });
+      if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 4 });
+      if (path === `/v2/sessions/${sessionId}` && row && requester) return homeResponse({ session: row });
+      if (path === '/v1/account/entity-rows/acp') {
+        catalogReaders.push(requester ? 'requester' : 'other');
+        return homeResponse({ status: 'present', revision: 5, content: { t: 'plain', v: requester ? catalog : installedCatalog.record } });
+      }
+      return get(url, options);
+    });
+    onTestFinished(() => reads.mockRestore());
+    const boundary = { serverId: attribution.serverId, serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home };
+    const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, boundary, machineAdmission,
+      homeServerIdentityId: 'srv_df38_owner', verifyMachineAdmissionCurrent: async () => true });
+    if (!prepared) throw new Error('Missing admitted requester');
+    onTestFinished(prepared.cleanupOnFailure);
+    prepared.admitted.bindRuntimeMachineAdmissionCurrentness(async () => true);
+    const requesterRuntime = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(),
+      bootstrap: prepared.admitted, activeServerDir: configuration.activeServerDir,
+      connectedServicesMaterializationBaseDir: join(storage.home, 'connected-services'),
+      resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', coordinatorInput: {
+        machineId: attribution.machineId, machineIdProvider: () => attribution.machineId, runtimeId: 'protected-custom-acp',
+        happyHomeDir: storage.home, logger: { debug() {}, info() {}, warn() {} }, processEnv: { NODE_ENV: 'test',
+          HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+        trackedSessionsByKey: new Map(), connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+      } });
+    if (!requesterRuntime) throw new Error('Missing admitted requester runtime');
+    onTestFinished(() => requesterRuntime.dispose());
+    let runner: Promise<unknown> | undefined;
+    const start = (definitionId: string) => {
+      const startParams = params(definitionId, async () => true);
+      const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'local-sandbox',
+        creationKey: `protected-configured-acp-${definitionId}` });
+      const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
+        execution: { machineId: attribution.machineId, directory: { kind: 'path', path: storage.home } },
+        organization: { folderId: null, tagIds: [] }, agentTarget: startParams.options.agentTarget,
+        modelSelection: null, profileId: null, requestedPermissionMode: 'default', agentModeId: null,
+        configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: 'persisted', terminal: null,
+        agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+      } });
+      return executeSpawnSessionRequest({ ...startParams, requesterSessionRuntimeContext: requesterRuntime,
+        processEnv: { ...startParams.processEnv,
+          [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: join(storage.home, 'not-yet-open.json') },
+        options: { ...startParams.options, requesterSessionBootstrap: prepared.admitted, permissionMode: 'default',
+          sessionCreationTag, sessionCreationCorrespondence: correspondence },
+        // The separate host process is the boundary. Consume the daemon's actual Add request and credential file.
+        sessionHost: {
+          isRunning: () => true,
+          prestart: async () => {}, setIdleWarmth: async () => {}, readIdleHost: async () => undefined,
+          stopIdleHost: async () => {}, adoptReattachedSessions: () => 0,
+          addSession: async request => {
+            if (definitionId !== 'alpha') throw new Error('The installed Account definition reached the host');
+            const runnerBootstrap = request.launch?.runnerBootstrap;
+            if (!runnerBootstrap) throw new Error('Daemon Start omitted the runner bootstrap');
+            // The requester's admitted definition reaches the runner as non-secret facts; its env stays daemon-held.
+            expect(runnerBootstrap.bootstrap.launch?.configuredAcp).toMatchObject({ definitionId: 'alpha', defaultModel: 'requester/model' });
+            expect(JSON.stringify(runnerBootstrap)).not.toContain('DF38_SELECTION');
+            resetActiveAccountSettingsSnapshotForTests();
+            runner = runAddedHostedSession({ environment: request.env, workingDirectory: request.cwd,
+              end: () => {}, runnerBootstrap }, async () => {
+              const credentialFile = request.env[REQUESTER_SESSION_CREDENTIAL_FILE_ENV];
+              if (!credentialFile) throw new Error('Daemon Start omitted the requester credential custody');
+              const child = await readRequesterSessionCredentialsForChild(credentialFile);
+              expect(child?.requesterSessionCredentialScope?.requesterSession?.attribution.accountId).toBe(requesterId);
+              if (!child) throw new Error('Could not open the admitted child credentials');
+              const descriptor = RuntimeDescriptorV1Schema.parse(runnerBootstrap.bootstrap.launch?.runtimeDescriptorV1);
+              const plan = await new SessionHostBridge().createSessionRuntime(runnerBootstrap.bootstrap.descriptor.backendId, {
+                credentials: child, startedBy: 'daemon', directory: request.cwd, happyHomeDir: storage.home,
+                runtimeDescriptorV1: descriptor,
+              });
+              try { return { kind: plan.kind, definitionId: plan.opts.runtimeDescriptorV1?.agent.definitionId }; }
+              finally { await plan.config.pluginRuntimeRegistryLease?.release(); }
+            }).finally(() => setActiveAccountSettingsSnapshot(installed));
+            await runner.catch(() => undefined);
+            return { status: 'failed', result: { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Fixture host settled' } };
+          },
+        },
+      });
+    };
+    const refused = await start('beta');
+    expect(refused).toMatchObject({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+      errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' } });
+    expect(row).toBeUndefined();
+    const started = await start('alpha');
+    expect(runner, JSON.stringify(started)).toBeDefined();
+    await expect(runner).resolves.toEqual({ kind: 'hostSessionRuntimePlan', definitionId: 'alpha' });
+    expect(catalogReaders).not.toContain('other');
   });
 
   it('carries the admitted bootstrap through the real catalog runner into strict model ingress', async () => {

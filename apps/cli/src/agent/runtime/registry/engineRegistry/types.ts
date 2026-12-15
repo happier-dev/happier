@@ -71,6 +71,8 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
     startupRuntimeDescriptorV1?: AgentSessionOpenRequest['runtimeDescriptorV1'];
     /** Captured placement owner; does not admit a retained terminal. */
     startupTerminalHostOwner?: 'startup' | 'runtime';
+    /** Daemon-admitted Account ACP definition facts; its launch material is read from the daemon at Open. */
+    startupConfiguredAcp?: import('@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch').ConfiguredAcpLaunchFactsV1;
     /** Exact Agent contribution used to construct this Session. */
     agentContribution: ResolvedAgentContribution;
     identity: Readonly<{

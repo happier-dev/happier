@@ -1,4 +1,5 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { buildConfiguredAcpAgentSelectionV1, isCustomAcpAgentContributionIdentityV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { agentRoutingIdAddressesContributionIdentityV1, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -19,7 +20,11 @@ import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv'
 import { materializeConfiguredAcpEnvironment } from '@/agent/acp/catalog/configured/materializeEnvironment';
 import { AcpCatalogUnavailableError, requireReadyAcpCatalog, resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
-import { configuredAcpRuntimeConfiguration, normalizeConfiguredAcpDefinition } from '@/agent/acp/runtime/definition/configured';
+import { configuredAcpRuntimeConfiguration, normalizeConfiguredAcpDefinition, type ConfiguredAcpDefinitionShape } from '@/agent/acp/runtime/definition/configured';
+import {
+  listConfiguredAcpLaunchSecretValues, projectConfiguredAcpLaunchFacts, projectConfiguredAcpLaunchMaterial,
+  type AdmittedConfiguredAcpLaunch, type ConfiguredAcpLaunchFactsV1, type ConfiguredAcpLaunchMaterialV1,
+} from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 import { ensureAcpLaunchForSession } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { resolveAcpRuntimeLaunch } from '@/agent/acp/runtime/definition/launch';
 import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -32,7 +37,6 @@ export async function resolveAccountConfiguredAcpLaunch(
   definitionId: string,
   savedSecretOperationContext?: SavedSecretOperationContextV1,
 ) {
-  const selection = buildConfiguredAcpAgentSelectionV1(definitionId);
   const readSnapshot = () => savedSecretOperationContext ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
   let accountSnapshot = readSnapshot();
   if (!accountSnapshot?.scopeKey || accountSnapshot.source === 'none') throw new AcpCatalogUnavailableError('account-settings-unavailable');
@@ -61,30 +65,7 @@ export async function resolveAccountConfiguredAcpLaunch(
   if (!configuredBackend) throw new AcpCatalogUnavailableError('definition-not-found');
   // This launch retains its selected definition; later catalog reads configure
   // the next launch without withdrawing this one's captured configuration.
-  const runtimeDefinition: AgentAcpRuntimeDefinition = Object.freeze(configuredAcpRuntimeConfiguration(configuredBackend));
-  const configurationDefaults = configuredBackend.defaultMode || configuredBackend.defaultModel ? Object.freeze({
-    ...(configuredBackend.defaultMode ? { mode: configuredBackend.defaultMode } : {}),
-    ...(configuredBackend.defaultModel ? { model: configuredBackend.defaultModel } : {}),
-  }) : undefined;
-  const sessionCapabilities: AgentSessionCapabilities = {
-    open: ['create', ...(configuredBackend.capabilities.supportsLoadSession ? ['resume' as const] : [])],
-    delivery: ['newTurn', 'steer', 'followUp'], cancel: true, configuration: true,
-    executionRunContext: { versions: [1] },
-  };
-  const sessionProjection = Object.freeze({
-    flavor: selection.flavor,
-    agentMessageType: selection.agentId,
-    augmentSessionMetadata: (metadata) => ({
-      ...metadata,
-      flavor: selection.flavor,
-      ...buildConfiguredAcpBackendSessionMetadata({ backendId: configuredBackend.backendId, title: configuredBackend.title }),
-    }),
-  } satisfies Readonly<{
-    flavor: string;
-    agentMessageType: HostSessionRuntimeConfig['agentMessageType'];
-    augmentSessionMetadata: NonNullable<HostSessionRuntimeConfig['augmentSessionMetadata']>;
-  }>);
-  const resolveHostLaunch: PublicAcpHostLaunchResolver = async (request) => {
+  const resolveLaunchMaterial = async (request: Parameters<PublicAcpHostLaunchResolver>[0]) => {
     await assertAccountCurrent();
     if (configuredBackend.launch.kind !== 'command') {
       const admission = savedSecretOperationContext?.machineAdmission;
@@ -122,8 +103,13 @@ export async function resolveAccountConfiguredAcpLaunch(
       explicitEnv: request.launchEnvironment?.values,
       unsetEnvKeys: request.launchEnvironment?.unset,
     });
+    // A literal may expand `${NAME}`. Only the Machine's own custodian may read this process's
+    // environment that way; another person's definition sees just its explicit launch values.
+    const mayReadNativeEnvironment = !savedSecretOperationContext
+      || savedSecretOperationContext.machineAdmission !== undefined
+        && isCustodianMachineAdmission(savedSecretOperationContext.machineAdmission);
     const launchEnv = materializeConfiguredAcpEnvironment({
-        processEnv,
+        processEnv: mayReadNativeEnvironment ? processEnv : { ...request.launchEnvironment?.values },
         backend: configuredBackend, accountSettings: launchSnapshot.settings, credentials,
         savedSecretResources: launchSnapshot.savedSecretResources,
         savedSecretMaterializer: await acquireSavedSecretMaterializerForOperation({ snapshot: launchSnapshot, references,
@@ -137,28 +123,88 @@ export async function resolveAccountConfiguredAcpLaunch(
       settings: launchSnapshot.settings, machineId: await readActiveMachineId() ?? '',
     });
     await assertAccountCurrent();
-    const launchDefinition = normalizeConfiguredAcpDefinition({
-      backend: configuredBackend, launch: resolved, launchEnv,
-    });
-    const launch = await resolveAcpRuntimeLaunch({ definition: launchDefinition, cwd: request.cwd, processEnv });
-    await assertAccountCurrent();
     return Object.freeze({
-      command: launch.command, args: Object.freeze([...launch.args]), env: Object.freeze({ ...launch.env }),
-      unsetEnv: Object.freeze([]),
-      timeouts: Object.freeze({}),
+      material: projectConfiguredAcpLaunchMaterial(resolved, launchEnv),
+      secretValues: listConfiguredAcpLaunchSecretValues(configuredBackend, launchEnv),
     });
   };
+  const resolveHostLaunch: PublicAcpHostLaunchResolver = async (request) => {
+    const { material } = await resolveLaunchMaterial(request);
+    const launch = await buildConfiguredAcpHostLaunch(configuredBackend, material, request);
+    await assertAccountCurrent();
+    return launch;
+  };
+  /** The daemon's admitted result: non-secret facts for the runner bootstrap and launch material it keeps. */
+  const admitLaunch = async (request: Parameters<PublicAcpHostLaunchResolver>[0]): Promise<AdmittedConfiguredAcpLaunch> => ({
+    facts: projectConfiguredAcpLaunchFacts(definitionId, configuredBackend), ...await resolveLaunchMaterial(request),
+  });
   await assertAccountCurrent();
-  return Object.freeze({ ...selection, definitionId, configuredBackend, runtimeDefinition, configurationDefaults, sessionCapabilities, sessionProjection, resolveHostLaunch });
+  const hostLaunchFromMaterial = (material: ConfiguredAcpLaunchMaterialV1, request: Parameters<PublicAcpHostLaunchResolver>[0]) =>
+    buildConfiguredAcpHostLaunch(configuredBackend, material, request);
+  return Object.freeze({ ...composeConfiguredAcpLaunch(definitionId, configuredBackend, resolveHostLaunch),
+    configuredBackend, admitLaunch, hostLaunchFromMaterial });
 }
 
-/** The declared ACP contribution binds an instance, never a synthetic Agent. */
-export async function resolveAccountConfiguredAcpLaunchForAgent(params: Readonly<{
+/** One composition for the Account owner and the daemon-admitted runner: only non-secret fields shape it. */
+function composeConfiguredAcpLaunch(definitionId: string, backend: ConfiguredAcpDefinitionShape, resolveHostLaunch: PublicAcpHostLaunchResolver) {
+  const selection = buildConfiguredAcpAgentSelectionV1(definitionId);
+  // This launch retains its selected definition; later catalog reads configure
+  // the next launch without withdrawing this one's captured configuration.
+  const runtimeDefinition: AgentAcpRuntimeDefinition = Object.freeze(configuredAcpRuntimeConfiguration(backend));
+  const configurationDefaults = backend.defaultMode || backend.defaultModel ? Object.freeze({
+    ...(backend.defaultMode ? { mode: backend.defaultMode } : {}),
+    ...(backend.defaultModel ? { model: backend.defaultModel } : {}),
+  }) : undefined;
+  const sessionCapabilities: AgentSessionCapabilities = {
+    open: ['create', ...(backend.capabilities.supportsLoadSession ? ['resume' as const] : [])],
+    delivery: ['newTurn', 'steer', 'followUp'], cancel: true, configuration: true,
+    executionRunContext: { versions: [1] },
+  };
+  const sessionProjection = Object.freeze({
+    flavor: selection.flavor,
+    agentMessageType: selection.agentId,
+    augmentSessionMetadata: (metadata) => ({
+      ...metadata,
+      flavor: selection.flavor,
+      ...buildConfiguredAcpBackendSessionMetadata({ backendId: backend.backendId, title: backend.title }),
+    }),
+  } satisfies Readonly<{
+    flavor: string;
+    agentMessageType: HostSessionRuntimeConfig['agentMessageType'];
+    augmentSessionMetadata: NonNullable<HostSessionRuntimeConfig['augmentSessionMetadata']>;
+  }>);
+  return Object.freeze({ ...selection, definitionId, runtimeDefinition, configurationDefaults, sessionCapabilities, sessionProjection, resolveHostLaunch });
+}
+
+/** The ACP process launch from resolved material, in this process's own Session environment. */
+async function buildConfiguredAcpHostLaunch(
+  backend: ConfiguredAcpDefinitionShape,
+  material: ConfiguredAcpLaunchMaterialV1,
+  request: Parameters<PublicAcpHostLaunchResolver>[0],
+) {
+  const processEnv = buildScopedProcessEnv({
+    baseEnv: sessionProcessEnvironment(),
+    explicitEnv: request.launchEnvironment?.values,
+    unsetEnvKeys: request.launchEnvironment?.unset,
+  });
+  const { launchEnv, ...resolved } = material;
+  const definition = normalizeConfiguredAcpDefinition({ backend, launch: { kind: 'ready', ...resolved }, launchEnv });
+  const launch = await resolveAcpRuntimeLaunch({ definition, cwd: request.cwd, processEnv });
+  return Object.freeze({
+    command: launch.command, args: Object.freeze([...launch.args]), env: Object.freeze({ ...launch.env }),
+    unsetEnv: Object.freeze([]),
+    timeouts: Object.freeze({}),
+  });
+}
+
+type ConfiguredAcpAgentSelectionParams = Readonly<{
   identity: PluginContributionIdentityV1;
   agentTarget?: AgentExecutionTargetV1;
   startupRuntimeDescriptorV1?: AgentSessionOpenRequest['runtimeDescriptorV1'];
-  savedSecretOperationContext?: SavedSecretOperationContextV1;
-}>) {
+}>;
+
+/** The definition this launch addresses: its target and its startup descriptor must agree. */
+function selectConfiguredAcpDefinitionId(params: ConfiguredAcpAgentSelectionParams): string | null {
   if (!isCustomAcpAgentContributionIdentityV1(params.identity)) return null;
   const target = params.agentTarget;
   if (target && (!isCustomAcpAgentContributionIdentityV1(target.identity))) {
@@ -176,14 +222,51 @@ export async function resolveAccountConfiguredAcpLaunchForAgent(params: Readonly
   }
   const definitionId = selectedDefinitionId ?? describedDefinitionId;
   if (!definitionId) throw new AcpCatalogUnavailableError('definition-required');
-  const launch = await resolveAccountConfiguredAcpLaunch(definitionId, params.savedSecretOperationContext);
-  if (!params.startupRuntimeDescriptorV1) return launch;
+  return definitionId;
+}
+
+function withStartupRuntimeDescriptor<Launch extends Readonly<{ runtimeDescriptorV1: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']> }>>(
+  launch: Launch,
+  startupRuntimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'] | undefined,
+) {
+  if (!startupRuntimeDescriptorV1) return launch;
   return Object.freeze({
     ...launch,
     runtimeDescriptorV1: {
-      ...params.startupRuntimeDescriptorV1,
+      ...startupRuntimeDescriptorV1,
       ...launch.runtimeDescriptorV1,
-      agent: { ...params.startupRuntimeDescriptorV1.agent, ...launch.runtimeDescriptorV1.agent },
+      agent: { ...startupRuntimeDescriptorV1.agent, ...launch.runtimeDescriptorV1.agent },
     },
   });
+}
+
+/** The declared ACP contribution binds an instance, never a synthetic Agent. */
+export async function resolveAccountConfiguredAcpLaunchForAgent(params: ConfiguredAcpAgentSelectionParams & Readonly<{
+  savedSecretOperationContext?: SavedSecretOperationContextV1;
+}>) {
+  const definitionId = selectConfiguredAcpDefinitionId(params);
+  if (!definitionId) return null;
+  return withStartupRuntimeDescriptor(
+    await resolveAccountConfiguredAcpLaunch(definitionId, params.savedSecretOperationContext), params.startupRuntimeDescriptorV1);
+}
+
+/**
+ * A daemon-started runner composes the definition its daemon admitted under the requester: non-secret
+ * facts from the private bootstrap, launch material from the daemon at Open. It never opens Account
+ * Settings, a catalog or a Saved Secret, and refuses a missing or different definition.
+ */
+export function resolveAdmittedConfiguredAcpLaunchForAgent(params: ConfiguredAcpAgentSelectionParams & Readonly<{
+  facts: ConfiguredAcpLaunchFactsV1;
+  readMaterial(): Promise<Readonly<{ definitionId: string; material: ConfiguredAcpLaunchMaterialV1 }>>;
+}>) {
+  const definitionId = selectConfiguredAcpDefinitionId(params);
+  if (!definitionId) return null;
+  if (params.facts.definitionId !== definitionId) throw new AcpCatalogUnavailableError('definition-mismatch');
+  const backend = params.facts;
+  const resolveHostLaunch: PublicAcpHostLaunchResolver = async (request) => {
+    const admitted = await params.readMaterial();
+    if (admitted.definitionId !== definitionId) throw new AcpCatalogUnavailableError('definition-mismatch');
+    return await buildConfiguredAcpHostLaunch(backend, admitted.material, request);
+  };
+  return withStartupRuntimeDescriptor(composeConfiguredAcpLaunch(definitionId, backend, resolveHostLaunch), params.startupRuntimeDescriptorV1);
 }

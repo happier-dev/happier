@@ -30,7 +30,9 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
     savedSecretOperationContext: opts.savedSecretOperationContext }) : null;
   const launchOptions = { ...opts, catalogSnapshot, cwd: opts.options.directory };
   if (!configured) return declaration?.runtimeSpec ? resolveAgentCliLaunchSpec(agentId, launchOptions) : null;
-  const launch = await configured.resolveHostLaunch({ cwd: opts.options.directory });
+  // One resolution: the daemon keeps the admitted result for the runner it launches.
+  const admitted = await configured.admitLaunch({ cwd: opts.options.directory });
+  const launch = await configured.hostLaunchFromMaterial(admitted.material, { cwd: opts.options.directory });
   if (!commandExistsOnPath(launch.command, { cwd: opts.options.directory,
     env: { ...(opts.processEnv ?? sessionProcessEnvironment()), ...launch.env } })) {
     throw new AgentCliNotFoundError(agentId, `Agent '${configured.configuredBackend.title}' is not installed or its configured command is unavailable.`);
@@ -40,7 +42,7 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
   if (!spec) {
     throw new AgentCliNotFoundError(agentId, `Agent '${configured.configuredBackend.title}' requires an available JavaScript runtime.`);
   }
-  return { ...spec, args: [...spec.args, ...launch.args] };
+  return { ...spec, args: [...spec.args, ...launch.args], configuredAcp: admitted };
 }
 
 export function resolveAgentCliLaunchSpec(

@@ -1812,6 +1812,11 @@ export async function executeSpawnSessionRequest(
                 }
             }
             const agentLaunchMaterials = childEnvironment.agentLaunchMaterials;
+            // A protected requester's runner can't open its Account ACP definition: it composes the one
+            // this daemon admitted under the requester, and reads the launch material from here at Open.
+            const admittedConfiguredAcp = requesterRuntime
+                ? childEnvironment.spawnEnvironment.agentCliLaunchSpec?.configuredAcp : undefined;
+            if (admittedConfiguredAcp) providerDiagnosticRedactionLease.add([...admittedConfiguredAcp.secretValues]);
             // Resolve/validate the Agent early, but write its private launch
             // carrier only after the Account owner has materialized exact refs.
             const runnerAgentSessionBootstrap = runnerAgentSessionDescriptor
@@ -1837,6 +1842,7 @@ export async function executeSpawnSessionRequest(
                         ...(connectedServices.sessionConnectedAccounts ? {
                             sessionConnectedAccounts: [...connectedServices.sessionConnectedAccounts],
                         } : {}),
+                        ...(admittedConfiguredAcp ? { configuredAcp: admittedConfiguredAcp.facts } : {}),
                     } } : {}),
                 }))
                 : null;
@@ -2054,6 +2060,10 @@ export async function executeSpawnSessionRequest(
                         providerBindingActive: Boolean(
                             spawnEnvironment.providerBindingLaunchHandoff,
                         ),
+                        ...(admittedConfiguredAcp ? { configuredAcpLaunch: Object.freeze({
+                            definitionId: admittedConfiguredAcp.facts.definitionId,
+                            material: admittedConfiguredAcp.material,
+                        }) } : {}),
                     })
                     : null;
             const activateConnectedAccountSessionBinding = async (
