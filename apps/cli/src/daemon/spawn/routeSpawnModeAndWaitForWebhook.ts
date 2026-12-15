@@ -108,6 +108,8 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
    */
   sessionHost?: DaemonSessionHost;
   releaseHostHold?: () => void;
+  launchSignal?: AbortSignal;
+  launchCorrelation?: Readonly<{ requestId?: string; operationId?: string }>;
   /** The Machine Account this launch was admitted under, for the session host's launch record. */
   sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
   sessionHostRequesterSettings?: SessionHostLaunchRecordV1['requesterSettings'];
@@ -184,6 +186,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     params.logDebug('[DAEMON RUN] Joining already-live session host (skipping subprocess preflight)');
     args.push(...sessionControlArgs);
     return await spawnRegularProcessAndWaitForWebhook({
+      launchSignal: params.launchSignal, launchCorrelation: params.launchCorrelation,
       ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
         sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness,
         sessionHostRequesterSettings: params.sessionHostRequesterSettings } : {}),
@@ -429,6 +432,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   }
 
   return await spawnRegularProcessAndWaitForWebhook({
+    launchSignal: params.launchSignal, launchCorrelation: params.launchCorrelation,
     ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
         sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness,
         sessionHostRequesterSettings: params.sessionHostRequesterSettings } : {}),

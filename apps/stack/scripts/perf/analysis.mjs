@@ -238,14 +238,19 @@ function projectJourneyPhase(module, atMs, event) {
   const phase = { module, atMs, phase: event.phase };
   const requestId = readCaptureRequestId(event.requestId);
   if (requestId) phase.requestId = requestId;
-  for (const key of ['sessionId', 'operationId', 'localId', 'turnId', 'runId']) {
+  for (const key of ['sessionId', 'operationId', 'localId', 'turnId', 'runId', 'trackingKey']) {
     const value = event[key];
     if (typeof value === 'string' && /^[a-zA-Z0-9:_-]+$/.test(value)) phase[key] = value;
   }
   for (const key of ['startedAtMs', 'durationMs', 'elapsedMs']) {
     if (Number.isFinite(event[key]) && event[key] >= 0) phase[key] = event[key];
   }
-  if (event.status === 'completed' || event.status === 'failed') phase.status = event.status;
+  if (event.status === 'completed' || event.status === 'failed' || event.status === 'refused' || event.status === 'cancelled') {
+    phase.status = event.status;
+  }
+  if (event.launchMode === 'cold_host' || event.launchMode === 'warm_host' || event.launchMode === 'detached') {
+    phase.launchMode = event.launchMode;
+  }
   return phase;
 }
 

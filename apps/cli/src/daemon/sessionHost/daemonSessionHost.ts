@@ -1,3 +1,4 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { publishLocalSessionHostHomeFeatures } from '@/session/transport/rpc/localSessionRpcChannel';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ChildProcess } from 'node:child_process';
@@ -67,9 +68,9 @@ export type DaemonSessionHost = Readonly<{
    * Ensure the session host process exists (launched through the daemon's runner launch owner),
    * then add this Session to it. No process is started when the host already runs.
    */
-  addSession(request: SessionHostAddRequest, source?: SessionHostAccountCurrentnessSource): Promise<
+  addSession(request: SessionHostAddRequest, source?: SessionHostAccountCurrentnessSource, signal?: AbortSignal): Promise<
     | Readonly<{ status: 'added'; session: HostedSessionHandle }>
-    | Readonly<{ status: 'failed'; result: SpawnSessionResult }>
+    | Readonly<{ status: 'failed' | 'refused' | 'cancelled'; result: SpawnSessionResult }>
   >;
   /**
    * A Session is about to be created on this Machine (New Session intent): ensure the host (the same
@@ -122,7 +123,6 @@ type HostLaunchResult = RunningHost | Extract<SpawnSessionResult, { type: 'error
 type HostLaunch = { outcome: Promise<HostLaunchResult>; host: RunningHost | null };
 type RunningHost = Readonly<{
   pid: number;
-  ready: Promise<boolean>;
   isRunning(): boolean;
   /** The host process's exit; null for a host this daemon adopted (not its child). */
   exited: Promise<HostExit> | null;
@@ -154,11 +154,11 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
 }
 
 /**
- * Resolves with the host's own pid once it printed its ready line, null if it exited first. The
+ * Resolves with the host's own pid once it printed its ready line, null if its process ended first. The
  * launched process may be a launch supervisor (Linux scope exec), so only the host names its pid:
  * its endpoint descriptor, its Sessions' reports and their markers all carry that pid.
  */
-function waitForHostReady(child: ChildProcess): Promise<number | null> {
+function waitForHostReady(child: ChildProcess, exited: Promise<HostExit>): Promise<number | null> {
   return new Promise((resolve) => {
     let settled = false;
     let rl: ReturnType<typeof createInterface> | null = null;
@@ -167,11 +167,9 @@ function waitForHostReady(child: ChildProcess): Promise<number | null> {
       settled = true;
       rl?.close();
       rl = null;
-      child.off('exit', onExit);
       if (pid !== null) child.stdout?.resume();
       resolve(pid);
     };
-    const onExit = () => finish(null);
     if (child.stdout) {
       rl = createInterface({ input: child.stdout });
       rl.on('line', (line) => {
@@ -179,7 +177,7 @@ function waitForHostReady(child: ChildProcess): Promise<number | null> {
         if (match) finish(Number(match[1]));
       });
     }
-    child.once('exit', onExit);
+    void exited.then(() => finish(null));
   });
 }
 
@@ -229,8 +227,12 @@ export function createDaemonSessionHost(params: Readonly<{
       };
     }
     const { child, pid: launchedPid } = launched.launch;
-    const exited = new Promise<HostExit>((resolve) => { child.once('exit', (code, signal) => resolve({ code, signal })); });
-    const pid = await waitForHostReady(child);
+    // The detached launch owner has already handled an OS spawn failure. Once
+    // there is a PID, the child exit ends readiness and the host's Sessions.
+    const exited = new Promise<HostExit>((resolve) => {
+      child.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+    const pid = await waitForHostReady(child, exited);
     params.logDebug('[DAEMON RUN] Session host launched', { launchedPid, pid });
     if (pid === null) {
       const exit = await exited;
@@ -242,22 +244,28 @@ export function createDaemonSessionHost(params: Readonly<{
     void exited.then(() => removeExitedSessionHostDescriptor(pid)).catch((error: unknown) => {
       params.logDebug('[DAEMON RUN] Exited session host descriptor not removed', { pid, error });
     });
-    return { pid, ready: Promise.resolve(true), isRunning: () => child.exitCode === null && child.signalCode === null, exited };
+    return { pid, isRunning: () => child.exitCode == null && child.signalCode == null, exited };
   };
 
   const ensureHost = async (): Promise<HostLaunchResult> => {
     const pending = currentHost;
     if (pending) {
       const existing = await pending.outcome;
+      if ('type' in existing) return existing;
       if (currentHost !== pending) return await ensureHost();
-      if (!('type' in existing) && existing.isRunning()) return existing;
+      if (existing.isRunning()) return existing;
     }
     // One launch shared by concurrent adds (assigned before any await); it settles once spawned.
     const launched: HostLaunch = { outcome: launchHost(), host: null };
     currentHost = launched;
-    const outcome = await launched.outcome;
-    if (!('type' in outcome)) launched.host = outcome;
-    return outcome;
+    try {
+      const outcome = await launched.outcome;
+      if (!('type' in outcome)) launched.host = outcome;
+      return outcome;
+    } finally {
+      // Existing waiters keep this launch's outcome. The next Add may start a host.
+      if (!launched.host && currentHost === launched) currentHost = null;
+    }
   };
 
   const retireIdleHost = async (host: RunningHost): Promise<boolean> => {
@@ -321,15 +329,16 @@ export function createDaemonSessionHost(params: Readonly<{
 
   type AddResult = Awaited<ReturnType<DaemonSessionHost['addSession']>>
     | Readonly<{ status: 'closing'; result: SpawnSessionResult }>;
-  const addToHost = async (request: SessionHostAddRequest, protectedSource?: SessionHostAccountCurrentnessSource): Promise<AddResult> => {
+  const cancelled = {
+    status: 'cancelled', result: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+      errorMessage: 'Session launch cancelled before admission to the daemon Session host' },
+  } as const;
+  const addToHost = async (request: SessionHostAddRequest, protectedSource?: SessionHostAccountCurrentnessSource,
+    signal?: AbortSignal): Promise<AddResult> => {
+    if (signal?.aborted) return cancelled;
     const host = await ensureHost();
-    if ('type' in host) return { status: 'failed' as const, result: host };
-    if (!await host.ready) {
-      return { status: 'failed' as const, result: {
-        type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-        errorMessage: `Session host PID ${host.pid} exited before it was ready`,
-      } };
-    }
+    if ('type' in host) return { status: 'failed', result: host };
+    if (signal?.aborted) return cancelled;
     const pendingAdmissions: Promise<unknown>[] = [];
     const features = params.homeFeaturesSource;
     if (features) {
@@ -379,8 +388,6 @@ export function createDaemonSessionHost(params: Readonly<{
         pendingAdmissions.push(opened.connection.admitted);
       }
     }
-    if (pendingAdmissions.length === 1) await pendingAdmissions[0];
-    else if (pendingAdmissions.length > 1) await Promise.all(pendingAdmissions);
     if (currentnessStream && currentnessStreamsForHost && currentnessKey && isPerSessionScope) {
       const stream = currentnessStream;
       const streams = currentnessStreamsForHost;
@@ -396,6 +403,12 @@ export function createDaemonSessionHost(params: Readonly<{
           stream.connection.release();
         }
       };
+    }
+    if (pendingAdmissions.length === 1) await pendingAdmissions[0];
+    else if (pendingAdmissions.length > 1) await Promise.all(pendingAdmissions);
+    if (signal?.aborted) {
+      releaseProtectedCurrentness?.();
+      return cancelled;
     }
     usedHosts.add(host);
     const session = addLocalSessionHostSession({ hostPid: host.pid, request });
@@ -415,11 +428,23 @@ export function createDaemonSessionHost(params: Readonly<{
       // already have started its replacement.
       if (currentHost?.host === host) currentHost = null;
     }
-    return { status: closing ? 'closing' as const : 'failed' as const, result: {
+    const httpStatus = admissionFailure?.failureCause?.httpStatus;
+    const refused = httpStatus != null && httpStatus >= 400 && httpStatus < 500;
+    const status = closing ? 'closing' : refused ? 'refused' : 'failed';
+    return { status, result: {
       type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: `Session host PID ${host.pid} did not admit the Session${admissionFailure ? ` (${admissionFailure.code})` : ''}`,
       ...(admissionFailure ? { errorDetail: admissionFailure } : {}),
     } };
+  };
+
+  const admitSession = async (request: SessionHostAddRequest, source?: SessionHostAccountCurrentnessSource,
+    signal?: AbortSignal): Promise<Awaited<ReturnType<DaemonSessionHost['addSession']>>> => {
+    const first = await addToHost(request, source, signal);
+    if (first.status !== 'closing') return first;
+    // The retiring host did not admit the Session. Use the current host or launch one.
+    const second = await addToHost(request, source, signal);
+    return second.status === 'closing' ? { status: 'refused', result: second.result } : second;
   };
 
   return {
@@ -461,12 +486,21 @@ export function createDaemonSessionHost(params: Readonly<{
       const host = await currentHost?.outcome;
       if (host && !('type' in host)) await retireIdleHost(host);
     },
-    addSession: async (request, source) => {
-      const first = await addToHost(request, source);
-      if (first.status !== 'closing') return first;
-      // The retiring host did not admit the Session. Use the current host or launch one.
-      const second = await addToHost(request, source);
-      return second.status === 'closing' ? { status: 'failed' as const, result: second.result } : second;
+    addSession: async (request, source, signal) => {
+      const admission = admitSession(request, source, signal);
+      try {
+        return await raceWithAbort(admission, signal);
+      } catch (error) {
+        if (!signal?.aborted || !(error instanceof Error) || error.name !== 'AbortError') throw error;
+        // The Add request may have reached the host before cancellation. Keep its
+        // reply observable and end only this exact Session if admission wins late.
+        void admission.then(async result => {
+          if (result.status === 'added') await result.session.end();
+        }).catch(() => {
+          params.logDebug('[DAEMON RUN] Cancelled Session host admission cleanup failed', { trackingKey: request.trackingKey });
+        });
+        return cancelled;
+      }
     },
     adoptReattachedSessions: ({ trackedSessions, observeExit, readPersistedLifecycle, stopReattachedSession, observeLiveWork, isCurrentRuntime }) => {
       type AdoptedHost = Readonly<{ host: RunningHost; markLost(): void; current: boolean; reconciled: Array<Promise<boolean>> }>;
@@ -478,7 +512,6 @@ export function createDaemonSessionHost(params: Readonly<{
         const current = isCurrentRuntime?.(processCommand) ?? true;
         const host: RunningHost = {
           pid,
-          ready: Promise.resolve(true),
           // A broken Session connection means the host died, even if its pid is reused later.
           isRunning: () => !lost && isPidPresent(pid),
           exited: null,

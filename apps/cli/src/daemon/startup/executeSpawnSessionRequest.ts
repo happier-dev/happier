@@ -2227,7 +2227,14 @@ export async function executeSpawnSessionRequest(
                     versionFloor: Math.max(admittedRequesterSettings?.settingsVersion ?? 0, options.accountSettingsVersionHint ?? 0),
                 }
                 : undefined;
+            // The caller-demand signal releases speculative warmth only. A retained
+            // Start can continue after each of its clients has disconnected.
+            const launchSignal = params.signal && preparationSignal
+                ? AbortSignal.any([params.signal, preparationSignal])
+                : preparationSignal ?? params.signal;
             let spawnResult = await routeSpawnModeAndWaitForWebhook({
+                launchSignal,
+                launchCorrelation: { requestId: diagnosticRequestId, operationId: diagnosticOperationId },
                 ...(requesterSettings ? { sessionHostRequesterSettings: projectSessionHostRequesterSettings(
                     requesterSettings, requesterRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2,
                 ) } : {}),

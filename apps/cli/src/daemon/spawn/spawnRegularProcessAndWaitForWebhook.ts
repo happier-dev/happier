@@ -1,6 +1,6 @@
 import type { PersistedTakeoverAdmissionWaitRegistration } from './persistedTakeoverAdmission';
 import type { ChildProcess } from 'node:child_process';
-import { startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
+import { startSessionLaunchPhase, type SessionLaunchPhaseStatus } from '@/session/creation/sessionLaunchTiming';
 
 import { buildChildExitBeforeWebhookFailure, sanitizeChildStderrTail, type CapturedChildStderr } from './childStderrDiagnostic';
 
@@ -97,6 +97,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   /** Placement: present when this headless Session joins the daemon's session host. */
   sessionHost?: DaemonSessionHost;
   releaseHostHold?: () => void;
+  launchSignal?: AbortSignal;
+  launchCorrelation?: Readonly<{ requestId?: string; operationId?: string }>;
   /** The Machine Account this launch was admitted under (session host launch record). */
   sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
   sessionHostRequesterSettings?: SessionHostLaunchRecordV1['requesterSettings'];
@@ -106,99 +108,122 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   const sanitizeDiagnosticText = params.sanitizeDiagnosticText ?? ((value: string) => value);
   const trackingKey = mintSessionTrackingKey();
   const extraEnv = { ...params.extraEnvForChildWithMessage, [SESSION_TRACKING_KEY_ENV]: trackingKey };
-  const correlation = { sessionId: params.normalizedExistingSessionId || undefined };
+  const correlation = { ...params.launchCorrelation, sessionId: params.normalizedExistingSessionId || undefined, trackingKey };
   const finishRunnerStart = startSessionLaunchPhase('runner_process_start', correlation);
+  let launchMode = 'detached';
+  let needsUnstartedCleanup = false;
+  let runnerStartStatus: SessionLaunchPhaseStatus = 'failed';
   let started: StartedSessionProcess;
-  if (params.sessionHost) {
-    // Placement: this Session joins the daemon's session host; no process is started for it when
-    // the host already runs. The commit fence is the same as a runner launch's.
-    const commitRefusal = await params.revalidateBeforeCommit?.() ?? null;
-    if (commitRefusal) return commitRefusal;
-    const sessionEnvironment = buildSpawnChildProcessEnv({
-      ...(params.normalizedExistingSessionId ? { processOwner: { kind: 'session' as const, sessionId: params.normalizedExistingSessionId } } : {}),
-      ...(params.processEnv.HAPPIER_HOME_DIR ? { happierHomeDir: params.processEnv.HAPPIER_HOME_DIR } : {}),
-      processEnv: params.processEnv,
-      extraEnv,
-      unsetEnvKeys: params.unsetEnvKeys,
-    });
-    const added = await params.sessionHost.addSession({
-      trackingKey,
-      argv: params.args,
-      env: Object.fromEntries(Object.entries(sessionEnvironment).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-      cwd: params.directory,
-      ...(params.sessionHostAccountChangesCheckpoint ? { accountChangesCheckpoint: params.sessionHostAccountChangesCheckpoint } : {}),
-      // What this admission already decided, so the host re-derives none of it (no credential).
-      launch: {
-        ...(params.sessionHostLaunchAccount ? { account: params.sessionHostLaunchAccount } : {}),
-        ...(params.sessionHostRequesterSettings ? { requesterSettings: params.sessionHostRequesterSettings } : {}),
-        ...(params.runnerAgentSessionBootstrapAuthorization?.bootstrap ? { runnerBootstrap: {
-          path: params.runnerAgentSessionBootstrapAuthorization.bootstrapFilePath,
-          bootstrap: params.runnerAgentSessionBootstrapAuthorization.bootstrap,
-        } } : {}),
-      },
-    }, params.sessionHostProtectedCurrentness);
-    params.releaseHostHold?.();
-    if (added.status !== 'added') {
-      await cleanupUnstartedLaunch(params);
-      return added.result;
-    }
-    const hosted = added.session;
-    let failureCause: CapturedChildStderr['failureCause'];
-    started = {
-      pid: hosted.hostPid,
-      hosted,
-      // Host stderr is shared: retain only this Session's typed end diagnostic.
-      readStderr: () => ({ head: '', tail: '', ...(failureCause ? { failureCause } : {}) }),
-      flushDiagnostics: () => {},
-      onExit: (listener) => { void hosted.ended.then(end => {
-        failureCause = end.failureCause;
-        listener(end.exitCode, end.signal);
-      }); },
-      terminate: async () => {
-        await hosted.end();
-        await hosted.ended;
-      },
-    };
-  } else {
-    const launched = await launchDetachedHappierProcess({
-      args: params.args,
-      directory: params.directory,
-      processEnv: params.processEnv,
-      extraEnv,
-      ...(params.unsetEnvKeys ? { unsetEnvKeys: params.unsetEnvKeys } : {}),
-      ...(params.normalizedExistingSessionId ? { sessionId: params.normalizedExistingSessionId } : {}),
-      ...(params.runnerLaunchOptions ? { runnerLaunchOptions: params.runnerLaunchOptions } : {}),
-      memoryHighBytes: params.memoryHighBytes,
-      ...(params.revalidateBeforeCommit ? { revalidateBeforeCommit: params.revalidateBeforeCommit } : {}),
-      ...(params.readSpawnFailureLimits ? { readSpawnFailureLimits: params.readSpawnFailureLimits } : {}),
-      logDebug: params.logDebug,
-      sanitizeDiagnosticText,
-      ...(params.createStreamingSanitizer ? { createStreamingSanitizer: params.createStreamingSanitizer } : {}),
-    });
-    if (launched.status === 'refused') return launched.result;
-    if (launched.status === 'failed') {
-      await cleanupUnstartedLaunch(params);
-      return launched.result;
-    }
-    const { child } = launched.launch;
-    child.on('error', (error) => {
-      const stderrTail = sanitizeChildStderrTail(launched.launch.readStderr().tail, sanitizeDiagnosticText);
-      params.logDebug('[DAEMON RUN] Child process error:', {
-        error: sanitizeDiagnosticText(error instanceof Error ? error.message : String(error)),
-        stderrTail,
+  try {
+    if (params.sessionHost) {
+      launchMode = params.sessionHost.isRunning?.() ? 'warm_host' : 'cold_host';
+      // Placement: this Session joins the daemon's session host; no process is started for it when
+      // the host already runs. The commit fence is the same as a runner launch's.
+      const commitRefusal = await params.revalidateBeforeCommit?.() ?? null;
+      if (commitRefusal) {
+        runnerStartStatus = 'refused';
+        return commitRefusal;
+      }
+      const sessionEnvironment = buildSpawnChildProcessEnv({
+        ...(params.normalizedExistingSessionId ? { processOwner: { kind: 'session' as const, sessionId: params.normalizedExistingSessionId } } : {}),
+        ...(params.processEnv.HAPPIER_HOME_DIR ? { happierHomeDir: params.processEnv.HAPPIER_HOME_DIR } : {}),
+        processEnv: params.processEnv,
+        extraEnv,
+        unsetEnvKeys: params.unsetEnvKeys,
       });
-    });
-    started = {
-      pid: launched.launch.pid,
-      childProcess: child,
-      ...(launched.launch.linuxLaunchUnit ? { linuxLaunchUnit: launched.launch.linuxLaunchUnit } : {}),
-      readStderr: launched.launch.readStderr,
-      flushDiagnostics: launched.launch.flushDiagnostics,
-      onExit: (listener) => { child.on('exit', listener); },
-      terminate: () => terminateProcessTree(child, { graceMs: 1_000 }).then(() => undefined),
-    };
+      const added = await params.sessionHost.addSession({
+        trackingKey,
+        argv: params.args,
+        env: Object.fromEntries(Object.entries(sessionEnvironment).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+        cwd: params.directory,
+        ...(params.sessionHostAccountChangesCheckpoint ? { accountChangesCheckpoint: params.sessionHostAccountChangesCheckpoint } : {}),
+        // What this admission already decided, so the host re-derives none of it (no credential).
+        launch: {
+          ...(params.sessionHostLaunchAccount ? { account: params.sessionHostLaunchAccount } : {}),
+          ...(params.sessionHostRequesterSettings ? { requesterSettings: params.sessionHostRequesterSettings } : {}),
+          ...(params.runnerAgentSessionBootstrapAuthorization?.bootstrap ? { runnerBootstrap: {
+            path: params.runnerAgentSessionBootstrapAuthorization.bootstrapFilePath,
+            bootstrap: params.runnerAgentSessionBootstrapAuthorization.bootstrap,
+          } } : {}),
+        },
+      }, params.sessionHostProtectedCurrentness, params.launchSignal);
+      try {
+        params.releaseHostHold?.();
+      } catch {
+        params.logDebug('[DAEMON RUN] Session host hold release failed', { trackingKey });
+      }
+      if (added.status !== 'added') {
+        runnerStartStatus = added.status;
+        needsUnstartedCleanup = true;
+        return added.result;
+      }
+      const hosted = added.session;
+      let failureCause: CapturedChildStderr['failureCause'];
+      started = {
+        pid: hosted.hostPid,
+        hosted,
+        // Host stderr is shared: retain only this Session's typed end diagnostic.
+        readStderr: () => ({ head: '', tail: '', ...(failureCause ? { failureCause } : {}) }),
+        flushDiagnostics: () => {},
+        onExit: (listener) => { void hosted.ended.then(end => {
+          failureCause = end.failureCause;
+          listener(end.exitCode, end.signal);
+        }); },
+        terminate: async () => {
+          await hosted.end();
+          await hosted.ended;
+        },
+      };
+    } else {
+      const launched = await launchDetachedHappierProcess({
+        args: params.args,
+        directory: params.directory,
+        processEnv: params.processEnv,
+        extraEnv,
+        ...(params.unsetEnvKeys ? { unsetEnvKeys: params.unsetEnvKeys } : {}),
+        ...(params.normalizedExistingSessionId ? { sessionId: params.normalizedExistingSessionId } : {}),
+        ...(params.runnerLaunchOptions ? { runnerLaunchOptions: params.runnerLaunchOptions } : {}),
+        memoryHighBytes: params.memoryHighBytes,
+        ...(params.revalidateBeforeCommit ? { revalidateBeforeCommit: params.revalidateBeforeCommit } : {}),
+        ...(params.readSpawnFailureLimits ? { readSpawnFailureLimits: params.readSpawnFailureLimits } : {}),
+        logDebug: params.logDebug,
+        sanitizeDiagnosticText,
+        ...(params.createStreamingSanitizer ? { createStreamingSanitizer: params.createStreamingSanitizer } : {}),
+      });
+      if (launched.status === 'refused') {
+        runnerStartStatus = 'refused';
+        return launched.result;
+      }
+      if (launched.status === 'failed') {
+        needsUnstartedCleanup = true;
+        return launched.result;
+      }
+      const { child } = launched.launch;
+      child.on('error', (error) => {
+        const stderrTail = sanitizeChildStderrTail(launched.launch.readStderr().tail, sanitizeDiagnosticText);
+        params.logDebug('[DAEMON RUN] Child process error:', {
+          error: sanitizeDiagnosticText(error instanceof Error ? error.message : String(error)),
+          stderrTail,
+        });
+      });
+      started = {
+        pid: launched.launch.pid,
+        childProcess: child,
+        ...(launched.launch.linuxLaunchUnit ? { linuxLaunchUnit: launched.launch.linuxLaunchUnit } : {}),
+        readStderr: launched.launch.readStderr,
+        flushDiagnostics: launched.launch.flushDiagnostics,
+        onExit: (listener) => { child.on('exit', listener); },
+        terminate: () => terminateProcessTree(child, { graceMs: 1_000 }).then(() => undefined),
+      };
+    }
+    runnerStartStatus = 'completed';
+  } catch (error) {
+    if (params.launchSignal?.aborted && error === params.launchSignal.reason) runnerStartStatus = 'cancelled';
+    throw error;
+  } finally {
+    finishRunnerStart(runnerStartStatus, { launchMode });
+    if (needsUnstartedCleanup) await cleanupUnstartedLaunch(params);
   }
-  finishRunnerStart('completed');
   const finishWebhookWait = startSessionLaunchPhase('runner_wait_for_webhook', correlation);
   const pid = started.pid;
   let observeHostedEnd!: () => void;

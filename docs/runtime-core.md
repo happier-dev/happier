@@ -2240,6 +2240,18 @@ POSIX natural-root uncertainty preserves the original exit waiter, cancellation 
 
 ### Session process custody (0.3 development)
 
+The daemon's Session launch timing records separate `runner_process_start`
+from `runner_wait_for_webhook`. The process-start record identifies detached
+launches and whether a shared host was ready when the attempt began. Its
+tracking key identifies the attempt across phases, including when several
+Sessions use the same host process. The duration ends on completed, refused,
+failed or cancelled process startup.
+
+When a cold host exits before readiness, the callers waiting on that host
+receive its startup failure. A retained Start continues through client
+disconnect. Cancellation of an individual Start ends its own wait and retires
+its Session if the host admits it late.
+
 Exec startup refusals name the working folder if it cannot be resolved during preparation or disappears before the process starts. The existing refusal carries the typed preparation or spawn cause. The folder is shown in the refusal to the caller.
 
 The Exec supervisor exposes two native facts on one `PluginProcessHandle`:

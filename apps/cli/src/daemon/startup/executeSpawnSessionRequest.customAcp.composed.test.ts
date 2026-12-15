@@ -83,6 +83,8 @@ import type { TrackedSession } from '../types';
 import { resolveEntrypointIdentityFromLaunchSpec } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import { captureProcessBirthWitness, readProcessIdentityByPid } from '../processIdentity';
 import * as processTermination from '@/processes/terminate/terminateProcessTree';
+import { createDaemonSessionHost } from '../sessionHost/daemonSessionHost';
+import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
 import { createOnChildExited } from '../sessions/onChildExited';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
@@ -218,6 +220,7 @@ const storage = vi.hoisted(() => ({ home: '', persistedToken: 'df38-owner-token'
   credentials: { token: 'df38-owner-token', encryption: null }, io: vi.fn(),
   ordinaryStoredCredentials: false,
   runnerCommand: '', runnerExited: false, sourceChecks: null as Array<{ command: string; args: string[] }> | null,
+  beforeHostReady: null as (() => Promise<void>) | null,
   sessionHostCleanups: [] as Array<() => Promise<void>>,
   beforeTerminalAttachmentRead: null as (() => Promise<void>) | null,
   runnerBootstrapPath: '',
@@ -315,7 +318,8 @@ vi.mock('node:child_process', async importOriginal => {
       })();
       storage.sessionHostCleanups.push(closeHost);
       onTestFinished(closeHost);
-      void hostReady.then(() => {
+      void hostReady.then(async () => {
+        await storage.beforeHostReady?.();
         child.stdout?.write(`happier-session-host-ready ${process.pid}\n`);
       }, error => { child.stderr?.write(String(error)); exit(1); });
       return child;
@@ -736,6 +740,103 @@ async function prepareFailedSpawnManagedTarget(accountId: string, sessionId: str
 }
 
 describe('Custom ACP fresh daemon launch composition', () => {
+  it.each([
+    { interrupt: 'disconnect', expected: 'completes exactly one accepted Start' },
+    { interrupt: 'cancel', expected: 'settles an explicitly cancelled Start without launching a Session' },
+  ] as const)('$expected during cold host readiness', async ({ interrupt }) => {
+    installPlainLaunchHomeBoundary();
+    const client = new AbortController();
+    const ready = Promise.withResolvers<void>();
+    let runnerStarts = 0;
+    let callerDemand: AbortSignal | undefined;
+    let runner: ChildProcess | undefined;
+    storage.beforeHostReady = () => ready.promise;
+    storage.runnerWrapperPid = process.pid;
+    storage.runnerSpawn = () => {
+      runnerStarts += 1;
+      runner = new ChildProcess();
+      return runner;
+    };
+    const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({
+      path: configuration.deviceLocalSecretKeyFile,
+    });
+    const input = { ...params('alpha', async () => true), deviceLocalSecretStorage };
+    const sessionId = 'cplaincommand00000000001';
+    const options = { ...input.options, spawnNonce: 'disconnect-cold-start', terminal: { mode: 'plain' as const } };
+    const sessionHost = createDaemonSessionHost({ processEnv: input.processEnv!, directory: storage.home, logDebug: () => {} });
+    const add = vi.spyOn(sessionHost, 'addSession');
+    const operations = createHostActionOperationRuntime({ machineId: 'df38-machine',
+      resolveAccountId: async () => 'df38-owner', generateOperationId: () => 'cold-start-operation',
+      supportsCoreCancellation: () => true });
+    const scope = { accountId: 'df38-owner', machineId: 'df38-machine' };
+    const coalescer = createSpawnRequestCoalescer();
+    let launched: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
+    const request = operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'disconnect-cold' },
+      actionRequestId: 'disconnect-cold', rpcContext: { signal: client.signal },
+      execute: async operation => {
+        operation.operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
+        const result = await coalescer.run(computeDaemonSpawnRequestKey(options), freshCallerDemand => {
+          callerDemand = freshCallerDemand;
+          return executeSpawnSessionRequest({ ...input, options: { ...options, projectSetupOperation: operation },
+            freshCallerDemand, sessionHost });
+        }, undefined, client.signal);
+        launched = result;
+        if (operation.signal.aborted) return { ok: true, result: { type: 'error', code: 'cancelled', retryable: true } };
+        return result.type === 'success'
+          ? { ok: true, result: { type: 'success', disposition: 'created', sessionId: result.sessionId,
+              executionTarget: { serverId: 'df38-home', machineId: 'df38-machine' },
+              organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } }
+          : { ok: false, errorCode: 'spawn_failed', error: 'Start did not complete' };
+      } });
+    void request.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(add).toHaveBeenCalledOnce());
+      expect(runnerStarts).toBe(0);
+      expect(operations.store.get(scope, 'cold-start-operation')).toMatchObject({ state: 'running' });
+      if (interrupt === 'cancel') {
+        expect(await operations.handlers.cancel({ operationId: 'cold-start-operation' })).toEqual({ kind: 'requested' });
+        // The daemon must return before readiness. Only the real retained operation
+        // signal can end this wait, since the wire caller remains connected.
+        await vi.waitFor(() => {
+          expect(launched).toMatchObject({ type: 'error' });
+          expect(operations.store.get(scope, 'cold-start-operation')).toMatchObject({ state: 'cancelled' });
+        });
+        ready.resolve();
+        await vi.waitFor(() => expect(sessionHost.isRunning?.()).toBe(true));
+        expect(runnerStarts).toBe(0);
+        expect(input.trackedSessionsByKey.size).toBe(0);
+        return;
+      }
+      client.abort();
+      expect(callerDemand?.aborted).toBe(true);
+      ready.resolve();
+      const tracked = await vi.waitFor(() => {
+        const [record] = input.trackedSessionsByKey.values();
+        expect(record).toBeDefined();
+        return record!;
+      });
+      if (tracked.acceptedSpawnMarkerGate) {
+        await expect(tracked.acceptedSpawnMarkerGate).resolves.toBe(true);
+      }
+      const report = createOnHappySessionWebhook({ trackedSessionsByKey: input.trackedSessionsByKey,
+        spawnAwaiterByKey: input.spawnAwaiterByKey, readCredentialsFn: async () => null });
+      await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
+        undefined, undefined, tracked.trackingKey);
+      await vi.waitFor(() => expect(launched).toMatchObject({ type: 'success', sessionId }));
+      await vi.waitFor(() => expect(operations.store.get(scope, 'cold-start-operation')).toMatchObject({ state: 'succeeded' }));
+      expect(runnerStarts).toBe(1);
+      expect(input.trackedSessionsByKey.size).toBe(1);
+    } finally {
+      ready.resolve();
+      runner?.emit('exit', 0, null);
+      storage.beforeHostReady = null;
+      storage.runnerSpawn = null;
+      storage.runnerWrapperPid = 0;
+      storage.runnerCommand = '';
+      add.mockRestore();
+    }
+  });
+
   it('refuses a busy local guest at Session birth before any target preparation or runner launch', async () => {
     const effects: string[] = [];
     const previousGet = vi.mocked(axios.get).getMockImplementation()!;
@@ -3344,7 +3445,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
               signalSent = true;
             }
           } else if (retirement === 'internal-stop') await daemon?.stopSession(sessionId);
-          else if (!repairsTopology) await daemon?.stopControlServer();
           return true;
         } } };
     const trackedSessions = new Map([[tracked.trackingKey, tracked]]);

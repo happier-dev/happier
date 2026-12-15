@@ -70,6 +70,20 @@ test('freeze diagnostics retain only the reporting process, operation and worst 
   }]);
 });
 
+test('launch records distinguish two attempts on one host and retain typed terminal outcomes', () => {
+  const phase = '[00:00:01.000] [Session launch] Phase timing ';
+  const result = summarizeLogs([
+    phase + JSON.stringify({ phase: 'runner_process_start', operationId: 'op-1', pid: 7,
+      trackingKey: 'session-cold', status: 'cancelled', launchMode: 'cold_host', durationMs: 200 }),
+    phase + JSON.stringify({ phase: 'runner_process_start', operationId: 'op-1', pid: 7,
+      trackingKey: 'session-warm', status: 'refused', launchMode: 'warm_host', durationMs: 1 }),
+  ].join('\n'), { startMs: 900, endMs: 1100, date: '1970-01-01' });
+  assert.deepEqual(result.journeyPhases[0].spans.map(({ trackingKey, launchMode, status }) => ({ trackingKey, launchMode, status })), [
+    { trackingKey: 'session-cold', launchMode: 'cold_host', status: 'cancelled' },
+    { trackingKey: 'session-warm', launchMode: 'warm_host', status: 'refused' },
+  ]);
+});
+
 test('journey captures preserve creation, send and run identity across CLI log boundaries', () => {
   const result = summarizeLogs([
     '[00:00:01.000] [Session launch] Phase timing {"phase":"spawn_requester_account_currentness_preflight","operationId":"op-1","startedAtMs":950,"durationMs":50}',

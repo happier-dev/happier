@@ -28,8 +28,10 @@ it('retains a host exit cause through the public Session spawn failure instead o
       },
       logDebug: () => {},
     });
-    const added = await host.addSession({ trackingKey: 'failed-host-session',
+    const add = (trackingKey: string) => host.addSession({ trackingKey,
       argv: ['codex', '--started-by', 'daemon', '--existing-session', 'reserved-session'], env: {}, cwd: directory });
+    const [added, joining] = await Promise.all([add('failed-host-session'), add('joining-failed-host')]);
+    expect(joining).toEqual(added);
     expect(added.status).toBe('failed');
     if (added.status !== 'failed' || added.result.type !== 'error') throw new Error('Expected host startup failure');
     const response = SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(added.result));

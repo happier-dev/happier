@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { join } from 'node:path';
 
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   ACCOUNT_SECURITY_PATH_V1,
   AccountSecurityGetResponseV1Schema,
@@ -78,6 +78,7 @@ import { isSessionSpawnBrokerUnavailable } from '@happier-dev/protocol/spawnSess
 import { activatePendingInactiveSession } from '@/daemon/sessions/activatePendingInactiveSession';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
+import { createDaemonSessionHost } from '../sessionHost/daemonSessionHost';
 import {
   legacyPidSessionTrackingKey,
   trackedSessionForSingleSessionProcess,
@@ -232,17 +233,50 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     await pluginReloadController.shutdown();
   });
 
+  it.each(['detached', 'cold_host'] as const)('closes the %s launch span on commit refusal', async launchMode => {
+    const records = vi.spyOn(logger, 'infoFile');
+    try {
+      const params = createParams();
+      const refusal = { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'commit refused' } as const;
+      const sessionHost = launchMode === 'cold_host' ? createDaemonSessionHost(params) : undefined;
+      await expect(spawnRegularProcessAndWaitForWebhook({ ...params, sessionHost, revalidateBeforeCommit: async () => refusal }))
+        .resolves.toBe(refusal);
+      expect(records.mock.calls.filter(([, fields]) => (fields as { phase?: string })?.phase === 'runner_process_start'))
+        .toEqual([[expect.any(String), expect.objectContaining({ status: 'refused', launchMode, trackingKey: expect.stringMatching(/^session-/) })]]);
+    } finally {
+      records.mockRestore();
+    }
+  });
+
+  it('closes the launch span when launch preparation throws', async () => {
+    const records = vi.spyOn(logger, 'infoFile');
+    try {
+      const error = new Error('marker read failed');
+      await expect(spawnRegularProcessAndWaitForWebhook({ ...createParams(), revalidateBeforeCommit: async () => { throw error; } }))
+        .rejects.toBe(error);
+      expect(records.mock.calls.filter(([, fields]) => (fields as { phase?: string })?.phase === 'runner_process_start'))
+        .toEqual([[expect.any(String), expect.objectContaining({ status: 'failed', launchMode: 'detached' })]]);
+    } finally {
+      records.mockRestore();
+    }
+  });
+
   it('returns a typed resource failure when the OS cannot assign a runner pid', async () => {
+    const records = vi.spyOn(logger, 'infoFile');
+    onTestFinished(() => records.mockRestore());
     const child = createFakeChildProcess(0);
     Object.defineProperty(child, 'pid', { value: undefined });
     mocks.spawnHappyCLI.mockReturnValue(child);
     const params = createParams();
+    params.cleanupSpawnResources.mockRejectedValueOnce(new Error('cleanup failed'));
     const pending = spawnRegularProcessAndWaitForWebhook(params);
     await vi.waitFor(() => expect(child.listenerCount('error')).toBeGreaterThan(0));
     child.emit('error', Object.assign(new Error('spawn EMFILE'), { code: 'EMFILE', syscall: 'spawn' }));
     await expect(pending).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_NO_PID,
       errorDetail: { kind: 'spawn_failure', reason: 'too_many_open_files', errno: 'EMFILE' },
       errorMessage: expect.stringContaining("can't open more files") });
+    expect(records.mock.calls.filter(([, fields]) => (fields as { phase?: string })?.phase === 'runner_process_start'))
+      .toEqual([[expect.any(String), expect.objectContaining({ status: 'failed', launchMode: 'detached' })]]);
     expect(params.cleanupSpawnResources).toHaveBeenCalled();
     expect(params.spawnLifecycleCallbacks.cleanupPendingSessionAttach).toHaveBeenCalled();
   });

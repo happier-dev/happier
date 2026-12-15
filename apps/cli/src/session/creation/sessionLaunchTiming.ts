@@ -1,10 +1,19 @@
 import { logger } from '@/ui/logger';
 import { observeEventLoopOperation } from '@/utils/diagnostics/eventLoopFreezeWatch';
 
-type LaunchCorrelation = Readonly<{ sessionId?: string; managedId?: string; operationId?: string; localId?: string }>;
+type LaunchCorrelation = Readonly<{
+    sessionId?: string;
+    managedId?: string;
+    operationId?: string;
+    requestId?: string;
+    localId?: string;
+    trackingKey?: string;
+}>;
+
+export type SessionLaunchPhaseStatus = 'completed' | 'refused' | 'failed' | 'cancelled';
 
 export function startSessionLaunchPhase(phase: string, correlation: LaunchCorrelation, started = performance.now()) {
-    return (status: 'completed' | 'failed', metadata?: Readonly<Record<string, string | boolean>>) => {
+    return (status: SessionLaunchPhaseStatus, metadata?: Readonly<Record<string, string | boolean>>) => {
         const durationMs = Math.round(performance.now() - started);
         try {
             logger.infoFile('[Session launch] Phase timing', {

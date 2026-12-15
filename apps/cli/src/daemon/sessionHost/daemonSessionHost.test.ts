@@ -91,6 +91,7 @@ vi.mock('@/subprocess/supervision/processCustody', async (original) => ({
 
 import type { Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
@@ -256,9 +257,8 @@ async function createHarness(startupFailure?: Error,
     spawnQueue = run.catch(() => undefined);
     return run;
   };
-  const spawnOneSession = async (sessionId: string, extraEnv: Record<string, string>, launch: LaunchFacts) => {
-    const before = new Set([...tracked.keys(), ...accepted.map(session => session.trackingKey)]);
-    const pending = spawnRegularProcessAndWaitForWebhook({
+  const startSpawn = (extraEnv: Record<string, string> = {}, launch: LaunchFacts = {}) =>
+    spawnRegularProcessAndWaitForWebhook({
       args: ['codex', '--happy-starting-mode', 'remote', '--started-by', 'daemon'], directory: testHome, options: { directory: testHome }, trackedSpawnOptions: { directory: testHome },
       normalizedExistingSessionId: '', effectiveResume: '', directoryCreated: false, extraEnvForChildWithMessage: extraEnv,
       processEnv: { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir },
@@ -269,6 +269,9 @@ async function createHarness(startupFailure?: Error,
       sessionHost,
       ...launch,
     });
+  const spawnOneSession = async (sessionId: string, extraEnv: Record<string, string>, launch: LaunchFacts) => {
+    const before = new Set([...tracked.keys(), ...accepted.map(session => session.trackingKey)]);
+    const pending = startSpawn(extraEnv, launch);
     const record = await vi.waitFor(() => {
       const added = [...tracked.values(), ...accepted].find(session => !before.has(session.trackingKey));
       if (!added) throw new Error('Session not tracked yet');
@@ -281,7 +284,7 @@ async function createHarness(startupFailure?: Error,
     return { record, result: await pending };
   };
   return {
-    tracked, exits, hosts, hostedEnvironments, hostedLaunches, releaseSessions, spawnSession, sessionHost, onChildExited,
+    tracked, exits, hosts, hostedEnvironments, hostedLaunches, releaseSessions, spawnSession, startSpawn, sessionHost, onChildExited,
     setExitObserver: (observer: (pid: number, exit: ChildExit) => Promise<void>) => { observeExit = observer; },
     releaseAll: () => { for (const release of releaseSessions.splice(0)) release(); },
     /** Daemon restart: hand the reattached Sessions of a live host to this daemon's session host. */
@@ -318,6 +321,75 @@ afterAll(async () => {
 });
 
 describe('session host launch', () => {
+  it('cancels only the waiting launch while a second launch joins the same cold host', async () => {
+    const harness = await createHarness();
+    const startHost = census.startHost!;
+    const allowReady = Promise.withResolvers<void>();
+    census.startHost = async () => {
+      await allowReady.promise;
+      return await startHost();
+    };
+    const launchesBefore = census.hostLaunches;
+    const controller = new AbortController();
+    const add = (trackingKey: string, signal?: AbortSignal) =>
+      harness.sessionHost.addSession({ trackingKey, argv: ['codex'], env: {}, cwd: testHome }, undefined, signal);
+    const cancelled = add('cancelled-cold', controller.signal);
+    const surviving = add('surviving-cold');
+    let cancelledStatus: string | undefined;
+    void cancelled.then(result => { cancelledStatus = result.status; });
+    try {
+      await vi.waitFor(() => expect(census.hostLaunches).toBe(launchesBefore + 1));
+      controller.abort();
+      await vi.waitFor(() => expect(cancelledStatus).toBe('cancelled'));
+      allowReady.resolve();
+      const added = await surviving;
+      expect(added.status).toBe('added');
+      expect(census.hostLaunches).toBe(launchesBefore + 1);
+      expect(harness.hosts[0]!.host.watchSession('cancelled-cold')).toBeNull();
+      expect(harness.hosts[0]!.host.watchSession('surviving-cold')).not.toBeNull();
+    } finally {
+      allowReady.resolve();
+      await Promise.all([cancelled, surviving]);
+      harness.releaseAll();
+    }
+  });
+
+  it('ends an Add admitted after its launch was cancelled without stopping the survivor', async () => {
+    const reached = Promise.withResolvers<void>();
+    const admit = Promise.withResolvers<void>();
+    let peerReads = 0;
+    const harness = await createHarness(undefined, async () => {
+      if (++peerReads === 1) {
+        reached.resolve();
+        await admit.promise;
+      }
+      return captureProcessBirthWitness(process.pid);
+    });
+    const controller = new AbortController();
+    const cancelled = harness.sessionHost.addSession(
+      { trackingKey: 'cancelled-in-add', argv: ['codex'], env: {}, cwd: testHome }, undefined, controller.signal);
+    const surviving = harness.sessionHost.addSession(
+      { trackingKey: 'surviving-in-add', argv: ['codex'], env: {}, cwd: testHome });
+    let cancelledStatus: string | undefined;
+    void cancelled.then(result => { cancelledStatus = result.status; });
+    try {
+      await reached.promise;
+      expect((await surviving).status).toBe('added');
+      controller.abort();
+      await vi.waitFor(() => expect(cancelledStatus).toBe('cancelled'));
+      admit.resolve();
+      await vi.waitFor(() => {
+        expect(harness.hostedEnvironments).toHaveLength(2);
+        expect(harness.hosts[0]!.host.watchSession('cancelled-in-add')).toBeNull();
+      });
+      expect(harness.hosts[0]!.host.watchSession('surviving-in-add')).not.toBeNull();
+    } finally {
+      admit.resolve();
+      await Promise.all([cancelled, surviving]);
+      harness.releaseAll();
+    }
+  });
+
   it('admits a cold Spawn without preloading the runner from its prestart hold', async () => {
     const harness = await createHarness();
     const preloadsBefore = census.runnerPreloads;
@@ -445,14 +517,19 @@ describe('session host launch', () => {
   });
   it('retains a host admission refusal in the public spawn failure without starting a Session', { timeout: 120_000 }, async () => {
     const harness = await createHarness(undefined, async () => null);
-    const added = await harness.sessionHost.addSession({ trackingKey: 'refused-admission', argv: ['codex'],
-      env: {}, cwd: testHome });
-    expect(added.status).toBe('failed');
-    if (added.status !== 'failed' || added.result.type !== 'error') throw new Error('Expected admission refusal');
-    expect(projectSessionSpawnFailure({ errorCode: added.result.errorCode,
-      errorMessage: added.result.errorMessage, errorDetail: added.result.errorDetail }))
-      .toMatchObject({ type: 'error', launchError: { code: 'local_session_peer_refused',
-        failureCause: { phase: 'client_start', httpStatus: 403 } } });
+    const record = vi.spyOn(logger, 'infoFile');
+    try {
+      const result = await harness.startSpawn();
+      if (result.type !== 'error') throw new Error('Expected admission refusal');
+      expect(projectSessionSpawnFailure(result))
+        .toMatchObject({ type: 'error', launchError: { code: 'local_session_peer_refused',
+          failureCause: { phase: 'client_start', httpStatus: 403 } } });
+      expect(record.mock.calls.filter(([, fields]) => (fields as { phase?: string })?.phase === 'runner_process_start'))
+        .toEqual([[expect.any(String), expect.objectContaining({ status: 'refused', launchMode: 'cold_host',
+          trackingKey: expect.stringMatching(/^session-/) })]]);
+    } finally {
+      record.mockRestore();
+    }
     expect(harness.hostedEnvironments).toEqual([]);
   });
   it('preserves a hosted runner startup cause through the public spawn failure', { timeout: 120_000 }, async () => {
@@ -1059,6 +1136,30 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     await Promise.all([rc!.hostedSession!.observed, d.record.hostedSession!.observed]);
     expect(restarted.exits.map(({ exit }) => exit.trackingKey).sort())
       .toEqual([ra!.trackingKey, rb!.trackingKey, rc!.trackingKey, d.record.trackingKey].sort());
+  });
+
+  it('records cold and warm starts by tracking key on the same host PID', { timeout: 120_000 }, async () => {
+    const record = vi.spyOn(logger, 'infoFile');
+    const harness = await createHarness();
+    try {
+      const first = await harness.spawnSession('cold-mode');
+      const second = await harness.spawnSession('warm-mode');
+      expect(first.record.pid).toBe(second.record.pid);
+      expect(first.record.trackingKey).not.toBe(second.record.trackingKey);
+      expect(record.mock.calls.filter(([, fields]) => (fields as { phase?: string })?.phase === 'runner_process_start'))
+        .toEqual([
+          [expect.any(String), expect.objectContaining({ status: 'completed', launchMode: 'cold_host', trackingKey: first.record.trackingKey })],
+          [expect.any(String), expect.objectContaining({ status: 'completed', launchMode: 'warm_host', trackingKey: second.record.trackingKey })],
+        ]);
+      expect(record.mock.calls.filter(([, fields]) => (fields as { phase?: string })?.phase === 'runner_wait_for_webhook')
+        .map(([, fields]) => fields)).toEqual([
+          expect.objectContaining({ status: 'completed', trackingKey: first.record.trackingKey }),
+          expect.objectContaining({ status: 'completed', trackingKey: second.record.trackingKey }),
+        ]);
+    } finally {
+      harness.releaseAll();
+      record.mockRestore();
+    }
   });
 
   it('reuses the idle host for Start and retires it on daemon stop', { timeout: 120_000 }, async () => {
