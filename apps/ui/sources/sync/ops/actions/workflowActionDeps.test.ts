@@ -394,11 +394,11 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
         setSessionProjection: (next: typeof sessionProjection) => { sessionProjection = next; } };
 }
 
-async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string }> = {}) {
+async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string }> = {}) {
     const home = await upsertAndActivateServer({ serverUrl: `https://workflow-${mode}-${crypto.randomUUID()}.test`, scope: 'tab' });
     const homeId = options.identity || mode === 'e2ee' ? `srv_workflow-${crypto.randomUUID()}` : null;
     if (homeId) await setServerProfileIdentityForUrl(home.serverUrl, homeId);
-    const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId,
+    const token = options.renewal?.initial ?? `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId,
         ...(options.credentialKind ? { provenance: { v: 1, kind: options.credentialKind,
             authority: options.credentialKind === 'ephemeral_session_runner' ? 'session_runtime' : 'present_user' },
             ...(options.credentialKind === 'account' ? { tokenEpoch: 0 } : {}) } : {}),
@@ -407,7 +407,11 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
     const credentials: AuthCredentials = options.historicalSecret
         ? { token, secret: encodeBase64(options.historicalSecret, 'base64url'), custody: 'historical' }
         : mode === 'plain' || options.locked ? { token } : { token, secret: encodeBase64(secret, 'base64url') };
-    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
+    if (options.renewal) {
+        expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials)).toBe(true);
+    } else {
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
+    }
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }) : undefined;
     // Stored Run content has its own key even when the current reader is locked.
     // The real Account key seals only the owner's recipient envelope.
@@ -588,7 +592,7 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         // Unserved background reads are HTTP refusals, not a transport outage:
         // throwing here would make the real supervisor mark reachable Home offline.
         if (target.pathname !== '/v3/automations/runs/workflow-storage') return json({ error: 'route_not_found' }, 404);
-        expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+        expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${options.renewal?.renewed ?? token}`);
         const operation = JSON.parse(String(init?.body)) as Readonly<Record<string, unknown>>;
         expect(operation).not.toHaveProperty('publisherMachineId');
         operations.push(operation);
@@ -1504,8 +1508,16 @@ describe('UI Workflow Action front door', () => {
             publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
         }
     });
-    it.each(['plain', 'e2ee'] as const)('projects a %s Workflow result into the existing Automation recovery detail through its canonical Run reader', async (mode) => {
-        const h = await createHarness(mode, { workflowResult: true });
+    it.each([
+        { mode: 'plain' }, { mode: 'e2ee' }, { mode: 'e2ee', renew: true },
+    ] as const)('projects a $mode Workflow result into Automation recovery detail (renewal $renew)', async (variant) => {
+        const { mode } = variant;
+        const bearer = (jti: string) => `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({
+            sub: accountId, sid: 'workflow-result-sign-in', jti, tokenEpoch: 0, exp: 4_102_444_800,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' },
+        })), 'base64url')}.signature`;
+        const renewal = 'renew' in variant ? { initial: bearer('initial'), renewed: bearer('renewed') } : undefined;
+        const h = await createHarness(mode, { workflowResult: true, renewal });
         let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
         try {
             const detail: AutomationV3RunDetail = {
@@ -1527,6 +1539,10 @@ describe('UI Workflow Action front door', () => {
             await loadSyncSingletonForTests();
             const { sync } = await import('@/sync/sync');
             connection = await h.restoreAccount(recoveryRequest);
+            if (renewal) {
+                expect(await TokenStorage.setCredentialsForServerUrl(h.home.serverUrl, { serverId: h.account.serverId },
+                    { ...h.account.credentials, token: renewal.renewed })).toBe(true);
+            }
             const inspection = await sync.getAutomationRunDetailInspection('automation-reply', runId);
             expect(inspection.privateContent.result).toMatchObject({ kind: 'available', result: { text: 'Reply opened with the Run key' } });
             expect(h.transport).not.toHaveBeenCalled();

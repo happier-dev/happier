@@ -192,15 +192,26 @@ export function retireAppliedActiveServerCredentialAuthorityIfChanged(event: Hom
 registerAppliedActiveServerCredentialAuthorityRetirer(retireAppliedActiveServerCredentialAuthorityIfChanged);
 
 /**
- * Whether the focused runtime is applied and available with exactly these credentials on this
- * Home. Applying them includes Sync's Account currentness read; a 401 or any credential change
- * retires it, so this is the owner's positive admission of that credential.
+ * Whether the focused runtime is applied and available for this credential scope on this Home.
+ * Applying it includes Sync's Account currentness read. Credential retirement withdraws admission
+ * when the sign-in or its encryption material changes.
  */
 export function isAppliedActiveServerCredentialAdmitted(serverId: string, credentials: AuthCredentials): boolean {
     return isAppliedActiveServerRuntimeAvailable()
         && areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerId())
         && appliedCredentialScopeKey !== null
         && appliedCredentialScopeKey === readCredentialScopeKey(credentials);
+}
+
+/** A scoped capture may use a renewed bearer with the same admitted application credentials. */
+export function isCapturedActiveServerCredentialAdmitted(
+    serverId: string,
+    captured: AuthCredentials | undefined,
+    engineCredentials: AuthCredentials,
+): captured is AuthCredentials {
+    return captured !== undefined
+        && isAppliedActiveServerCredentialAdmitted(serverId, captured)
+        && readCredentialScopeKey(captured) === readCredentialScopeKey(engineCredentials);
 }
 
 function startActiveIrohRecoveryLifecycle(runtime: IrohHomeTunnelRuntime): void {

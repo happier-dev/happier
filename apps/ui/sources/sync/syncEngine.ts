@@ -1580,7 +1580,7 @@ class Sync {
           fetchAccountEncryptionCurrentness: (credentials, request) =>
               fetchAccountEncryptionCurrentness(credentials, { request }),
           randomBytes: getRandomBytes,
-          request: (path, init) => this.requestViaConfiguredSocket(path, init),
+          request: (path, init, options) => this.requestViaConfiguredSocket(path, init, { ...options, includeAuth: false }),
           hydrate: (sessionId, authority) => this.ensureSessionVisibleForMessageRoute(sessionId, {
               forceRefresh: true,
               authority,
@@ -4553,28 +4553,30 @@ class Sync {
             ) {
                 throw new Error('Hosted system session requires an initialized account scope');
             }
+            const { isCapturedActiveServerCredentialAdmitted } = await import('@/sync/runtime/orchestration/connectionManager');
             const authority = await captureServerRequestAuthorityForServerAccountScope({
                 scope,
                 activeRequest: this.requestViaConfiguredSocket,
             });
             try {
-            if (
-                authority.context.token !== credentials.token
-                || !areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
-            ) {
-                throw new Error('Hosted system session account authority changed');
-            }
-            return await this.hostedSystemSessionEnsurer.ensure({
-                ...input,
-                scopeKey: serverAccountScopeKeySuffix(scope),
-                credentials,
-                encryption,
-                serverBasis: {
-                    serverId: activeServer.serverId,
-                    generation: activeServer.generation,
-                },
-                authority,
-            });
+                const capturedCredentials = authority.context.credentials;
+                if (
+                    !isCapturedActiveServerCredentialAdmitted(authority.scope.serverId, capturedCredentials, credentials)
+                    || !areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
+                ) {
+                    throw new Error('Hosted system session account authority changed');
+                }
+                return await this.hostedSystemSessionEnsurer.ensure({
+                    ...input,
+                    scopeKey: serverAccountScopeKeySuffix(scope),
+                    credentials: capturedCredentials,
+                    encryption,
+                    serverBasis: {
+                        serverId: activeServer.serverId,
+                        generation: activeServer.generation,
+                    },
+                    authority,
+                });
             } finally {
                 await authority.release?.();
             }
@@ -10724,9 +10726,13 @@ class Sync {
     ): Promise<AutomationRunDetailRouteInspection> {
         const execution = await this.prepareAutomationRouteExecution(options);
         const { credentials, requestContext, shouldContinue } = execution;
-        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const [{ captureLazyActionAccountContext }, { isCapturedActiveServerCredentialAdmitted }] = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'),
+            import('@/sync/runtime/orchestration/connectionManager'),
+        ]);
         const account = execution.account ?? await captureLazyActionAccountContext(requestContext.serverId).catch(() => null);
-        const scopedAccount = account?.credentials.token === credentials.token ? account : null;
+        const scopedAccount = execution.account ?? (account
+            && isCapturedActiveServerCredentialAdmitted(requestContext.serverId, account.credentials, credentials) ? account : null);
         const scope = options.accountLifetime ?? (execution.account ? execution.account.accountLifetime : execution.requestContext.accountLifetime);
         const cancellation = new AbortController();
         const retirement = scope?.onRetire(() => cancellation.abort());
@@ -10778,7 +10784,7 @@ class Sync {
                 || (!options.eventOnly && (detail.errorDetailEnvelope != null
                     || (!detail.workflowRun && (detail.executionInputEnvelope !== null || detail.resultEnvelope !== null))));
             const opening = accountCurrentness.mode === 'e2ee' && needsAccountMaterial
-                ? await resolveAccountScopedStorageContext(credentials, {
+                ? await resolveAccountScopedStorageContext(scopedAccount?.credentials ?? credentials, {
                     usage: 'identity',
                     readIdentity: async () => projectAccountEncryptionIdentity(accountCurrentness),
                     serverId: requestContext.serverId,
@@ -11279,14 +11285,16 @@ class Sync {
         const staleError = () => new Error('Artifact Account scope changed');
         const isCurrent = () => serverIsCurrent() && this.credentials === credentials && this.encryption === encryption
             && areServerAccountScopesEqual(scope, getActiveServerAccountScope());
+        const { isCapturedActiveServerCredentialAdmitted } = await import('@/sync/runtime/orchestration/connectionManager');
         return runWithServerAccountScopeRequestGuard({ scope, signal, staleError, isCurrent }, async guard => {
             guard.check();
             const authority = await captureServerRequestAuthorityForServerAccountScope({ scope, activeRequest: this.requestViaConfiguredSocket });
             let result: TResult;
             try {
                 guard.check();
-                if (authority.context.token !== credentials.token) throw staleError();
-                result = await operation({ credentials, encryption, artifactDataKeys: this.artifactDataKeys,
+                const capturedCredentials = authority.context.credentials;
+                if (!isCapturedActiveServerCredentialAdmitted(authority.scope.serverId, capturedCredentials, credentials)) throw staleError();
+                result = await operation({ credentials: capturedCredentials, encryption, artifactDataKeys: this.artifactDataKeys,
                     serverId: scope.serverId, accountId: scope.accountId,
                     readTransport: authority.readTransport,
                     signal: guard.signal,
@@ -16776,19 +16784,19 @@ class Sync {
         if (!activeCredentials) {
             throw new Error('Voice transcript persistence requires active account credentials');
         }
+        const { isCapturedActiveServerCredentialAdmitted } = await import('@/sync/runtime/orchestration/connectionManager');
         const resolvedAuthority = await captureServerRequestAuthorityForServerAccountScope({
             scope,
             activeRequest: this.requestViaConfiguredSocket,
         });
         try {
-        if (resolvedAuthority.context.token !== activeCredentials.token) {
+        if (!isCapturedActiveServerCredentialAdmitted(resolvedAuthority.scope.serverId, resolvedAuthority.context.credentials, activeCredentials)) {
             throw new Error('Voice transcript persistence server-account credentials changed');
         }
         const authority: ServerAccountRequestAuthority = {
             ...resolvedAuthority,
             context: {
                 ...resolvedAuthority.context,
-                credentials: activeCredentials,
                 encryption: activeEncryption,
             },
         };

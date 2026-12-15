@@ -13,6 +13,7 @@ import {
     type ChangeEntry,
 } from '@happier-dev/protocol/changes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { digest } from '@/platform/digest';
 import { encodeBase64 } from '@/encryption/base64';
 
@@ -61,7 +62,7 @@ function buildNonArtifactChanges(startCursor: number, count: number): ChangeEntr
 }
 
 async function computeBinding(credentials: AuthCredentials): Promise<string> {
-    return encodeBase64(await digest('SHA-256', new TextEncoder().encode(JSON.stringify(credentials))));
+    return encodeBase64(await digest('SHA-256', new TextEncoder().encode(resolveAuthCredentialsScopeKey(credentials))));
 }
 
 async function runInventoryLoad(

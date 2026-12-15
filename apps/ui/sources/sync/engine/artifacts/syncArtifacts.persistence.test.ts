@@ -473,6 +473,23 @@ describe('device-persisted Artifact inventory through the real writer and store'
         }
     });
 
+    it('reopens the retained inventory across a bearer renewal of the same sign-in', async () => {
+        const credentials = (jti: string) => ({ token: `e30.${Buffer.from(JSON.stringify({
+            sub: scope.accountId, sid: 'inventory-sign-in', jti,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' },
+        })).toString('base64url')}.signature` });
+        await seed(credentials('initial'));
+        const paths: string[] = [];
+        const next = await load(async path => {
+            paths.push(path);
+            if (path === '/v2/cursor') return currentCursor(10);
+            return json([]);
+        }, { credentials: credentials('renewed') });
+        await next.completion;
+        expect(paths).toEqual(['/v2/cursor']);
+        expect(Object.keys(next.store.getState().artifacts).sort()).toEqual(['deleted', 'retained']);
+    });
+
     it.each(['account', 'home', 'key', 'credential'] as const)('isolates persisted inventory on %s changes', async change => {
         await seed({ token: 'test-bearer', secret: 'test-only-material-a' });
         const gate = createDeferred<Response>();

@@ -15,7 +15,7 @@ import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDat
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
-import { areCredentialsEqual } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { digest } from '@/platform/digest';
@@ -708,7 +708,7 @@ export async function decryptArtifactWithBody(params: {
 // attempt's completion, never its result or crypto, for qualified readers.
 let pendingArtifactInventory: Readonly<{
     scope: ServerAccountScope;
-    credentials: AuthCredentials;
+    credentialScopeKey: string;
     completion: Promise<void>;
 }> | null = null;
 
@@ -720,7 +720,7 @@ export function awaitPendingArtifactInventory(params: Readonly<{
     throwIfAborted(params.signal);
     const pending = pendingArtifactInventory;
     if (!pending || !areServerAccountScopesEqual(pending.scope, params.scope)
-        || !areCredentialsEqual(pending.credentials, params.credentials)) return null;
+        || pending.credentialScopeKey !== resolveAuthCredentialsScopeKey(params.credentials)) return null;
     const signal = params.signal;
     if (!signal) return pending.completion;
     return new Promise<void>((resolve, reject) => {
@@ -804,10 +804,12 @@ export async function fetchAndApplyArtifactsList(params: {
     };
     const selected = params.kinds !== undefined || params.browserListed === true
         || params.approvalStates !== undefined || params.approvalSessionIds !== undefined;
-    if (params.inventoryScope && !selected) {
+    const scope = selected ? null : params.inventoryScope;
+    const credentialScopeKey = scope ? resolveAuthCredentialsScopeKey(credentials) : null;
+    if (scope && credentialScopeKey) {
         let complete!: () => void;
         const completion = new Promise<void>(resolve => { complete = resolve; });
-        const pending = { scope: params.inventoryScope, credentials, completion };
+        const pending = { scope, credentialScopeKey, completion };
         pendingArtifactInventory = pending;
         finishInventory = () => {
             if (pendingArtifactInventory === pending) pendingArtifactInventory = null;
@@ -816,10 +818,10 @@ export async function fetchAndApplyArtifactsList(params: {
     }
 
     try {
-        // The binding invalidates opened headers when credential authority or Account key material changes.
-        // Persist only its digest; neither credentials nor content keys enter the cache.
-        const scope = selected ? null : params.inventoryScope;
-        const binding = scope ? encodeBase64(await digest('SHA-256', new TextEncoder().encode(JSON.stringify(credentials)))) : null;
+        // Persist a digest of the sign-in and key scope so a renewed bearer can reuse opened headers.
+        const binding = credentialScopeKey
+            ? encodeBase64(await digest('SHA-256', new TextEncoder().encode(credentialScopeKey)))
+            : null;
         if (!shouldContinue()) return;
         let cursor: string | null = null;
         let decryptedArtifacts: DecryptedArtifact[] | null = null;
