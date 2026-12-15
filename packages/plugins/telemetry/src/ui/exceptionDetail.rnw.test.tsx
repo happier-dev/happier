@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { act, type ReactNode } from 'react';
 import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -150,7 +151,7 @@ async function mount(
   input: JsonValue,
   read: (input: Record<string, unknown>, localId: string) => Promise<JsonValue>,
   presentationHost?: PluginUiPresentationHost,
-  options?: Pick<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>, 'openResource'> &
+  options?: Pick<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>, 'openResource' | 'readResource'> &
     Pick<NonNullable<Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0]>, 'peopleDirectory'> &
     { presentedActions?: boolean },
 ) {
@@ -191,6 +192,7 @@ async function mount(
       handlers: {
         ...(options?.presentedActions ? { actionControl: presented.handler } : {}),
         ...(options?.openResource === undefined ? {} : { openResource: options.openResource }),
+        ...(options?.readResource === undefined ? {} : { readResource: options.readResource }),
         executeAction: async ({ action, input: actionInput }) => {
           const localId = typeof action === 'string' ? action : action.localId;
           calls.push({ localId, input: actionInput as JsonValue });
@@ -301,6 +303,15 @@ describe('the Happier exception detail', () => {
     expect(window.until - window.since).toBe(7 * 24 * HOUR);
     expect(window.until % window.bucketMs).toBe(0);
     expect(window.bucketMs % HOUR).toBe(0);
+  });
+
+  it('names the Environment the exception happened in before its service', async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ items: [{
+      environment: { id: record.environmentId }, projectSourceName: 'billing-api', title: 'Production' }] }));
+    const { page } = await mount((await detailInput(false, 'overview')) as unknown as JsonValue, okRead, undefined, {
+      readResource: async () => ({ contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes), bytes }),
+    });
+    await vi.waitFor(async () => { await expect(page.getByText('billing-api · Production')).resolves.toBeDefined(); });
   });
 
   it('reads nothing for a Team-shared issue’s overview', async () => {

@@ -35,6 +35,7 @@ import {
   defineUiSurface,
   useExecutePluginAction,
   usePluginHostApi,
+  usePluginResource,
   usePluginTranslation,
   useSurfaceContext,
   useTabPanelActivity,
@@ -79,6 +80,7 @@ import {
 } from '../exceptions/contracts.js';
 import { HAPPIER_PAGE_METRICS, formatHappierDuration } from '@happier-dev/plugin-ui/components';
 import { OccurrenceRequest, useOccurrenceTrace } from './occurrenceRequest.js';
+import { describeTelemetryEnvironment } from './widgets/telemetryWidgetModel.js';
 import {
   EXCEPTION_TREND_BUCKET_MS,
   OCCURRENCES_ACTION,
@@ -341,6 +343,13 @@ function OverviewPanel({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
+  // The Home names the Environment; a teammate's shared copy says nothing about an Environment it may not open.
+  const serverId = useSurfaceContext().accountScope?.serverId;
+  const { resource: environments } = usePluginResource({ hostRead: 'deployments.environments.list',
+    input: { serverId: serverId ?? '', environmentIds: [data.environmentId] } }, { enabled: active && !shared && serverId !== undefined });
+  const environmentBytes = environments.value?.bytes;
+  const environmentName = React.useMemo(() => environmentBytes
+    ? describeTelemetryEnvironment(environmentBytes, data.environmentId) : null, [environmentBytes, data.environmentId]);
   const demand = controller?.demand;
   React.useEffect(() => {
     if (active) demand?.();
@@ -352,6 +361,8 @@ function OverviewPanel({
       ? lifecycleSentence(data, text, locale, nowMs)
       : null;
   const entries: MetadataEntry[] = [
+    ...(environmentName === null ? [] : [{
+      label: text('plugins.telemetry.exceptions.environment', 'Environment'), value: environmentName }]),
     ...(data.serviceName
       ? [
           {

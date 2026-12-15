@@ -33,6 +33,7 @@
   "plugins.telemetry.exceptions.detail.fallback": "Les détails de l’exception sont indisponibles dans cette vue.",
   "plugins.telemetry.exceptions.disabled": "Les exceptions sont désactivées dans cet Environnement",
   "plugins.telemetry.exceptions.disabled.description": "Activez « Exceptions » dans la télémétrie de l’Environnement pour accéder de nouveau aux occurrences. Le ticket, ses compteurs et son état restent affichés ici.",
+  "plugins.telemetry.exceptions.environment": "Environnement",
   "plugins.telemetry.exceptions.events": "Événements",
   "plugins.telemetry.exceptions.firstSeen": "Première occurrence",
   "plugins.telemetry.exceptions.grant.failed": "Impossible de partager ce ticket avec son équipe",

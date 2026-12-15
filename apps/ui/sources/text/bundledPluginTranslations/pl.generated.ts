@@ -4460,6 +4460,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.exceptions.detail.fallback": "Szczegóły wyjątku są niedostępne w tym widoku.",
   "plugins.telemetry.exceptions.disabled": "Wyjątki są wyłączone w tym środowisku",
   "plugins.telemetry.exceptions.disabled.description": "Włącz wyjątki w sekcji „Telemetria” tego środowiska, aby znów odczytywać wystąpienia. Zgłoszenie, jego liczniki i stan pozostają tutaj.",
+  "plugins.telemetry.exceptions.environment": "Środowisko",
   "plugins.telemetry.exceptions.events": "Zdarzenia",
   "plugins.telemetry.exceptions.firstSeen": "Pierwsze wystąpienie",
   "plugins.telemetry.exceptions.grant.failed": "Nie udało się udostępnić tego zgłoszenia jego zespołowi",

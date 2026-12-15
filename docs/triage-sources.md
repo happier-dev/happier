@@ -877,6 +877,10 @@ and are exported from the explicit V1 entrypoints. Selection is either All or
 a non-empty set of source-native unit ids. Unit labels and secondary text are
 presentation; an optional `collisionScope` is the source-authored join to its
 entry identity. Consumers never derive that join from names or ids.
+`scopeUnit.subject: 'deploymentEnvironment'` says that `scopeUnitId` is an
+Environment of this Home. PRs & Issues then reads its name through the shared
+Environment host read and puts it before the entry's place ("Production ·
+checkout-api"). Without it, the id stays an opaque join key.
 
 Snapshots can independently carry `scopeUnitId`, the source's native unit id
 under the same `TriageSourceScopeUnitIdV1Schema` boundary as selection ids.

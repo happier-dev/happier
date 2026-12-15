@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { Collection, defineUiSurface, Text, type CollectionAnatomy, type ListMultiSelectionStore } from '@happier-dev/plugin-ui';
 import { useHappierCollection } from '@happier-dev/plugin-ui/presentation';
@@ -42,6 +43,32 @@ async function readAnatomy(input: Parameters<typeof useTriageListAnatomyV1>[0]) 
 }
 
 describe('PRs & Issues table columns', () => {
+  it.each(['deploymentEnvironment', undefined] as const)('names the Environment before an entry’s place only where the source declares it (%s)', async subject => {
+    const base = testkitObservation();
+    const present = testkitPresentOutcome();
+    const window = foldTriageListWindow({ observations: [{ ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: 'exception' }),
+      outcome: { ...present, snapshot: { ...present.snapshot, scopeDisplayName: 'checkout-api', scopeUnitId: 'env-production' } } }],
+      lanes: [], configuredSourcesStatus: 'complete', activeSourceInstanceIds: [base.sourceInstanceId],
+      lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: base.observedAtMs });
+    const [item] = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'errorIssue' });
+    const descriptor = { ...INTERNAL_TASK_DESCRIPTOR_V1, scopeUnit: { singularLabel: 'Environment', pluralLabel: 'Environments', ...(subject === undefined ? {} : { subject }) } };
+    const bytes = new TextEncoder().encode(JSON.stringify({ items: [{ environment: { id: 'env-production' }, title: 'Production' }] }));
+    const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}` as const;
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({ identity: { instanceId: 'environment-place', mountNonce: 'environment-place' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(function Probe() { return <>{useTriageListAnatomyV1({ readSourceDescriptor: () => descriptor }).where?.(item!)}</>; }),
+        surfaceContext: createSurfaceContextFixture({ accountScope: { accountId: 'account-1', serverId: 'home' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { readResource: async () => ({ contentType: 'application/json', bytes, digest }), watchResource: async () => ({ digest }) },
+      });
+    });
+    mounted.push(fixture);
+    await vi.waitFor(async () => {
+      await expect(fixture.getByText(subject === undefined ? 'checkout-api' : 'Production · checkout-api')).resolves.toBeDefined();
+    });
+  });
   it('replaces task marks and status controls with the shared selection checkbox while selecting', async () => {
     const base = testkitObservation();
     const window = foldTriageListWindow({ observations: [{ ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: 'task' }) }],

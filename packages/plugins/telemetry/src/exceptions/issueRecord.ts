@@ -84,9 +84,10 @@ export type ExceptionIssuePhase = 'open' | 'resolved';
 
 function title(group: Pick<CaptureExceptionGroup, 'type' | 'message'>): string {
   const message = group.message?.trim();
-  return group.type && message
-    ? `${group.type}: ${message}`
-    : (group.type ?? (message || 'Exception'));
+  if (!group.type || !message) return group.type ?? (message || 'Exception');
+  // Many SDKs repeat the type as the message, or start the message with it: the type is said once.
+  if (message === group.type || message.startsWith(`${group.type}: `)) return message;
+  return `${group.type}: ${message}`;
 }
 
 function summary(group: CaptureExceptionGroup, now: number) {

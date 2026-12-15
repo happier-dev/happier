@@ -4460,6 +4460,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.exceptions.detail.fallback": "Details zu dieser Ausnahme sind in dieser Ansicht nicht verfügbar.",
   "plugins.telemetry.exceptions.disabled": "Ausnahmen sind für diese Umgebung deaktiviert",
   "plugins.telemetry.exceptions.disabled.description": "Aktiviere Ausnahmen in den Telemetrie-Einstellungen der Umgebung, um die Vorkommen wieder zu lesen. Das Issue, seine Zähler und sein Status bleiben erhalten.",
+  "plugins.telemetry.exceptions.environment": "Umgebung",
   "plugins.telemetry.exceptions.events": "Ereignisse",
   "plugins.telemetry.exceptions.firstSeen": "Erstmals aufgetreten",
   "plugins.telemetry.exceptions.grant.failed": "Dieses Issue konnte nicht mit seinem Team geteilt werden",

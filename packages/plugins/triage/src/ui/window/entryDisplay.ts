@@ -93,6 +93,8 @@ export type TriageEntryDisplayV1 = Readonly<{
   title: string;
   scopeLabel: string;
   scopeDisplayName?: string;
+  /** The source's own unit for this scope; only its descriptor says what it addresses. */
+  scopeUnitId?: string;
   /** Source-authored readable address; never decoded into routing or identity. */
   identifierLabel: string;
   /** The source's bounded semantic summary, independent of the row status line. */
@@ -205,6 +207,7 @@ export function projectTriageEntryDisplay(
     title: snapshot?.title ?? row.entryRef.entryId,
     scopeLabel: snapshot?.scopeLabel ?? row.entryRef.collisionScope,
     ...(snapshot?.scopeDisplayName === undefined ? {} : { scopeDisplayName: snapshot.scopeDisplayName }),
+    ...(snapshot?.scopeUnitId === undefined ? {} : { scopeUnitId: snapshot.scopeUnitId }),
     identifierLabel: row.content?.outcome.locator.displayPath ?? row.entryRef.entryId,
     summary: snapshot?.summary ?? null,
     detail,

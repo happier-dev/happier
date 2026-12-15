@@ -33,6 +33,7 @@
   "plugins.telemetry.exceptions.detail.fallback": "I dettagli dell’eccezione non sono disponibili in questa vista.",
   "plugins.telemetry.exceptions.disabled": "Le eccezioni sono disattivate per questo ambiente",
   "plugins.telemetry.exceptions.disabled.description": "Attiva «Eccezioni» nella sezione «Telemetria» dell’ambiente per tornare a leggere le occorrenze. L’issue, i suoi conteggi e il suo stato restano qui.",
+  "plugins.telemetry.exceptions.environment": "Ambiente",
   "plugins.telemetry.exceptions.events": "Eventi",
   "plugins.telemetry.exceptions.firstSeen": "Prima occorrenza",
   "plugins.telemetry.exceptions.grant.failed": "Impossibile condividere questa issue con il suo team",

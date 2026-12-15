@@ -54,6 +54,8 @@ export const TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1 =
     purpose: 'exceptions',
     displayName: LABEL,
     issueWatch: TELEMETRY_EXCEPTION_ISSUE_WATCH_V1,
+    // `scopeUnitId` below is the Environment the exception was observed in.
+    scopeUnit: { singularLabel: 'Environment', pluralLabel: 'Environments', subject: 'deploymentEnvironment' },
     accountDataInstance: { sourceInstanceId: '6d04cf37-0f5b-4ccd-9a4b-370491c8c393', configurationRowId: 'happier-exceptions', draft: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1 },
     // Resolve, Reopen and Ignore are the issue's own header actions, routed to the collector's single writer.
     kinds: [

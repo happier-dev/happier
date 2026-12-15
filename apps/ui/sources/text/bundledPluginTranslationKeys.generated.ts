@@ -4458,6 +4458,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.detail.fallback'
     | 'plugins.telemetry.exceptions.disabled'
     | 'plugins.telemetry.exceptions.disabled.description'
+    | 'plugins.telemetry.exceptions.environment'
     | 'plugins.telemetry.exceptions.events'
     | 'plugins.telemetry.exceptions.firstSeen'
     | 'plugins.telemetry.exceptions.grant.failed'
@@ -10374,6 +10375,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.detail.fallback",
   "plugins.telemetry.exceptions.disabled",
   "plugins.telemetry.exceptions.disabled.description",
+  "plugins.telemetry.exceptions.environment",
   "plugins.telemetry.exceptions.events",
   "plugins.telemetry.exceptions.firstSeen",
   "plugins.telemetry.exceptions.grant.failed",

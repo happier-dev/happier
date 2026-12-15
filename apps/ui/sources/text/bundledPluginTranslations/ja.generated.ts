@@ -4460,6 +4460,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.exceptions.detail.fallback": "この画面では例外の詳細を表示できません。",
   "plugins.telemetry.exceptions.disabled": "この環境では例外の収集が無効です",
   "plugins.telemetry.exceptions.disabled.description": "発生履歴を再び読み込むには、環境の「テレメトリ」で例外の収集を有効にしてください。イシュー、件数、ステータスはここに残ります。",
+  "plugins.telemetry.exceptions.environment": "環境",
   "plugins.telemetry.exceptions.events": "イベント",
   "plugins.telemetry.exceptions.firstSeen": "初回検出",
   "plugins.telemetry.exceptions.grant.failed": "このイシューを所属チームと共有できませんでした",

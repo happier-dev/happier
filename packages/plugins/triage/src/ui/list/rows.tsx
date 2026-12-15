@@ -1,5 +1,6 @@
 import type { TriageListSortFieldV1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
+import { useLivePluginResourceProjection, type PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import {
   BrandMark,
   Button,
@@ -461,13 +462,14 @@ export function readTriageRowBylinePlaceV1(
  * `keep` (the designation) is said after the place and is the last thing a narrow row gives up; `trail` (who
  * opened it) goes after it and gives way before it.
  */
-const TriageRowWhere = React.memo(function TriageRowWhere(props: Readonly<{ source: Readonly<{ pluginId: string; localId: string }>; label: string; keep?: string | null; trail?: string | null; pinned?: boolean }>): React.ReactElement {
+const TriageRowWhere = React.memo(function TriageRowWhere(props: Readonly<{ source: Readonly<{ pluginId: string; localId: string }>; label: string; environmentId?: string | null; keep?: string | null; trail?: string | null; pinned?: boolean }>): React.ReactElement {
   return (
     <Row gap="xsmall" align="center" style={TRIAGE_CELL_STATE_STYLE_V1}>
       {props.pinned ? <Icon name="pin" size="small" tone="secondary" /> : null}
       <TriageSourceMark source={props.source} />
       <Stack style={TRIAGE_CELL_STATE_WORD_STYLE_V1}>
-        <Text variant="meta" tone="secondary" value={props.label} numberOfLines={1} />
+        {props.environmentId == null ? <Text variant="meta" tone="secondary" value={props.label} numberOfLines={1} />
+          : <TriageEnvironmentPlace environmentId={props.environmentId} label={props.label} />}
       </Stack>
       {props.keep == null ? null : (
         <Stack style={TRIAGE_CELL_KEEP_STYLE_V1}>
@@ -481,6 +483,29 @@ const TriageRowWhere = React.memo(function TriageRowWhere(props: Readonly<{ sour
       )}
     </Row>
   );
+});
+
+const ENVIRONMENT_NAMES_UTF8_DECODER = new TextDecoder();
+const environmentNames: PluginUiResourceProjection<ReadonlyMap<string, string>> = {
+  decode(content) {
+    const { items } = JSON.parse(ENVIRONMENT_NAMES_UTF8_DECODER.decode(content.bytes)) as Readonly<{
+      items: readonly Readonly<{ title?: string | null; environment: Readonly<{ id: string }> }>[] }>;
+    return new Map(items.flatMap(item => item.title ? [[item.environment.id, item.title]] : []));
+  },
+};
+
+/**
+ * The deployment Environment an entry happened in, before its own place ("Production · checkout-api"). The Home holds
+ * the name, so the row reads the same shared Environment read as the rest of the app; until it answers, or where the
+ * reader can't see that Environment, the place stands alone.
+ */
+const TriageEnvironmentPlace = React.memo(function TriageEnvironmentPlace({ environmentId, label }: Readonly<{ environmentId: string; label: string }>) {
+  const serverId = useSurfaceContext().accountScope?.serverId;
+  const resource = React.useMemo(() => ({ hostRead: 'deployments.environments.list' as const,
+    input: { serverId: serverId ?? '', environmentIds: [environmentId] } }), [environmentId, serverId]);
+  const { value: name } = useLivePluginResourceProjection(resource, environmentNames,
+    snapshot => snapshot.value?.get(environmentId), { enabled: serverId !== undefined });
+  return <Text variant="meta" tone="secondary" value={name === undefined ? label : `${name} · ${label}`} numberOfLines={1} />;
 });
 
 function TriageTaskRowWhere({ item }: Readonly<{ item: TriageListItemV1 }>) {
@@ -653,6 +678,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
       }
       return cached;
     };
+    const environmentOf = (item: TriageListItemV1) =>
+      descriptorOf(item)?.scopeUnit?.subject === 'deploymentEnvironment' ? item.row.scopeUnitId ?? null : null;
     const glyph = (item: TriageListItemV1) => {
       const category = item.task?.category ?? null;
       if (category !== null) return <TaskStatusGlyph category={category} />;
@@ -754,8 +781,9 @@ export function useTriageListAnatomyV1(input: Readonly<{
       title: (item) => item.row.title,
       // The table says the designation quietly after the title ("Retry … #2481") and Where is the place alone.
       titleSuffix: (item) => item.row.designation,
-      where: ({ row }) => <TriageRowWhere source={row.entryRef.source} label={readTriageRowPlaceV1(row)}
-        trail={readPinnedRowHelp(row)} />,
+      where: (item) => <TriageRowWhere source={item.row.entryRef.source} label={readTriageRowPlaceV1(item.row)}
+        environmentId={environmentOf(item)}
+        trail={readPinnedRowHelp(item.row)} />,
       // The list says the place with the designation, and who opened it ("payments-api #2481 · Mara Oduya"); the
       // full source address stays in the peek and the detail.
       byline: (item) => {
@@ -766,6 +794,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
           <TriageRowWhere
             source={row.entryRef.source}
             label={place}
+            environmentId={environmentOf(item)}
             keep={designation}
             trail={readPinnedRowHelp(row) ?? row.authorLabel}
             pinned={pinMarks && row.pinned}

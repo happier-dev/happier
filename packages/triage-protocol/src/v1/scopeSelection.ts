@@ -43,6 +43,11 @@ export type TriageSourceScopeUnitV1 = ReturnType<typeof TriageSourceScopeUnitV1S
 export const TriageSourceScopeUnitDescriptorV1Schema = defineProtocolObject({
     singularLabel: TriageTextV1ProtocolSchema,
     pluralLabel: TriageTextV1ProtocolSchema,
+    /**
+     * Set when `scopeUnitId` addresses something the Home itself names. PRs & Issues then says that name
+     * ("Production") before the entry's own place; omitted, the id stays an opaque join key.
+     */
+    subject: defineProtocolLiteral('deploymentEnvironment').optional(),
 }, { policy: 'closed' });
 export type TriageSourceScopeUnitDescriptorV1 = ReturnType<typeof TriageSourceScopeUnitDescriptorV1Schema.parse>;
 

@@ -11,7 +11,7 @@ import { createCaptureRuntime } from '../runtime.js';
 import { captureMigrations } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import { createTelemetryAssignments } from '../telemetry/assignments.js';
-import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from './issueRecord.js';
+import { openExceptionIssue, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from './issueRecord.js';
 import {
   createExceptionIssueWriter,
   type ExceptionIssueCollection,
@@ -411,6 +411,17 @@ describe('native exception issue writer on the collector', () => {
       expect((await f.rows()).find(row => row.rowId !== browser!.rowId)?.value)
         .toMatchObject({ applicationOrigin: 'browser' });
     } finally { await f.close(); }
+  });
+
+  it.each([
+    ['DispatchETAUnavailable', 'DispatchETAUnavailable', 'DispatchETAUnavailable'],
+    ['TypeError', 'TypeError: cart is undefined', 'TypeError: cart is undefined'],
+    ['TypeError', 'cart is undefined', 'TypeError: cart is undefined'],
+    [undefined, ' ', 'Exception'],
+  ])('says the exception type once in the title (%s, %s)', (type, message, title) => {
+    const group = { fingerprint: 'f', ...(type === undefined ? {} : { type }), message, count: 1, firstAt: 1, lastAt: 1 };
+    expect(openExceptionIssue({ id: 'i', environmentId: 'e', group: group as Parameters<typeof openExceptionIssue>[0]['group'], now: 1 }).title)
+      .toBe(title);
   });
 
   it('creates one Account issue per group, publishes only lifecycle transitions, and regresses only on a qualifying recurrence', async () => {

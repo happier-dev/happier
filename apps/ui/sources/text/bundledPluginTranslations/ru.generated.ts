@@ -4460,6 +4460,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.exceptions.detail.fallback": "Здесь недоступны подробности исключения.",
   "plugins.telemetry.exceptions.disabled": "Запись исключений для этого Окружения отключена",
   "plugins.telemetry.exceptions.disabled.description": "Включите «Исключения» в настройках телеметрии Окружения, чтобы снова просматривать случаи возникновения. Задача, её счётчики и статус сохранятся здесь.",
+  "plugins.telemetry.exceptions.environment": "Окружение",
   "plugins.telemetry.exceptions.events": "События",
   "plugins.telemetry.exceptions.firstSeen": "Первое появление",
   "plugins.telemetry.exceptions.grant.failed": "Не удалось открыть Команде доступ к этой задаче",

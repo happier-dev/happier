@@ -33,6 +33,7 @@
   "plugins.telemetry.exceptions.detail.fallback": "当前视图无法显示异常详情。",
   "plugins.telemetry.exceptions.disabled": "此环境已关闭异常收集",
   "plugins.telemetry.exceptions.disabled.description": "在环境的「遥测」中开启「异常」即可再次查看发生记录。此问题及其计数和状态仍会保留在这里。",
+  "plugins.telemetry.exceptions.environment": "环境",
   "plugins.telemetry.exceptions.events": "事件",
   "plugins.telemetry.exceptions.firstSeen": "首次出现",
   "plugins.telemetry.exceptions.grant.failed": "无法将此问题共享给所属团队",

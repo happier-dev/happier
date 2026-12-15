@@ -4460,6 +4460,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.exceptions.detail.fallback": "Exception details are unavailable on this surface.",
   "plugins.telemetry.exceptions.disabled": "Exceptions are off for this Environment",
   "plugins.telemetry.exceptions.disabled.description": "Turn Exceptions on in the Environment’s Telemetry to read occurrences again. The issue, its counts and its status stay here.",
+  "plugins.telemetry.exceptions.environment": "Environment",
   "plugins.telemetry.exceptions.events": "Events",
   "plugins.telemetry.exceptions.firstSeen": "First seen",
   "plugins.telemetry.exceptions.grant.failed": "Could not share this issue with its Team",

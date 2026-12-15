@@ -247,7 +247,7 @@ export function projectTriageDetailHeaderV1(
     sourcePluginId: row.entryRef.source.pluginId,
     // A source may address an entry by its own title (a personal task): saying it twice is not an address.
     addressLabel: (present?.locator.displayPath !== undefined && present.locator.displayPath !== present.snapshot.title
-      ? present.locator.displayPath : undefined) ?? present?.snapshot.scopeLabel ?? identity.sourceLabel,
+      ? present.locator.displayPath : undefined) ?? present?.snapshot.scopeDisplayName ?? present?.snapshot.scopeLabel ?? identity.sourceLabel,
     breadcrumb: present === null ? null : Object.freeze([
       present.snapshot.scopeLabel,
       ...(present.snapshot.designation === undefined ? [] : [present.snapshot.designation]),

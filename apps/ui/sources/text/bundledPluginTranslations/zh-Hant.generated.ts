@@ -4460,6 +4460,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.exceptions.detail.fallback": "此介面無法提供例外詳情。",
   "plugins.telemetry.exceptions.disabled": "此環境的例外功能已關閉",
   "plugins.telemetry.exceptions.disabled.description": "請在此環境的「遙測」中開啟「例外」，即可再次讀取發生記錄。問題、計數和狀態都會保留在這裡。",
+  "plugins.telemetry.exceptions.environment": "環境",
   "plugins.telemetry.exceptions.events": "事件",
   "plugins.telemetry.exceptions.firstSeen": "首次出現",
   "plugins.telemetry.exceptions.grant.failed": "無法將此問題分享給其所屬團隊",

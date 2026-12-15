@@ -33,6 +33,7 @@ export type TriageListDisplayRowV1 = Readonly<{
   title: string;
   scopeLabel: string;
   scopeDisplayName?: string;
+  scopeUnitId?: string;
   /** Source-authored address, or retained scope and opaque identity when unread. */
   identifierLabel?: string;
   /** The quiet trailing line: why it needs the reader, or why it cannot be shown. */
@@ -129,6 +130,7 @@ function projectMaterializedRow(
     title: display.title,
     scopeLabel: display.scopeLabel,
     ...(display.scopeDisplayName === undefined ? {} : { scopeDisplayName: display.scopeDisplayName }),
+    ...(display.scopeUnitId === undefined ? {} : { scopeUnitId: display.scopeUnitId }),
     identifierLabel: display.identifierLabel,
     detail: display.detail,
     tone: display.tone,
