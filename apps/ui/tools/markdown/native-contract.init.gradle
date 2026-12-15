@@ -11,6 +11,7 @@ allprojects { project ->
             project.dependencies.add("testImplementation", "junit:junit:4.13.2")
             project.dependencies.add("testImplementation", "org.robolectric:robolectric:4.14.1")
             project.tasks.withType(Test).configureEach {
+                systemProperty "happier.appFonts", new File(project.rootProject.projectDir, "../sources/assets/fonts").path
                 testLogging {
                     events "passed", "failed"
                     exceptionFormat "full"

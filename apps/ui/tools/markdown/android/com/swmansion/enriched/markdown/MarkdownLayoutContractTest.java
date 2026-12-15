@@ -16,9 +16,11 @@ import android.text.Spanned;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.style.LeadingMarginSpan;
+import android.text.style.MetricAffectingSpan;
 import android.text.style.StyleSpan;
 import android.view.ContextThemeWrapper;
 import com.facebook.react.bridge.JavaOnlyMap;
+import com.facebook.react.common.assets.ReactFontManager;
 import com.facebook.react.uimanager.DisplayMetricsHolder;
 import com.facebook.yoga.YogaMeasureMode;
 import com.facebook.yoga.YogaMeasureOutput;
@@ -31,9 +33,11 @@ import com.swmansion.enriched.markdown.spans.TaskListSpan;
 import com.swmansion.enriched.markdown.utils.text.interaction.TaskListTapUtils;
 import com.swmansion.enriched.markdown.utils.text.view.TextViewSetupKt;
 import com.swmansion.enriched.markdown.views.TableContainerView;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import org.junit.Before;
@@ -242,6 +246,62 @@ public class MarkdownLayoutContractTest {
     }
     assertEquals(1, Selection.getSelectionStart(original));
     assertEquals(3, Selection.getSelectionEnd(original));
+  }
+
+  /** Registers one of the app's own font files the way expo-font's loadAsync does. */
+  private static Typeface loadAppFont(String name) {
+    Typeface typeface = Typeface.createFromFile(new File(System.getProperty("happier.appFonts"), name + ".ttf"));
+    ReactFontManager.getInstance().addCustomFont(name, typeface);
+    return typeface;
+  }
+
+  /** React's font manager may return a derived object, so fonts are told apart by their glyph widths. */
+  private static float fontWidth(Typeface typeface) {
+    TextPaint probe = new TextPaint();
+    probe.setTextSize(100f);
+    probe.setTypeface(typeface);
+    return probe.measureText("Hamburgefonstiv 0123");
+  }
+
+  private TextPaint paintAt(Spanned text, String word) {
+    int at = text.toString().indexOf(word);
+    TextPaint result = new TextPaint(paint);
+    for (MetricAffectingSpan span : text.getSpans(at, at + 1, MetricAffectingSpan.class)) span.updateDrawState(result);
+    return result;
+  }
+
+  @Test public void innermostElementKeepsTheFontTheAppLoadedInEveryBlock() {
+    float strong = fontWidth(loadAppFont("Inter-SemiBold")), em = fontWidth(loadAppFont("Inter-Italic"));
+    float code = fontWidth(loadAppFont("IBMPlexMono-Regular")), base = fontWidth(loadAppFont("Inter-Regular"));
+    assertEquals("The probe must tell the fonts apart", 5,
+        new HashSet<>(Arrays.asList(strong, em, code, base, fontWidth(Typeface.DEFAULT))).size());
+    JavaOnlyMap faces = styleFixture();
+    for (String key : new String[] {"paragraph", "list", "h1"}) ((JavaOnlyMap) faces.getMap(key)).putString("fontFamily", "Inter-Regular");
+    ((JavaOnlyMap) faces.getMap("h1")).putDouble("fontSize", 24d);
+    faces.putMap("strong", JavaOnlyMap.of("fontFamily", "Inter-SemiBold", "fontWeight", "normal"));
+    faces.putMap("em", JavaOnlyMap.of("fontFamily", "Inter-Italic", "fontStyle", "normal"));
+    faces.putMap("code", JavaOnlyMap.of("fontFamily", "IBMPlexMono-Regular", "fontSize", 14d, "color", 0xff202020, "backgroundColor", 0xffeeeeee, "borderColor", 0xff202020));
+    faces.putMap("link", JavaOnlyMap.of("fontFamily", "Inter-Regular", "color", 0xff0000ff, "underline", true));
+    style = new StyleConfig(faces, context, false, 0f);
+    MarkdownASTNode[] inline = {
+        node(NodeType.Strong, "", node(NodeType.Text, "bold "), node(NodeType.Code, "", node(NodeType.Text, "boldcode")), node(NodeType.Emphasis, "", node(NodeType.Text, "emInStrong"))),
+        node(NodeType.Emphasis, "", node(NodeType.Text, "italic "), node(NodeType.Code, "", node(NodeType.Text, "italiccode")), node(NodeType.Strong, "", node(NodeType.Text, "strongInEm"))),
+        new MarkdownASTNode(NodeType.Link, "", Collections.singletonMap("url", "https://example.com"), Arrays.asList(
+            node(NodeType.Strong, "", node(NodeType.Text, "linkbold ")), node(NodeType.Code, "", node(NodeType.Text, "linkcode"))))};
+    MarkdownASTNode paragraph = node(NodeType.Paragraph, "", inline);
+    MarkdownASTNode[] blocks = {paragraph, node(NodeType.UnorderedList, "", node(NodeType.ListItem, "", paragraph)),
+        new MarkdownASTNode(NodeType.Heading, "", Collections.singletonMap("level", "1"), Arrays.asList(inline))};
+    for (MarkdownASTNode block : blocks) {
+      Spannable text = render(node(NodeType.Document, "", block));
+      String where = block.getType() + " ";
+      for (String word : new String[] {"bold ", "strongInEm", "linkbold"}) assertEquals(where + word, strong, fontWidth(paintAt(text, word).getTypeface()), 0.01f);
+      for (String word : new String[] {"italic ", "emInStrong"}) assertEquals(where + word, em, fontWidth(paintAt(text, word).getTypeface()), 0.01f);
+      for (String word : new String[] {"boldcode", "italiccode", "linkcode"}) {
+        assertEquals(where + word, code, fontWidth(paintAt(text, word).getTypeface()), 0.01f);
+        assertEquals(where + word, 14f, paintAt(text, word).getTextSize(), 0.001f);
+      }
+      assertEquals(where + "linkcode", 0xff0000ff, paintAt(text, "linkcode").getColor());
+    }
   }
 
   /** The benchmark has no guessed time ceiling: compare its raw phases on the same host. */

@@ -2676,7 +2676,7 @@ remove only the reverse mapping added above, and stop the owned Metro afterward.
 
 ## UI native Markdown regression
 
-The Android Markdown contract runs against the installed enriched-markdown Gradle project with Robolectric native graphics. It checks paragraph span ordering, selection and buffer ownership, nested checkbox drawing and reflow, and table measurement. Its dense-text probe reports render, view adoption, layout construction, width scanning, and measurement-store timings; timing values have no uncalibrated pass/fail threshold.
+The Android Markdown contract runs against the installed enriched-markdown Gradle project with Robolectric native graphics. It checks paragraph span ordering, selection and buffer ownership, nested checkbox drawing and reflow, table measurement, and that bold, italic and code keep the fonts the app loaded in paragraphs, lists and headings. Its dense-text probe reports render, view adoption, layout construction, width scanning, and measurement-store timings; timing values have no uncalibrated pass/fail threshold.
 
 From `apps/ui/android`, run through the checkout's `hstack-exec` with a configured Android SDK and JDK:
 

@@ -84,6 +84,14 @@ export const REACT_NATIVE_ENRICHED_MARKDOWN_STREAMING_PATCH_REQUIRED_FILES = Obj
     'android/src/main/java/com/swmansion/enriched/markdown/spans/ReferenceChipSpan.kt',
     'ios/renderer/LinkRenderer.m',
     'android/src/main/java/com/swmansion/enriched/markdown/renderer/LinkRenderer.kt',
+    'android/src/main/java/com/swmansion/enriched/markdown/renderer/SpanStyleCache.kt',
+    'android/src/main/java/com/swmansion/enriched/markdown/utils/text/span/SpanFlags.kt',
+    'android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt',
+    'ios/internals/MeasurementCache.h',
+    'ios/internals/EnrichedMarkdownTextShadowNode.mm',
+    'ios/internals/EnrichedMarkdownShadowNode.mm',
+    'ios/utils/HTMLGenerator.m',
+    'ios/utils/MarkdownExtractor.m',
 ]);
 
 export const REACT_NATIVE_ENRICHED_MARKDOWN_STREAMING_PATCH_REQUIRED_MARKERS = Object.freeze([
@@ -131,6 +139,20 @@ export const REACT_NATIVE_ENRICHED_MARKDOWN_STREAMING_PATCH_REQUIRED_MARKERS = O
     ['android/src/main/java/com/swmansion/enriched/markdown/spans/ReferenceChipSpan.kt', 'class ReferenceChipSpan'],
     ['ios/renderer/LinkRenderer.m', 'referenceChips'],
     ['android/src/main/java/com/swmansion/enriched/markdown/renderer/LinkRenderer.kt', 'ReferenceChipSpan'],
+    // Bold, italic and code find the fonts the app loaded, and the innermost element keeps its own.
+    ['android/src/main/java/com/swmansion/enriched/markdown/renderer/SpanStyleCache.kt', 'ReactFontManager.getInstance()'],
+    ['android/src/main/java/com/swmansion/enriched/markdown/utils/text/span/SpanFlags.kt', 'SPAN_FLAGS_BASE_FONT'],
+    ['android/src/main/java/com/swmansion/enriched/markdown/utils/text/span/SpanFlags.kt', 'setInlineFontSpan'],
+    ['android/src/main/java/com/swmansion/enriched/markdown/renderer/LinkRenderer.kt', 'it.linked = true'],
+    ['android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt', 'styleCache.getTypeface('],
+    ['ios/renderer/StrongRenderer.m', 'StrongAttributeName'],
+    ['ios/renderer/EmphasisRenderer.m', 'useNormalStyle ? nil : currentFont'],
+    ['ios/utils/HTMLGenerator.m', 'attrs[StrongAttributeName]'],
+    ['ios/utils/MarkdownExtractor.m', 'attrs[StrongAttributeName]'],
+    // A live text size change measures the new style, not the text still on screen.
+    ['ios/internals/MeasurementCache.h', 'renderedContentFingerprint'],
+    ['ios/internals/EnrichedMarkdownTextShadowNode.mm', 'hasRenderedContent:fingerprint'],
+    ['ios/internals/EnrichedMarkdownShadowNode.mm', 'hasRenderedContent:fingerprint'],
 ]);
 
 export const REACT_NATIVE_ENRICHED_MARKDOWN_STREAMING_PATCH_FORBIDDEN_MARKERS = Object.freeze([

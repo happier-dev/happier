@@ -501,21 +501,25 @@ index 08b031dc80119598240d6bda0303a42beb9ca03d..d817f1b2b86724d5918f613e788f7f02
  ) {
    companion object {
 diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/LinkRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/LinkRenderer.kt
-index 7beb976e1daa8eeee864edca6da33cd2e358ba7f..0bf12ad1564e2d237d91eab23915da56a90785c2 100644
+index 7beb976e1daa8eeee864edca6da33cd2e358ba7f..4db6266247aa959c567f9524ebaca2167b37648e 100644
 --- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/LinkRenderer.kt
 +++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/LinkRenderer.kt
-@@ -3,6 +3,7 @@ package com.swmansion.enriched.markdown.renderer
+@@ -2,7 +2,10 @@ package com.swmansion.enriched.markdown.renderer
+ 
  import android.text.SpannableStringBuilder
  import com.swmansion.enriched.markdown.parser.MarkdownASTNode
++import com.swmansion.enriched.markdown.spans.CodeSpan
  import com.swmansion.enriched.markdown.spans.LinkSpan
 +import com.swmansion.enriched.markdown.spans.ReferenceChipSpan
++import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_BASE_FONT
  import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
  
  class LinkRenderer(
-@@ -18,6 +19,10 @@ class LinkRenderer(
+@@ -18,11 +21,16 @@ class LinkRenderer(
      val url = node.getAttribute("url") ?: return
  
      factory.renderWithSpan(builder, { factory.renderChildren(node, builder, onLinkPress, onLinkLongPress) }) { start, end, blockStyle ->
++      builder.getSpans(start, end, CodeSpan::class.java).forEach { it.linked = true }
 +      val chips = config.style.linkStyle.chips
 +      chips.optJSONObject("references")?.optJSONObject(url)?.let { reference ->
 +        builder.setSpan(ReferenceChipSpan(factory.context, reference, chips), start, end, SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE)
@@ -523,6 +527,12 @@ index 7beb976e1daa8eeee864edca6da33cd2e358ba7f..0bf12ad1564e2d237d91eab23915da56
        builder.setSpan(
          LinkSpan(url, onLinkPress, onLinkLongPress, factory.styleCache, blockStyle, factory.context),
          start,
+         end,
+-        SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE,
++        SPAN_FLAGS_BASE_FONT,
+       )
+     }
+   }
 diff --git a/android/src/main/java/com/swmansion/enriched/markdown/spans/ImageSpan.kt b/android/src/main/java/com/swmansion/enriched/markdown/spans/ImageSpan.kt
 index 7e71c045746f4b771c46b83a19103c427f15e421..ed44948f64e13bd21fb81dc8ef9894fa6f7dcdd2 100644
 --- a/android/src/main/java/com/swmansion/enriched/markdown/spans/ImageSpan.kt
@@ -1276,10 +1286,56 @@ index 7c40b4032ed7061b01a969c585ef02de7ce60a4d..f735ae8558e39b3fe457608979bbe1ec
    Markdown::MD4CParser parser;
    auto root = parser.parse(std::string(markdown), flags);
 diff --git a/ios/EnrichedMarkdown.mm b/ios/EnrichedMarkdown.mm
-index 9227b789cfcfd1c68ae253ae1a7cb6c65ed26092..7f3db5b5cafaef7ac06f5ea408c20c7c8f5bb7a9 100644
+index 9227b789cfcfd1c68ae253ae1a7cb6c65ed26092..d13f09c3a715ac7a41efd4732c692bbbfafc3de3 100644
 --- a/ios/EnrichedMarkdown.mm
 +++ b/ios/EnrichedMarkdown.mm
-@@ -492,6 +492,7 @@ using namespace facebook::react;
+@@ -35,6 +35,7 @@
+ 
+ #import <ReactNativeEnrichedMarkdown/EnrichedMarkdownComponentDescriptor.h>
+ #import <ReactNativeEnrichedMarkdown/EventEmitters.h>
++#import <ReactNativeEnrichedMarkdown/MeasurementCache.h>
+ #import <ReactNativeEnrichedMarkdown/Props.h>
+ #import <ReactNativeEnrichedMarkdown/RCTComponentViewHelpers.h>
+ 
+@@ -98,6 +99,8 @@ using namespace facebook::react;
+   ENRMMd4cFlags *_md4cFlags;
+   NSString *_cachedMarkdown;
+   NSString *_renderedMarkdown;
++  MeasurementCacheKey _requestedContent;
++  size_t _renderedFingerprint;
+   NSMutableArray<RCTUIView *> *_segmentViews;
+ 
+   dispatch_queue_t _renderQueue;
+@@ -238,9 +241,9 @@ using namespace facebook::react;
+   return CGSizeMake(measuredWidth, measuredHeight);
+ }
+ 
+-- (BOOL)hasRenderedMarkdown:(NSString *)markdown
++- (BOOL)hasRenderedContent:(size_t)fingerprint
+ {
+-  return _renderedMarkdown != nil && [_renderedMarkdown isEqualToString:markdown];
++  return _renderedMarkdown != nil && _renderedFingerprint == fingerprint;
+ }
+ 
+ - (void)updateState:(const facebook::react::State::Shared &)state
+@@ -313,6 +316,8 @@ using namespace facebook::react;
+   }
+ 
+   _cachedMarkdown = [markdownString copy];
++  _requestedContent.markdown = markdownString.UTF8String ?: "";
++  _requestedContent.fontScale = _fontScaleObserver.effectiveFontScale;
+   NSUInteger renderId = ++_currentRenderId;
+ 
+   StyleConfig *config = [_config copy];
+@@ -436,6 +441,7 @@ using namespace facebook::react;
+ - (void)applyRenderedSegments:(NSArray *)renderedSegments
+ {
+   _renderedMarkdown = [_cachedMarkdown copy];
++  _renderedFingerprint = renderedContentFingerprint(_requestedContent);
+ 
+   for (RCTUIView *view in _segmentViews) {
+     [view removeFromSuperview];
+@@ -492,6 +498,7 @@ using namespace facebook::react;
    view.accessibilityInfo = segment.accessibilityInfo;
    view.textView.selectable = _selectable;
    [view applyAttributedText:segment.attributedText context:segment.context];
@@ -1287,7 +1343,7 @@ index 9227b789cfcfd1c68ae253ae1a7cb6c65ed26092..7f3db5b5cafaef7ac06f5ea408c20c7c
  
    ENRMTapRecognizer *tapRecognizer = [[ENRMTapRecognizer alloc] initWithTarget:self action:@selector(textTapped:)];
    [view.textView addGestureRecognizer:tapRecognizer];
-@@ -500,20 +501,24 @@ using namespace facebook::react;
+@@ -500,20 +507,24 @@ using namespace facebook::react;
    view.textView.delegate = self;
  #else
    __weak EnrichedMarkdown *weakSelf = self;
@@ -1313,7 +1369,7 @@ index 9227b789cfcfd1c68ae253ae1a7cb6c65ed26092..7f3db5b5cafaef7ac06f5ea408c20c7c
                  .selectionStart = (int)selectionStart,
                  .selectionEnd = (int)selectionEnd,
              });
-@@ -637,6 +642,10 @@ using namespace facebook::react;
+@@ -637,6 +648,10 @@ using namespace facebook::react;
      _md4cFlags.latexMath = newViewProps.md4cFlags.latexMath;
      md4cFlagsChanged = YES;
    }
@@ -1324,7 +1380,15 @@ index 9227b789cfcfd1c68ae253ae1a7cb6c65ed26092..7f3db5b5cafaef7ac06f5ea408c20c7c
    BOOL markdownChanged = oldViewProps.markdown != newViewProps.markdown;
    BOOL allowTrailingMarginChanged = newViewProps.allowTrailingMargin != oldViewProps.allowTrailingMargin;
  
-@@ -779,8 +788,16 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
+@@ -659,6 +674,7 @@ using namespace facebook::react;
+ 
+   if (markdownChanged || stylePropChanged || md4cFlagsChanged || allowTrailingMarginChanged) {
+     NSString *markdownString = [[NSString alloc] initWithUTF8String:newViewProps.markdown.c_str()];
++    _requestedContent = buildMeasurementCacheKey(newViewProps, 0, _fontScaleObserver.effectiveFontScale, MarkdownFlavor::GitHub);
+     [self renderMarkdownContent:markdownString];
+   }
+ 
+@@ -779,8 +795,16 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
            suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0))
  {
    __weak EnrichedMarkdown *weakSelf = self;
@@ -1342,7 +1406,7 @@ index 9227b789cfcfd1c68ae253ae1a7cb6c65ed26092..7f3db5b5cafaef7ac06f5ea408c20c7c
          EnrichedMarkdown *strongSelf = weakSelf;
          if (!strongSelf)
            return;
-@@ -789,6 +806,8 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
+@@ -789,6 +813,8 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
            eventEmitter->onContextMenuItemPress({
                .itemText = std::string(itemText.UTF8String),
                .selectedText = std::string(selectedText.UTF8String),
@@ -1352,10 +1416,39 @@ index 9227b789cfcfd1c68ae253ae1a7cb6c65ed26092..7f3db5b5cafaef7ac06f5ea408c20c7c
                .selectionEnd = (int)selectionEnd,
            });
 diff --git a/ios/EnrichedMarkdownText.mm b/ios/EnrichedMarkdownText.mm
-index 239e435add583462dea7659b6ee88defbee508ad..8a0638f5642d87ab2508b72f23fb03cf3eb56210 100644
+index 239e435add583462dea7659b6ee88defbee508ad..fcd89928aa4fbfb0bbcae1cc2133325582acf93b 100644
 --- a/ios/EnrichedMarkdownText.mm
 +++ b/ios/EnrichedMarkdownText.mm
-@@ -184,15 +184,18 @@ using namespace facebook::react;
+@@ -24,6 +24,7 @@
+ 
+ #import <ReactNativeEnrichedMarkdown/EnrichedMarkdownTextComponentDescriptor.h>
+ #import <ReactNativeEnrichedMarkdown/EventEmitters.h>
++#import <ReactNativeEnrichedMarkdown/MeasurementCache.h>
+ #import <ReactNativeEnrichedMarkdown/Props.h>
+ #import <ReactNativeEnrichedMarkdown/RCTComponentViewHelpers.h>
+ 
+@@ -47,6 +48,8 @@ using namespace facebook::react;
+   ENRMMarkdownParser *_parser;
+   NSString *_cachedMarkdown;
+   NSString *_renderedMarkdown;
++  MeasurementCacheKey _requestedContent;
++  size_t _renderedFingerprint;
+   StyleConfig *_config;
+   ENRMMd4cFlags *_md4cFlags;
+ 
+@@ -99,9 +102,9 @@ using namespace facebook::react;
+   return size;
+ }
+ 
+-- (BOOL)hasRenderedMarkdown:(NSString *)markdown
++- (BOOL)hasRenderedContent:(size_t)fingerprint
+ {
+-  return _renderedMarkdown != nil && [_renderedMarkdown isEqualToString:markdown];
++  return _renderedMarkdown != nil && _renderedFingerprint == fingerprint;
+ }
+ 
+ - (void)updateState:(const facebook::react::State::Shared &)state
+@@ -184,15 +187,18 @@ using namespace facebook::react;
      if (!strongSelf) {
        return baseMenu;
      }
@@ -1375,7 +1468,24 @@ index 239e435add583462dea7659b6ee88defbee508ad..8a0638f5642d87ab2508b72f23fb03cf
                  .selectionStart = (int)selectionStart,
                  .selectionEnd = (int)selectionEnd,
              });
-@@ -444,6 +447,10 @@ using namespace facebook::react;
+@@ -239,6 +245,8 @@ using namespace facebook::react;
+ 
+   _cachedMarkdown = [markdownString copy];
+ 
++  _requestedContent.markdown = markdownString.UTF8String ?: "";
++  _requestedContent.fontScale = _fontScaleObserver.effectiveFontScale;
+   NSUInteger renderId = ++_currentRenderId;
+ 
+   StyleConfig *config = [_config copy];
+@@ -334,6 +342,7 @@ using namespace facebook::react;
+ 
+   _textView.attributedText = attributedText;
+   _renderedMarkdown = [_cachedMarkdown copy];
++  _renderedFingerprint = renderedContentFingerprint(_requestedContent);
+ 
+   [_textView.layoutManager invalidateLayoutForCharacterRange:NSMakeRange(0, attributedText.length)
+                                         actualCharacterRange:NULL];
+@@ -444,6 +453,10 @@ using namespace facebook::react;
      _md4cFlags.latexMath = newViewProps.md4cFlags.latexMath;
      md4cFlagsChanged = YES;
    }
@@ -1386,7 +1496,15 @@ index 239e435add583462dea7659b6ee88defbee508ad..8a0638f5642d87ab2508b72f23fb03cf
    BOOL markdownChanged = oldViewProps.markdown != newViewProps.markdown;
    BOOL allowTrailingMarginChanged = newViewProps.allowTrailingMargin != oldViewProps.allowTrailingMargin;
  
-@@ -582,8 +589,9 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownTextCls(void)
+@@ -472,6 +485,7 @@ using namespace facebook::react;
+ 
+   if (markdownChanged || stylePropChanged || md4cFlagsChanged || allowTrailingMarginChanged) {
+     NSString *markdownString = [[NSString alloc] initWithUTF8String:newViewProps.markdown.c_str()];
++    _requestedContent = buildMeasurementCacheKey(newViewProps, 0, _fontScaleObserver.effectiveFontScale, MarkdownFlavor::CommonMark);
+     [self renderMarkdownContent:markdownString];
+   }
+ 
+@@ -582,8 +596,9 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownTextCls(void)
            suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0))
  {
    __weak EnrichedMarkdownText *weakSelf = self;
@@ -1397,7 +1515,7 @@ index 239e435add583462dea7659b6ee88defbee508ad..8a0638f5642d87ab2508b72f23fb03cf
          EnrichedMarkdownText *strongSelf = weakSelf;
          if (!strongSelf)
            return;
-@@ -592,6 +600,8 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownTextCls(void)
+@@ -592,6 +607,8 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownTextCls(void)
            eventEmitter->onContextMenuItemPress({
                .itemText = std::string(itemText.UTF8String),
                .selectedText = std::string(selectedText.UTF8String),
@@ -1719,7 +1837,7 @@ index ced1c17c0e7ea730298284198c0315e54351e0ff..176aa4dddd6a915d532fce439200112f
                                  });
    ENRMPrependMenuItems(menu, customItems);
 diff --git a/ios/internals/MeasurementCache.h b/ios/internals/MeasurementCache.h
-index e669d6cc28064497124cfa81ed14f06f60378666..46bde8c06ca4de2676635c5f43f80712856e7068 100644
+index e669d6cc28064497124cfa81ed14f06f60378666..aa9003abcdf1fd66d84d8339da61188af27483ef 100644
 --- a/ios/internals/MeasurementCache.h
 +++ b/ios/internals/MeasurementCache.h
 @@ -37,6 +37,7 @@ struct MeasurementCacheKey {
@@ -1750,7 +1868,21 @@ index e669d6cc28064497124cfa81ed14f06f60378666..46bde8c06ca4de2676635c5f43f80712
      HashUtils::hash_one(h, key.styleFingerprint);
      HashUtils::hash_one(h, key.fontScale);
      HashUtils::hash_one(h, static_cast<uint8_t>(key.flavor));
-@@ -139,6 +142,7 @@ inline MeasurementCacheKey buildMeasurementCacheKey(const PropsType &props, CGFl
+@@ -69,6 +72,13 @@ struct MeasurementCacheKeyHash {
+   }
+ };
+ 
++/** Everything that decides the size of rendered text, apart from the width it is laid out in. */
++inline size_t renderedContentFingerprint(MeasurementCacheKey key)
++{
++  key.maxWidth = 0;
++  return MeasurementCacheKeyHash{}(key);
++}
++
+ struct CachedSize {
+   CGFloat width;
+   CGFloat height;
+@@ -139,6 +149,7 @@ inline MeasurementCacheKey buildMeasurementCacheKey(const PropsType &props, CGFl
        .maxFontSizeMultiplier = props.maxFontSizeMultiplier,
        .md4cFlagsUnderline = props.md4cFlags.underline,
        .md4cFlagsLatexMath = props.md4cFlags.latexMath,
@@ -1893,16 +2025,18 @@ index f187154defa8e3c1a310c3ada7703c6c63df744b..71214ac4232248cc876fd8d866e2e467
  
  - (instancetype)initWithRendererFactory:(id)rendererFactory config:(__unused id)config
 diff --git a/ios/renderer/EmphasisRenderer.m b/ios/renderer/EmphasisRenderer.m
-index c6eaca6b623aa573639a1e6c44838efd82d25cd9..77eddcebd296121cad88ba355751c4ba5c5a5c24 100644
+index c6eaca6b623aa573639a1e6c44838efd82d25cd9..3162a6e9475f48bc11a197bcc97abb98faabefd8 100644
 --- a/ios/renderer/EmphasisRenderer.m
 +++ b/ios/renderer/EmphasisRenderer.m
-@@ -1,4 +1,5 @@
+@@ -1,13 +1,15 @@
  #import "EmphasisRenderer.h"
 +#import "CodeBackground.h"
  #import "FontUtils.h"
  #import "MarkdownASTNode.h"
  #import "RenderContext.h"
-@@ -7,7 +8,7 @@
+ #import "RendererFactory.h"
++#import "RuntimeKeys.h"
+ #import "StyleConfig.h"
  #import <React/RCTFont.h>
  
  @implementation EmphasisRenderer {
@@ -1911,18 +2045,34 @@ index c6eaca6b623aa573639a1e6c44838efd82d25cd9..77eddcebd296121cad88ba355751c4ba
    StyleConfig *_config;
  }
  
-@@ -50,7 +51,10 @@
+@@ -50,10 +52,16 @@
                                  attrs[NSFontAttributeName] ?: cachedFontFromBlockStyle(blockStyle, context);
                              UIFont *resolvedFont = nil;
  
 -                            if (emphasisFontFamily.length > 0) {
-+                            // Code keeps its own face and inherits only a configured slant, as on web.
-+                            if (attrs[CodeAttributeName] && useNormalStyle) {
+-                              resolvedFont = [RCTFont updateFont:currentFont
++                            // Code and nested bold keep their own face and inherit only a configured slant, as on web.
++                            BOOL hasInnerFace = attrs[CodeAttributeName] ||
++                                                (attrs[StrongAttributeName] && emphasisFontFamily.length > 0);
++                            if (hasInnerFace && useNormalStyle) {
 +                              resolvedFont = currentFont;
 +                            } else if (emphasisFontFamily.length > 0 && !attrs[CodeAttributeName]) {
-                               resolvedFont = [RCTFont updateFont:currentFont
++                              // An upright base font would reject a family that holds only an italic face.
++                              resolvedFont = [RCTFont updateFont:useNormalStyle ? nil : currentFont
                                                        withFamily:emphasisFontFamily
-                                                             size:nil
+-                                                            size:nil
++                                                            size:@(currentFont.pointSize)
+                                                           weight:nil
+                                                            style:useNormalStyle ? nil : @"italic"
+                                                          variant:nil
+@@ -87,6 +95,7 @@
+                               }
+                             }
+                           }];
++  [output addAttribute:EmphasisAttributeName value:@YES range:range];
+ }
+ 
+ #pragma mark - Helper Methods
 diff --git a/ios/renderer/HeadingRenderer.m b/ios/renderer/HeadingRenderer.m
 index 2639759eb077d57136ab72a09ce81e6252ea005d..b84f50b86bbbe2da72045dcc9c2f97578b6381a5 100644
 --- a/ios/renderer/HeadingRenderer.m
@@ -1937,15 +2087,16 @@ index 2639759eb077d57136ab72a09ce81e6252ea005d..b84f50b86bbbe2da72045dcc9c2f9757
  }
  
 diff --git a/ios/renderer/LinkRenderer.m b/ios/renderer/LinkRenderer.m
-index 8c37b26dcf22fc3f313970f6607c276821ccf240..cd303c9dc8427695413e1f8ec196157d4f3b6f46 100644
+index 8c37b26dcf22fc3f313970f6607c276821ccf240..dd58f1157d1e45b4e5c307bc805bc444242a3c0c 100644
 --- a/ios/renderer/LinkRenderer.m
 +++ b/ios/renderer/LinkRenderer.m
-@@ -1,12 +1,14 @@
+@@ -1,12 +1,15 @@
  #import "LinkRenderer.h"
 +#import "CodeBackground.h"
  #import "FontUtils.h"
  #import "RenderContext.h"
  #import "RendererFactory.h"
++#import "RuntimeKeys.h"
  #import "StyleConfig.h"
  #import <React/RCTFont.h>
 +#import "ENRMReferenceAttachment.h"
@@ -1956,7 +2107,7 @@ index 8c37b26dcf22fc3f313970f6607c276821ccf240..cd303c9dc8427695413e1f8ec196157d
    StyleConfig *_config;
  }
  
-@@ -35,6 +37,18 @@
+@@ -35,6 +38,18 @@
  
    // 2. Extract configuration
    NSString *url = node.attributes[@"url"] ?: @"";
@@ -1975,12 +2126,13 @@ index 8c37b26dcf22fc3f313970f6607c276821ccf240..cd303c9dc8427695413e1f8ec196157d
    RCTUIColor *linkColor = [_config linkColor];
    NSNumber *underlineStyle = @([_config linkUnderline] ? NSUnderlineStyleSingle : NSUnderlineStyleNone);
    NSString *linkFontFamily = [_config linkFontFamily];
-@@ -59,7 +73,7 @@
+@@ -59,7 +74,8 @@
                                newAttributes[NSUnderlineStyleAttributeName] = underlineStyle;
                              }
  
 -                            if (linkFontFamily.length > 0) {
-+                            if (linkFontFamily.length > 0 && !attrs[CodeAttributeName]) {
++                            if (linkFontFamily.length > 0 && !attrs[CodeAttributeName] && !attrs[StrongAttributeName] &&
++                                !attrs[EmphasisAttributeName]) {
                                UIFont *currentFont = attrs[NSFontAttributeName];
                                if (currentFont) {
                                  UIFont *linkFont = [RCTFont updateFont:currentFont
@@ -2049,16 +2201,18 @@ index a4b653c696660ee21801ae9fa0537a6e2d34696d..804cf8c30db49125d1c72c9d4d395f8c
  }
  
 diff --git a/ios/renderer/StrongRenderer.m b/ios/renderer/StrongRenderer.m
-index 393b28895373d8b451ff406e0b4aac4c0ab5b453..f5fe2b4dc6cd1f5a100bdd5d81034fac7ca1c8b0 100644
+index 393b28895373d8b451ff406e0b4aac4c0ab5b453..d4db1fb50307302960192571787f407549f768a8 100644
 --- a/ios/renderer/StrongRenderer.m
 +++ b/ios/renderer/StrongRenderer.m
-@@ -1,4 +1,5 @@
+@@ -1,13 +1,15 @@
  #import "StrongRenderer.h"
 +#import "CodeBackground.h"
  #import "FontUtils.h"
  #import "MarkdownASTNode.h"
  #import "RenderContext.h"
-@@ -7,7 +8,7 @@
+ #import "RendererFactory.h"
++#import "RuntimeKeys.h"
+ #import "StyleConfig.h"
  #import <React/RCTFont.h>
  
  @implementation StrongRenderer {
@@ -2067,18 +2221,28 @@ index 393b28895373d8b451ff406e0b4aac4c0ab5b453..f5fe2b4dc6cd1f5a100bdd5d81034fac
    StyleConfig *_config;
  }
  
-@@ -48,7 +49,10 @@
+@@ -48,7 +50,12 @@
  
                              UIFont *resolvedFont = currentFont;
  
 -                            if (strongFontFamily.length > 0) {
-+                            // Code keeps its own face and inherits only a configured weight, as on web.
-+                            if (attrs[CodeAttributeName] && useNormalWeight) {
++                            // Code and nested italics keep their own face and inherit only a configured weight, as on web.
++                            BOOL hasInnerFace = attrs[CodeAttributeName] ||
++                                                (attrs[EmphasisAttributeName] && strongFontFamily.length > 0);
++                            if (hasInnerFace && useNormalWeight) {
 +                              resolvedFont = currentFont;
 +                            } else if (strongFontFamily.length > 0 && !attrs[CodeAttributeName]) {
                                NSString *weight = useNormalWeight ? nil : @"bold";
                                resolvedFont = [RCTFont updateFont:currentFont
                                                        withFamily:strongFontFamily
+@@ -76,6 +83,7 @@
+                               }
+                             }
+                           }];
++  [output addAttribute:StrongAttributeName value:@YES range:range];
+ }
+ 
+ #pragma mark - Helper Methods
 diff --git a/ios/renderer/UnderlineRenderer.m b/ios/renderer/UnderlineRenderer.m
 index 7bceb5369b1051b373cc2ca21e359bafcd8b435e..15266dc5d15ea0fffdd15e94f6c3c97cba12329f 100644
 --- a/ios/renderer/UnderlineRenderer.m
@@ -2411,7 +2575,7 @@ index e3630fb1bca2ab25ad4a7f1b12391f7203ae165c..4175787106a6651f811dd94c574acf56
  
  - (void)cleanupEntries
 diff --git a/ios/utils/HTMLGenerator.m b/ios/utils/HTMLGenerator.m
-index 34ee5c5f45e076bf3bdad87f2efb844b496d492e..4c88b06bad6da081d19e8004f6794f7bbad3904d 100644
+index 34ee5c5f45e076bf3bdad87f2efb844b496d492e..3e0cc4f2827d7dfe4860715aafbb045ccc21ed5d 100644
 --- a/ios/utils/HTMLGenerator.m
 +++ b/ios/utils/HTMLGenerator.m
 @@ -1,4 +1,5 @@
@@ -2431,6 +2595,15 @@ index 34ee5c5f45e076bf3bdad87f2efb844b496d492e..4c88b06bad6da081d19e8004f6794f7b
                              ENRMImageAttachment *img = (ENRMImageAttachment *)attachment;
                              if (img.imageURL) {
                                if (img.isInline) {
+@@ -509,6 +512,8 @@ static void generateInlineHTML(NSMutableString *html, NSAttributedString *attrib
+                           isBold = (traits & UIFontDescriptorTraitBold) != 0;
+                           isItalic = (traits & UIFontDescriptorTraitItalic) != 0;
+                         }
++                        isBold = isBold || attrs[StrongAttributeName];
++                        isItalic = isItalic || attrs[EmphasisAttributeName];
+ 
+                         if (linkAttr) {
+                           NSString *href =
 diff --git a/ios/utils/MarkdownAccessibilityElementBuilder.m b/ios/utils/MarkdownAccessibilityElementBuilder.m
 index d37c02f40496ad72f7fee52a53cf1fa1395607e2..a965ddc29c6b2bea513fb069bfb0fb3c5d4c3448 100644
 --- a/ios/utils/MarkdownAccessibilityElementBuilder.m
@@ -2451,16 +2624,28 @@ index d37c02f40496ad72f7fee52a53cf1fa1395607e2..a965ddc29c6b2bea513fb069bfb0fb3c
                                                 type:isImg ? ElementTypeImage : ElementTypeLink
                                                 text:label
 diff --git a/ios/utils/MarkdownExtractor.m b/ios/utils/MarkdownExtractor.m
-index fc1dd0dfcc2a676f7361405ff658b971de7619e7..7153e8d3478b6245f29511d9a6af06e2614fafd4 100644
+index fc1dd0dfcc2a676f7361405ff658b971de7619e7..d40027b8299ba923b98bf4d29dd9bb89353116f3 100644
 --- a/ios/utils/MarkdownExtractor.m
 +++ b/ios/utils/MarkdownExtractor.m
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,7 @@
  #import "MarkdownExtractor.h"
 +#import "ENRMReferenceAttachment.h"
  #import "BlockquoteBorder.h"
++#import "CodeBackground.h"
  #import "ENRMFeatureFlags.h"
  #import "ENRMImageAttachment.h"
-@@ -146,6 +147,10 @@ NSString *_Nullable extractMarkdownFromAttributedString(NSAttributedString *attr
+ #import "ENRMUIKit.h"
+@@ -18,6 +20,9 @@ typedef struct {
+   NSInteger blockquoteDepth; // -1 = not in blockquote
+   NSInteger listDepth;       // -1 = not in list
+   BOOL needsBlankLine;
++  NSUInteger openEmphasisEnd; // Where the last bold or italic run closed, 0 = none
++  BOOL openBold;
++  BOOL openItalic;
+ } ExtractionState;
+ 
+ #pragma mark - Helper Functions
+@@ -146,6 +151,10 @@ NSString *_Nullable extractMarkdownFromAttributedString(NSAttributedString *attr
  
                          // Images and Thematic Breaks
                          NSTextAttachment *attachment = attrs[NSAttachmentAttributeName];
@@ -2471,6 +2656,35 @@ index fc1dd0dfcc2a676f7361405ff658b971de7619e7..7153e8d3478b6245f29511d9a6af06e2
                          if ([attachment isKindOfClass:[ENRMImageAttachment class]]) {
                            ENRMImageAttachment *img = (ENRMImageAttachment *)attachment;
                            if (!img.imageURL)
+@@ -284,6 +293,9 @@ NSString *_Nullable extractMarkdownFromAttributedString(NSAttributedString *attr
+                         // Inline formatting
+                         BOOL isBold, isItalic, isMonospace;
+                         extractFontTraits(attrs, &isBold, &isItalic, &isMonospace);
++                        isBold = isBold || attrs[StrongAttributeName];
++                        isItalic = isItalic || attrs[EmphasisAttributeName];
++                        isMonospace = isMonospace || attrs[CodeAttributeName];
+ 
+                         NSNumber *strikethroughStyle = attrs[NSStrikethroughStyleAttributeName];
+                         BOOL isStrikethrough = (strikethroughStyle != nil && [strikethroughStyle integerValue] != 0);
+@@ -325,7 +337,18 @@ NSString *_Nullable extractMarkdownFromAttributedString(NSAttributedString *attr
+                           state.needsBlankLine = NO;
+                         }
+ 
++                        // Code splits bold or italic text into runs. Join them: "*a **`b`** c*" would read as bold code.
++                        BOOL hasEmphasis = (isBold || isItalic) && !linkURL;
++                        NSUInteger markerLength = (isBold ? 2 : 0) + (isItalic ? 1 : 0);
++                        if (hasEmphasis && state.openEmphasisEnd == result.length && result.length > 0 &&
++                            state.openBold == isBold && state.openItalic == isItalic) {
++                          [result deleteCharactersInRange:NSMakeRange(result.length - markerLength, markerLength)];
++                          segment = [segment substringFromIndex:markerLength];
++                        }
+                         [result appendString:segment];
++                        state.openEmphasisEnd = hasEmphasis ? result.length : 0;
++                        state.openBold = isBold;
++                        state.openItalic = isItalic;
+                       }];
+ 
+   // Flush remaining heading
 diff --git a/ios/utils/PasteboardUtils.m b/ios/utils/PasteboardUtils.m
 index c89ce549dfcc3caa2601fa7fd0e4a879374605ca..0382236686ebf32a44eb144877f163889755af8d 100644
 --- a/ios/utils/PasteboardUtils.m
@@ -5863,10 +6077,10 @@ index dea6f0d0c72697540e275bbb9d337d545b3641b7..f6ebd2ec71ff8d823b46115de1661860
 +  return { ...node, children };
  }
 diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
-index d638126817960c905d011e72fcc4d90531aa0410..b7a9772c132fc47681906dd398982933a6404259 100644
+index d638126817960c905d011e72fcc4d90531aa0410..eeb9a32f3f46aa90951ba189608004368d9aca3c 100644
 --- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
 +++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
-@@ -1,12 +1,15 @@
+@@ -1,12 +1,13 @@
  package com.swmansion.enriched.markdown.renderer
  
  import android.content.Context
@@ -5874,16 +6088,14 @@ index d638126817960c905d011e72fcc4d90531aa0410..b7a9772c132fc47681906dd398982933
 +import android.text.Spannable
  import android.text.SpannableStringBuilder
  import com.swmansion.enriched.markdown.parser.MarkdownASTNode
-+import com.swmansion.enriched.markdown.spans.CodeSpan
  import com.swmansion.enriched.markdown.spans.ImageSpan
-+import com.swmansion.enriched.markdown.spans.LinkSpan
  import com.swmansion.enriched.markdown.spans.MarginBottomSpan
  import com.swmansion.enriched.markdown.styles.StyleConfig
 +import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
  
  class Renderer {
    private var cachedFactory: RendererFactory? = null
-@@ -35,7 +38,7 @@ class Renderer {
+@@ -35,7 +36,7 @@ class Renderer {
      document: MarkdownASTNode,
      onLinkPress: ((String) -> Unit)? = null,
      onLinkLongPress: ((String) -> Unit)? = null,
@@ -5892,20 +6104,7 @@ index d638126817960c905d011e72fcc4d90531aa0410..b7a9772c132fc47681906dd398982933
      val factory =
        requireNotNull(cachedFactory) {
          "Renderer must be configured with a style before calling renderDocument."
-@@ -48,11 +51,21 @@ class Renderer {
-     val builder = SpannableStringBuilder()
- 
-     renderNode(document, builder, onLinkPress, onLinkLongPress, factory)
-+    // Keep the link's decoration and the code's font in both measurement and drawing.
-+    for (code in builder.getSpans(0, builder.length, CodeSpan::class.java)) {
-+      val start = builder.getSpanStart(code)
-+      val end = builder.getSpanEnd(code)
-+      if (builder.getSpans(start, end, LinkSpan::class.java).isEmpty()) continue
-+      val flags = builder.getSpanFlags(code)
-+      builder.removeSpan(code)
-+      builder.setSpan(code.withLinkColor(), start, end, flags)
-+    }
- 
+@@ -52,7 +53,8 @@ class Renderer {
      // Remove trailing margin from last block element
      removeTrailingMargin(builder)
  
@@ -6057,15 +6256,27 @@ new file mode 100644
 +  override fun toString(): String = buffer.toString()
 +}
 diff --git a/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt b/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
-index 24a42af9d2d2f1bf9980d62469ccf27fbc9a7039..a86e0c5641b8a0a4edc82662353c9b01bd97e619 100644
+index 24a42af9d2d2f1bf9980d62469ccf27fbc9a7039..c168d6634e8c96fdb842e6ab6961f2fadc993c82 100644
 --- a/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
 +++ b/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
-@@ -9,16 +9,19 @@ import com.swmansion.enriched.markdown.renderer.SpanStyleCache
- class CodeSpan(
+@@ -3,6 +3,8 @@ package com.swmansion.enriched.markdown.spans
+ import android.graphics.Typeface
+ import android.text.TextPaint
+ import android.text.style.MetricAffectingSpan
++import com.facebook.react.common.assets.ReactFontManager
++import com.facebook.react.views.text.ReactTypefaceUtils.parseFontWeight
+ import com.swmansion.enriched.markdown.renderer.BlockStyle
+ import com.swmansion.enriched.markdown.renderer.SpanStyleCache
+ 
+@@ -10,9 +12,14 @@ class CodeSpan(
    private val styleCache: SpanStyleCache,
    private val blockStyle: BlockStyle,
-+  private val linked: Boolean = false,
  ) : MetricAffectingSpan() {
++  private val hasBoldBlock = parseFontWeight(blockStyle.fontWeight) >= ReactFontManager.TypefaceStyle.BOLD
++
++  /** Code keeps its own font inside a link and takes only the link's color. */
++  var linked = false
++
    override fun updateDrawState(tp: TextPaint) {
      applyMonospacedFont(tp)
 -    tp.color = styleCache.codeColor
@@ -6073,11 +6284,430 @@ index 24a42af9d2d2f1bf9980d62469ccf27fbc9a7039..a86e0c5641b8a0a4edc82662353c9b01
    }
  
    override fun updateMeasureState(tp: TextPaint) {
-     applyMonospacedFont(tp)
-   }
+@@ -21,10 +28,13 @@ class CodeSpan(
  
-+  fun withLinkColor(): CodeSpan = CodeSpan(styleCache, blockStyle, linked = true)
-+
    private fun applyMonospacedFont(paint: TextPaint) {
      paint.textSize = if (styleCache.codeFontSize > 0) styleCache.codeFontSize else blockStyle.fontSize
-     val preservedStyle = (paint.typeface?.style ?: 0) and (Typeface.BOLD or Typeface.ITALIC)
+-    val preservedStyle = (paint.typeface?.style ?: 0) and (Typeface.BOLD or Typeface.ITALIC)
++    // A "normal" bold or italic style picks a separate font face, which code does not inherit.
++    var preservedStyle = (paint.typeface?.style ?: 0) and (Typeface.BOLD or Typeface.ITALIC)
++    if (styleCache.strongFontWeight == "normal" && !hasBoldBlock) preservedStyle = preservedStyle and Typeface.BOLD.inv()
++    if (styleCache.emphasisFontStyle == "normal") preservedStyle = preservedStyle and Typeface.ITALIC.inv()
+     paint.typeface =
+       if (styleCache.codeFontFamily.isNotEmpty()) {
+-        SpanStyleCache.getTypeface(styleCache.codeFontFamily, preservedStyle)
++        styleCache.getTypeface(styleCache.codeFontFamily, preservedStyle)
+       } else {
+         SpanStyleCache.getMonospaceTypeface(preservedStyle)
+       }
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/BlockquoteRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/BlockquoteRenderer.kt
+index 5389284fdbe805a7500929cac2e96998be0a3b36..911b330d5d0b387e1c3e01741273b7d52080ddb1 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/BlockquoteRenderer.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/BlockquoteRenderer.kt
+@@ -3,6 +3,7 @@ package com.swmansion.enriched.markdown.renderer
+ import android.text.SpannableStringBuilder
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.spans.BlockquoteSpan
++import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_BASE_FONT
+ import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
+ import com.swmansion.enriched.markdown.utils.text.span.applyMarginBottom
+ import com.swmansion.enriched.markdown.utils.text.span.applyMarginTop
+@@ -50,7 +51,7 @@ class BlockquoteRenderer(
+       BlockquoteSpan(style, depth, factory.context, factory.styleCache),
+       start,
+       end,
+-      SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE,
++      SPAN_FLAGS_BASE_FONT,
+     )
+ 
+     // Apply styling only to segments that are NOT nested quotes
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/CodeBlockRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/CodeBlockRenderer.kt
+index afb64ce27877d716e9ca2be1aec2a30a412f877f..96d462bf45edc68003bcebdc597c1c0a84e89c0a 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/CodeBlockRenderer.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/CodeBlockRenderer.kt
+@@ -7,6 +7,7 @@ import android.text.style.LineHeightSpan
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.spans.CodeBlockSpan
+ import com.swmansion.enriched.markdown.spans.MarginBottomSpan
++import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_BASE_FONT
+ import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
+ import com.swmansion.enriched.markdown.utils.text.span.applyMarginTop
+ 
+@@ -47,7 +48,7 @@ class CodeBlockRenderer(
+       CodeBlockSpan(style, factory.context, factory.styleCache),
+       contentStart,
+       end,
+-      SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE,
++      SPAN_FLAGS_BASE_FONT,
+     )
+ 
+     // Apply vertical padding via line height manipulation
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/EmphasisRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/EmphasisRenderer.kt
+index 8029d2d06630611e337e8ee5e9dce44682b1bf75..4e1c160d1af0ff42011e7f6149bb3fb5d90a9adf 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/EmphasisRenderer.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/EmphasisRenderer.kt
+@@ -3,7 +3,7 @@ package com.swmansion.enriched.markdown.renderer
+ import android.text.SpannableStringBuilder
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.spans.EmphasisSpan
+-import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
++import com.swmansion.enriched.markdown.utils.text.span.setInlineFontSpan
+ 
+ class EmphasisRenderer(
+   private val config: RendererConfig,
+@@ -16,12 +16,7 @@ class EmphasisRenderer(
+     factory: RendererFactory,
+   ) {
+     factory.renderWithSpan(builder, { factory.renderChildren(node, builder, onLinkPress, onLinkLongPress) }) { start, end, blockStyle ->
+-      builder.setSpan(
+-        EmphasisSpan(factory.styleCache, blockStyle),
+-        start,
+-        end,
+-        SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE,
+-      )
++      builder.setInlineFontSpan(EmphasisSpan(factory.styleCache, blockStyle), start, end)
+     }
+   }
+ }
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/HeadingRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/HeadingRenderer.kt
+index 39e7a3978f83117cee4009604af3b336f2db0b66..e796bb409f68342fe669dc4ab7d854519459eff1 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/HeadingRenderer.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/HeadingRenderer.kt
+@@ -4,6 +4,7 @@ import android.text.SpannableStringBuilder
+ import android.text.style.AlignmentSpan
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.spans.HeadingSpan
++import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_BASE_FONT
+ import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
+ import com.swmansion.enriched.markdown.utils.text.span.applyMarginBottom
+ import com.swmansion.enriched.markdown.utils.text.span.applyMarginTop
+@@ -43,7 +44,7 @@ class HeadingRenderer(
+         ),
+         start,
+         end,
+-        SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE,
++        SPAN_FLAGS_BASE_FONT,
+       )
+ 
+       builder.setSpan(
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListItemRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListItemRenderer.kt
+index 66f11def6ed76ce97ee909e6cd911a861c39ac23..5c7b5b4f37a34a7a658d0843899b4608b8fa7852 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListItemRenderer.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListItemRenderer.kt
+@@ -8,6 +8,7 @@ import com.swmansion.enriched.markdown.spans.BaseListSpan
+ import com.swmansion.enriched.markdown.spans.OrderedListSpan
+ import com.swmansion.enriched.markdown.spans.TaskListSpan
+ import com.swmansion.enriched.markdown.spans.UnorderedListSpan
++import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_BASE_FONT
+ import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
+ 
+ class ListItemRenderer(
+@@ -70,7 +71,7 @@ class ListItemRenderer(
+         }
+       }
+ 
+-    builder.setSpan(span, start, itemEnd, SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE)
++    builder.setSpan(span, start, itemEnd, SPAN_FLAGS_BASE_FONT)
+ 
+     if (isTask && isChecked) {
+       applyCheckedDecorations(builder, start, itemEnd, depth)
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/SpanStyleCache.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/SpanStyleCache.kt
+index 8379c63a5ee36d54f393f31f185709c75912b953..a188a72cd2fc0c8efe96aa2e3081341a0a5623d4 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/SpanStyleCache.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/SpanStyleCache.kt
+@@ -1,12 +1,15 @@
+ package com.swmansion.enriched.markdown.renderer
+ 
+ import android.graphics.Typeface
++import com.facebook.react.common.assets.ReactFontManager
+ import com.swmansion.enriched.markdown.styles.StyleConfig
+ 
+ /** Shared style cache for spans to avoid redundant calculations. */
+ class SpanStyleCache(
+   style: StyleConfig,
+ ) {
++  private val assets = style.assets
++
+   // Colors to preserve when applying inline styles (links, code, strong, emphasis)
+   val colorsToPreserve: IntArray = buildColorsToPreserve(style)
+ 
+@@ -63,36 +66,19 @@ class SpanStyleCache(
+       currentColor
+     }
+ 
++  /** Resolves fonts the app loaded at runtime, which Typeface.create(name) does not know. */
++  fun getTypeface(
++    fontFamily: String,
++    style: Int,
++  ): Typeface {
++    // Not cached here: React's font manager caches, and replaces an entry when the app loads that font.
++    val base = ReactFontManager.getInstance().getTypeface(fontFamily, Typeface.NORMAL, assets)
++    return if (style == Typeface.NORMAL) base else Typeface.create(base, style)
++  }
++
+   companion object {
+     private val typefaceCache = mutableMapOf<String, Typeface>()
+ 
+-    /** Cached typeface for font family + style (BOLD, ITALIC, BOLD_ITALIC) */
+-    fun getTypeface(
+-      fontFamily: String,
+-      style: Int,
+-    ): Typeface =
+-      typefaceCache.getOrPut("$fontFamily|$style") {
+-        val base =
+-          fontFamily
+-            .takeIf { it.isNotEmpty() }
+-            ?.let { Typeface.create(it, Typeface.NORMAL) }
+-            ?: Typeface.DEFAULT
+-        Typeface.create(base, style)
+-      }
+-
+-    /** Cached typeface using weight string (e.g., "bold", "700") */
+-    fun getTypefaceWithWeight(
+-      fontFamily: String,
+-      fontWeight: String,
+-    ): Typeface {
+-      val style =
+-        when (fontWeight.lowercase()) {
+-          "bold", "700", "800", "900" -> Typeface.BOLD
+-          else -> Typeface.NORMAL
+-        }
+-      return getTypeface(fontFamily, style)
+-    }
+-
+     /** Cached monospace typeface preserving bold/italic */
+     fun getMonospaceTypeface(currentStyle: Int): Typeface =
+       typefaceCache.getOrPut("monospace|$currentStyle") {
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/StrongRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/StrongRenderer.kt
+index 584d79be15b688d32ada1c15fc1f7870dc5baf07..d61016ad639d8ceca7a69cff71f482dbed2bb04b 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/StrongRenderer.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/StrongRenderer.kt
+@@ -3,7 +3,7 @@ package com.swmansion.enriched.markdown.renderer
+ import android.text.SpannableStringBuilder
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.spans.StrongSpan
+-import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
++import com.swmansion.enriched.markdown.utils.text.span.setInlineFontSpan
+ 
+ class StrongRenderer(
+   private val config: RendererConfig,
+@@ -16,12 +16,7 @@ class StrongRenderer(
+     factory: RendererFactory,
+   ) {
+     factory.renderWithSpan(builder, { factory.renderChildren(node, builder, onLinkPress, onLinkLongPress) }) { start, end, blockStyle ->
+-      builder.setSpan(
+-        StrongSpan(factory.styleCache, blockStyle),
+-        start,
+-        end,
+-        SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE,
+-      )
++      builder.setInlineFontSpan(StrongSpan(factory.styleCache, blockStyle), start, end)
+     }
+   }
+ }
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/TextRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/TextRenderer.kt
+index 54e324ea8cd26a7186d3308924bc33cecf6a937b..0767ecd3221f13a0d953c0e75b1ecb9abbbfda08 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/TextRenderer.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/TextRenderer.kt
+@@ -3,7 +3,7 @@ package com.swmansion.enriched.markdown.renderer
+ import android.text.SpannableStringBuilder
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.spans.TextSpan
+-import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
++import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_BASE_FONT
+ 
+ class TextRenderer : NodeRenderer {
+   override fun render(
+@@ -23,7 +23,7 @@ class TextRenderer : NodeRenderer {
+         TextSpan(blockStyle, factory.context),
+         start,
+         end,
+-        SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE,
++        SPAN_FLAGS_BASE_FONT,
+       )
+     }
+   }
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/spans/EmphasisSpan.kt b/android/src/main/java/com/swmansion/enriched/markdown/spans/EmphasisSpan.kt
+index f923fda33421097011945abbbffe143cbd6855ed..aae0f869106f19e66036d6a95e0629ddf7b8fc02 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/spans/EmphasisSpan.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/spans/EmphasisSpan.kt
+@@ -27,7 +27,7 @@ class EmphasisSpan(
+     tp.typeface =
+       if (styleCache.emphasisFontFamily.isNotEmpty()) {
+         val resolvedStyle = if (styleCache.emphasisFontStyle == "normal") Typeface.NORMAL else style
+-        SpanStyleCache.getTypeface(styleCache.emphasisFontFamily, resolvedStyle)
++        styleCache.getTypeface(styleCache.emphasisFontFamily, resolvedStyle)
+       } else if (styleCache.emphasisFontStyle == "normal") {
+         currentTypeface
+       } else {
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/spans/StrongSpan.kt b/android/src/main/java/com/swmansion/enriched/markdown/spans/StrongSpan.kt
+index 9238c8fa624992cb917740c7525a304d042d837e..f14efc813aa04eb96538a323d7d4d16c56969a3d 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/spans/StrongSpan.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/spans/StrongSpan.kt
+@@ -31,7 +31,7 @@ class StrongSpan(
+     tp.typeface =
+       if (styleCache.strongFontFamily.isNotEmpty()) {
+         val resolvedStyle = if (styleCache.strongFontWeight == "normal") Typeface.NORMAL else style
+-        SpanStyleCache.getTypeface(styleCache.strongFontFamily, resolvedStyle)
++        styleCache.getTypeface(styleCache.strongFontFamily, resolvedStyle)
+       } else {
+         Typeface.create(currentTypeface, style)
+       }
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/styles/StyleConfig.kt b/android/src/main/java/com/swmansion/enriched/markdown/styles/StyleConfig.kt
+index a851ac9adda945aa17d23e4d11aa7c1c2f27c40b..705d625a7230131c715f1025dfb557ea93bdd8c4 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/styles/StyleConfig.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/styles/StyleConfig.kt
+@@ -20,7 +20,7 @@ class StyleConfig(
+   maxFontSizeMultiplier: Float,
+ ) {
+   private val styleParser = StyleParser(context, allowFontScaling, maxFontSizeMultiplier)
+-  private val assets: AssetManager = context.assets
++  internal val assets: AssetManager = context.assets
+ 
+   private var paragraphStyleOverride: ParagraphStyle? = null
+ 
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/interaction/TaskListTapUtils.kt b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/interaction/TaskListTapUtils.kt
+index 62760c7171db3e2d56714a0c77017cd896732a9d..461e29c82049919c0007c4120e75e9f2627ee02c 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/interaction/TaskListTapUtils.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/interaction/TaskListTapUtils.kt
+@@ -10,6 +10,7 @@ import com.swmansion.enriched.markdown.renderer.SpanStyleCache
+ import com.swmansion.enriched.markdown.spans.BaseListSpan
+ import com.swmansion.enriched.markdown.spans.TaskListSpan
+ import com.swmansion.enriched.markdown.styles.StyleConfig
++import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_BASE_FONT
+ import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
+ 
+ data class TaskListHitTestResult(
+@@ -129,7 +130,7 @@ object TaskListTapUtils {
+       )
+ 
+     spannable.removeSpan(targetSpan)
+-    spannable.setSpan(newTaskSpan, spanStart, spanEnd, SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE)
++    spannable.setSpan(newTaskSpan, spanStart, spanEnd, SPAN_FLAGS_BASE_FONT)
+ 
+     val verifySpans = spannable.getSpans(spanStart, spanEnd, TaskListSpan::class.java)
+     val verifySpan = verifySpans.firstOrNull { it.taskIndex == targetIndex }
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/span/SpanFlags.kt b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/span/SpanFlags.kt
+index b8e9a3483692e228c842081b7ccecb2a022a836c..aa3e5d53f97e9ecb5c360ac2ed7de78b304cb151 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/span/SpanFlags.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/span/SpanFlags.kt
+@@ -1,5 +1,28 @@
+ package com.swmansion.enriched.markdown.utils.text.span
+ 
+ import android.text.SpannableString
++import android.text.SpannableStringBuilder
++import android.text.Spanned
++import android.text.style.MetricAffectingSpan
++import com.swmansion.enriched.markdown.spans.EmphasisSpan
++import com.swmansion.enriched.markdown.spans.StrongSpan
+ 
+ const val SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE = SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE
++
++/*
++ * Android applies higher-priority spans first, so the innermost element's font must have the lowest:
++ * block and link, then bold and italic from the outside in, then code at the default priority.
++ */
++const val SPAN_FLAGS_BASE_FONT = SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE or (3 shl Spanned.SPAN_PRIORITY_SHIFT)
++
++fun SpannableStringBuilder.setInlineFontSpan(
++  span: MetricAffectingSpan,
++  start: Int,
++  end: Int,
++) {
++  val wrapsInlineFont =
++    getSpans(start, end, StrongSpan::class.java).isNotEmpty() ||
++      getSpans(start, end, EmphasisSpan::class.java).isNotEmpty()
++  val priority = if (wrapsInlineFont) 2 else 1
++  setSpan(span, start, end, SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE or (priority shl Spanned.SPAN_PRIORITY_SHIFT))
++}
+diff --git a/ios/utils/RuntimeKeys.h b/ios/utils/RuntimeKeys.h
+index 5e1bef5e1491ffd643ed17a7a2b93d172717bdb4..070c9f27284ec74840e7b59f7a113081ef293137 100644
+--- a/ios/utils/RuntimeKeys.h
++++ b/ios/utils/RuntimeKeys.h
+@@ -35,4 +35,8 @@ extern void *kCodeBlockBackgroundKey;
+ // Custom attribute keys for markdown type tracking (used for Copy Markdown)
+ extern NSString *const MarkdownTypeAttributeName;
+ 
++// Bold and italic ranges. Copying reads these because code inside them keeps its own font.
++extern NSString *const StrongAttributeName;
++extern NSString *const EmphasisAttributeName;
++
+ NS_ASSUME_NONNULL_END
+diff --git a/ios/utils/RuntimeKeys.m b/ios/utils/RuntimeKeys.m
+index 02ae3e9051c0e2bf9dcd3aa42d66064dc2d7bed3..b8847707566e8252ca46fa89abb196be062fcc17 100644
+--- a/ios/utils/RuntimeKeys.m
++++ b/ios/utils/RuntimeKeys.m
+@@ -9,3 +9,5 @@ void *kCodeBlockBackgroundKey = &kCodeBlockBackgroundKey;
+ 
+ // Custom attribute for markdown type tracking
+ NSString *const MarkdownTypeAttributeName = @"MarkdownType";
++NSString *const StrongAttributeName = @"Strong";
++NSString *const EmphasisAttributeName = @"Emphasis";
+diff --git a/ios/EnrichedMarkdown.h b/ios/EnrichedMarkdown.h
+index 97b03c6bc4c2a5a2852456efca5296e9b3134595..1b08d394714978d0971ba7ea4b7d8cbd624876c8 100644
+--- a/ios/EnrichedMarkdown.h
++++ b/ios/EnrichedMarkdown.h
+@@ -11,7 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
+ @property (nonatomic, strong) StyleConfig *config;
+ - (CGSize)measureSize:(CGFloat)maxWidth;
+ - (void)renderMarkdownSynchronously:(NSString *)markdownString;
+-- (BOOL)hasRenderedMarkdown:(NSString *)markdown;
++- (BOOL)hasRenderedContent:(size_t)fingerprint;
+ @end
+ 
+ NS_ASSUME_NONNULL_END
+diff --git a/ios/EnrichedMarkdownText.h b/ios/EnrichedMarkdownText.h
+index 8ea17f2dd6ff1e7226d5b0b9b57a6050e4159cde..9f5e7aed9eab8a76f50988ad316ceb2c9d03cd74 100644
+--- a/ios/EnrichedMarkdownText.h
++++ b/ios/EnrichedMarkdownText.h
+@@ -11,7 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
+ @property (nonatomic, strong) StyleConfig *config;
+ - (CGSize)measureSize:(CGFloat)maxWidth;
+ - (void)renderMarkdownSynchronously:(NSString *)markdownString;
+-- (BOOL)hasRenderedMarkdown:(NSString *)markdown;
++- (BOOL)hasRenderedContent:(size_t)fingerprint;
+ @end
+ 
+ NS_ASSUME_NONNULL_END
+diff --git a/ios/internals/EnrichedMarkdownShadowNode.mm b/ios/internals/EnrichedMarkdownShadowNode.mm
+index 48f0dcd866d7ca9af6267069709225d4501d9398..054bb6753d3249308bffb398754980ab69857f3a 100644
+--- a/ios/internals/EnrichedMarkdownShadowNode.mm
++++ b/ios/internals/EnrichedMarkdownShadowNode.mm
+@@ -76,12 +76,14 @@ Size EnrichedMarkdownShadowNode::measureContent(const LayoutContext &layoutConte
+       (RCTInternalGenericWeakWrapper *)unwrapManagedObject(getStateData().getComponentViewRef());
+   EnrichedMarkdown *view = weakWrapper ? (EnrichedMarkdown *)weakWrapper.object : nil;
+ 
+-  NSString *currentMarkdown = typedProps.markdown.empty() ? nil : @(typedProps.markdown.c_str());
++  // The mounted view can still show the previous style here; caching its size would pin the old height.
++  const size_t fingerprint =
++      renderedContentFingerprint(buildMeasurementCacheKey(typedProps, maxWidth, fontScale, MarkdownFlavor::GitHub));
+ 
+   __block CGSize size;
+ 
+   void (^measureBlock)(void) = ^{
+-    if (view && [view hasRenderedMarkdown:currentMarkdown]) {
++    if (view && [view hasRenderedContent:fingerprint]) {
+       size = [view measureSize:maxWidth];
+     } else {
+       EnrichedMarkdown *mockView = setupMockEnrichedMarkdown_(maxWidth);
+diff --git a/ios/internals/EnrichedMarkdownTextShadowNode.mm b/ios/internals/EnrichedMarkdownTextShadowNode.mm
+index 417c39d676a5cf05c30c41a52b4b32402328454c..895af6e304b1c874fcb1dfec2a822e17a309d30d 100644
+--- a/ios/internals/EnrichedMarkdownTextShadowNode.mm
++++ b/ios/internals/EnrichedMarkdownTextShadowNode.mm
+@@ -79,12 +79,14 @@ Size EnrichedMarkdownTextShadowNode::measureContent(const LayoutContext &layoutC
+       (RCTInternalGenericWeakWrapper *)unwrapManagedObject(getStateData().getComponentViewRef());
+   EnrichedMarkdownText *view = weakWrapper ? (EnrichedMarkdownText *)weakWrapper.object : nil;
+ 
+-  NSString *currentMarkdown = typedProps.markdown.empty() ? nil : @(typedProps.markdown.c_str());
++  // The mounted view can still show the previous style here; caching its size would pin the old height.
++  const size_t fingerprint =
++      renderedContentFingerprint(buildMeasurementCacheKey(typedProps, maxWidth, fontScale, MarkdownFlavor::CommonMark));
+ 
+   __block CGSize size;
+ 
+   void (^measureBlock)(void) = ^{
+-    if (view && [view hasRenderedMarkdown:currentMarkdown]) {
++    if (view && [view hasRenderedContent:fingerprint]) {
+       size = [view measureSize:maxWidth];
+     } else {
+       EnrichedMarkdownText *mockView = setupMockEnrichedMarkdownText_(maxWidth);
