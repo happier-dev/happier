@@ -850,3 +850,42 @@ it('carries unresolved native Event intent through sentence history and the full
     expect(home.creates).toEqual([]);
     expect(home.automations.creates).toEqual([]);
 });
+
+it('opens a trigger\u2019s options inside the wide web Quick Sentence, never beneath it', async () => {
+    const home = await sourceHome();
+    const { Platform } = await import('react-native');
+    const { OverlayPortalHost, OverlayPortalProvider } = await import('@/components/ui/popover/OverlayPortal');
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const restorePopover = withPopoverWebGlobals();
+    const platform = Platform.OS;
+    // Wide web: the builder hangs in the document body (here without a document it renders in place), above the
+    // screen's overlay host that this provider stands for.
+    Object.assign(Platform, { OS: 'web' });
+    try {
+        const screen = await renderScreen(<OverlayPortalProvider>
+            <WorkflowSentenceBuilder anchorRef={createRef<View>()} intent={{ name: 'Nightly', trigger }}
+                accountLifetime={home.lifetime} onRequestClose={() => {}} />
+            <OverlayPortalHost />
+        </OverlayPortalProvider>, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            const chip = screen.findAll(node => typeof node.props.testID === 'string'
+                && /^workflow-builder-sentence-trigger:.+-detail$/.test(node.props.testID))[0];
+            expect(chip).toBeDefined();
+            await screen.pressByTestIdAsync(chip!.props.testID);
+            const options = screen.findHostByTestId(`${chip!.props.testID}-step-io`);
+            expect(options).not.toBeNull();
+            const ancestors: string[] = [];
+            for (let node = options!.parent; node !== null; node = node.parent) {
+                if (typeof node.props.testID === 'string') ancestors.push(node.props.testID);
+            }
+            expect(ancestors).toContain('workflow-builder');
+        } finally { await screen.unmount(); }
+    } finally {
+        Object.assign(Platform, { OS: platform });
+        restorePopover();
+    }
+});

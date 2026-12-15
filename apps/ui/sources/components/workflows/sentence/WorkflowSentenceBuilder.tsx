@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -13,6 +13,7 @@ import {
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
 import { Popover } from '@/components/ui/popover/Popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -317,6 +318,7 @@ function WorkflowSentenceBuilderBody(
       }
     >
       <View testID={TEST_ID} style={styles.body}>
+        <BuilderOverlayLayer own={Platform.OS === 'web' && !props.sheet}>
         {/* The title names what is automated, on a phone's sheet too (lab round 1116c pop-v-*-390). */}
         <Text testID={`${TEST_ID}-title`} style={styles.title}>
           {builderTitle(props.resourceName)}
@@ -408,8 +410,24 @@ function WorkflowSentenceBuilderBody(
             />
           )}
         </WorkflowEventValueContext.Provider>
+        </BuilderOverlayLayer>
       </View>
     </FloatingOverlay>
+  );
+}
+
+/**
+ * On wide web the builder hangs from its anchor in the document body, above the screen's overlay host, so a
+ * trigger's options would open beneath it. There the builder hosts its own nested surfaces, in the box the step
+ * options use. A phone sheet (a dialog layer) and native popovers (in the screen's host) already stack them above.
+ */
+function BuilderOverlayLayer(props: Readonly<{ own: boolean; children: React.ReactNode }>): React.ReactElement {
+  if (!props.own) return <>{props.children}</>;
+  return (
+    <OverlayPortalProvider>
+      {props.children}
+      <OverlayPortalHost />
+    </OverlayPortalProvider>
   );
 }
 
