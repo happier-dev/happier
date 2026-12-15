@@ -109,7 +109,7 @@ describe('CLI private label Account boundary', () => {
     await expect(actionOpen({ binding, label, readPolicy: { kind: 'team-resource' } }, { surface: 'cli' }))
       .resolves.toBe(input.value);
     await expect(prepareCliPrivateLabel({ ...input, homeId: 'srv_00000000000000000000000000000000' }))
-      .rejects.toMatchObject({ code: 'private_label_unavailable' });
+      .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
   });
 
   it('forwards the owner-established policy: stale Account Plain is unavailable while Team Plain remains readable', async () => {

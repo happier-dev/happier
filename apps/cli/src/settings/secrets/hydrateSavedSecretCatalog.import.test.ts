@@ -174,15 +174,18 @@ describe('SavedSecret material-demand legacy import', () => {
     const resourceRef = `happier:shared-secret:v1:${resourceId}`;
     const opaqueFixture = opaquePreset && ownerRecipient ? await (async () => {
       const { recipient } = ownerRecipient;
-      const source = await sealManagedMachinePresetContentV1({ presetId: 'opaque-preset', mode: 'e2ee',
+      const sealPreset = (seed: number) => sealManagedMachinePresetContentV1({ presetId: 'opaque-preset', mode: 'e2ee',
         homeId: 'srv_inline_home', actor: { accountId: 'inline-account', readXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials) },
         content: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'Opaque source preset',
           setup: { secretRefs: { v: 1, bindings: { TOKEN: { ref: originalSecret.id } } } } }),
-        recipientCensus: [recipient], randomBytes: length => new Uint8Array(length).fill(61) });
+        recipientCensus: [recipient], randomBytes: length => new Uint8Array(length).fill(seed) });
+      const source = await sealPreset(61);
       const preset = ManagedMachinePresetV1Schema.parse({ id: 'opaque-preset', homeId: 'srv_inline_home', revision: 2,
         owner: { kind: 'account', accountId: 'inline-account' }, contentEncryptionMode: 'e2ee', content: source.content,
         recipients: origin === 'opaque-unavailable' ? [] : source.recipients });
-      const projection = projectManagedMachinePresetForRecipientV1({ content: source.content, recipients: source.recipients,
+      // A retained Machine snapshot has its own key, independent of the live preset.
+      const retained = await sealPreset(62);
+      const projection = projectManagedMachinePresetForRecipientV1({ content: retained.content, recipients: retained.recipients,
         recipientAccountId: 'inline-account' });
       if (projection === null) throw new Error('fixture_missing_opaque_projection');
       const snapshot = ManagedOpaquePresetReadV1Schema.parse({

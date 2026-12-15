@@ -703,22 +703,9 @@ export function createManagedMachinePresetSavedSecretSourceReferenceRewriteV1(
   }
 }
 
-export type ManagedMachinePresetSavedSecretReferenceRewriteCreateParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      projection: unknown;
-      rewrites: readonly ManagedMachinePresetSavedSecretReferenceRewriteV1[];
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      projection: unknown;
-      accountId: string;
-      accountKey: Uint8Array;
-      rewrites: readonly ManagedMachinePresetSavedSecretReferenceRewriteV1[];
-      randomBytes: (length: number) => Uint8Array;
-    }>;
+export type ManagedMachinePresetSavedSecretReferenceRewriteCreateParamsV1 = ManagedMachinePresetProjectedWriteV1 & Readonly<{
+  rewrites: readonly ManagedMachinePresetSavedSecretReferenceRewriteV1[];
+}>;
 
 /**
  * Re-encrypt a retained snapshot after Saved Secret promotion using its exact
@@ -730,33 +717,11 @@ export function createManagedMachinePresetSavedSecretReferenceRewriteV1(
   params: ManagedMachinePresetSavedSecretReferenceRewriteCreateParamsV1,
 ): ManagedMachinePresetLaunchNameOverrideV1 | null {
   try {
-    const projection = ManagedMachinePresetRecipientProjectionV1Schema.safeParse(params.projection);
-    if (!projection.success || !hasStoredContentTagForMode(projection.data.content, params.mode)) return null;
-    const replace = (content: ManagedMachinePresetContentV1) => rewriteManagedMachinePresetSavedSecretReferencesV1({
-      content,
-      rewrites: params.rewrites,
-    });
-    if (params.mode === 'plain') {
-      const content = replaceManagedMachinePresetExistingContentV1({
-        presetId: params.presetId,
-        mode: 'plain',
-        content: projection.data.content,
-        replace,
-      });
-      return content === null ? null : ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content });
-    }
-    if (projection.data.content.t !== 'encrypted' || projection.data.recipientEnvelope === null) return null;
-    const content = replaceManagedMachinePresetExistingContentV1({
-      presetId: params.presetId,
-      mode: 'e2ee',
-      content: projection.data.content,
-      recipients: [{ accountId: params.accountId, envelope: projection.data.recipientEnvelope }],
-      accountId: params.accountId,
-      accountKey: params.accountKey,
-      randomBytes: params.randomBytes,
-      replace,
-    });
-    return content === null ? null : ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content });
+    return createProjectedManagedMachinePresetOverride(params, custody =>
+      replaceManagedMachinePresetExistingContentV1({
+        ...custody,
+        replace: content => rewriteManagedMachinePresetSavedSecretReferencesV1({ content, rewrites: params.rewrites }),
+      }));
   } catch {
     return null;
   }

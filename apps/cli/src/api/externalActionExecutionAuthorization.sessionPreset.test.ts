@@ -11,6 +11,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { dispatchOriginalAccountAction } from './externalActionExecutionAuthorization';
 import { prepareSessionHandoffRequesterBootstrap } from '@/session/handoff/prepareSessionHandoffRequesterBootstrap';
 
@@ -106,6 +107,9 @@ it.each([
     const path = new URL(String(url)).pathname;
     requests.push(path);
     if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+    if (path === '/v1/account/encryption/currentness' && mode === 'e2ee' && presetBacked) {
+      return createAccountEncryptionCurrentnessRequestFixture(credentials)();
+    }
     if (path === `/v1/machines/${controller.machineId}`) {
       // Home uses the same exact read response for missing and inaccessible Machines.
       if (targetState === 'hidden') return { status: 404, data: { error: 'Machine not found' } };
@@ -130,6 +134,9 @@ it.each([
         ...(request.envelope.v === 2 && request.envelope.machineRuntimeDemand ? { machineRuntimeDemand: request.envelope.machineRuntimeDemand } : {}) } }) };
     expect(path).toBe('/v1/actions/session.spawn_new');
     if (!request.executionAuthorization) throw new Error('Expected Home-admitted Session root');
+    expect(request.executionAuthorization.binding).toMatchObject({ accountId: 'member', custodianAccountId: 'company',
+      sessionPresetAcquisition: acquisition });
+    expect(request.envelope.v).toBe(mode === 'e2ee' ? 2 : 1);
     const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: controller.machineId, installationId: controller.installationId,
       serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true });
@@ -147,13 +154,16 @@ it.each([
   const result = await dispatchOriginalAccountAction({ actionId: 'session.spawn_new', input, requestId: binding.requestId,
     target, credentials, serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'srv_home', invocation });
   if (!presetBacked) {
-    expect(result).toMatchObject({ ok: false, errorCode: targetState === 'hidden' ? 'admission_unavailable' : 'machine_offline' });
+    const errorCode = targetState === 'hidden' ? 'access_denied' : 'machine_offline';
+    expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false,
+      failureCause: { phase: 'dispatch.machine_selection', errorCode } });
     if (result.ok) throw new Error('Expected Machine refusal');
     expect(result.details).toEqual(targetState === 'hidden' ? undefined : { machineId: controller.machineId });
     expect(requests.some(path => path.endsWith('/execution-authorization'))).toBe(false);
     expect(requests).not.toContain('/v1/actions/session.spawn_new');
     return;
   }
-  expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created',
+    artifactId: 'session-review', actionId: 'session.spawn_new' } });
   expect(requests.filter(path => path.includes('/machines/') || path.includes('/pools/'))).toEqual([]);
 });

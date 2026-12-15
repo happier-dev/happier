@@ -13,6 +13,7 @@ import {
   createManagedMachinePresetSavedSecretReferenceRewriteV1,
   projectManagedMachinePresetForRecipientV1,
   rewriteManagedMachinePresetSavedSecretReferencesV1,
+  withManagedMachinePresetRecipientDataKeyV1,
   type ManagedMachinePresetContentV1,
   type ManagedMachinePresetRecipientProjectionV1,
   type ManagedMachinePresetSavedSecretReferenceRewriteV1,
@@ -342,20 +343,18 @@ export async function prepareManagedMachinePresetSavedSecretPromotionRewritesV1(
       if (rewritten === null) { snapshotUnavailable = true; return 'unavailable'; }
       if (sameStrictJsonValue(opened, rewritten)) return 'unchanged';
 
+      const snapshot = { presetId: machine.preset.id, projection: presetContent, rewrites: params.rewrites };
       const replacement = mode === 'plain'
-        ? createManagedMachinePresetSavedSecretReferenceRewriteV1({
-          presetId: machine.preset.id, mode: 'plain', projection: presetContent, rewrites: params.rewrites,
-        })
-        : await params.reader.withE2eeAccountKey(key => {
-          try {
-            return createManagedMachinePresetSavedSecretReferenceRewriteV1({
-              presetId: machine.preset.id, mode: 'e2ee', projection: presetContent, rewrites: params.rewrites,
-              accountId: key.accountId, accountKey: key.accountKey, randomBytes: params.randomBytes,
-            });
-          } catch {
-            return null;
-          }
-        });
+        ? createManagedMachinePresetSavedSecretReferenceRewriteV1({ ...snapshot, mode })
+        : params.reader.openE2eeDataKey
+          ? await withManagedMachinePresetRecipientDataKeyV1({
+            projection: presetContent, openDataKey: params.reader.openE2eeDataKey,
+          }, dataKey => createManagedMachinePresetSavedSecretReferenceRewriteV1({
+            ...snapshot, mode, dataKey, randomBytes: params.randomBytes,
+          }))
+          : await params.reader.withE2eeAccountKey(key => createManagedMachinePresetSavedSecretReferenceRewriteV1({
+            ...snapshot, mode, ...key, randomBytes: params.randomBytes,
+          }));
       throwIfAborted(params.signal);
       if (replacement === null) { snapshotUnavailable = true; return 'unavailable'; }
       return {
