@@ -256,6 +256,33 @@ export async function isSystemdUserResourceGovernorReady(params: Readonly<{
   return read;
 }
 
+type SystemdUserManager = NonNullable<Awaited<ReturnType<typeof readSystemdUserManager>>>;
+let hostSystemdUserManager: Readonly<{ identity: string; result: Promise<SystemdUserManager | null> }> | undefined;
+
+/**
+ * A manager keeps its control group for its lifetime, and each manager binds its own control
+ * socket. Launches therefore ask again only when that socket changes; starting `systemctl` before
+ * every launch doubled the daemon's process starts.
+ */
+async function readLaunchSystemdUserManager(params: Readonly<{
+  environment: NodeJS.ProcessEnv;
+  execFile?: SystemdUserResourceGovernorExecFile;
+}>): Promise<SystemdUserManager | null> {
+  const runtimeDirectory = params.environment.XDG_RUNTIME_DIR;
+  if (params.environment !== process.env || params.execFile || !runtimeDirectory) return readSystemdUserManager(params);
+  const socket = await stat(posix.join(runtimeDirectory, 'systemd/private'), { bigint: true }).catch(() => undefined);
+  if (!socket) return readSystemdUserManager(params);
+  const identity = JSON.stringify([runtimeDirectory, params.environment.PATH, params.environment.DBUS_SESSION_BUS_ADDRESS,
+    `${socket.dev}:${socket.ino}:${socket.ctimeNs}`]);
+  if (hostSystemdUserManager?.identity === identity) return hostSystemdUserManager.result;
+
+  const observation = { identity, result: readSystemdUserManager(params) };
+  hostSystemdUserManager = observation;
+  const result = await observation.result;
+  if (result === null && hostSystemdUserManager === observation) hostSystemdUserManager = undefined;
+  return result;
+}
+
 export type SystemdUserScopeLaunch = Readonly<{
   kind: 'systemd';
   systemdRunPath: string;
@@ -270,7 +297,7 @@ export async function prepareSystemdUserScopeLaunch(params: Readonly<{
 }>): Promise<SystemdUserScopeLaunch | null> {
   const { environment, execFile } = params;
   if (process.platform !== 'linux') return null;
-  const manager = await readSystemdUserManager(params);
+  const manager = await readLaunchSystemdUserManager(params);
   if (manager?.controlGroup === undefined && !(await isSystemdUserResourceGovernorReady(params))) return null;
 
   // Resolve from the host PATH. The admitted target can use a different PATH.
@@ -329,8 +356,7 @@ export async function supportsSystemdRunEnvironmentExpansionOption(params: Reado
   execFile?: SystemdUserResourceGovernorExecFile;
 }>): Promise<boolean | null> {
   const { systemdRunPath, environment, execFile } = params;
-  // Only the host binary's option table is reusable. User-manager availability
-  // and scope creation are still checked for each launch.
+  // The host binary's option table is reusable until the binary changes.
   if (environment !== process.env || execFile) return probeSystemdRunEnvironmentExpansionOption(params);
 
   const metadata = await stat(systemdRunPath, { bigint: true }).catch(() => undefined);

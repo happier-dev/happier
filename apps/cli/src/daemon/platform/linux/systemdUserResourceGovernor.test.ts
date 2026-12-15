@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { getPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,7 @@ import {
   buildSystemdUserScopedLaunchSpec,
   createHappierLinuxScopeName,
   parseHappierLinuxScopeName,
+  prepareSystemdUserScopeLaunch,
   isSystemdUserResourceGovernorReady,
   readGuardCeilingCapability,
   setGuardSessionMemoryHigh,
@@ -98,6 +99,48 @@ printf '%s\\n' LoadState=loaded CPUWeight=50 IOWeight=50 MemoryHigh=1
       await rm(directory, { recursive: true, force: true });
     }
   }, 10_000);
+
+  it.runIf(process.platform === 'linux')('starts no manager query for a launch while the same user manager runs, and asks again for a new one', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-scope-manager-'));
+    try {
+      const queries = join(directory, 'systemctl.calls');
+      const version = join(directory, 'version');
+      const socket = join(directory, 'systemd', 'private');
+      const bindManager = async () => { await writeFile(socket + '.new', ''); await rename(socket + '.new', socket); };
+      await mkdir(join(directory, 'systemd'));
+      await writeFile(join(directory, 'systemctl'), `#!/bin/sh
+printf x >> "$0.calls"
+[ -e "$XDG_RUNTIME_DIR/version" ] || exit 1
+printf 'ControlGroup=/user.slice/fixture\nVersion='; /bin/cat "$XDG_RUNTIME_DIR/version"
+`, { mode: 0o700 });
+      await writeFile(join(directory, 'systemd-run'), '#!/bin/sh\nprintf "%s\\n" --expand-environment=\n', { mode: 0o700 });
+      vi.stubEnv('PATH', directory);
+      vi.stubEnv('XDG_RUNTIME_DIR', directory);
+      const prepare = () => prepareSystemdUserScopeLaunch({ environment: process.env });
+
+      await bindManager();
+      // A failed observation never decides a later launch.
+      await expect(prepare()).resolves.toBeNull();
+      await writeFile(version, '252\n');
+      await expect(prepare()).resolves.toMatchObject({ supportsScopeOomPolicy: false });
+      await rm(queries);
+      for (const scope of await Promise.all(Array.from({ length: 12 }, prepare))) expect(scope).toMatchObject({ kind: 'systemd' });
+      await expect(readFile(queries, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await writeFile(version, '255\n');
+      await bindManager();
+      await expect(prepare()).resolves.toMatchObject({ supportsScopeOomPolicy: true });
+      expect(await readFile(queries, 'utf8')).toBe('x');
+
+      // No socket means no manager to remember.
+      await rm(socket);
+      await rm(version);
+      await expect(prepare()).resolves.toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it('reports a ceiling only after the user manager and its actual memory controller are observed', async () => {
     const execFile = vi.fn(async () => ({ stdout: 'ControlGroup=/user.slice/user-1000.slice/user@1000.service\n', stderr: '' }));
