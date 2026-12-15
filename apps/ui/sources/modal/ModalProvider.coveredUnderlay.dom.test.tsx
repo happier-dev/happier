@@ -89,9 +89,9 @@ it('keeps Tab in the front dialog and makes the dialog behind it inert until the
     await act(async () => {
       Modal.show({ component: Form });
     });
-    document
-      .querySelector<HTMLButtonElement>('[data-testid="form-browse"]')!
-      .focus();
+    const opener = document.querySelector<HTMLButtonElement>('[data-testid="form-browse"]')!;
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
     await act(async () => {
       pickerId = Modal.show({ component: Picker });
     });
@@ -114,6 +114,7 @@ it('keeps Tab in the front dialog and makes the dialog behind it inert until the
       vi.advanceTimersByTime(motionTokens.overlay.modal.exitMs);
     });
     expect(dialogOf('form-close').hasAttribute('inert')).toBe(false);
+    expect(document.activeElement).toBe(opener);
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();

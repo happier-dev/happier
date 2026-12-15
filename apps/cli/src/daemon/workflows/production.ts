@@ -42,6 +42,7 @@ import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/wo
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { readTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
@@ -2345,7 +2346,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const storedWorkspace = storedDefinition.data.workspace;
       const claimWorkspace: typeof storedDefinition.data.workspace = storedWorkspace ?? (
         target.target.kind === 'workflow' && !scopeSessionId && actionEvidence?.machineId === params.machineId
-          ? { directory: '~' } : undefined
+          ? { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } : undefined
       );
       if (!claimWorkspace) return refuse('definition_payload', 'source_unavailable');
       const evidenceContent = openedContent.triggerEvidence;

@@ -527,13 +527,19 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         if (skip || parsed.kind === 'target' || isVersionConflict || isStaleDecision || hasSettledExecution) {
           try {
             const refreshed = await refreshArtifact(skip ? { fresh: true } : undefined);
-            if (skip && refreshed) {
+            if (refreshed && triggerConsent && (skip || isStaleDecision)) {
               // The shared check can be skipped while the Action still waits for its own approval.
               const stored = approvalArtifactBodyMatchesHeaderV1(refreshed.header ?? {}, refreshed.body)?.request;
-              const key = actionAutomationTriggerKeyV1(skip);
-              if (stored && 'automaticChecks' in stored && stored.automaticChecks?.consents.some(
-                consent => consent.decision === 'skip' && actionAutomationTriggerKeyV1(consent) === key,
-              )) return;
+              if (skip && stored && 'automaticChecks' in stored) {
+                const key = actionAutomationTriggerKeyV1(skip);
+                if (stored.automaticChecks?.consents.some(
+                  consent => consent.decision === 'skip' && actionAutomationTriggerKeyV1(consent) === key,
+                )) return;
+              }
+              if (isStaleDecision && stored?.status === 'open') {
+                alertApprovalFailure(err);
+                return;
+              }
             }
           } catch {
             // Keep the decision result while the Home projection catches up.

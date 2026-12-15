@@ -270,6 +270,7 @@ export const en = {
         notCheckedHomeUnavailable: "Automations weren’t checked: the Home isn’t ready right now.",
         notCheckedUnreachable: "Automations weren’t checked: the Home can’t be reached.",
         skippedNeedsMachine: ({ workflow }: { workflow: string }) => `Skipped ${workflow} · it needs a Machine to run`,
+        projectRequired: "This check needs a Project to run.",
         skippedNotAllowedBy: ({ workflow, name }: { workflow: string; name: string }) => `Skipped ${workflow} · ${name} hasn’t allowed it on this Machine`,
         openRun: "Open run",
         cancel: "Cancel",

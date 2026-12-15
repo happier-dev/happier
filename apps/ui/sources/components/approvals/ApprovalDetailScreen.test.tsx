@@ -1908,6 +1908,57 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.automatic-checks:reason').props.children).toBe('workflows.contentUnavailable');
   });
 
+  it.each(['decision refusal', 'unconfirmed execution receipt', 'stale refusal'] as const)(
+    'alerts a shared-check Allow %s while the Artifact still shows pending consent', async failureKind => {
+      const artifact = await createApiTargetActionApprovalArtifact();
+      const pending = TargetActionApprovalRequestV1Schema.parse(JSON.parse(artifact.body));
+      const invocation = projectTargetActionApprovalInvocationV1(pending);
+      if (!invocation) throw new Error('Expected the contributed Action invocation');
+      const selected = { phase: 'before', actionIds: [invocation.actionId], mode: 'wait',
+        automationId: 'automation-freeze', triggerId: 'trigger-freeze', triggerRevision: 1,
+        workflowId: 'artifact-release-freeze', workflowRevision: 3, ownerAccountId: 'account-mara' };
+      const request = TargetActionApprovalRequestV1Schema.parse({ ...pending, automaticChecks: {
+        phase: 'consent', humanApprovalRequired: false, subjects: [], selectionStatus: 'ready', notices: [],
+        selected: [selected], consents: [{ automationId: selected.automationId, triggerId: selected.triggerId, decision: 'pending' }],
+        runs: [], results: [],
+      } });
+      currentArtifact = { ...artifact, header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) };
+      const failure = { ok: false, effectAttempted: false, errorCode: 'content_unavailable', error: 'content_unavailable' } as const;
+      daemonReply = {
+        'decision refusal': { ...failure, errorCode: 'workflow_check_project_required', error: 'This check needs a Project to run.' },
+        'unconfirmed execution receipt': { ok: true, result: { status: 'failed', execution: { ...failure, executedAtMs: 3 } } },
+        'stale refusal': { ...failure, errorCode: 'approval_stale', error: 'approval_stale' },
+      }[failureKind];
+      const { Modal } = await import('@/modal');
+      const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+      const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifact.id} />);
+
+      expect(decisionButton(screen, 'approvals.approve')?.props.title).toBe('workflows.triggers.checks.allow');
+      const readsBeforeAnswer = artifactReads(artifact.id).length;
+      await screen.pressByTestIdAsync('approvals.approve');
+      await vi.waitFor(() => expect(homes.requestsFor('/v1/actions/approval.request.decide')).toEqual([
+        expect.objectContaining({ input: expect.objectContaining({ input: expect.objectContaining({
+          artifactId: artifact.id, decision: 'approve',
+          triggerConsent: { automationId: selected.automationId, triggerId: selected.triggerId, decision: 'allow' },
+        }) }) }),
+      ]));
+      if (failureKind === 'stale refusal') {
+        await vi.waitFor(() => {
+          expect(artifactReads(artifact.id).length).toBeGreaterThan(readsBeforeAnswer);
+          expect(decisionButton(screen, 'approvals.approve')?.props.disabled).toBe(false);
+        });
+        expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.staleFailure');
+      } else {
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+          'common.error', failureKind === 'decision refusal' ? 'workflows.triggers.checks.projectRequired' : 'workflows.contentUnavailable',
+          expect.anything(),
+        ));
+      }
+      expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody(artifact.id) ?? 'null')).toMatchObject({
+        status: 'open', automaticChecks: { consents: [{ decision: 'pending' }] },
+      });
+    });
+
   it('shows a failed action inline after the person skips its shared check', async () => {
     const artifact = await createDaemonRoutedApprovalArtifact();
     const selected = { phase: 'before', actionIds: ['session.title.set'], mode: 'wait', onFailure: 'ask',

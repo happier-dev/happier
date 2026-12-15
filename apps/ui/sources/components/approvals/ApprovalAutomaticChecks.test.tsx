@@ -68,6 +68,26 @@ function checks(
 
 // 05 S6/S8/S9: the card answers a shared check's consent, cancels a running check, or approves anyway after a failure.
 describe('Action before checks on the approval card', () => {
+  it('alerts a shared-check Allow failure while the approval still shows pending consent', async () => {
+    const { assertApprovalExecutionSucceeded } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.alert).mockClear();
+    const hook = await renderHook(() => {
+      const [isDeciding, setIsDeciding] = React.useState(false);
+      return useApprovalAutomaticChecksControls({
+        checks: checks({ consents: [{ ...ref, decision: 'pending' }] }),
+        decide: async () => {
+          assertApprovalExecutionSucceeded({ executedAtMs: 2, ok: false,
+            effectAttempted: false, errorCode: 'content_unavailable', error: 'content_unavailable' });
+          return true;
+        }, unavailable: false, isDeciding, setIsDeciding,
+      });
+    });
+    await act(async () => { await hook.getCurrent().answerConsent('allow'); });
+    expect(Modal.alert).toHaveBeenCalledWith('common.error', 'workflows.contentUnavailable', expect.anything());
+    await hook.unmount();
+  });
+
   it('shows check progress while a confirmed Action starts its check without awaiting another answer', () => {
     expect(readApprovalAutomaticChecksDecision(checks({}))).toEqual({ kind: 'checking' });
   });

@@ -67,10 +67,14 @@ export async function answerApprovalAutomaticConsentV1(args: Readonly<{
   let actorConsent: import('./actionAutomationAdmission.js').ActionAutomationTriggerReferenceV1 | undefined;
   if (args.answer.decision === 'allow') {
     if (!args.port?.allowConsent) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-    actorConsent = await args.port.allowConsent({ selection: { ...selected, consent: {
-      status: previous.actorConsent ? 'stale' : 'missing', ...(previous.actorConsent ? { row: previous.actorConsent } : {}) } },
-      context: args.context, executionContext: args.executionContext,
-      decisionInput: { artifactId: args.artifactId, decision: 'approve', triggerConsent: { ...args.answer, decision: 'allow' } } });
+    try {
+      actorConsent = await args.port.allowConsent({ selection: { ...selected, consent: {
+        status: previous.actorConsent ? 'stale' : 'missing', ...(previous.actorConsent ? { row: previous.actorConsent } : {}) } },
+        context: args.context, executionContext: args.executionContext,
+        decisionInput: { artifactId: args.artifactId, decision: 'approve', triggerConsent: { ...args.answer, decision: 'allow' } } });
+    } catch (error) {
+      return { ok: false, ...normalizeActionExecutorThrownError(error, 'automatic_consent') };
+    }
   }
   return { ...args.checks,
     notices: args.answer.decision === 'skip' ? [...args.checks.notices, {
@@ -91,9 +95,9 @@ export function restoreApprovalAutomaticContextV1(request: Readonly<{
   if (!selection) return context;
   const retained = origin ? { ...context, actionRequestId: origin.requestId,
     authority: origin.authority, surface: origin.surface, actionCaller: origin.caller,
-    ...(origin.sessionId ? { defaultSessionId: origin.sessionId } : {}),
-    ...(origin.machineId ? { defaultSessionMachineId: origin.machineId } : {}),
-    ...(origin.target ? { externalActionTarget: origin.target } : {}) } : context;
+    defaultSessionId: origin.sessionId, defaultSessionMachineId: origin.machineId,
+    externalActionTarget: origin.target, admittedOperandMachineId: origin.machineId,
+    admittedMachineTarget: undefined, agentStartContext: undefined } : context;
   const continuation = { actionId, context: retained, selection, notices: request.automaticChecks?.notices };
   const continued = context.actionAutomationAdmission?.continue(continuation);
   if (continued) return { ...retained, actionAutomationAdmission: continued };

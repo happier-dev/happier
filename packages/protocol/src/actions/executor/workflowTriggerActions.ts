@@ -89,7 +89,9 @@ import type { WorkflowApprovedOperationV1 } from '../../actions/approvedOperatio
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionGoalRolePolicyDecisionV1Schema, type SessionExecutionRunRolePolicyRequestV1, type SessionGoalGetRequestV1, type SessionGoalRolePolicyDecisionV1 } from '../../sessions/work/state/sessionWorkStateRpc.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
-import { readWorkflowTriggerActionConsent, readWorkflowTriggerActorConsentSteps } from './workflowTriggerConsent.js';
+import { projectWorkflowActorConsentWorkspace, readWorkflowTriggerActionConsent, readWorkflowTriggerActorConsentSteps,
+  type WorkflowActorConsentPlacement } from './workflowTriggerConsent.js';
+import { readActionAutomationExecutionMachineV1 } from './actionSettlement.js';
 import type { WorkflowApprovedOperationNativeAccountV1 } from './workflowRunActions.js';
 import type { WorkflowDefinitionSavedByV1 } from '../../workflows/workflowDefinitionV1.js';
 import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
@@ -116,13 +118,12 @@ export type WorkflowActorConsentSelection = Readonly<{
   workflow: string;
   workflowRevision: number;
   matching: Omit<NonNullable<WorkflowTriggerContextV1['actorConsent']>, 'agentSteps'>;
-  project: WorkflowProjectTargetV1;
   /** Own consent identity selected once by the host's consentFor index. */
   saved?: Readonly<{ automationId: string; triggerId: string; workflowRevision: number }>;
 }>;
-export type WorkflowActorConsentReadSelection = Omit<WorkflowActorConsentSelection, 'project'> & Readonly<
-  { project: WorkflowProjectTargetV1 } | { resolveProject: () => Promise<WorkflowProjectTargetV1> }
->;
+export type WorkflowActorConsentReadSelection = WorkflowActorConsentSelection & Readonly<{
+  resolvePlacement: () => Promise<WorkflowActorConsentPlacement>;
+}>;
 export type WorkflowActorConsentReference = Readonly<{
   automationId: string;
   triggerId: z.infer<typeof AutomationTriggerIdSchema>;
@@ -257,7 +258,7 @@ export interface WorkflowTriggerActions {
     /** The canonical action-trigger owner supplies the revision update arm. */
     consentTrigger: AutomationActionConsentTrigger & Readonly<{ enabled: boolean }>;
   }>, caller: Caller) => Promise<Readonly<{ current: false; review?: ActionAutomationConsentReviewV1 }> | (WorkflowActorConsentReference & Readonly<{ current: true }>)>;
-  saveActorConsent: (input: WorkflowActorConsentSelection & Readonly<{
+  saveActorConsent: (input: WorkflowActorConsentSelection & WorkflowActorConsentPlacement & Readonly<{
     consentTrigger: AutomationActionConsentTrigger & Readonly<{ enabled: boolean }>;
     decisionInput: z.infer<typeof ApprovalRequestDecideInputSchema>;
   }>, caller: Caller) => Promise<WorkflowActorConsentReference>;
@@ -294,12 +295,21 @@ export interface WorkflowTriggerActions {
 export function createWorkflowActorConsentPortV1(options: Readonly<{
   actions: Pick<WorkflowTriggerActions, 'readActorConsent' | 'saveActorConsent' | 'prepareActionMatching'>;
   accountId: string;
-  resolveProject(context: Caller): Promise<WorkflowProjectTargetV1>;
+  resolveProject(context: Caller): Promise<WorkflowProjectTargetV1 | undefined>;
 }>): Readonly<{
   resolveConsent(args: Readonly<{ selection: ActionAutomationSelectedTriggerV1; context: Caller }>): Promise<ActionAutomationConsentResolutionV1>;
   allowConsent(args: Parameters<ActionAutomationAllowConsentV1>[0] & Readonly<{ executionContext: Caller }>): Promise<ActionAutomationTriggerReferenceV1>;
   prepareMatching: ActionAutomationPrepareMatchingV1;
 }> {
+  const resolvePlacement = async (context: Caller): Promise<WorkflowActorConsentPlacement> => {
+    const machineId = readActionAutomationExecutionMachineV1(context);
+    if (!machineId) refuse('target_unavailable');
+    const target = context.externalActionTarget;
+    const explicitProject = target?.kind === 'machine' ? target.project : undefined;
+    if (explicitProject && explicitProject.machineId !== machineId) refuse('target_unavailable');
+    const project = explicitProject ?? await options.resolveProject(context);
+    return project?.machineId === machineId ? { project } : { machineId };
+  };
   const selectionInput = (selection: ActionAutomationSelectedTriggerV1) => {
     const saved = selection.consent?.row;
     return { workflow: selection.workflowId, workflowRevision: selection.workflowRevision,
@@ -326,12 +336,12 @@ export function createWorkflowActorConsentPortV1(options: Readonly<{
       // A native terminal Event has Machine context. Its Account-bound port supplies the actor.
       const actor = context.runtimeAccountId === undefined ? { ...context, runtimeAccountId: options.accountId } : context;
       const current = await options.actions.readActorConsent({ ...selectionInput(selection),
-        resolveProject: () => options.resolveProject(actor) }, actor);
+        resolvePlacement: () => resolvePlacement(actor) }, actor);
       return current.current ? { current: true, row: reference(selection, current) } : current;
     },
     async allowConsent({ selection, context, executionContext, decisionInput }) {
       const saved = await options.actions.saveActorConsent({ ...selectionInput(selection),
-        project: await options.resolveProject(executionContext), decisionInput }, context);
+        ...await resolvePlacement(executionContext), decisionInput }, context);
       return reference(selection, saved);
     },
   };
@@ -1193,6 +1203,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         || operation.approvedBy.accountId !== caller.runtimeAccountId) return { current: false };
       const { agentSteps, actionStepRefs, childRevisions, ...matching } = pinned;
       if (!sameStrictJsonValue(matching, actorConsentMatching(input))) return { current: false, review: { reason: 'match' } };
+      const projectlessPlacement = context.workspace === undefined ? await input.resolvePlacement() : undefined;
+      if (projectlessPlacement?.project) return { current: false };
       const rootMatches = 'consentedWorkflowRevision' in trigger && trigger.consentedWorkflowRevision === input.workflowRevision;
       const currentReference = { current: true as const, automationId: row.id, triggerId: trigger.id,
         triggerRevision: trigger.revision, workflowRevision: input.workflowRevision };
@@ -1203,9 +1215,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         caller.signal?.throwIfAborted();
         if (revisions && childRevisions.every((child, index) => child.bodyVersion === revisions[index])) return currentReference;
       }
-      const project = 'project' in input ? input.project : await input.resolveProject();
+      const placement = projectlessPlacement ?? await input.resolvePlacement();
+      const project = projectWorkflowActorConsentWorkspace(placement);
       const source = await deps.resolveWorkflow(input.workflow);
-      const current = await readWorkflowTriggerActorConsentSteps({ definition: source.definition, context, project,
+      const current = await readWorkflowTriggerActorConsentSteps({ definition: source.definition, context, placement, project,
         triggerId: trigger.id, resolveWorkflow: deps.resolveWorkflow, materializer: await deps.resolveMaterializer?.(project, caller) });
       const changedActions = current.steps.flatMap((step, index) => {
         const ref = current.actionStepRefs[index]!;
@@ -1239,15 +1252,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     saveActorConsent: async (input: Parameters<WorkflowTriggerActions['saveActorConsent']>[0], caller: Caller): ReturnType<WorkflowTriggerActions['saveActorConsent']> => {
       // Only the decide owner admits Allow. This owner stamps the real deciding
       // person through the incumbent operation producer, never another Account.
+      const project = projectWorkflowActorConsentWorkspace(input);
       const source = await deps.resolveWorkflow(input.workflow);
       const row = input.saved ? await read(input.saved.automationId) : undefined;
       const automationId = row?.id ?? deps.newId('automation');
       const triggerId = input.saved?.triggerId ?? AutomationTriggerIdSchema.parse(deps.newId('trigger'));
-      const context: WorkflowTriggerContextV1 = { workspace: { directory: input.project.directory },
+      const context: WorkflowTriggerContextV1 = { ...(input.project ? { workspace: { directory: input.project.directory } } : {}),
         executionTarget: { kind: 'detached_run' } };
       const projected = await readWorkflowTriggerActorConsentSteps({ definition: source.definition, context,
-        project: input.project, triggerId, resolveWorkflow: deps.resolveWorkflow,
-        materializer: await deps.resolveMaterializer?.(input.project, caller) });
+        placement: input, project, triggerId, resolveWorkflow: deps.resolveWorkflow, materializer: await deps.resolveMaterializer?.(project, caller) });
       context.actorConsent = { ...actorConsentMatching(input), agentSteps: projected.agentSteps, actionStepRefs: projected.actionStepRefs,
         ...(projected.childRevisions === undefined ? {} : { childRevisions: projected.childRevisions }) };
       const { prepareWorkflowApprovedOperation } = await import('./workflowRunActions.js');

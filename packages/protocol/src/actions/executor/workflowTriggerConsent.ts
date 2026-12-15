@@ -1,7 +1,8 @@
 import type { WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowTriggerContextV1 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
-import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1,
+  type WorkflowWorkspaceSelection } from '../../workflows/workflowWorkspaceV1.js';
 import { materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionTargetV1 } from '../../workflows/workflowDefinitionV1.js';
@@ -12,6 +13,15 @@ import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js'
 import { DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { listWorkflowActionFieldReferencesV1 } from '../../workflows/workflowActionTextV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+
+export type WorkflowActorConsentPlacement = Readonly<
+  { project: WorkflowProjectTargetV1 } | { project?: undefined; machineId: string }
+>;
+
+export function projectWorkflowActorConsentWorkspace(placement: WorkflowActorConsentPlacement): WorkflowProjectTargetV1 {
+  return placement.project ?? { machineId: placement.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
+}
 
 type WorkflowTriggerConsentDefinition = Readonly<{
   definition: WorkflowDefinitionV1;
@@ -54,6 +64,7 @@ export function projectWorkflowTriggerConsentAgentSteps(input: Readonly<{
 
 /** One materialization supplies both projections for a shared-trigger consent decision. */
 export async function readWorkflowTriggerActorConsentSteps(input: Omit<WorkflowTriggerConsentDefinition, 'resolveWorkflow'> & Readonly<{
+  placement: WorkflowActorConsentPlacement;
   resolveWorkflow(ref: string): Promise<Readonly<{ definition: WorkflowDefinitionV1; revision?: Readonly<{ bodyVersion: number }> }>>;
 }>) {
   const childRevisions: { sourceKey: string; bodyVersion: number }[] = [];
@@ -67,6 +78,15 @@ export async function readWorkflowTriggerActorConsentSteps(input: Omit<WorkflowT
       return child.definition;
     }, materializer: input.materializer, deferTargetAvailability: true });
   if (!materialized.ok) throw Object.assign(new Error(materialized.error.code), { code: materialized.error.code });
+  if (!input.placement.project) {
+    const needsProject = (workspace: WorkflowWorkspaceSelection | undefined) => workspace?.kind === 'project_checkout'
+      || (workspace?.kind === 'new_worktree' && workspace.source.kind !== 'step');
+    if ([input.definition, ...Object.values(program.children)].some(definition => needsProject(definition.defaults.workspace))
+      || materialized.materializedLeaves.some(leaf => needsProject(leaf.authoredWorkspace))) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'workflow_check_project_required',
+        error: 'This automatic check needs a Project.' });
+    }
+  }
   const projection = { definition: input.definition, children: program.children,
     materializedLeaves: materialized.materializedLeaves };
   const actionSteps = projectWorkflowTriggerConsentActionSteps({ ...projection, deployment: false });

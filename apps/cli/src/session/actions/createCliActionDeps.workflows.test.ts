@@ -3017,6 +3017,9 @@ describe('createCliActionDeps workflow boundary', () => {
       const consent = await deps.actionAutomations!.allowConsent!(allowInput);
       expect(consent).toMatchObject({ automationId: expect.any(String), triggerId: expect.any(String), ownerAccountId: 'account-1' });
       expect(createdBodies).toHaveLength(1);
+      expect(createdBodies[0]?.body).toMatchObject({ executionRecipe: { workflow: { t: 'plain', v: {
+        workspace: { directory: '/member/repo' },
+      } } } });
       clearActiveAccountSettingsSnapshot();
       await expect(deps.actionAutomations!.allowConsent!({
         ...allowInput,

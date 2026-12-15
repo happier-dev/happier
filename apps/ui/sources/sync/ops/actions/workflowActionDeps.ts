@@ -11,7 +11,6 @@ import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/work
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionExecutorDeps, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { createWorkflowActorConsentPortV1, isWorkflowTriggerAgentCallerV1, readWorkflowTriggerSessionCapabilities, type WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
-import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import type { ActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { AutomationTemplateRetainedSessionV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { WorkflowStepExecutionSelectionSchema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -1056,16 +1055,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     };
     const actorConsentChecks = createWorkflowActorConsentPortV1({ actions: triggers, accountId: account.accountId,
         resolveProject: async context => {
-            const machineId = readActionAutomationExecutionMachineV1(context);
             const target = context.externalActionTarget;
-            let project = target?.kind === 'machine' ? target.project : undefined;
-            if (!project) {
-                const sessionId = target?.kind === 'session' ? target.sessionId
-                    : context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : context.defaultSessionId;
-                if (sessionId) project = (await resolveSession(sessionId, context)).project;
-            }
-            if (!machineId || !project || project.machineId !== machineId) targetUnavailable();
-            return project;
+            const sessionId = target?.kind === 'session' ? target.sessionId
+                : context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : context.defaultSessionId;
+            return sessionId ? (await resolveSession(sessionId, context)).project : undefined;
         },
     });
     const actionAutomationChecks: UiWorkflowAction['actionAutomationChecks'] = {

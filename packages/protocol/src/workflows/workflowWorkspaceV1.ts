@@ -71,6 +71,9 @@ export const WorkflowProjectTargetV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type WorkflowProjectTargetV1 = z.infer<typeof WorkflowProjectTargetV1Schema>;
 
+/** A Workflow check with invocation placement starts from the invoking Machine's home. */
+export const WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 = '~';
+
 /** Saved Machine placement chooses the Run host before its workspace is admitted. */
 export function resolveWorkflowProjectTargetMachineV1(project: WorkflowProjectTargetV1): WorkflowProjectTargetV1 {
   const selected = project.sessionPlacement;

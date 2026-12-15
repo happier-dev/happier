@@ -8944,7 +8944,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (callerGrant && !isApiTokenGrantTargetMemberV1(callerGrant, originTarget, origin?.machineId)) {
           return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
         }
-        const approveAdmission = decision === 'approve'
+        // Answering a shared check records its consent before any separate Action approval.
+        const spendsApproval = decision === 'approve' && !triggerConsent;
+        const approveAdmission = spendsApproval
           ? resolveApprovalRequestApproveAdmission(existing)
           : null;
         // V1 rejection/history still uses the released Account-scoped artifact
@@ -8972,7 +8974,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         // The replay host refuses an approve it cannot spend before consent is
         // recorded, so the Ask stays open for a reviewer instead of failing late.
-        const admittedDecision = decision === 'approve' && existing.v === 2 && existing.status === 'open'
+        const admittedDecision = spendsApproval && existing.v === 2 && existing.status === 'open'
           && !existing.requesterConfirmation ? deps.admitOpenApprovalDecision?.({ request: existing }) : null;
         if (admittedDecision && 'ok' in admittedDecision) return admittedDecision;
         // Only standalone present-person Account approvals can combine consent
@@ -9242,15 +9244,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         };
         try {
         let preExecutionFailure: ActionExecuteFailure | undefined = readUnavailableApprovalReplayOrigin(approvedRequest) ?? undefined;
-        if (approveAdmission?.status === 'unavailable') {
-          preExecutionFailure = approveAdmission.reason === 'legacy_request'
+        // Checks can release an Action that was already cleared to run without a human approval.
+        const executionAdmission = triggerConsent ? resolveApprovalRequestApproveAdmission(approvedRequest) : approveAdmission;
+        if (executionAdmission?.status === 'unavailable') {
+          preExecutionFailure = executionAdmission.reason === 'legacy_request'
             ? { ok: false, errorCode: 'approval_stale', error: 'approval_stale', details: { reason: 'origin_version' } }
             : {
                 ok: false,
                 errorCode: 'approval_context_unavailable',
                 error: 'approval_context_unavailable',
-                details: approveAdmission.details,
+                details: executionAdmission.details,
               };
+          if (triggerConsent) preExecutionFailure = { ...preExecutionFailure, effectAttempted: false };
         }
 
         if (preExecutionFailure) {

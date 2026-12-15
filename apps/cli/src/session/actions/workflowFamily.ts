@@ -46,7 +46,6 @@ import type { ReadCombinedRunHostV1, WorkflowAccountRunActionDeps, WorkflowCombi
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import type { CombinedMachineSetupInvocationRead } from '@/machines/setup/composeMachineSetup';
 import { createWorkflowActorConsentPortV1, readWorkflowTriggerSessionCapabilities } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
-import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import type { WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { createCommittedInputTypeDeps } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCredentialedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, projectWorkflowOriginRoleSelection } from './workflowMaterializationHost';
@@ -1004,19 +1003,13 @@ export function createCliWorkflowFamily(
   const actionAutomationChecks: CliWorkflowFamily['actionAutomationChecks'] = workflowTriggers && actorAccountId
     ? { ...createWorkflowActorConsentPortV1({ actions: workflowTriggers, accountId: actorAccountId,
       resolveProject: async context => {
-        const machineId = readActionAutomationExecutionMachineV1(context);
         const target = context.externalActionTarget;
-        const project = target?.kind === 'machine' && target.project ? target.project
-          : target?.kind === 'session' ? (await resolveTriggerSession(target.sessionId, context)).project
+        return target?.kind === 'session' ? (await resolveTriggerSession(target.sessionId, context)).project
           : context.actionCaller?.kind === 'session'
             ? (await resolveCliActionCallerWorkflowTarget(callerSessionResolution(context)))?.project
             : context.defaultSessionId
               ? (await resolveTriggerSession(context.defaultSessionId, context)).project
               : undefined;
-        if (!machineId || !project || project.machineId !== machineId) {
-          throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-        }
-        return project;
       } }),
       wait: async args => {
         if (!createOwnedWorkflowExecutor) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });

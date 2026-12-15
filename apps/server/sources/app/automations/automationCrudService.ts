@@ -4778,10 +4778,6 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
 
     if (params.input.kind === "action") {
         if ('consentFor' in params.input) {
-            const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(params.automation.templateCiphertext);
-            if (recipe.kind === "available" && recipe.recipe.placement === "action_invocation") {
-                throw new AutomationValidationError("An Action Link cannot store an actor consent");
-            }
             return { isEvent: false, data: { ...common, kind: 'action',
                 consentForAutomationId: params.input.consentFor.automationId,
                 consentForTriggerId: params.input.consentFor.triggerId,
@@ -5266,7 +5262,7 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(params.templateCiphertext);
     if (recipe.kind === "available" && recipe.recipe.placement === "action_invocation") {
         if (params.targetType !== null || params.workflowDefinitionId === null || params.scopeSessionId !== null
-            || params.assignments.length !== 0 || params.consentOnly) {
+            || params.assignments.length !== 0) {
             throw new AutomationValidationError("Invocation placement requires an unassigned Account Workflow");
         }
         return;

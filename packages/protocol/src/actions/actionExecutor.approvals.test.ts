@@ -10,6 +10,7 @@ import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
 import { getActionSpec } from './actionSpecs.js';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext } from './actionExecutor.js';
+import { resolveApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparationAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from './externalActionApi.js';
 import { isApprovalRequiredByActionsSettings, requiresAgentEgressRedaction } from './actionApprovalPolicy.js';
@@ -22,6 +23,7 @@ import { createWorkflowDefinitionActions } from './executor/workflowDefinitions.
 import { createWorkflowActionExecutor } from './executor/workflowAccountActions.js';
 import { AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema, type AutomationDefinitionDetail } from '../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../workflows/workflowV1.js';
+import { createPluginInstallationReviewFixture } from '../testing/pluginInstallationReviewFixture.js';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '../automations/automationWorkflowRecipeV2.js';
 import { resolveWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionResolverV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
@@ -144,6 +146,204 @@ it.each([
     expect(effects).toEqual([{ message: 'Deploy ready' }]);
   }
 });
+
+it.each([
+  { name: 'Machine only', project: undefined, sessionMachineId: undefined, requiresProject: false },
+  { name: 'Project', project: { machineId: 'invoking-machine', directory: '/invoking-project' }, sessionMachineId: undefined, requiresProject: true },
+  { name: 'Machine only with an authored Project checkout', project: undefined, sessionMachineId: undefined, requiresProject: true },
+  { name: 'Session Project', project: undefined, sessionMachineId: 'invoking-machine', requiresProject: false },
+  { name: 'Machine operand outside the Session Project', project: undefined, sessionMachineId: 'session-machine', requiresProject: false },
+  { name: 'Machine only followed by a Project request', project: undefined, sessionMachineId: undefined, requiresProject: false, revisitInProject: true },
+] as const)('answers a shared install check on the retained $name placement', async scenario => {
+  const { project, sessionMachineId, requiresProject } = scenario;
+  const selected = { automationId: 'author-check', triggerId: 'author-trigger', triggerRevision: 1,
+    workflowId: '11111111-1111-4111-8111-111111111111', workflowRevision: 1, ownerAccountId: 'author',
+    actionIds: ['plugins.install'], phase: 'before' as const, mode: 'wait' as const };
+  const actionArgs = { path: '/fixtures/plugin', kind: 'path', machineId: 'invoking-machine' };
+  const target = { kind: 'machine' as const, machineId: 'invoking-machine', ...(project ? { project } : {}) };
+  const sessionId = 'original-install-session';
+  const sessionProject = sessionMachineId ? { machineId: sessionMachineId, directory: '/session-project' } : undefined;
+  const pinnedProject = project ?? (sessionProject?.machineId === target.machineId ? sessionProject : undefined);
+  const sessionOrigin = sessionMachineId ? resolveApprovalExecutionOriginV1({ actionId: 'plugins.install', input: actionArgs,
+    targetSessionId: sessionId, context: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+      serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'actor', actionRequestId: 'request-install',
+      defaultSessionId: sessionId, defaultSessionMachineId: sessionMachineId } }) : undefined;
+  if (sessionOrigin?.ok === false) throw new Error(JSON.stringify(sessionOrigin));
+  if (sessionOrigin) expect(sessionOrigin.origin.target).toEqual({ kind: 'machine', machineId: target.machineId });
+  let stored = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+    createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId: 'plugins.install', actionArgs,
+    preview: { pluginInstall: { pendingReview: { kind: 'reviewRequired', reviewKind: 'installation',
+      pendingChangeId: 'pending-install', reason: 'firstInstall', currentVersion: null, authorityExpansion: [],
+      review: createPluginInstallationReviewFixture() } } },
+    approval: { flow: 'deferred', result: 'optional' }, summary: 'Install plugin',
+    executionOriginV1: sessionOrigin?.origin ?? { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+      serverId: 'home', serverIdentityId: 'home', accountId: 'actor', machineId: target.machineId,
+      target, actionId: 'plugins.install', requestId: 'request-install' },
+    automaticChecks: { phase: 'consent', humanApprovalRequired: true, selectionStatus: 'ready', subjects: [],
+      selected: [selected], consents: [{ automationId: selected.automationId, triggerId: selected.triggerId,
+        decision: 'pending' }], runs: [], results: [], notices: [] },
+  });
+  let saved: AutomationDefinitionDetail | undefined;
+  let definitionWrites = 0;
+  const admissions: unknown[] = [];
+  const unused = async (): Promise<never> => { throw new Error('Unexpected consent boundary operation'); };
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
+    ...(requiresProject ? { defaults: { workspace: { kind: 'project_checkout' } } } : {}),
+    blocks: [{ kind: 'action', id: 'check', actionId: 'machines.command.run',
+      input: { command: { kind: 'literal', value: 'true' } } }] });
+  const triggers = createWorkflowTriggerActions({
+    nativeAccount: { accountId: 'actor', serverId: 'home', isCurrent: async () => true },
+    resolveWorkflow: async ref => {
+      const source = await resolveWorkflowDefinitionRefV1(ref, {
+        readArtifact: async id => id === selected.workflowId ? { definition } : null,
+      });
+      if (!source) throw new Error('Missing shared Workflow');
+      return source;
+    },
+    openSharedActionTrigger: async () => ({ kind: 'action', phase: 'before', actionIds: [...selected.actionIds], mode: 'wait' }),
+    newId: kind => `actor-${kind}`,
+    openContext: async row => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain'
+      ? row.executionRecipe.workflow.v : null,
+    sealContext: async ({ templateVersion, context }) => ({ v: 2, templateVersion,
+      workflow: { t: 'plain', v: context }, triggerEvidence: null,
+      ...(context.workspace === undefined ? { placement: 'action_invocation' } : {}) }),
+    automations: { list: async () => ({ automations: [], nextCursor: null }),
+      listDetails: async () => ({ automations: [], nextCursor: null }),
+      get: async id => saved?.id === id ? saved : null,
+      reconcile: unused, delete: unused, create: async input => {
+        definitionWrites += 1;
+        saved = AutomationDefinitionDetailSchema.parse({ id: input.automationId, name: input.name,
+          description: input.description ?? null, enabled: input.enabled, workflowDefinitionId: input.workflowDefinitionId,
+          targetType: null, existingSessionId: null, templateVersion: 1, scopeSessionId: null, lastRunAt: null,
+          createdAt: 1, updatedAt: 1, assignments: input.assignments, executionRecipe: input.executionRecipe,
+          triggers: input.triggers.map(item => ({ ...item.trigger, id: item.triggerId, revision: 0,
+            createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null })) });
+        return saved;
+      } },
+  });
+  const checks = createWorkflowActorConsentPortV1({ accountId: 'actor', actions: triggers,
+    resolveProject: async context => context.defaultSessionId === sessionId ? sessionProject : undefined });
+  const port = createActionAutomationHttpPortV1({ accountId: 'actor', request: async (_path, request) => {
+    if (request.method !== 'POST') return unused();
+    admissions.push(request.body);
+    return { results: [{ kind: 'admitted', automationId: 'actor-automation', triggerId: 'actor-trigger', runId: 'actor-run' }] };
+  } });
+  const executor = createExecutor({ approvalsGet: async () => stored, approvalsCreate: unused,
+    approvalsUpdate: async ({ request }) => {
+      const transition = decideApprovalRequestTransition(stored, request);
+      if (!transition.ok) return transition;
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { ok: true };
+    }, actionAutomations: { ...port, ...checks, wait: async () => ({ state: 'succeeded' }) },
+    pluginsDevLoopAction: async () => ({ ok: true, kind: 'plugins_install', outcome: 'applied', proofArtifactId: null }),
+  });
+  const consent = { artifactId: 'approval', decision: 'approve',
+    triggerConsent: { automationId: selected.automationId, triggerId: selected.triggerId, decision: 'allow' } };
+  const decider: ActionExecutorContext = { surface: 'ui', authority: 'present_user', serverId: 'home',
+    runtimeAccountId: 'actor', defaultSessionId: 'unrelated-decider-session', defaultSessionMachineId: 'different-machine' };
+  await expect(executor.execute('approval.request.decide', consent, { ...decider, runtimeAccountId: 'author' }))
+    .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  expect(definitionWrites).toBe(0);
+  if (requiresProject && !project) {
+    await expect(executor.execute('approval.request.decide', consent, decider))
+      .resolves.toMatchObject({ ok: false, errorCode: 'workflow_check_project_required' });
+    expect(definitionWrites).toBe(0);
+    expect(admissions).toEqual([]);
+    expect(stored.automaticChecks?.consents[0]?.decision).toBe('pending');
+    return;
+  }
+  await expect(executor.execute('approval.request.decide', consent, decider)).resolves.toMatchObject({ ok: true });
+  expect(definitionWrites).toBe(1);
+  expect(saved).toMatchObject({ assignments: [] });
+  if (saved?.executionRecipe?.v !== 2 || saved.executionRecipe.workflow.t !== 'plain') throw new Error('Expected the saved consent recipe');
+  expect(saved.executionRecipe.workflow.v.workspace).toEqual(pinnedProject ? { directory: pinnedProject.directory } : undefined);
+  expect(saved.executionRecipe.placement).toBe(pinnedProject ? undefined : 'action_invocation');
+  expect(stored).toMatchObject({ status: 'open', automaticChecks: { phase: 'consent',
+    consents: [{ decision: 'allow', actorConsent: { ownerAccountId: 'actor' } }] } });
+  expect(admissions).toEqual([]);
+  const consentRef = stored.automaticChecks?.consents[0]?.actorConsent;
+  if (!consentRef) throw new Error('Missing actor consent row');
+  const consentSelection = { ...selected, consent: { status: 'current' as const, row: {
+    ...selected, ...consentRef, ownerAccountId: 'actor', consentedWorkflowRevision: selected.workflowRevision,
+  } } };
+  await expect(checks.resolveConsent({ selection: consentSelection,
+    context: { surface: 'cli', externalActionTarget: target, runtimeAccountId: 'actor' } }))
+    .resolves.toMatchObject({ current: true });
+  if ('revisitInProject' in scenario) {
+    await expect(checks.resolveConsent({ selection: consentSelection, context: { surface: 'cli', runtimeAccountId: 'actor',
+      externalActionTarget: { ...target, project: { machineId: target.machineId, directory: '/later-project' } },
+    } })).resolves.toMatchObject({ current: false });
+  }
+  expect(definitionWrites).toBe(1);
+  await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, decider);
+  expect(admissions).toEqual([expect.objectContaining({ evidence: expect.objectContaining({ machineId: 'invoking-machine' }),
+    triggers: [{ automationId: 'actor-automation', triggerId: 'actor-trigger', triggerRevision: 0 }] })]);
+});
+
+it.each([
+  ['skip', 'missing disclosure', true],
+  ['allow', 'host refusal', true],
+  ['skip', 'missing disclosure', false],
+] as const)('records shared-check %s with root spend refusal %s (human approval: %s)', async (answer, spendRefusal, humanApprovalRequired) => {
+  const selected = { automationId: 'shared-check', triggerId: 'shared-trigger', triggerRevision: 1,
+    workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'author',
+    actionIds: ['plugins.install'], phase: 'before', mode: 'wait' };
+  const target = { kind: 'machine', machineId: 'installer-machine' };
+  let stored = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+    createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId: 'plugins.install',
+    actionArgs: { path: '/fixtures/plugin', kind: 'path', machineId: target.machineId },
+    ...(spendRefusal === 'host refusal' ? { preview: { pluginInstall: { pendingReview: {
+      kind: 'reviewRequired', reviewKind: 'installation', pendingChangeId: 'pending-install',
+      reason: 'firstInstall', currentVersion: null, authorityExpansion: [], review: createPluginInstallationReviewFixture(),
+    } } } } : {}),
+    approval: { flow: 'deferred', result: 'optional' }, summary: 'Install plugin',
+    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+      serverId: 'home', serverIdentityId: 'home', accountId: 'actor', machineId: target.machineId,
+      target, actionId: 'plugins.install', requestId: 'request-install' },
+    automaticChecks: { phase: 'consent', humanApprovalRequired, selectionStatus: 'ready', subjects: [],
+      selected: [selected], consents: [{ automationId: selected.automationId, triggerId: selected.triggerId,
+        decision: 'pending' }], runs: [], results: [], notices: [] },
+  });
+  const allowConsent = vi.fn(async () => ({ ...stored.automaticChecks!.selected[0]!,
+    automationId: 'actor-consent', triggerId: 'actor-trigger', ownerAccountId: 'actor',
+    consentFor: { automationId: selected.automationId, triggerId: selected.triggerId },
+    consentedWorkflowRevision: selected.workflowRevision }));
+  const pluginsDevLoopAction = vi.fn<NonNullable<ActionExecutorDeps['pluginsDevLoopAction']>>();
+  const executor = createExecutor({ approvalsGet: async () => stored, approvalsUpdate: async ({ request }) => {
+    const transition = decideApprovalRequestTransition(stored, request);
+    if (!transition.ok) return transition;
+    stored = ApprovalRequestV2Schema.parse(request);
+    return { ok: true };
+  }, pluginsDevLoopAction, actionAutomations: { ...createEmptyActionAutomationPortV1('actor'), allowConsent },
+    admitOpenApprovalDecision: () => ({ ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' }),
+  });
+  const person: ActionExecutorContext = { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'actor' };
+  const decide = { artifactId: 'approval', decision: 'approve' };
+  const consent = { ...decide, triggerConsent: { automationId: selected.automationId,
+    triggerId: selected.triggerId, decision: answer } };
+  await expect(executor.execute('approval.request.decide', decide, person)).resolves.toMatchObject({
+    ok: false, errorCode: spendRefusal === 'missing disclosure' ? 'approval_context_unavailable' : 'approval_origin_unavailable',
+  });
+  const result = await executor.execute('approval.request.decide', consent, person);
+  expect(stored.automaticChecks).toMatchObject({ consents: [{ decision: answer }], runs: [] });
+  if (humanApprovalRequired) {
+    expect(result).toMatchObject({ ok: true });
+    expect(stored.status).toBe('open');
+    expect(stored.decision).toBeUndefined();
+  } else {
+    expect(stored, JSON.stringify(result)).toMatchObject({ status: 'failed',
+      execution: { ok: false, errorCode: 'approval_context_unavailable', effectAttempted: false } });
+  }
+  expect(pluginsDevLoopAction).not.toHaveBeenCalled();
+  if (answer === 'skip') {
+    expect(stored.automaticChecks?.notices).toMatchObject([{ code: 'action_automation_skipped', reason: 'consentSkipped' }]);
+    expect(allowConsent).not.toHaveBeenCalled();
+  } else {
+    expect(stored.automaticChecks?.consents[0]?.actorConsent).toMatchObject({ automationId: 'actor-consent' });
+    expect(allowConsent).toHaveBeenCalledOnce();
+  }
+});
+
 
 it('lets a person-selected Approval Profile delegate shared-check Skip without delegating Allow', async () => {
   const selected = { automationId: 'shared-check', triggerId: 'shared-trigger', triggerRevision: 1,

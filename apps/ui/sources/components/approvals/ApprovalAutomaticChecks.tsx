@@ -155,7 +155,7 @@ export function useApprovalAutomaticChecksControls(input: Readonly<{
       setBusy(true);
       if (!(await operation())) Modal.alert(t('common.error'), t('approvals.decisionError'));
     } catch (error) {
-      if (!(error instanceof ApprovalExecutionError)) alertApprovalFailure(error);
+      if (!cancel || !(error instanceof ApprovalExecutionError)) alertApprovalFailure(error);
     } finally {
       if (cancel) cancelInFlight.current = false;
       setBusy(false);

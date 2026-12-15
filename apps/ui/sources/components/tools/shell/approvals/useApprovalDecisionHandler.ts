@@ -92,6 +92,7 @@ export function presentApprovalFailure(
     }
     // The reviewed change met a newer revision, so the executor applied nothing; its English diagnostic is not product copy.
     if (code === 'content_unavailable') return { reason: t('workflows.contentUnavailable'), code };
+    if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
     // The approved plugin change never reached the Machine's plugin service; the code stays in Technical details.
     if (code === 'plugin_change_daemon_unavailable') return { reason: t('approvals.pluginChangeDaemonUnavailable'), code };
@@ -374,6 +375,15 @@ export function useApprovalDecisionHandler(
                 ...(presentUser ? { authority: 'present_user' as const } : {}),
                 ...(serverId ? { serverId } : {}),
                 ...(account ? { expectedAccountId: account.accountId } : {}) };
+            const readCurrentApproval = async () => {
+                const observed = await executor.execute('approval.request.get', { artifactId: artifact.id }, {
+                    surface: 'ui', ...(serverId ? { serverId } : {}),
+                    ...(decisionContext.expectedAccountId ? { expectedAccountId: decisionContext.expectedAccountId } : {}),
+                }).catch(() => null);
+                const receipt = observed?.ok && typeof observed.result === 'object' && observed.result !== null && 'request' in observed.result
+                    ? ApprovalRequestPublicReadSchema.safeParse(observed.result.request) : null;
+                return receipt?.success ? receipt.data : null;
+            };
             let result = await executor.execute(
                 'approval.request.decide' as ActionId,
                 decisionInput,
@@ -398,14 +408,9 @@ export function useApprovalDecisionHandler(
                 // Another execution or a lost acknowledgement can leave the decision's
                 // immediate answer behind its durable receipt. Read the exact approval
                 // through the existing executor; never replay an uncertain effect.
-                const observed = await executor.execute('approval.request.get', { artifactId: artifact.id }, {
-                    surface: 'ui', ...(serverId ? { serverId } : {}),
-                    ...(decisionContext.expectedAccountId ? { expectedAccountId: decisionContext.expectedAccountId } : {}),
-                }).catch(() => null);
-                const receipt = observed?.ok && typeof observed.result === 'object' && observed.result !== null && 'request' in observed.result
-                    ? ApprovalRequestPublicReadSchema.safeParse(observed.result.request) : null;
-                if (receipt?.success) {
-                    const { status, execution } = receipt.data;
+                const receipt = await readCurrentApproval();
+                if (receipt) {
+                    const { status, execution } = receipt;
                     if ((status === 'executed' || status === 'failed' || status === 'outcome_unknown')
                         && execution?.ok === (status === 'executed')) outcome = { status, execution };
                     else if (status === 'approved' || status === 'executing') outcome = await awaitObservedSettlement();
@@ -416,6 +421,17 @@ export function useApprovalDecisionHandler(
             // Never let a stale receipt become an optimistic "Approved" answer.
             const execution = typeof outcome === 'object' && outcome !== null && 'execution' in outcome
                 ? ApprovalExecutionV1Schema.safeParse(outcome.execution) : null;
+            const failedAfterConsent = options?.triggerConsent && execution?.success && !execution.data.ok;
+            // A failed effect in the decide reply is shown inline only once the Artifact records it.
+            if (failedAfterConsent && result.ok) {
+                const receipt = (await readCurrentApproval())?.execution;
+                if (receipt?.ok !== false || receipt.executedAtMs !== execution.data.executedAtMs
+                    || receipt.errorCode !== execution.data.errorCode) {
+                    requireActionSuccess({ ...execution.data, ok: false,
+                        errorCode: execution.data.errorCode ?? 'approval_execution_failed',
+                        error: execution.data.error ?? 'approval_execution_failed' });
+                }
+            }
             // The Action owner has durably recorded this one-shot decision even
             // when its effect failed. Wake every Artifact projection and expose
             // that receipt before presenting the typed failure.
@@ -424,6 +440,7 @@ export function useApprovalDecisionHandler(
                 ? SessionInputAdmissionResultV1Schema.safeParse(outcome.delivery) : null;
             if (delivery?.success) options?.onExecution?.(execution?.success ? execution.data : null, delivery.data);
             else options?.onExecution?.(execution?.success ? execution.data : null);
+            if (failedAfterConsent) return true;
             if (execution?.success) assertApprovalExecutionSucceeded(execution.data);
             // A storage proposal remembers what the person turned down; best effort, the decision stands.
             if (builtInApproval) void recordResourceProposalDeclines(builtInApproval, decision, narrowedInput, options?.declinedItems, serverId);

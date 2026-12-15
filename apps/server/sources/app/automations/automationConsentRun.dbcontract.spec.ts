@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
-    encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol';
+    encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, AutomationDefinitionCreateRequestSchema,
+    sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { AutomationActionAdmitRequestV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { decodeBase64 } from 'privacy-kit';
@@ -92,6 +93,57 @@ describe('Consent Run admission (real database)', () => {
         expect(duplicate).toEqual(deploy);
         expect((await replay()).results).toEqual(first.map(result => ({ ...result, kind: 'rejoined' })));
         expect(await db.automationRun.count({ where: { automationId } })).toBe(3);
+    });
+
+    it('saves projectless shared-check consent and admits it on the invocation Machine', async () => {
+        const [author, installer] = await Promise.all([
+            db.account.create({ data: { encryptionMode: 'plain' } }),
+            db.account.create({ data: { encryptionMode: 'plain' } }),
+        ]);
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: author.id,
+            header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' })),
+            body: decodeBase64(encodePlainArtifactStoredContent({})),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id,
+            accountId: installer.id, accessLevel: 'view', createdByAccountId: author.id } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: installer.id,
+            installationId: randomUUID(), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+        const workflow = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/check-author-workspace', prompt: 'Check' });
+        const sourceId = randomUUID();
+        const sourceTriggerId = randomUUID();
+        const sourceTrigger = { kind: 'action', actionIds: ['plugins.install'], phase: 'before', mode: 'wait' } as const;
+        const definitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, automationId: sourceId, triggerId: sourceTriggerId, triggerRevision: 1, triggerKind: 'action' },
+            definition: { ...sourceTrigger, actionIds: [...sourceTrigger.actionIds] } });
+        await db.automation.create({ data: { id: sourceId, accountId: author.id, enabled: true, name: 'Shared install check',
+            workflowDefinitionId: artifact.id, templateVersion: 1, templateCiphertext: JSON.stringify(workflow),
+            triggers: { create: { id: sourceTriggerId, kind: 'action', enabled: true, revision: 1,
+                phase: sourceTrigger.phase, mode: sourceTrigger.mode, actionId: sourceTrigger.actionIds[0],
+                actionIdsJson: JSON.stringify(sourceTrigger.actionIds), definitionEnvelope: JSON.stringify(definitionEnvelope) } } } });
+        const triggerId = randomUUID();
+        const created = await createAutomation({ accountId: installer.id, input: AutomationDefinitionCreateRequestSchema.parse({
+            automationId: randomUUID(), name: 'Saved consent', enabled: true, workflowDefinitionId: artifact.id, assignments: [],
+            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, placement: 'action_invocation',
+                workflow: { t: 'plain', v: { executionTarget: { kind: 'detached_run' },
+                    actorConsent: { phase: 'before', actionIds: ['plugins.install'], agentSteps: [] } } } },
+            triggers: [{ triggerId, trigger: { kind: 'action', enabled: true,
+                consentFor: { automationId: sourceId, triggerId: sourceTriggerId }, consentedWorkflowRevision: 1 } }],
+        }) });
+        const admitted = await admitAutomationActionOccurrencesV1({ accountId: installer.id,
+            input: AutomationActionAdmitRequestV1Schema.parse({
+                triggers: [{ automationId: created.id, triggerId, triggerRevision: created.triggers[0]!.revision }],
+                evidence: { v: 1, kind: 'action', actionId: 'plugins.install', requestId: randomUUID(), phase: 'before',
+                    occurredAt: Date.now(), subjects: [], machineId: machine.id },
+            }) });
+        const result = admitted.results[0];
+        expect(result).toMatchObject({ kind: 'admitted', automationId: created.id, triggerId });
+        if (result?.kind !== 'admitted') throw new Error('Expected the saved check to start');
+        expect(await db.automationRunAssignment.findMany({ where: { runId: result.runId },
+            select: { machineId: true, admittedMachineInstallationId: true } })).toEqual([
+            { machineId: machine.id, admittedMachineInstallationId: machine.installationId },
+        ]);
+        expect(await db.automationAssignment.count({ where: { automationId: created.id } })).toBe(0);
     });
 
     it('admits a check Run under the actor\'s own consent row privately, reading consent only from that row', async () => {
