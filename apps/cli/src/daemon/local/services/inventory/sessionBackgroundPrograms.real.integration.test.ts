@@ -196,7 +196,7 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('keeps 
                 sessionId, held: { runningCount: 1, ports: [] }, signal: stopObservation.signal,
             });
             await expect(runtime.actionRoutes.execute({
-                action: 'terminate_detected', requestId: 'stop-retained-pty-worker',
+                action: 'terminate_detected', force: false, requestId: 'stop-retained-pty-worker',
                 target: { kind: 'inventory_entry', inventoryEntryId: program!.id, machineId, sessionId },
             })).resolves.toMatchObject({ status: 'succeeded' });
             workerPid = undefined;

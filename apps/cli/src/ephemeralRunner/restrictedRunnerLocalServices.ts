@@ -85,6 +85,8 @@ export function createRestrictedRunnerLocalServicesRoutes(input: Readonly<{
   };
 
   const previewRoutes: NonNullable<DaemonLocalServicesMachineRpcRoutes['localServicesPreview']> = {
+    // Home's Preview admission connection belongs to the ordinary daemon, not this Runner.
+    readInventoryAdmission: async () => null,
     resolveApplication: async binding => {
       if (binding.machineId !== input.machineId || binding.sessionId !== input.sessionId
         || binding.owner.kind !== 'session' || binding.owner.id !== input.sessionId) scopeMismatch();

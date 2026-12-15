@@ -214,10 +214,10 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
     it('transfers pending preview custody from the POST socket to an idle signed-id WebSocket', async () => {
         const mod = await loadRegisterRoutesModule();
         if (!mod) throw new Error('expected direct tunnel route module');
-        const binding: LocalServicePreviewDirectBindingV1 = {
+        const binding = {
             previewId: 'preview_1', machineId: 'machine_1', owner: { kind: 'user', id: 'account_1' },
             target: { scheme: 'http', host: '127.0.0.1', port: 5173 },
-        };
+        } satisfies LocalServicePreviewDirectBindingV1;
         const registry = createLocalServicePreviewRegistry();
         expect(registerLocalServicePreview(registry, { ...binding, initialPath: { pathname: '/', search: '' },
             display: { title: 'Preview', addressLabel: 'loopback' }, originMode: 'host' }).ok).toBe(true);

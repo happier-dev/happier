@@ -77,6 +77,11 @@ describe('restricted Runner ordinary Machine services', () => {
         machineId: 'runner-machine', previewId: 'native-preview', sessionId: 'runner-session',
         owner: { kind: 'session', id: 'runner-session' }, target: { scheme: 'http', host: '127.0.0.1', port: 3000 },
       }, 'native-grant'))).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+      const inventoryTarget = { kind: 'inventory_entry' as const, inventoryEntryId: 'listener',
+        machineId: 'runner-machine', sessionId: 'runner-session' };
+      await expect(routes.localServicesPreview!.readInventoryAdmission(inventoryTarget, 'owner')).resolves.toBeNull();
+      await expect(routes.localServicesPreview!.readInventoryAdmission(inventoryTarget, 'other-account')).resolves.toBeNull();
+      await expect(routes.localServicesPreview!.readInventoryAdmission({ ...inventoryTarget, sessionId: 'other-session' }, 'owner')).resolves.toBeNull();
     } finally {
       await runtime.stop();
     }

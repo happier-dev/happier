@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { View } from 'react-native';
+import type { DaemonTerminalListEntryV1 } from '@happier-dev/protocol/daemon/terminal';
 import type { LocalServiceSessionProgramSummaryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
@@ -169,7 +170,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         () => new Map(effectiveBackgroundPrograms.map((program) => [program.id, program])),
         [effectiveBackgroundPrograms],
     );
-    const recordedFailuresById = React.useMemo(() => new Map(open
+    const recordedFailuresById = React.useMemo(() => new Map<SessionRunningProgramItem['id'], DaemonTerminalListEntryV1>(open
         ? (feeds.inventoryState.recordedProgramFailures ?? []).filter(failure => failure.sessionId === sessionId)
             .map(failure => [`terminal:${failure.terminalId}`, failure] as const)
         : []), [feeds.inventoryState.recordedProgramFailures, open, sessionId]);

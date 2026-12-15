@@ -462,7 +462,7 @@ export function ServiceRowView(props: Readonly<{
     onRestartManagedService?: ServiceRowManagedControlHandler;
     onCopyServiceUrl?: ServiceRowCopyUrlHandler;
     /** Attaches the service's retained output as a terminal tab (never starts it). */
-    onShowServiceTerminal?: (target: LocalServiceLaunchTarget) => Promise<unknown>;
+    onShowServiceTerminal?: LocalServiceEntryHandlers['onShowServiceTerminal'];
     onShowServiceLogs?: LocalServiceEntryHandlers['onShowServiceLogs'];
     /**
      * The openable instance already running on a port, other than this row. A start that collided

@@ -456,7 +456,7 @@ type DetectedLocalServicesPaneProps = Readonly<{
     onStopManagedService?: ServiceRowManagedControlHandler;
     onRestartManagedService?: ServiceRowManagedControlHandler;
     onCopyServiceUrl?: ServiceRowCopyUrlHandler;
-    onShowServiceTerminal?: (target: LocalServiceLaunchTarget) => Promise<unknown>;
+    onShowServiceTerminal?: LocalServiceEntryHandlers['onShowServiceTerminal'];
     onShowServiceLogs?: LocalServiceEntryHandlers['onShowServiceLogs'];
     onOpenServiceInBrowser?: ServiceRowOpenHandler;
     publicPreviewActions?: LocalServicePublicPreviewActions;
