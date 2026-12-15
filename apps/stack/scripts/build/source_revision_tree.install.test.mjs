@@ -176,6 +176,8 @@ test('committed tooling requires a matching published installation and shares it
 
   await publishCheckoutInstall(context);
   const install = await prepareRevisionInstall(options);
+  assert.equal(install.preparation.outcome, 'snapshotted');
+  assert.equal(install.preparation.missReason, 'no-installation');
   const fixturePath = 'apps/server/node_modules/fixture-dep/index.js';
   const original = await realpath(join(repoDir, fixturePath));
   const snapshot = await realpath(join(install.dir, fixturePath));
@@ -183,7 +185,44 @@ test('committed tooling requires a matching published installation and shares it
   assert.equal((await lstat(snapshot)).ino, (await lstat(original)).ino);
   await rm(join(repoDir, 'node_modules'), { recursive: true, force: true });
   assert.match(await readFile(snapshot, 'utf8'), /committed/);
-  assert.deepEqual(await prepareRevisionInstall(options), { dir: install.dir, identity: expected, prepared: false });
+  const reused = await prepareRevisionInstall(options);
+  assert.deepEqual({ ...reused, preparation: reused.preparation.outcome }, { dir: install.dir, identity: expected, prepared: false, preparation: 'reused' });
+});
+
+test('a new installation says why it was needed: the install inputs and runtime that changed since the last one', async t => {
+  // P03 2026-12-14: 225 of 246 shared-install lines named an identity but not
+  // whether the preparation reused, snapshotted or installed, nor why.
+  const context = await createPnpmRevisionFixture(t);
+  const { fixture, repoDir, env } = context;
+  const workspaceDirs = ['apps/cli', 'apps/server', 'apps/ui', 'packages/shared'];
+  const treesRoot = fixture.path('trees');
+  const install = async name => {
+    const baseDir = fixture.path(name);
+    await mkdir(baseDir);
+    await extractRevision({ repoDir, revision: 'HEAD', outputDir: baseDir });
+    return await prepareRevisionInstall({ baseDir, treesRoot, workspaceDirs, env });
+  };
+  const lines = [];
+  t.mock.method(console, 'error', line => { lines.push(String(line)); });
+  const first = await install('first');
+  assert.deepEqual(
+    { outcome: first.preparation.outcome, missReason: first.preparation.missReason, comparedWith: first.preparation.comparedWith },
+    { outcome: 'installed', missReason: 'no-installation', comparedWith: null });
+  await context.write('apps/server/package.json', context.serverManifest('dep-two'));
+  context.pnpm(['install', '--offline', '--ignore-scripts']);
+  await promisify(execFile)('git', ['-C', repoDir, 'commit', '--quiet', '-am', 'dep-two']);
+  const second = await install('second');
+  assert.equal(second.preparation.outcome, 'installed');
+  assert.equal(second.preparation.snapshotUnavailable, 'no-checkout');
+  assert.equal(second.preparation.comparedWith, first.identity);
+  assert.ok(second.preparation.changedInputs.some(path => path.endsWith('apps/server/package.json')), second.preparation.changedInputs.join(', '));
+  assert.deepEqual(second.preparation.changedRuntime, {});
+  assert.equal(second.preparation.runtime.nodeAbi, process.versions.modules);
+  assert.equal((await install('again')).preparation.outcome, 'reused');
+  // Every preparation prints its outcome and cause in the job output.
+  const reported = lines.filter(line => line.startsWith('[source-revision] dependency installation '));
+  assert.deepEqual(reported.map(line => line.match(/: (\w+) \(/)?.[1]), ['installed', 'installed', 'reused']);
+  assert.match(reported[1], /changed since [a-f0-9]{12}: .*apps\/server\/package\.json/);
 });
 
 test('remote revision preparation never refreshes a dirty checkout manifest against its committed lockfile', async t => {
@@ -238,7 +277,11 @@ test('a revision bundle capture generates with its revision\'s own installation 
   assert.equal(await readFile(join(old.serverCapture.repoDir, client), 'utf8'), '6.0.0',
     'the server component carries the generated default client even when it had no checkout copy');
   assert.ok(old.serverCapture.files.includes(client), 'the bundle emitter receives the default client');
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(String(line)));
   const head = await capture('HEAD', 'head');
+  assert.match(logs.find(line => line.includes('dependency installation')) ?? '',
+    /: borrowed .*runtime .*node-abi=/);
   assert.equal(await readFile(join(head.outputDir, 'apps/server/generated/default-client/prisma-version'), 'utf8'), '7.0.0');
   assert.equal(head.manifest.dependencyRootDir, undefined, 'the checkout\'s installation serves a revision with its identity');
 });
