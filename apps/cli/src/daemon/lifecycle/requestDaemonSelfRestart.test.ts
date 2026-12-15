@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
-import { spawnSleepyDetachedProcess } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import {
   requestDaemonSelfRestart,
@@ -122,6 +121,7 @@ describe('daemon self-restart machine connection handover (composed lock handoff
     lock: { current: string | null };
     confirmReplacementStateImpl?: (state: DaemonLocallyPersistedState) => Promise<boolean>;
     timeoutMs?: number;
+    retireFailure?: Error;
   }>) {
     return requestDaemonSelfRestartWithLockHandoff({
       getCurrentDaemonLockHandle: () => params.lock.current,
@@ -144,6 +144,12 @@ describe('daemon self-restart machine connection handover (composed lock handoff
         // The real confirmation pings the successor's control server; only a live process answers.
         confirmReplacementStateImpl: params.confirmReplacementStateImpl ?? (async (state) => isAlive(state.pid)),
         observeMachineConnectionOnline: params.connection.observe,
+        // Stands in for the daemon's plugin-runtime retirement (its daemon-custody managed
+        // services); that owner's own tests prove disposal terminates the service processes.
+        retireOwnedRuntimeBeforeExit: async () => {
+          params.events.push('retire');
+          if (params.retireFailure) throw params.retireFailure;
+        },
         exitProcess: (code: number) => {
           params.events.push(`exit:${code}`);
           params.exitProcess(code);
@@ -157,7 +163,6 @@ describe('daemon self-restart machine connection handover (composed lock handoff
     const child = spawnInlineNodeTestProcess('setInterval(() => {}, 1000)');
     await once(child, 'spawn');
     if (!child.pid) throw new Error('Missing successor PID');
-    const activeRunner = spawnSleepyDetachedProcess();
     const connection = createMachineConnection(true);
     const events: string[] = [];
     const lock = { current: 'incumbent-lock' as string | null };
@@ -172,19 +177,17 @@ describe('daemon self-restart machine connection handover (composed lock handoff
       // The successor is ready but has not claimed the machine socket: the incumbent keeps serving.
       await new Promise((resolve) => setTimeout(resolve, 60));
       expect(exitProcess).not.toHaveBeenCalled();
-      expect(isAlive(activeRunner.pid)).toBe(true);
+      // The incumbent keeps its owned runtime (and the managed services it serves) until handover.
       expect(events).toEqual(['quiesce', 'release']);
 
       connection.setOnline(false);
       await expect(restarting).resolves.toEqual({ status: 'exited' });
       expect(exitProcess).toHaveBeenCalledWith(0);
-      expect(isAlive(activeRunner.pid)).toBe(true);
       // Handover does not reacquire the lock, resume the incumbent, or stop Sessions.
-      expect(events).toEqual(['quiesce', 'release', 'exit:0']);
+      expect(events).toEqual(['quiesce', 'release', 'retire', 'exit:0']);
       expect(lock.current).toBeNull();
       expect(connection.listenerCount).toBe(0);
     } finally {
-      await activeRunner.kill();
       const exited = once(child, 'exit');
       child.kill();
       await exited;
@@ -210,7 +213,7 @@ describe('daemon self-restart machine connection handover (composed lock handoff
     child.kill();
     await exited;
     await expect(restarting).resolves.toEqual({ status: 'exited' });
-    expect(events).toEqual(['quiesce', 'release', 'exit:0']);
+    expect(events).toEqual(['quiesce', 'release', 'retire', 'exit:0']);
     expect(connection.listenerCount).toBe(0);
   });
 
@@ -244,8 +247,30 @@ describe('daemon self-restart machine connection handover (composed lock handoff
       await expect(startHandoff({ successorPid: child.pid, child, connection, exitProcess, events, lock, timeoutMs: 150 }))
         .resolves.toEqual({ status: 'exited' });
       expect(Date.now() - startedAt).toBeGreaterThanOrEqual(150);
-      expect(events).toEqual(['quiesce', 'release', 'exit:0']);
+      expect(events).toEqual(['quiesce', 'release', 'retire', 'exit:0']);
       expect(connection.listenerCount).toBe(0);
+    } finally {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+  });
+
+  it('still exits after handover when retiring its owned runtime fails, so a stale incumbent never keeps serving', async () => {
+    const child = spawnInlineNodeTestProcess('setInterval(() => {}, 1000)');
+    await once(child, 'spawn');
+    if (!child.pid) throw new Error('Missing successor PID');
+    const connection = createMachineConnection(false);
+    const events: string[] = [];
+    const lock = { current: 'incumbent-lock' as string | null };
+    const exitProcess = vi.fn();
+    try {
+      await expect(startHandoff({
+        successorPid: child.pid, child, connection, exitProcess, events, lock,
+        retireFailure: new Error('plugin runtime retirement failed'),
+      })).resolves.toEqual({ status: 'exited' });
+      expect(events).toEqual(['quiesce', 'release', 'retire', 'exit:0']);
+      expect(lock.current).toBeNull();
     } finally {
       const exited = once(child, 'exit');
       child.kill();
@@ -264,7 +289,7 @@ describe('daemon self-restart machine connection handover (composed lock handoff
     try {
       await expect(startHandoff({ successorPid: child.pid, child, connection, exitProcess, events, lock }))
         .resolves.toEqual({ status: 'exited' });
-      expect(events).toEqual(['quiesce', 'release', 'exit:0']);
+      expect(events).toEqual(['quiesce', 'release', 'retire', 'exit:0']);
       expect(connection.listenerCount).toBe(0);
     } finally {
       const exited = once(child, 'exit');
@@ -329,10 +354,10 @@ describe('requestDaemonSelfRestart', () => {
     }
   });
 
-  it('confirms replacement daemon pings with close-socket control headers', async () => {
+  it('confirms replacement daemon pings with daemon control headers', async () => {
     const observedHeaders: unknown[] = [];
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url: string | URL | Request, init?: RequestInit) => {
-      observedHeaders.push(init?.headers);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+      observedHeaders.push(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       return {
         ok: true,
         text: async () => JSON.stringify({ success: true }),
@@ -355,8 +380,10 @@ describe('requestDaemonSelfRestart', () => {
       })).resolves.toBe(true);
 
       expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect((observedHeaders[0] as Record<string, string>).Connection).toBe('close');
-      expect((observedHeaders[0] as Record<string, string>)['x-happier-daemon-token']).toBe('control-token');
+      const headers = new Headers(observedHeaders[0] as HeadersInit);
+      expect(headers.get('content-type')).toBe('application/json');
+      expect(headers.get('connection')).toBeNull();
+      expect(headers.get('x-happier-daemon-token')).toBe('control-token');
     } finally {
       fetchSpy.mockRestore();
     }
