@@ -51,6 +51,14 @@ describe('transient entity identity', () => {
         expect(EntityDragItemV1Schema.safeParse({ ...item, href: '/settings' }).success).toBe(false);
         expect(EntityDragItemV1Schema.safeParse({ ...item, itemId: '' }).success).toBe(false);
     });
+    it('carries a workflow block only as its own draft and block identity', () => {
+        const item = { kind: 'workflow-block', scope, draftId: 'draft-1', blockId: 'fetch' };
+        expect(EntityDragItemV1Schema.safeParse(item).success).toBe(true);
+        expect(isEntityDragKindV1('workflow-block')).toBe(true);
+        expect(EntityDragItemV1Schema.safeParse({ ...item, block: { kind: 'step' } }).success).toBe(false);
+        expect(EntityDragItemV1Schema.safeParse({ ...item, draftId: '' }).success).toBe(false);
+        expect(EntityDragItemV1Schema.safeParse({ ...item, blockId: '' }).success).toBe(false);
+    });
     it('admits declared bounded drop marks while rejecting arbitrary glyphs', () => {
         const effect = { actionId: 'example.link', input: {}, preview: { verb: 'Link', target: 'Release', glyph: 'copy' } };
         expect(EntityDropEffectV1Schema.safeParse(effect).success).toBe(true);

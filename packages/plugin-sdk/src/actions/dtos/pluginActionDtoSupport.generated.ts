@@ -7976,7 +7976,7 @@ export type JSONType<Input extends boolean = false> = Input extends true ? JSONT
 } : JSONType[] | boolean | null | number | string | {
     [key: string]: JSONType;
 };
-export type EntityDragKindV1 = 'artifact' | 'artifact-folder' | 'collection-space' | 'companion-item' | 'destination' | 'home-section' | 'navigation-item' | 'pending-input' | 'pool-member' | 'repository-file' | 'session' | 'session-board-item' | 'session-folder' | 'session-workspace' | 'todo' | 'widget-area-instance' | 'widget-layout-group' | 'work-board-item' | 'work-board-widget' | 'workflow' | 'workspace-tab' | `plugin:${string}/${string}`;
+export type EntityDragKindV1 = 'artifact' | 'artifact-folder' | 'collection-space' | 'companion-item' | 'destination' | 'home-section' | 'navigation-item' | 'pending-input' | 'pool-member' | 'repository-file' | 'session' | 'session-board-item' | 'session-folder' | 'session-workspace' | 'todo' | 'widget-area-instance' | 'widget-layout-group' | 'work-board-item' | 'work-board-widget' | 'workflow' | 'workflow-block' | 'workspace-tab' | `plugin:${string}/${string}`;
 export type PluginSettingFieldSchemaV2 = {
     type?: 'array' | 'boolean' | 'integer' | 'null' | 'number' | 'object' | 'string' | undefined;
     title?: string | undefined;

@@ -45,6 +45,8 @@ export const EntityDragItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('
     z.strictObject({ kind: z.literal('collection-space'), scope, entityKind: CollectionEntityKindV1Schema, spaceId: Id }),
     z.strictObject({ kind: z.literal('repository-file'), scope, machineId: Id, workspaceId: z.optional(Id), path: Id, entryKind: z.optional(z.enum(['file', 'directory'])) }),
     z.strictObject({ kind: z.literal('workflow'), scope, workflowId: Id }),
+    // A step on an open editor draft is carried only within that draft's own Canvas.
+    z.strictObject({ kind: z.literal('workflow-block'), scope, draftId: Id, blockId: Id }),
     z.strictObject({ kind: z.literal('session-board-item'), scope, address, viewId: Id, itemId: Id }),
     z.strictObject({ kind: z.literal('work-board-item'), scope, boardId: Id, item: BoardItemRefV1Schema }),
     // A configured widget placed on a WorkBoard: its qualified instance ref is `scope` + this Board + id.
