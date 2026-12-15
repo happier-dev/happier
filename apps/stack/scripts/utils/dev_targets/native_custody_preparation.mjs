@@ -19,7 +19,7 @@ export function resolveCliNativeCustodyOptions({
   return null;
 }
 
-/** @typedef {'dependency-refresh' | 'source-load' | 'native-staging' | 'native-readiness' | 'go-build' | 'post-build' | 'source-runtime'} PreparationStep */
+/** @typedef {'dependency-refresh' | 'source-load' | 'rust-toolchain' | 'native-staging' | 'native-readiness' | 'go-build' | 'cargo-build' | 'post-build' | 'source-runtime'} PreparationStep */
 /** @typedef {{ phase: 'native-custody-preparation' | 'native-custody-publication', step: PreparationStep, exitCode: number | null, signal: string | null, errorLines: string[] }} PreparationCause */
 
 function preparationFailure(error, step, env) {
@@ -59,14 +59,20 @@ async function prepareWorker(projectRoot, repoDir, resultPath, { sessionTargets,
       if ((await readStaleNativeCustody(projectRoot, { sessionTargets })).length) process.exitCode = stalePreparationExitCode;
       return;
     }
+    // Both plans prepare the pinned compiler. Only a placed Session needs the musl targets.
+    step = 'rust-toolchain';
+    const { prepareRustToolchain, readPinnedRustChannel } = await import(pathToFileURL(resolve(repoDir,
+      'packages/iroh-native/scripts/ensure-rust-toolchain.mjs')).href);
+    const channel = readPinnedRustChannel(await readFile(resolve(repoDir, 'packages/iroh-native/rust-toolchain.toml'), 'utf8'));
+    prepareRustToolchain({ platform: sessionTargets ? 'session-targets' : 'host', channel });
     step = 'native-staging';
     const runCommand = async (command, args, options) => {
-      step = 'go-build';
+      step = command === 'cargo' ? 'cargo-build' : 'go-build';
       const result = await runWorkspaceBuildAdmission({ ...options, command, args,
         repoDir, admissionClass: 'native-custody',
         admissionRequired: requiresTypeScriptAdmission({ env: process.env }), locks: [], stdio: 'pipe' });
       if (result.error) throw result.error;
-      if (result.status !== 0 || result.signal) throw Object.assign(new Error('Native custody Go build failed'),
+      if (result.status !== 0 || result.signal) throw Object.assign(new Error(`Native custody ${step === 'cargo-build' ? 'Session holder (Cargo)' : 'Go'} build failed`),
         { exitCode: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr });
       step = 'post-build';
     };

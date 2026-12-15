@@ -1,5 +1,5 @@
-import { resolveVitestNodeCommand } from '../../../../../scripts/testing/vitestNodeCommand.mjs';
 // @happier-test-preparation source
+import { resolveVitestNodeCommand } from '../../../../../scripts/testing/vitestNodeCommand.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
@@ -23,6 +23,7 @@ import { runAdmissionCommand } from '../proc/admission_client.mjs';
 import { resolveHeavyweightMemoryFloorKiB, resolveRemoteCommandPolicy } from './remote_commands.mjs';
 
 import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
+import { sourceTestNativeScope } from './compiler_test_suites.mjs';
 import { resolveCliBundledWorkspacePackageNames } from '../../../../cli/scripts/buildSharedDeps.mjs';
 import { resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
 
@@ -421,13 +422,22 @@ printf 'compiled\\n' >> '${buildRecord}'
   writeFakeBin({ root, name: 'awk', content: '#!/bin/sh\ncase "$*" in */proc/meminfo*) printf "4194304 4194304\\n" ;; *) exec /usr/bin/awk "$@" ;; esac\n' });
   writeFakeBin({ root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
   const cargoBuilds = join(root, 'cargo-builds');
-  const { cargo, rustup } = rustToolchainFakeBins();
-  writeFakeBin({ root, name: 'rustup', content: rustup });
+  const { cargo } = rustToolchainFakeBins();
+  // The pinned compiler is missing initially. Once provisioned, the worker is offline.
+  const compiler = join(root, 'compiler-ready');
+  const probes = join(root, 'rust-probes');
+  writeFakeBin({ root, name: 'rustup', content: `#!/bin/sh
+case "$1" in
+  run) echo compiler >> '${probes}'; [ -f '${compiler}' ] ;;
+  toolchain) [ ! -f '${compiler}' ] && touch '${compiler}' ;;
+  target) echo target >> '${probes}'; [ "$2" = list ] ;;
+esac
+` });
   writeFakeBin({ root, name: 'cargo', content: cargo + `printf '%s\\n' "$target" >> '${cargoBuilds}'\n` });
   const env = { ...buildNativeAdmissionFixtureEnv(), PATH: `${join(root, 'bin')}:${process.env.PATH}`,
-    HAPPIER_EXEC_CONFIG_PATH: '', HAPPIER_DEV_TARGET_EXECUTION: '1' };
+    HAPPIER_EXEC_CONFIG_PATH: '', HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_INSTALL_SCOPE: 'cli' };
   const preparation = { repoDir, componentRelativeDir: 'apps/cli', validationKind: 'source-test',
-    requiredTools: 'go', preparationScope: 'host-native' };
+    requiredTools: 'go', preparationScope: sourceTestNativeScope('apps/cli', ['accountArtifactStore.sealing.test.ts'], cliDir) };
   const prepare = (requiredTools = 'go') => prepareRemoteValidationWorkspace({ ...preparation, requiredTools, env });
 
   await prepare('');
@@ -435,6 +445,14 @@ printf 'compiled\\n' >> '${buildRecord}'
     'projection-only source checks do not acquire a new native prerequisite');
 
   await prepare();
+  assert.ok(existsSync(compiler), 'the worker provisions missing host Rust even under the CLI install scope');
+  assert.equal(readFileSync(probes, 'utf8'), 'compiler\ncompiler\n', 'verify the newly installed compiler without probing cross targets');
+  writeFileSync(probes, '');
+  await assert.rejects(prepareRemoteValidationWorkspace({ ...preparation, env, preparationScope: undefined }), error => {
+    assert.equal(error.cause?.step, 'rust-toolchain');
+    return true;
+  });
+  assert.equal(readFileSync(probes, 'utf8'), 'compiler\ntarget\n', 'the full suite checks the compiler and Session targets once');
   assert.deepEqual(new Set(readFileSync(source.tracePath, 'utf8').trim().split('\n').map(value => JSON.parse(value))),
     new Set([source.runtimeTarget, source.setupTarget].map(value => pathToFileURL(value).href)),
     'the selected checkout owns both the source loader and native staging implementation');
@@ -558,6 +576,16 @@ printf 'compiled\\n' >> '${buildRecord}'
   await prepare();
   assert.equal(readFileSync(executable, 'utf8'), 'native-custody-after-release',
     'an explicit later preparation succeeds after the publication holder releases');
+
+  await t.test('a failed Session holder build reports the Cargo exit status', async () => {
+    writeFileSync(holderSource, 'fn main() {} // rejected\n');
+    writeFakeBin({ root, name: 'cargo', content: '#!/bin/sh\nexit 27\n' });
+    await assert.rejects(prepare(), error => {
+      assert.equal(error.cause?.step, 'cargo-build');
+      assert.equal(error.cause?.exitCode, 27);
+      return true;
+    });
+  });
 
   await t.test('a failed Go preparation preserves a redacted typed cause at the refusal sink', async () => {
     const priorPayload = readFileSync(executable);

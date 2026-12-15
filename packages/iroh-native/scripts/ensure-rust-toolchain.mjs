@@ -48,8 +48,8 @@ export function readPinnedRustChannel(toolchainFile) {
 /**
  * What this build host still needs, as commands to run in order.
  *
- * `installScope` is the build's `HAPPIER_INSTALL_SCOPE`: a build that does not
- * install the Iroh native module never compiles Rust, so it needs nothing.
+ * The host and Session holder builds compile Rust independently of the
+ * optional Iroh module selected by HAPPIER_INSTALL_SCOPE.
  */
 export function resolveRustToolchainPlan({ platform, channel, hasRustup, installScope }) {
   const targets = IROH_RUST_TARGETS[String(platform ?? '').trim().toLowerCase()];
@@ -58,7 +58,8 @@ export function resolveRustToolchainPlan({ platform, channel, hasRustup, install
   }
 
   const scope = String(installScope ?? '').trim();
-  if (platform !== 'host' && scope && !scope.split(',').map((entry) => entry.trim()).includes('iroh-native')) {
+  if (platform !== 'host' && platform !== 'session-targets'
+    && scope && !scope.split(',').map((entry) => entry.trim()).includes('iroh-native')) {
     return {
       status: 'skipped',
       reason: `HAPPIER_INSTALL_SCOPE excludes iroh-native, so no Rust build runs (${scope})`,
