@@ -140,6 +140,8 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         || capabilityEnable !== null || promptDocUpdate !== null || docEditProposal !== null || resourceProposal !== null
         || visualPreview !== null || petImport !== null || request.handoffTargetReplacementApproval !== undefined
         || (request.v === 2 && readApprovalAutomaticChecksDecision(request.automaticChecks) !== null)
+        // Text the Action declares must be read in full is decided on the page, never from a row that can't show it.
+        || (spec?.approvalPresentation?.fullReviewInputPaths?.length ?? 0) > 0
         || Boolean(spec?.approvalNarrowing || spec?.approvalInputCustody === 'live_only'
             || spec?.approvalResultCustody === 'live_only')
         || readPluginInstallApprovalPendingReview(request.preview) !== null

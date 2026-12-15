@@ -12,6 +12,8 @@ import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/se
 import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { readActionApprovalReview } from '@/components/approvals/actionApprovalReview';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -232,7 +234,8 @@ describe('Pending content edit Action composition', () => {
         const caller = createSessionFixture({ id: 'agent-caller', serverId, encryptionMode: 'plain' });
         homes.answer(serverId, `GET /v2/sessions/${caller.id}`, { body: createPlainSessionByIdResponseFixture(caller) });
         if (policy === 'allowed') await homes.setActionPolicy(serverId, actionId, 'agent', 'allowed');
-        const text = `${'Words the person did not write. '.repeat(200)}END`;
+        // Indentation and the last line are part of what the person approves.
+        const text = `    Indented first line.\n${'Words the person did not write. '.repeat(200)}\n    END  `;
         const agent = new AbortController();
         let outcome: unknown;
         const pending = createDefaultActionExecutor().execute(actionId, {
@@ -255,8 +258,15 @@ describe('Pending content edit Action composition', () => {
             const [row] = homes.artifacts(serverId).list();
             expect(row, JSON.stringify(outcome)).toBeDefined();
             // The person decides on the whole replacement, not a shortened one.
-            expect(ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(row!.id)!)))
-                .toMatchObject({ status: 'open', actionId, requestedSurface: 'agent', actionArgs: { localId: 'queued-input', text } });
+            const request = ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(row!.id)!));
+            expect(request).toMatchObject({ status: 'open', actionId, requestedSurface: 'agent', actionArgs: { localId: 'queued-input', text } });
+            // A compact row shows no replacement text, so it never approves one: the person decides on the full review,
+            // which reads the whole replacement, last line included.
+            const review = readActionApprovalReview(request);
+            expect(review.admission).toMatchObject({ status: 'available' });
+            expect(review.simple).toBe(false);
+            expect(describeApprovalActionFields({ actionId, actionArgs: request.actionArgs }).rows)
+                .toContainEqual(expect.objectContaining({ path: 'text', value: text }));
         } finally { agent.abort(); await pending; }
     });
 

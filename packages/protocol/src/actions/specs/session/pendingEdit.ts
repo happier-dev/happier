@@ -42,6 +42,8 @@ function createSessionPendingEditActionSpecs() {
   safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client',
   // The edited message keeps its original sender, so automation asks before rewriting it.
   approvalPolicy: { agentDefault: 'authority', uiConfirmation: 'direct' }, placements: ['pending_messages'],
+  // The person reads the whole replacement before allowing it.
+  approvalPresentation: { fullReviewInputPaths: ['text'] },
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   bindings: { mcpToolName: 'session_pending_edit' },
   cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'edit'], visibility: 'canonical' }] },

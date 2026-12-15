@@ -1525,7 +1525,10 @@ export function describeApprovalActionFields(input: Readonly<{
       rows.push({ kind: 'value', path: field.path, title: field.title, value: 'null', valueFormat: 'clear' });
       continue;
     }
-    const literal = formatApprovalFieldValues(values, { preserveStructuredValues: field.widget === 'json' });
+    // Text the Action declares for full review reads exactly as it will apply: indentation and last line included.
+    const exactText = review?.fullReviewInputPaths?.includes(field.path) && values.length === 1 && typeof values[0] === 'string'
+      ? values[0] : null;
+    const literal = exactText ?? formatApprovalFieldValues(values, { preserveStructuredValues: field.widget === 'json' });
     // A chosen option reads by the label the form that set it shows.
     const rulesAction = input.actionId === 'skills.rules.set' || input.actionId === 'mcp.rules.set';
     const reachPlace = rulesAction && field.path === 'change.write.place' || field.path === 'where.write.place';

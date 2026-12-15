@@ -364,6 +364,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     homeSettingMapInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Input paths whose literal people compare character by character (a host key fingerprint): clients set it in the code face. */
     codeInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+    /**
+     * Input paths a person reads in full before deciding (text replacing words someone else wrote). A compact
+     * row can't show them, so it never approves the request; the person decides on the full review.
+     */
+    fullReviewInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Private approval review can disclose operands that must stay out of shared Action observations. */
     projectInput: z.optional(z.custom<(input: unknown, context?: ApprovalPresentationContext) => unknown>((value) => typeof value === 'function')),
     /** Admits private review/history operands when they intentionally differ from executable input. */
