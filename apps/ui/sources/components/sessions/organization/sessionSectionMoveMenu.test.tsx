@@ -82,10 +82,35 @@ describe('Move to section menu (lab clsections:menu)', () => {
         ]);
     });
 
+    it('uses the projected path through an unreadable ancestor without walking the folders again', () => {
+        const hidden = section('hidden', 'Hidden', { display: { status: 'locked', reason: 'account_key_unavailable' } });
+        const total = { parentReads: 0 };
+        const child: SessionSection = {
+            ...section('hotfixes', 'Hotfixes'),
+            get parentId() {
+                total.parentReads += 1;
+                return hidden.address.sectionId;
+            },
+        };
+        const items = buildSessionSectionMoveMenuItems({ serverId: 'home-a', sections: [hidden, child],
+            currentSectionIds: [null], projectTitle: null, canCreate: false });
+        expect(total.parentReads).toBe(1);
+        expect(items.find(item => item.title === 'Hotfixes')?.path).toBe('Locked section');
+        expect(items.map(item => item.title)).not.toContain('Locked section');
+    });
+
     it('lists another Project’s folders under Unavailable, each with the Project rule’s reason (lab fFolders-moveto)', () => {
         const drafts = section('drafts', 'Drafts', { project: { t: 'workspaceScope', serverId: 'home-a', machineId: 'm', rootPath: '/src/website' } });
+        let parentReads = 0;
+        const destinations = [section('reviews', 'Reviews'), opaqueLegacyLeads, drafts].map(folder => ({
+            ...folder,
+            get parentId() {
+                parentReads += 1;
+                return folder.parentId;
+            },
+        }));
         const items = buildSessionSectionMoveMenuItems({
-            serverId: 'home-a', sections: [section('reviews', 'Reviews'), opaqueLegacyLeads, drafts],
+            serverId: 'home-a', sections: destinations,
             currentSectionIds: ['reviews'], projectTitle: 'happier', canCreate: false,
             project: { projectKey: { serverId: 'home-a', projectKey: 'ref-happier' } },
             showUnavailable: true,
@@ -96,6 +121,7 @@ describe('Move to section menu (lab clsections:menu)', () => {
             ['Leads', 'happier', false, ''],
             ['Drafts', 'Unavailable', true, 'Holds website sessions only'],
         ]);
+        expect(parentReads).toBe(destinations.length);
         // A workflow may be filed in any Project's folder: nothing is unavailable to it.
         expect(buildSessionSectionMoveMenuItems({ serverId: 'home-a', sections: [drafts], currentSectionIds: [null], showUnavailable: true,
             projectTitle: null, canCreate: false, entityKind: 'workflow' }).map(item => item.title)).toContain('Drafts');

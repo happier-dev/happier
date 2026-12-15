@@ -91,7 +91,7 @@ export function projectSessionFolderSelectionTargets(
         const key = buildSessionFolderWorkspaceRefKey({ ...workspace, serverId: home });
         let group = byWorkspace.get(key);
         if (!group) {
-            group = readProjectGroup(workspace, home, key, projects, projectTitle);
+            group = readProjectGroup(workspace, home, key, projects, row.projectAvailable ? projectTitle : undefined);
             byWorkspace.set(key, group);
         }
         return { ...row, group };

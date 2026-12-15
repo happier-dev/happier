@@ -5,7 +5,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
 import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, type useSessionFolderProjectDisplay } from './sessionFolderSelectionOptions';
-import { sessionFolderProjectAcceptsSessionV1, type SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { t } from '@/text';
 
 import { SESSION_FOLDER_ICON, resolveSessionSectionIcon } from './sessionSectionIcons';
@@ -73,14 +73,16 @@ const PATH_SEPARATOR = ' › ';
 export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuInput): SessionSectionMoveMenuItem[] {
     const projectTitle = input.projectTitle?.trim() || null;
     const workflow = input.entityKind === 'workflow';
-    const rows = projectSessionFolderSelectionTargets(input.sections, input.serverId, input.project, {
-        includeAllProjects: workflow,
+    const showUnavailable = Boolean(input.showUnavailable && !workflow && !input.movingFolderId);
+    const targets = projectSessionFolderSelectionTargets(input.sections, input.serverId, input.project, {
+        includeAllProjects: workflow, includeUnavailableProjects: showUnavailable,
     }, input.projects, workflow ? null : projectTitle);
-    // Another Project's folders, refused by the same Project rule the picker rows apply, each under its own Project's
-    // name. Listed for a Session's Move to only: a folder being moved has its own drag rules, and a workflow takes any folder.
-    const unavailable = workflow || input.movingFolderId || !input.showUnavailable ? [] : projectSessionFolderSelectionTargets(input.sections,
-        input.serverId, input.project, { includeAllProjects: true }, input.projects, null)
-        .filter(row => !sessionFolderProjectAcceptsSessionV1(row.section.project ?? null, input.project ?? {}));
+    const rows: (typeof targets)[number][] = [];
+    const unavailable: (typeof targets)[number][] = [];
+    for (const row of targets) {
+        if (showUnavailable && !row.projectAvailable) unavailable.push(row);
+        else rows.push(row);
+    }
     const groups = groupSessionFolderSelectionTargets(rows);
     // A folder cannot go inside itself or its own subfolders (the drag's cycle refusal, said on the row).
     const movingBranch = new Set<string>();
@@ -95,17 +97,11 @@ export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuIn
     const allIn = (sectionId: string | null) => input.currentSectionIds.length > 0
         && input.currentSectionIds.every((current) => current === sectionId);
     const projectCategory = input.entityKind === 'workflow' ? null : projectTitle;
-    const placesById = new Map([...rows, ...unavailable].map(row => [row.section.address.sectionId, row]));
-    const readPath = (row: (typeof rows)[number]): string => {
-        const places: string[] = [];
-        for (let parent = row.section.parentId ? placesById.get(row.section.parentId) : undefined; parent;
-            parent = parent.section.parentId ? placesById.get(parent.section.parentId) : undefined) places.unshift(parent.title);
-        if (row.group.kind === 'project') places.unshift(row.group.title);
-        return places.join(PATH_SEPARATOR);
-    };
     const toItem = (row: (typeof rows)[number], category: string, treeDepth: number): SessionSectionMoveMenuItem => {
-        const { section, title, depth } = row;
-        const path = readPath(row);
+        const { section, title, depth, group } = row;
+        const ancestors = row.path.slice(0, -1);
+        if (group.kind === 'project') ancestors.unshift(group.title);
+        const path = ancestors.join(PATH_SEPARATOR);
         return {
             id: `${SECTION_ITEM_PREFIX}${section.address.sectionId}`,
             title,

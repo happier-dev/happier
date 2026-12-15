@@ -8,7 +8,7 @@ import type { ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/proje
 import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SectionAddress, SessionSection } from '@/sync/domains/session/organization/sections';
-import { buildSessionFolderMoveSelectionStep, openSessionFolderSelection } from './SessionFolderSelection';
+import { buildSessionFolderMoveSelectionStep, openSessionFolderSelection, SessionSectionChooser } from './SessionFolderSelection';
 import { synthesizeSelectionListRenderPlan } from '@/components/ui/selectionList/SelectionListRenderPlan';
 import { buildSessionSectionMoveMenuItems } from './sessionSectionMoveMenu';
 import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
@@ -25,6 +25,37 @@ const sections: readonly SessionSection[] = [
 ];
 
 describe('qualified Session Section selection', () => {
+    it('reuses the destination tree when the chooser heading changes and rebuilds it for new folders', async () => {
+        let parentReads = 0;
+        const countedSection: SessionSection = {
+            ...sections[0]!,
+            get parentId() {
+                parentReads += 1;
+                return null;
+            },
+        };
+        const folders = [countedSection];
+        const onChange = vi.fn();
+        const onCancel = vi.fn();
+        const chooser = (sourceLabel: string, destinations: readonly SessionSection[]) => <SessionSectionChooser
+            sourceLabel={sourceLabel} serverId="home" sections={destinations} value={null} onChange={onChange} onCancel={onCancel} />;
+        const screen = await renderScreen(chooser('A Session', folders));
+        try {
+            expect(screen.getTextContent()).toContain('Planning');
+            parentReads = 0;
+            await screen.update(chooser('Another Session', folders));
+            expect(parentReads).toBe(0);
+
+            await screen.update(chooser('Another Session', [...folders, { ...countedSection,
+                address: { serverId: 'home', sectionId: 'new-folder' }, parentId: null,
+                display: { status: 'available', value: { name: 'New destination', icon: null } },
+            }]));
+            expect(screen.getTextContent()).toContain('New destination');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('names the current unreadable Section without substituting a foreign Home name or offering it as a move destination', async () => {
         const scopedSections: readonly SessionSection[] = [sections[0]!, sections[2]!, {
             address: { serverId: 'other-home', sectionId: 'locked' }, sortKey: null,

@@ -6,7 +6,7 @@ import type { SectionAddress, SessionSection } from '@/sync/domains/session/orga
 import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { buildSessionFolderSelectionListOption, useSessionFolderProjectDisplay } from './sessionFolderSelectionOptions';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { Platform } from 'react-native';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice, type SessionSectionMoveMenuItem } from './sessionSectionMoveMenu';
@@ -33,14 +33,16 @@ export type SessionSectionChooserProps = Readonly<{
 /** Controlled Info/bulk chooser. Loading, Account lifetime and writes remain with its host. */
 export function SessionSectionChooser(props: SessionSectionChooserProps): React.ReactElement {
     const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
-    const projects = useSessionFolderProjectDisplay(props.serverId, props.entityKind === 'workflow');
-    const items = buildSessionSectionMoveMenuItems({
-        serverId: props.serverId, sections: props.sections,
-        currentSectionIds: props.currentSectionIds ?? [props.value?.serverId === props.serverId ? props.value.sectionId : null],
-        projectTitle: props.projectTitle ?? null, canCreate: Boolean(props.onCreate),
-        unassignedLabel: props.unassignedLabel,
-        project: props.project, entityKind: props.entityKind, projects,
-    });
+    const language = usePreferredLanguage();
+    const { serverId, sections, currentSectionIds, entityKind, project, projectTitle, unassignedLabel, disabledReason } = props;
+    const projects = useSessionFolderProjectDisplay(serverId, entityKind === 'workflow');
+    const currentFolderId = props.value?.serverId === serverId ? props.value.sectionId : null;
+    const canCreate = props.onCreate !== undefined;
+    const items = React.useMemo(() => buildSessionSectionMoveMenuItems({
+        serverId, sections, currentSectionIds: currentSectionIds ?? [currentFolderId], projectTitle: projectTitle ?? null,
+        canCreate, unassignedLabel, project, entityKind, projects,
+    }), [serverId, sections, currentSectionIds, currentFolderId, projectTitle, canCreate, unassignedLabel,
+        project, entityKind, projects, language]);
     const [busy, select] = useHappyAction(async (id: string) => {
         if (props.disabledReason) return;
         const item = items.find(candidate => candidate.id === id);
@@ -56,10 +58,9 @@ export function SessionSectionChooser(props: SessionSectionChooserProps): React.
             if (section) props.onChange(section.address);
         }
     });
-    const rootStep = buildSessionFolderMoveSelectionStep({
-        title: resolveSessionFolderSelectionTitle(props), items,
-        disabledReason: props.disabledReason, busy,
-    });
+    const title = resolveSessionFolderSelectionTitle(props);
+    const rootStep = React.useMemo(() => buildSessionFolderMoveSelectionStep({ title, items, disabledReason, busy }),
+        [title, items, disabledReason, busy, language]);
     return <SelectionList rootStep={rootStep} optionPresentation="menu" autoFocusInputOnWeb={!touchPrimary}
         onSelect={select}
         onRequestClose={props.onCancel}

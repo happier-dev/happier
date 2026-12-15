@@ -113,6 +113,7 @@ export type SessionFolderPickerRow = Readonly<{
     title: string;
     depth: number;
     path: readonly string[];
+    projectAvailable: boolean;
 }>;
 
 /** Ordered filing destinations for one Home. A Project branch is offered only in that Project. */
@@ -120,20 +121,22 @@ export function projectSessionFolderPickerRows(
     sections: readonly SessionSection[],
     serverId: string,
     project: SessionFolderProjectFactsV1 = {},
-    options: Readonly<{ includeLocked?: boolean; includeAllProjects?: boolean }> = {},
+    options: Readonly<{ includeLocked?: boolean; includeAllProjects?: boolean; includeUnavailableProjects?: boolean }> = {},
 ): readonly SessionFolderPickerRow[] {
     const folders = sections.flatMap(section => {
         if (section.address.serverId !== serverId || (!options.includeLocked && section.projectLockedReason)) return [];
         const workspace = section.project ?? null;
-        if (!options.includeAllProjects && !sessionFolderProjectAcceptsSessionV1(workspace, project)) return [];
-        return [{ section, id: section.address.sectionId, name: resolveSessionSectionDisplayTitle(section.display),
+        const projectAvailable = options.includeAllProjects || sessionFolderProjectAcceptsSessionV1(workspace, project);
+        if (!projectAvailable && !options.includeUnavailableProjects) return [];
+        return [{ section, projectAvailable, id: section.address.sectionId, name: resolveSessionSectionDisplayTitle(section.display),
             parentId: section.parentId ?? null, workspace, sortKey: section.sortKey ?? undefined }];
     });
     const rows: SessionFolderPickerRow[] = [];
     const append = (node: SessionFolderTreeNode<(typeof folders)[number]>, parentPath: readonly string[]) => {
         const path = [...parentPath, node.name];
         if (options.includeLocked || node.section.display.status === 'available') {
-            rows.push({ section: node.section, folderId: node.id, title: node.name, depth: node.depth, path });
+            rows.push({ section: node.section, folderId: node.id, title: node.name, depth: node.depth, path,
+                projectAvailable: node.projectAvailable });
         }
         node.children.forEach(child => append(child, path));
     };
