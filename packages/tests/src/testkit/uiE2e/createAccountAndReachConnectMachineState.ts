@@ -158,7 +158,8 @@ async function isAuthenticatedSessionHomeVisible(page: CreateAccountAndReachConn
   const startNewSession = page.getByTestId('tabbar-start-new-session');
   if (await isVisible(startNewSession)) return true;
 
-  return false;
+  // The signed-in Home renders its hub instead of the getting-started guidance above.
+  return isVisible(page.getByTestId('home-hub'));
 }
 
 async function hasDurableAuthenticatedSessionHomeVisible(
@@ -173,7 +174,7 @@ async function hasDurableAuthenticatedSessionHomeVisible(
   const startNewSession = page.getByTestId('tabbar-start-new-session');
   if (await isVisible(startNewSession)) return true;
 
-  return false;
+  return isVisible(page.getByTestId('home-hub'));
 }
 
 async function findVisibleCreateAccountButton(params: Readonly<{

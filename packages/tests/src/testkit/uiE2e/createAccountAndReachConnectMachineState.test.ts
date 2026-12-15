@@ -362,6 +362,19 @@ describe('createAccountAndReachConnectMachineState', () => {
     await expect(createAccountAndReachConnectMachineState({ page })).resolves.toBeUndefined();
   });
 
+  it('accepts the signed-in Home hub when no getting-started guidance appears', async () => {
+    const page = createFakePage({
+      testIdCounts: {
+        'welcome-create-account': [1, 0],
+        'home-hub': [0, 1],
+      },
+      evaluateResults: Array.from({ length: 128 }, () => false),
+    });
+
+    await expect(createAccountAndReachConnectMachineState({ page })).resolves.toBeUndefined();
+    expect((page.getByTestId('welcome-create-account') as FakeLocator).clickCalls).toBe(1);
+  });
+
   it('accepts the start-daemon surface as an authenticated mobile home state', async () => {
     const page = createFakePage({
       testIdCounts: {
