@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it, vi, type MockInstance } from 'vitest';
 import nacl from 'tweetnacl';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema, CONNECTED_PURPOSE_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -46,6 +47,9 @@ import { createAuthenticatedTestApp } from '../../../../../server/sources/app/ap
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
 import { upsertVerifiedMailboxEvidenceInTx } from '../../../../../server/sources/app/auth/verifiedMailboxEvidence';
 import { inTx } from '../../../../../server/sources/storage/inTx';
+import { db } from '../../../../../server/sources/storage/db';
+import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
 
 installTokenStorageWebPlatformMocks();
 installAccountSettingsRouteModuleMocks();
@@ -313,6 +317,43 @@ it('turns encryption off from Settings for an enrolled Account with purposes', a
             if (!downgraded) throw new Error('Conversion did not retain the device credential');
             expect(downgraded.token).toBe(credentials.token);
             await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
+        });
+    });
+});
+
+it('reports readers awaiting encryption setup after Settings commits an encrypted conversion', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(migrations).toEqual([200]);
+            expect(alert).not.toHaveBeenCalled();
+            const ready = await createRotatedE2eeAccount();
+            const pending = await db.account.create({ data: {
+                ...createSignedAccountContentBinding(), encryptionMode: 'e2ee',
+            } });
+            const { accountId } = fixture.scope;
+            const discussion = await db.discussion.create({ data: {
+                ownerAccountId: accountId, createdByAccountId: accountId,
+                creationLocalId: randomUUID(), creationEqualityEvidenceV1: { kind: 'plainDigest', digest: 'A'.repeat(43) },
+                encryptionMode: 'plain', dataEncryptionKey: Buffer.from(decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)),
+                titleContent: { t: 'plain', v: { v: 1, title: 'Mixed enrollment' } },
+                lastMessageAt: new Date(),
+                grants: { create: [ready.accountId, pending.id].map(reader => ({
+                    principalKind: 'account', accountId: reader, accessLevel: 'view', createdByAccountId: accountId,
+                })) },
+            } });
+            alert.mockClear();
+            await toggle(true);
+            expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200, 200]);
+            expect(await db.discussion.findUnique({ where: { id: discussion.id }, select: { encryptionMode: true } }))
+                .toEqual({ encryptionMode: 'e2ee' });
+            const readerEnvelopes = await db.discussionKeyEnvelope.findMany({
+                where: { discussionId: discussion.id, recipientAccountId: { in: [ready.accountId, pending.id] } },
+                select: { recipientAccountId: true },
+            });
+            expect(readerEnvelopes).toEqual([{ recipientAccountId: ready.accountId }]);
+            expect(alert).toHaveBeenCalledTimes(1);
+            expect(alert.mock.calls.flat().join(' ')).toMatch(/encryptionSetupRequired|encryption setup/i);
         });
     });
 });

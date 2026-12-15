@@ -3,6 +3,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey,
     type AdmittedAccountSealRecipient, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { TaskResourceContentV1Schema, type TaskResourceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { openTaskResourceContentV1, sealTaskResourceContentV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -27,6 +28,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
     targetRawEncryption: RawAccountStorageEncryption | null;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     scope: AccountEncryptionMigrationScope;
+    reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[]) => void;
     withTaskDataKeys?: (key: string, keys: TaskDiscussionMigrationDataKeys) => void;
 }>): Promise<AccountEncryptionMigrateTodosDirective> {
     if (input.rows.length === 0) return { action: 'assert_empty' };
@@ -75,6 +77,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
                 recipientKeyEnvelopes.push(...await sealResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey: targetDataKey,
                     recipients, randomBytes: getRandomBytes, replaceExisting: true,
                     homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined }));
+                input.reportSharedRecipients?.(recipients);
             }
             const content = await sealTaskResourceContentV1({ resource: { ...resource, encryptionMode: input.toMode,
                 encryptedDataKey: recipientKeyEnvelopes[0]?.encryptedDataKey ?? null }, dataKey: targetDataKey }, opened.todo, targetCrypto);

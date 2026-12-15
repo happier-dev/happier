@@ -6,6 +6,7 @@ export type Copy = typeof en;
 
 export const en = {
     rotatedE2eeReenableUnavailable: "You can't turn end-to-end encryption back on for this Account yet.",
+    encryptionSetupRequiredForSharedReaders: "End-to-end encryption is on. Some people need to finish encryption setup before they can open shared content.",
     encryptionConversionLinksRetained: "Encryption was not changed. Revoke the links in each Artifact’s sharing controls, then try again. Your content is unchanged. Create new links after conversion.",
     recoverAutomationTemplates: 'Recover older triggers',
     recoverAutomationTemplatesDescription: 'Use the keys on this device to recover older triggers. Keys stay here while encrypted sessions or locked triggers still need them.',

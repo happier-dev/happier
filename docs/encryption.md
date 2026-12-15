@@ -10395,6 +10395,12 @@ versions remain historical. When the client cannot open a live Machine's
 key envelope, conversion refuses before changing modes. Account Settings
 identifies the Machine and directs the person to pair it again or remove it.
 
+When converting shared Artifacts, Discussions or Tasks to E2EE, the client uses
+the existing recipient readiness summary over the authorized census for each
+new data key. Account Settings reports when some readers did not receive a wrap
+after the conversion commits. The first-key continuation carries only this
+notice flag beside its existing local custody.
+
 In 0.3 development, retained Settings history participates in the same atomic
 conversion as current Settings through `settingsHistory: { items }`. The existing
 client conversion owner pages the initiating Home's history inventory, opens each

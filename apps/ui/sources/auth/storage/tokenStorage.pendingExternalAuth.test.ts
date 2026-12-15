@@ -353,6 +353,7 @@ describe('TokenStorage pending external auth (web)', () => {
                 accountId: 'account-1',
                 requestDigest: `aemrb1_${'A'.repeat(43)}`,
                 requestJson: '{"toMode":"e2ee"}',
+                sharedReadersAwaitingEncryption: true,
                 createdAt,
                 expiresAt: createdAt + 10 * 60 * 1000,
                 pending: 'mtls-pending',

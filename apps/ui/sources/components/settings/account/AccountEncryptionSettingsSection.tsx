@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useAuth } from '@/auth/context/AuthContext';
+import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
+import { presentSharedReadersEncryptionNotice } from './presentSharedReadersEncryptionNotice';
 import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
@@ -13,7 +15,7 @@ import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import { Switch } from '@/components/ui/forms/Switch';
 import { HappyError } from '@/utils/errors/errors';
-import { isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
+import { homeAccountCredentialScope, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionMode, getAccountEncryptionModeScopeKey } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -22,6 +24,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { AccountEncryptionMigrateInvalidParamsReasonSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { retryPendingAccountEncryptionFirstKeyExternalAuth } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveUiClientEncryptionRequirement } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { Icon } from '@/components/ui/icons/Icon';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -51,6 +54,15 @@ function encryptionRefusalTitle(error: unknown): string {
     return error instanceof HappyError && error.code === 'plugin_collections_not_empty'
         ? t('settingsAccount.encryptionPluginDataBlocksTitle') : t('common.error');
 }
+function presentConversionNoticeForFocusedAccount(scope: AccountSettingsScope | null): boolean {
+    // Committing credentials temporarily retires the sync scope. The focused
+    // Home and its authenticated Account determine who sees the settled notice.
+    const focusedAccount = homeAccountCredentialScope(getActiveServerSnapshot().serverId, getCurrentAuth()?.credentials?.token);
+    if (!scope || !areAccountSettingsScopesEqual(scope, focusedAccount)) return false;
+    presentSharedReadersEncryptionNotice();
+    return true;
+}
+
 export const AccountEncryptionSettingsSection = React.memo(function AccountEncryptionSettingsSection() {
     const auth = useAuth();
     const { theme } = useUnistyles();
@@ -208,7 +220,11 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                             ...(target ? { target } : {}),
                             scopeGuard: { isCurrent: () => !cancelled },
                         });
-                    if (cancelled || !replayed) return;
+                    if (!replayed) return;
+                    if (replayed.sharedReadersAwaitingEncryption) {
+                        presentConversionNoticeForFocusedAccount(homeAccountCredentialScope(activeServer.serverId, credentials.token));
+                    }
+                    if (cancelled) return;
                     publishAccountEncryptionPresentation(
                         presentationScope,
                         replayed.mode,
@@ -411,7 +427,10 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 throw new Error('Invalid Account conversion Action result');
                                             }
                                             publishAccountEncryptionPresentation(presentationScope, converted.data.mode);
-                                            announceAccessibilityMessage(t('common.success'));
+                                            if (!converted.data.sharedReadersAwaitingEncryption
+                                                || !presentConversionNoticeForFocusedAccount(settingsScope)) {
+                                                announceAccessibilityMessage(t('common.success'));
+                                            }
                                         } catch (e) {
                                             if (!isCurrent()) return;
                                             if (isAccountModeDowngradeUnverifiedError(e)) {

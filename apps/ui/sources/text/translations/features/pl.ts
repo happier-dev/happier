@@ -3129,6 +3129,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const pl: Copy = {
     rotatedE2eeReenableUnavailable: "Nie możesz jeszcze ponownie włączyć szyfrowania od końca do końca na tym koncie.",
+    encryptionSetupRequiredForSharedReaders: "Szyfrowanie end-to-end jest włączone. Niektóre osoby muszą dokończyć konfigurację szyfrowania, zanim będą mogły otworzyć udostępnione treści.",
     encryptionConversionLinksRetained: "Szyfrowanie nie zostało zmienione. Unieważnij linki w ustawieniach udostępniania każdego artefaktu i spróbuj ponownie. Twoja zawartość pozostaje bez zmian. Po konwersji utwórz nowe linki.",
     recoverAutomationTemplates: 'Odzyskaj starsze wyzwalacze',
     recoverAutomationTemplatesDescription: 'Użyj kluczy na tym urządzeniu, aby odzyskać starsze wyzwalacze. Klucze pozostają, dopóki potrzebują ich zaszyfrowane sesje lub zablokowane wyzwalacze.',

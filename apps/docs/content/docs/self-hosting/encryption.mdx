@@ -79,6 +79,10 @@ Important behavior:
 - Switching account mode is an atomic migration-backed transition (`POST /v1/account/encryption/migrate`). It converts account-scoped data, including the owner's private metadata and display fields on existing sessions.
 - Existing account-scoped rows keep their persisted representation until that transition rewrites them. Missing E2EE material is reported as locked or migration-required, never as an empty default value.
 
+In 0.3 development builds, Account Settings tells you after switching on
+end-to-end encryption if some people need to finish encryption setup before
+they can open your converted shared content.
+
 ### Plaintext accounts and account-scoped data
 
 For plaintext accounts to work across devices (including keyless login), clients do not assume device-key ciphertext for account-scoped blobs:

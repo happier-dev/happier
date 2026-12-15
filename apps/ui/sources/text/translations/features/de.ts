@@ -3130,6 +3130,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const de: Copy = {
     rotatedE2eeReenableUnavailable: "Du kannst die Ende-zu-Ende-Verschlüsselung für dieses Konto noch nicht wieder aktivieren.",
+    encryptionSetupRequiredForSharedReaders: "Die Ende-zu-Ende-Verschlüsselung ist aktiv. Manche Personen müssen die Verschlüsselung noch einrichten, bevor sie geteilte Inhalte öffnen können.",
     encryptionConversionLinksRetained: "Die Verschlüsselung wurde nicht geändert. Widerrufe die Links in den Freigabeeinstellungen jedes Artefakts und versuche es erneut. Deine Inhalte sind unverändert. Erstelle nach der Umstellung neue Links.",
     recoverAutomationTemplates: 'Ältere Auslöser wiederherstellen',
     recoverAutomationTemplatesDescription: 'Ältere Auslöser mit den Schlüsseln auf diesem Gerät wiederherstellen. Verschlüsselte Sitzungen und gesperrte Auslöser behalten ihre Schlüssel.',

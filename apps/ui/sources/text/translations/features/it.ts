@@ -3124,6 +3124,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const it: Copy = {
     rotatedE2eeReenableUnavailable: "Non puoi ancora riattivare la crittografia end-to-end per questo account.",
+    encryptionSetupRequiredForSharedReaders: "La crittografia end-to-end è attiva. Alcune persone devono completare la configurazione della crittografia prima di aprire i contenuti condivisi.",
     encryptionConversionLinksRetained: "La crittografia non è stata modificata. Revoca i link nei controlli di condivisione di ogni artefatto, poi riprova. I tuoi contenuti sono invariati. Crea nuovi link dopo la conversione.",
     recoverAutomationTemplates: 'Recupera i trigger precedenti',
     recoverAutomationTemplatesDescription: 'Usa le chiavi su questo dispositivo per recuperare i trigger precedenti. Vengono conservate finché sessioni crittografate o trigger bloccati ne hanno bisogno.',

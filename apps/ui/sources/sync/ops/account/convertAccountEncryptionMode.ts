@@ -9,7 +9,7 @@ import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnro
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1, summarizeResourceRecipientReadinessV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { AccountScopedContentRootRequiredError, admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { z } from 'zod/mini';
@@ -94,7 +94,10 @@ export class AccountEncryptionModeChangedError extends Error {
 
 const AccountEncryptionModeSchema = z.enum(['plain', 'e2ee']);
 /** The `settings.invoke` value of a completed conversion. */
-export const AccountEncryptionModeConversionResultSchema = z.object({ mode: AccountEncryptionModeSchema });
+export const AccountEncryptionModeConversionResultSchema = z.object({
+    mode: AccountEncryptionModeSchema,
+    sharedReadersAwaitingEncryption: z.optional(z.literal(true)),
+});
 /** The `settings.invoke` value of an unavailable conversion; `mode` is set when the Account mode moved underneath it. */
 export const AccountEncryptionModeConversionFailureSchema = z.object({
     message: z.optional(z.string()),
@@ -112,7 +115,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
     admitSettings: () => Promise<Readonly<{ sessionDraftSyncEnabled: boolean }>>;
     persistCredentials: AuthContextType['loginWithCredentials'];
     signal?: AbortSignal;
-}>): Promise<Readonly<{ mode: 'plain' | 'e2ee' }> | 'interaction_opened' | null> {
+}>): Promise<Readonly<z.infer<typeof AccountEncryptionModeConversionResultSchema>> | 'interaction_opened' | null> {
     const { credentials, profile, settingsScope, accountEncryptionMode } = params;
     const nextMode = params.toMode;
     let temporaryRecoverySecret: Uint8Array | undefined;
@@ -417,6 +420,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const targetWritePolicy = admitAccountWritePolicy({
             mode: nextMode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
         });
+        let sharedReadersAwaitingEncryption = false;
         const storageDirectives =
             await buildAccountEncryptionMigrationStorageDirectives({
                 sourceAccountCurrentness: currentness,
@@ -439,6 +443,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 workspace: workspaceRows,
                 artifacts: artifactRows,
                 discussionsInventory,
+                reportSharedRecipients: recipients => {
+                    sharedReadersAwaitingEncryption ||= Object.values(
+                        summarizeResourceRecipientReadinessV1('e2ee', recipients).unavailableCounts,
+                    ).some(count => count > 0);
+                },
                 readDiscussionAttachment: (discussionId, messageId, blobId) => readDiscussionAttachmentStoredContent({
                     request: homeRequest, discussionId, messageId, blobId,
                 }, params.signal),
@@ -726,6 +735,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                                 ),
                             returnTo:
                                 '/settings/account/security',
+                            ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
                             target,
                             ...(transitionPassword !== null
                                 ? { nativePassword: transitionPassword }
@@ -805,7 +815,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             captured: capturedRequest,
             persistCredentials: params.persistCredentials,
         });
-        return { mode: result.mode };
+        return { mode: result.mode, ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}) };
 
     } catch (error) {
         retainStagedArtifactUploads = await shouldRetainAccountEncryptionMigrationArtifactUploads({

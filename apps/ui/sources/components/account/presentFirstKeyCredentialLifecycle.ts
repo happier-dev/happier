@@ -6,6 +6,7 @@ import {
     retryPendingAccountEncryptionFirstKeyExternalAuth,
 } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { Modal } from '@/modal';
+import { presentSharedReadersEncryptionNotice } from '@/components/settings/account/presentSharedReadersEncryptionNotice';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import {
     FirstKeyRecoveryModal,
@@ -81,12 +82,17 @@ export async function presentFirstKeyCredentialLifecycle(
                                 'recovery_failed',
                         };
                     }
-                    if (recovered.kind === 'not_applicable') {
-                        const currentCredentials = await TokenStorage.getCredentialsForServerUrl(targetServerUrl, { serverId: targetServerId });
-                        if (!currentCredentials || !await retryPendingAccountEncryptionFirstKeyExternalAuth({
-                            currentCredentials, target, persistCredentials: auth.loginWithCredentials,
-                        })) return { kind: 'recovery_failed' };
+                    if (recovered.kind === 'completed') {
+                        if (recovered.sharedReadersAwaitingEncryption) presentSharedReadersEncryptionNotice();
+                        return { kind: 'completed' };
                     }
+                    const currentCredentials = await TokenStorage.getCredentialsForServerUrl(targetServerUrl, { serverId: targetServerId });
+                    if (!currentCredentials) return { kind: 'recovery_failed' };
+                    const replayed = await retryPendingAccountEncryptionFirstKeyExternalAuth({
+                        currentCredentials, target, persistCredentials: auth.loginWithCredentials,
+                    });
+                    if (!replayed) return { kind: 'recovery_failed' };
+                    if (replayed.sharedReadersAwaitingEncryption) presentSharedReadersEncryptionNotice();
                     return { kind: 'completed' };
                 }),
                 abandon: async (): Promise<

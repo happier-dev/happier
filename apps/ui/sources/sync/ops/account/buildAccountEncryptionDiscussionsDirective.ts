@@ -10,6 +10,7 @@ import { createResourceDataKey, openResourceDataKey } from '@/sync/encryption/re
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { openMessageReaction, sealMessageReaction } from '@/sync/encryption/messageReactionContent';
+import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -49,6 +50,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
     inventory: DiscussionAccountEncryptionInventoryV1; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee';
     sourceEncryption: Encryption | null; targetEncryption: Encryption | null; scope: AccountEncryptionMigrationScope;
     taskDataKeys?: ReadonlyMap<string, TaskDiscussionMigrationDataKeys>;
+    reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[]) => void;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }> & DiscussionMigrationAttachmentTransport): Promise<AccountEncryptionMigrateDiscussionsDirectiveV1> {
     const items: AccountEncryptionMigrateDiscussionsDirectiveV1['items'] = [];
@@ -143,14 +145,16 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
             messages.push({ id: message.id, expectedContent: message.content, content: sealed.content, attachments,
                 ...(reactions ? { reactions } : {}), ...(guestReactions ? { guestReactions } : {}) });
         }
+        const titleContent = await convert(row.titleContent);
+        const sharedRecipients = recipients?.recipients.filter(recipient => recipient.recipientAccountId !== recipients.ownerAccountId) ?? [];
+        const recipientKeyEnvelopes = targetKey.mode === 'e2ee' && recipients ? await sealResourceRecipientKeyEnvelopesV1({
+            purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
+            dataKey: targetKey.dataKey, recipients: sharedRecipients, randomBytes: getRandomBytes, replaceExisting: true,
+        }) : [];
+        if (targetKey.mode === 'e2ee') input.reportSharedRecipients?.(sharedRecipients);
         items.push({ discussionId: row.discussionId, expectedDataEncryptionKey: row.dataEncryptionKey,
             dataEncryptionKey: targetKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            expectedTitleContent: row.titleContent, titleContent: await convert(row.titleContent), messages,
-            recipientKeyEnvelopes: targetKey.mode === 'plain' || !recipients ? [] : await sealResourceRecipientKeyEnvelopesV1({
-                purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
-                dataKey: targetKey.dataKey, recipients: recipients.recipients.filter(recipient => recipient.recipientAccountId !== input.scope.scope.accountId),
-                randomBytes: getRandomBytes, replaceExisting: true,
-            }) });
+            expectedTitleContent: row.titleContent, titleContent, messages, recipientKeyEnvelopes });
     }
     assertAccountEncryptionMigrationScopeCurrent(input.scope);
     return AccountEncryptionMigrateDiscussionsDirectiveV1Schema.parse({ items });

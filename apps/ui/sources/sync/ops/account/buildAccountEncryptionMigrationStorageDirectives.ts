@@ -6,6 +6,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent, encodeP
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -428,6 +429,7 @@ async function buildArtifactDirective(params: Readonly<{
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
     readRecipients?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
+    reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[]) => void;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     readBlob?: (artifactId: string, blobId: string) => Promise<ArtifactBlobReadResponseV1>;
     stageBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
@@ -562,6 +564,7 @@ async function buildArtifactDirective(params: Readonly<{
         const dataKey = ArtifactEncryption.generateDataEncryptionKey();
         const provenanceDataKey = opened.provenance !== undefined || opened.revisions.some(revision => revision.provenance !== undefined)
             ? ArtifactEncryption.generateDataEncryptionKey() : null;
+        const recipients = census?.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) ?? [];
         const artifactEncryption = new ArtifactEncryption(dataKey);
         items.push({
             artifactId: row.id,
@@ -583,7 +586,7 @@ async function buildArtifactDirective(params: Readonly<{
             provenanceDataEncryptionKey: provenanceDataKey === null ? null : await sealOwnerKey(provenanceDataKey, 'artifact-provenance'),
             recipientKeyEnvelopes: await sealArtifactRecipientKeyEnvelopesV1({ dataKey, contentPurpose: dataKeyPurpose, provenanceDataKey: provenanceDataKey ?? undefined,
                 homeId: resolvePortableServerIdentityForRoutingId(params.scope.scope.serverId) ?? undefined,
-                recipients: census ? census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) : [],
+                recipients,
                 randomBytes: getRandomBytes, replaceExisting: true }),
             header: await artifactEncryption.encryptHeader(header),
             body: await artifactEncryption.encryptBody(opened.body),
@@ -596,6 +599,7 @@ async function buildArtifactDirective(params: Readonly<{
                     mode: 'e2ee', artifactId: row.id, bodyVersion: revision.bodyVersion, provenance: revision.provenance, dataKey: provenanceDataKey }),
             }))),
         });
+        params.reportSharedRecipients?.(recipients);
     }
     return { action: 'migrate', items };
 }
@@ -783,6 +787,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         scope: AccountEncryptionMigrationScope;
         /** The network reader captured for this exact Home/Account transition. */
         readArtifactRecipients?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
+        reportSharedRecipients?: (recipients: readonly ResourceRecipientCensusRowV1[]) => void;
         readArtifactBlob?: (artifactId: string, blobId: string) => Promise<ArtifactBlobReadResponseV1>;
         stageArtifactBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
         /** The owner's Saved Secret materials read for this exact transition. */
@@ -840,6 +845,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         sourceEncryption: params.sourceEncryption,
         targetEncryption: params.targetEncryption,
         readRecipients: params.readArtifactRecipients,
+        reportSharedRecipients: params.reportSharedRecipients,
         targetAccountRecipient: params.targetAccountRecipient,
         readBlob: params.readArtifactBlob,
         stageBlob: params.stageArtifactBlob,
@@ -949,6 +955,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope,
             sourceRawEncryption, targetRawEncryption,
             targetAccountRecipient: params.targetAccountRecipient,
+            reportSharedRecipients: params.reportSharedRecipients,
             withTaskDataKeys: (key, keys) => {
                 if (discussionTaskKeys.has(key)) taskDataKeys.set(key, { source: keys.source?.slice() ?? null, target: keys.target?.slice() ?? null });
             },
@@ -957,6 +964,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             inventory: params.discussionsInventory, fromMode: params.fromMode, toMode: params.toMode,
             sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope, taskDataKeys,
             readAttachment: params.readDiscussionAttachment, stageAttachment: params.stageDiscussionAttachment,
+            reportSharedRecipients: params.reportSharedRecipients,
             targetAccountRecipient: params.targetAccountRecipient,
         });
     } finally {

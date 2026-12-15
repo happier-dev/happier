@@ -1112,6 +1112,7 @@ export interface PendingExternalAuth {
         accountId: string;
         requestDigest: string;
         requestJson: string;
+        sharedReadersAwaitingEncryption?: true;
         createdAt: number;
         expiresAt: number;
         pending?: string;
@@ -1599,41 +1600,6 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
         ) {
             return false;
         }
-        const keys = Object.keys(continuation);
-        const allowedKeys = new Set([
-            'accountId',
-            'requestDigest',
-            'requestJson',
-            'createdAt',
-            'expiresAt',
-            'pending',
-            'migrationSubmissionAttempted',
-            'rejectedCredentialTokenDigest',
-        ]);
-        if (
-            keys.length
-                !== (
-                    5
-                    + (
-                        continuation.pending === undefined
-                            ? 0
-                            : 1
-                    )
-                    + (
-                        continuation.migrationSubmissionAttempted === undefined
-                            ? 0
-                            : 1
-                    )
-                    + (
-                        continuation.rejectedCredentialTokenDigest === undefined
-                            ? 0
-                            : 1
-                    )
-                )
-            || keys.some((key) => !allowedKeys.has(key))
-        ) {
-            return false;
-        }
     }
     if (maybe.intent === undefined) return true;
     return maybe.intent === 'signup' || maybe.intent === 'reset';
@@ -1659,6 +1625,7 @@ const PendingExternalAuthSchema = z.strictObject({
     postAuthInvitation: zMini.optional(TeamInvitationPostAuthContinuationV1Schema),
     accountEncryptionFirstKey: z.optional(z.strictObject({
         accountId: z.string(), requestDigest: z.string(), requestJson: z.string(),
+        sharedReadersAwaitingEncryption: z.optional(z.literal(true)),
         createdAt: z.number(), expiresAt: z.number(), pending: z.optional(z.string()),
         migrationSubmissionAttempted: z.optional(z.literal(true)), rejectedCredentialTokenDigest: z.optional(z.string()),
     })),
@@ -1728,6 +1695,8 @@ function matchesAttemptedFirstKeyMigration(
             === expectedContinuation.requestDigest
         && continuation.requestJson
             === expectedContinuation.requestJson
+        && continuation.sharedReadersAwaitingEncryption
+            === expectedContinuation.sharedReadersAwaitingEncryption
         && continuation.createdAt
             === expectedContinuation.createdAt
         && continuation.expiresAt

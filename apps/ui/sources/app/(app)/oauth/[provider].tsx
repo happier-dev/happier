@@ -14,6 +14,7 @@ import {
     type AuthCredentialLifecycleResult,
 } from '@/auth/context/AuthContext';
 import { Modal } from '@/modal';
+import { presentSharedReadersEncryptionNotice } from '@/components/settings/account/presentSharedReadersEncryptionNotice';
 import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
@@ -1430,6 +1431,9 @@ function OAuthProviderReturnBody() {
                                 persistCredentials:
                                     auth.loginWithCredentials,
                             });
+                        if (!disposed && !controller.signal.aborted && resumed.sharedReadersAwaitingEncryption) {
+                            presentSharedReadersEncryptionNotice();
+                        }
                         safeReplace(resumed.returnTo);
                     } catch (error) {
                         await Modal.alert(

@@ -44,7 +44,7 @@ export async function createRotatedE2eeAccount(options: Readonly<{
     const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
     const retiredContent = tweetnacl.box.keyPair();
     const keys = {
-        publicKey: encodeHex(incumbent.publicKey),
+        publicKey: encodeHex(new Uint8Array(incumbent.publicKey)),
         encryptionMode: "e2ee",
         contentPublicKey: Buffer.from(retiredContent.publicKey),
         contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({

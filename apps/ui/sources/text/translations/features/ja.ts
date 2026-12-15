@@ -3075,6 +3075,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const ja: Copy = {
     rotatedE2eeReenableUnavailable: "このアカウントでは、まだエンドツーエンド暗号化を再び有効にできません。",
+    encryptionSetupRequiredForSharedReaders: "エンドツーエンド暗号化を有効にしました。一部の共有相手は、暗号化の設定を完了するまで共有コンテンツを開けません。",
     encryptionConversionLinksRetained: "暗号化は変更されていません。各アーティファクトの共有設定でリンクを無効にしてから、もう一度お試しください。コンテンツは変更されていません。変換後に新しいリンクを作成してください。",
     recoverAutomationTemplates: '以前のトリガーを復元',
     recoverAutomationTemplatesDescription: 'この端末の鍵で以前のトリガーを復元します。暗号化されたセッションやロックされたトリガーに必要な鍵は保持します。',

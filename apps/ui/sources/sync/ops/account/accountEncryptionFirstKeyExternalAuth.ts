@@ -116,6 +116,7 @@ export type AccountEncryptionFirstKeyRejectedCredentialRecoveryResult =
         kind: 'completed';
         returnTo: string;
         mode: 'e2ee';
+        sharedReadersAwaitingEncryption?: true;
     }>
     | Readonly<{ kind: 'not_applicable' }>
     | Readonly<{ kind: 'recovery_failed' }>;
@@ -494,6 +495,7 @@ export async function recoverAccountEncryptionFirstKeyRejectedCredential(
                 returnTo:
                     resolveFirstKeyReturnTo(state),
                 mode: 'e2ee',
+                ...(state.accountEncryptionFirstKey?.sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
             };
         } finally {
             seed.fill(0);
@@ -836,6 +838,7 @@ export async function startAccountEncryptionFirstKeyExternalAuth(
     params: FirstKeyMigrationInput & Readonly<{
         linkedProviderIds: readonly string[];
         nativePassword?: string;
+        sharedReadersAwaitingEncryption?: true;
         returnTo: string;
         target?: FirstKeyHomeTarget;
     }>,
@@ -872,6 +875,7 @@ export async function startAccountEncryptionFirstKeyExternalAuth(
             accountId: params.accountId,
             requestDigest,
             requestJson: JSON.stringify(params.request),
+            ...(params.sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: params.sharedReadersAwaitingEncryption } : {}),
             createdAt,
             expiresAt: createdAt + ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS,
             ...(pending ? { pending } : {}),
@@ -1727,6 +1731,7 @@ export async function resumeAccountEncryptionFirstKeyExternalAuth(
     }>,
 ): Promise<Readonly<{
     returnTo: string;
+    sharedReadersAwaitingEncryption?: true;
     migration: Awaited<
         ReturnType<typeof migrateAccountEncryptionMode>
     >;
@@ -1911,6 +1916,7 @@ export async function resumeAccountEncryptionFirstKeyExternalAuth(
             attemptedState;
         return {
             returnTo: normalizeInternalReturnPath(state.returnTo) ?? '/settings/account',
+            ...(state.accountEncryptionFirstKey.sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
             migration,
         };
     } finally {
@@ -1938,6 +1944,7 @@ export async function retryPendingAccountEncryptionFirstKeyExternalAuth(
 ): Promise<Readonly<{
     returnTo: string;
     mode: 'e2ee';
+    sharedReadersAwaitingEncryption?: true;
 }> | null> {
     const pendingState = params.target
         ? await TokenStorage.readPendingExternalAuthStateForServerUrl(params.target.serverUrl, { serverId: params.target.serverId })
@@ -1982,6 +1989,7 @@ export async function retryPendingAccountEncryptionFirstKeyExternalAuth(
             returnTo:
                 resolveFirstKeyReturnTo(state),
             mode: 'e2ee',
+            ...(state.accountEncryptionFirstKey.sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
         };
     }
     const resumed =
@@ -2002,5 +2010,6 @@ export async function retryPendingAccountEncryptionFirstKeyExternalAuth(
     return {
         returnTo: resumed.returnTo,
         mode: 'e2ee',
+        ...(resumed.sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
     };
 }

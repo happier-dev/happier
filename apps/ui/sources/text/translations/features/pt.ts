@@ -3111,6 +3111,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 
 const pt: Copy = {
     rotatedE2eeReenableUnavailable: "Ainda não é possível reativar a criptografia de ponta a ponta nesta conta.",
+    encryptionSetupRequiredForSharedReaders: "A encriptação de ponta a ponta está ativa. Algumas pessoas precisam concluir a configuração da encriptação antes de abrir o conteúdo partilhado.",
     encryptionConversionLinksRetained: "A criptografia não foi alterada. Revogue os links nos controles de compartilhamento de cada artefato e tente novamente. Seu conteúdo permanece inalterado. Crie novos links após a conversão.",
     recoverAutomationTemplates: 'Recuperar gatilhos anteriores',
     recoverAutomationTemplatesDescription: 'Use as chaves deste dispositivo para recuperar gatilhos anteriores. Elas permanecem enquanto sessões criptografadas ou gatilhos bloqueados precisarem delas.',
