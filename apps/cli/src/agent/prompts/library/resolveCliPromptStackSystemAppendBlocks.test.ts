@@ -807,6 +807,40 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       expect(a.requests.filter(path => path === '/v1/artifacts')).toEqual([]);
     });
   });
+  it('shares single and batched body reads within a preparation and opens the edited revision next time', async () => {
+    const a = await home('alpha', 'active-token');
+    await profiles([a]);
+    a.set('first', 'Original content');
+    a.set('second', 'Other content');
+    const { withCliPromptLibraryArtifactReader } = await import('./resolveCliPromptStackSystemAppendBlocks');
+    const first = entry('first').ref;
+    const second = entry('second', a.id).ref;
+    await withCliPromptLibraryArtifactReader(async reader => {
+      expect(await reader.readArtifact(first)).toMatchObject({
+        body: expect.stringContaining('Original content'), revision: { bodyVersion: 1 },
+      });
+      expect(await reader.readArtifacts([{ ...first, serverId: a.id }, second])).toMatchObject([
+        { status: 'fulfilled', value: { body: expect.stringContaining('Original content') } },
+        { status: 'fulfilled', value: { body: expect.stringContaining('Other content') } },
+      ]);
+      expect(await reader.readArtifact(second)).toMatchObject({ body: expect.stringContaining('Other content') });
+    }, { serverId: a.id });
+    expect(a.requests.filter(path => path.startsWith('/v1/artifacts/'))).toEqual([
+      '/v1/artifacts/read', '/v1/artifacts/read',
+    ]);
+    expect(a.artifactBatches).toEqual([
+      { projection: 'body', artifactIds: ['first'] },
+      { projection: 'body', artifactIds: ['second'] },
+    ]);
+
+    a.set('first', 'Edited content');
+    const reopened = await withCliPromptLibraryArtifactReader(reader => reader.readArtifact(first), { serverId: a.id });
+    expect(reopened).toMatchObject({
+      body: expect.stringContaining('Edited content'), revision: { bodyVersion: 2 },
+    });
+    expect(a.artifactBatches).toHaveLength(3);
+  });
+
   it('reads current edited content on every preparation and shares repeated references only within that preparation', async () => {
     const a = await home('alpha', 'active-token');
     await profiles([a]);

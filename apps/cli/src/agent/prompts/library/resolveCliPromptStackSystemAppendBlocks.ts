@@ -140,7 +140,6 @@ export async function withCliPromptLibraryArtifactReader<T>(
     }
     return { serverId, pending };
   };
-  const storeFor = (ref: PromptArtifactRefV1) => storeForHome(ref.serverId?.trim() || defaultServerId);
   const read = async <T>(operation: 'scope' | 'artifact' | 'header', ref: PromptArtifactRefV1 | undefined,
     load: () => Promise<T>): Promise<T> => {
     try {
@@ -269,22 +268,11 @@ export async function withCliPromptLibraryArtifactReader<T>(
       stores.set(bound.serverId, pending);
       return bound.accountId ? { serverId: bound.serverId, accountId: bound.accountId } : null;
     }),
-    readArtifact: async (ref) => read('artifact', ref, async () => {
-      const { pending } = storeFor(ref);
-      const { serverUrl, store } = await pending;
-      if (!store) throw new ArtifactEncryptionMaterialUnavailableError();
-      const artifact = await runWithServerHttpBaseUrl(serverUrl, () =>
-        store.read(ref.artifactId, { signal: options?.signal }),
-      );
-      return artifact
-        ? {
-            id: artifact.artifactId,
-            revision: artifact.revision,
-            header: artifact.header,
-            body: typeof artifact.body === 'string' ? artifact.body : null,
-          }
-        : null;
-    }),
+    readArtifact: async ref => {
+      const result = (await readArtifacts([ref]))[0]!;
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    },
     readArtifactHeaders,
     readSettledArtifactHeaders,
     readArtifactHeader: async ref => (await readArtifactHeaders([ref]))[0] ?? null,
