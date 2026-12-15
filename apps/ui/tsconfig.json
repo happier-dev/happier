@@ -20,9 +20,15 @@
       "react/jsx-dev-runtime": [
         "./node_modules/@types/react/jsx-dev-runtime"
       ],
-      // Metro loads per-icon entry points. TypeScript consumes their published declarations.
+      // Keep Phosphor targets extensionless so runtime resolvers skip declarations.
+      // View Shot's package root exposes types and retains platform runtime entries.
       "phosphor-react-native/src/icons/*": [
-        "./node_modules/phosphor-react-native/lib/typescript/icons/*"
+        "./node_modules/phosphor-react-native/lib/typescript/icons/*",
+        "../../node_modules/phosphor-react-native/lib/typescript/icons/*"
+      ],
+      "react-native-view-shot": [
+        "./node_modules/react-native-view-shot",
+        "../../node_modules/react-native-view-shot"
       ],
       "react-native-unistyles": [
         "./node_modules/react-native-unistyles/lib/typescript/src/index.d.ts"

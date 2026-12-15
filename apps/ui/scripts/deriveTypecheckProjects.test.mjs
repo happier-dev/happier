@@ -13,10 +13,21 @@ import { readTypecheckProject } from '../../../scripts/workspaces/deriveTypechec
 
 const uiDir = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(join(uiDir, 'package.json'));
-const { requireContext } = require('expo-router/internal/testing');
+const { inMemoryContext, requireContext } = require('expo-router/internal/testing');
 const { EXPO_ROUTER_CTX_IGNORE } = require('expo-router/_ctx-shared');
 const { getTypedRoutesDeclarationFile } = require('@expo/router-server/build/typed-routes/generate');
 const names = ['foundation', 'core', 'source', 'test-components', 'test-other'];
+
+test('UI partitions resolve native icon and capture imports to published declarations outside the source graph', () => {
+  const { parsed } = readTypecheckProject(join(uiDir, 'tsconfig.json'));
+  const imports = [
+    ['sources/components/ui/icons/iconRegistry.generated.ts', 'phosphor-react-native/src/icons/Archive'],
+    ['sources/components/settings/usage/usageImageFile.ts', 'react-native-view-shot'],
+  ];
+  const resolved = imports.map(([caller, name]) =>
+    ts.resolveModuleName(name, join(uiDir, caller), parsed.options, ts.sys).resolvedModule?.extension);
+  assert.deepEqual(resolved, [ts.Extension.Dts, ts.Extension.Dts]);
+});
 
 test('UI composed tests resolve the build-owned projector through a declaration boundary', () => {
   const { parsed } = readTypecheckProject(join(uiDir, 'tsconfig.json'));
@@ -72,9 +83,9 @@ test('UI compiler preparation keeps configured routes when Expo regenerates its 
     'src/routes/settings/_layout.test.tsx', 'src/routes/settings/_layout.ownership.test.tsx'];
   for (const path of sourcePaths) await write(join(packageDir, path), 'export default function Route() { return null; }\n');
   const declarationPath = join(packageDir, '.expo/types/router.d.ts');
-  const bare = getTypedRoutesDeclarationFile(requireContext(join(packageDir, 'src/routes'), true, EXPO_ROUTER_CTX_IGNORE));
-  assert.ok(!bare.includes('pathname: `/settings`'), 'the installed bare producer reproduces the empty inventory');
-  await write(declarationPath, bare);
+  const empty = getTypedRoutesDeclarationFile(inMemoryContext({}));
+  assert.ok(!empty.includes('pathname: `/settings`'), 'the initial live declaration has no routes');
+  await write(declarationPath, empty);
   await write(join(packageDir, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { jsx: 'react-jsx', moduleResolution: 'bundler', module: 'esnext' },
     include: ['src/**/*.tsx', '.expo/types/router.d.ts'],
@@ -89,6 +100,7 @@ test('UI compiler preparation keeps configured routes when Expo regenerates its 
   for (const path of sourcePaths) assert.equal(configs.filter(config => config.files.includes(resolve(packageDir, path))).length, 1, `${path} remains owned once`);
   // Expo's watcher uses this unfiltered context and can publish it after finite
   // preparation. Every actual compiler root must keep the complete route input.
+  const bare = getTypedRoutesDeclarationFile(requireContext(join(packageDir, 'src/routes'), true, EXPO_ROUTER_CTX_IGNORE));
   await write(declarationPath, bare);
   for (const config of configs) {
     const declarations = config.files.filter(path => path.endsWith('/router.d.ts') || path.endsWith('\\router.d.ts'));
