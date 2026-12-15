@@ -176,6 +176,18 @@ export function readLinuxRamDiskUsage() {
   } catch { return null; }
 }
 
+function readLinuxMemoryFullPressureAvg10() {
+  try {
+    const pressure = readFileSync('/proc/pressure/memory', 'utf8');
+    const average = /^full avg10=(\d+(?:\.\d+)?)\s/m.exec(pressure);
+    return average ? Number(average[1]) : undefined;
+  } catch (error) {
+    // Older kernels and kernels with PSI disabled still provide the byte budget.
+    if (['ENOENT', 'ENOTDIR', 'EOPNOTSUPP'].includes(error.code)) return undefined;
+    throw error;
+  }
+}
+
 export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waitingSliceResidentMemoryKiB = 0 } = {}) {
   const memory = readFileSync('/proc/meminfo', 'utf8');
   const hostTotalMemoryKiB = Number(/^MemTotal:\s+(\d+)/m.exec(memory)?.[1]);
@@ -190,7 +202,9 @@ export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waiting
   const swappedOutKiB = Math.max(0, swapUsedKiB - swapCachedKiB);
   const availableMemoryKiB = Math.max(0,
     Math.min(hostTotalMemoryKiB, hostAvailableMemoryKiB + waitingResidentMemoryKiB) - swappedOutKiB);
-  const hostMemory = { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB };
+  const memoryFullPressureAvg10 = readLinuxMemoryFullPressureAvg10();
+  const hostMemory = { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB,
+    ...(memoryFullPressureAvg10 === undefined ? {} : { memoryFullPressureAvg10 }) };
   const uid = process.getuid();
   const cgroup = `/sys/fs/cgroup${jobsSlice(uid)}`;
   const readLimit = name => {

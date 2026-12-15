@@ -463,6 +463,7 @@ export function createAdmissionBroker({ root,
     if (own) return nearestRank(own, 0.95);
 
     const resourceClass = item.resourceClass ?? item.className;
+    if (HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass]?.coldMemoryRequiresExactIdentity) return undefined;
     const normalizedEntry = normalizeIdentityEntry(item.entry);
     const projects = normalizeIdentityProjects(identityProjects(item));
     const projectSet = JSON.stringify(projects);
@@ -499,10 +500,14 @@ export function createAdmissionBroker({ root,
     return Math.min(totalCpuCores, observed === undefined ? cold : Math.ceil(observed * 1.5 / 1000));
   }
   function requestedColdFloorKiB(item) {
-    // Pre-calibration clients retain the old catalog default in their acquire
-    // message across broker succession. Translate only that class and value.
-    if (item.resourceClass === 'compilation' && item.floorKiB === 38 * 1024 * 1024) {
+    // Retained clients can resend an earlier catalog default during succession.
+    // Translate those specific defaults and preserve an explicit request.
+    const resourceClass = item.resourceClass ?? item.className;
+    if (resourceClass === 'compilation' && item.floorKiB === 38 * 1024 * 1024) {
       return HEAVYWEIGHT_COMMAND_RESOURCES.compilation.memoryKiB;
+    }
+    if (resourceClass === 'package-dist' && item.floorKiB === 5.5 * 1024 * 1024) {
+      return HEAVYWEIGHT_COMMAND_RESOURCES['package-dist'].memoryKiB;
     }
     return item.floorKiB;
   }
@@ -615,6 +620,9 @@ export function createAdmissionBroker({ root,
     return slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)
       ? slot.admittedAt + slot.p99DurationMs - now : undefined;
   }
+  // Full PSI counts time when every non-idle task is stalled on memory.
+  // Hold new grants when that stall consumed at least half the last 10 seconds.
+  const hostMemoryStalled = () => sample.memoryFullPressureAvg10 >= 50;
   function slotResourceBudget(observation = cpu) {
     const { pressure, slotCharges } = observation;
     let reservedMemoryKiB = 0;
@@ -626,7 +634,7 @@ export function createAdmissionBroker({ root,
     const memoryBalanceKiB = sample.availableMemoryKiB + (sample.creditedResidentMemoryKiB ?? 0) - reservedMemoryKiB;
     return { reservedMemoryKiB, totalCpuCores, reservedCpuCores, cpuPressureCores: pressure,
       unreservedCpuCores: Math.max(0, totalCpuCores - reservedCpuCores - pressure),
-      unreservedMemoryKiB: Math.max(0, memoryBalanceKiB) };
+      unreservedMemoryKiB: hostMemoryStalled() ? 0 : Math.max(0, memoryBalanceKiB) };
   }
   function canRepriceCpu(slot) {
     return (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
@@ -1350,6 +1358,7 @@ export function createAdmissionBroker({ root,
    * p99 takes the mean recorded p99; with none recorded, or no achievable
    * memory, there is no projection (null). */
   function projectedArrivalStartMs(now, arrival) {
+    if (hostMemoryStalled()) return null;
     if (arrival) orderWaiting();
     const serviceComparison = compareService(now);
     const queued = waiting.filter(item => !item.slot && (!arrival || serviceComparison(item, arrival) < 0))

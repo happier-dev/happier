@@ -43,11 +43,10 @@ export const COMMAND_MEMORY_MEASUREMENTS = Object.freeze({
   // 2026-11-21 nl3 and nl1 completed source-reload scope peaks (38 + 16).
   'source-reload': Object.freeze({ samples: 54, maxKiB: 7472696, roundingKiB: 512 * 1024 }),
   // 2026-11-10 completed-slot-memory.jsonl across linux1, windows2-linux, nl1, nl3:
-  // package-dist n=310; retain that sample count and p95 below.
-  // P03-BUILD-REUSE/run2-batch-cold/rss-peaks.jsonl (2026-11-13):
-  // K=2 batch tree RSS peak 5,327,920 KiB; round to next 0.5 GiB.
-  // Owner GO (Continuation 2); no extra margin beyond rounding.
-  'package-dist': Object.freeze({ samples: 310, p95KiB: 4624416, maxKiB: 5327920, roundingKiB: 512 * 1024 }),
+  // package-dist n=310; retain that sample count and p95 below. The newer
+  // windows2-linux ensureWorkspacePackagesBuilt.mjs working set reached 7,290,444 KiB
+  // (2026-12-15 03:00 UTC, identity-kernel-peaks.json). Keep the existing 0.5 GiB rounding.
+  'package-dist': Object.freeze({ samples: 310, p95KiB: 4624416, maxKiB: 7290444, roundingKiB: 512 * 1024 }),
 });
 export const SOURCE_RELOAD_ADMISSION_CLASS = 'source-reload';
 const SOURCE_RELOAD_COLD_CPU_CORES = 3; // Completed average max 1.943 cores × 1.5, rounded up.
@@ -137,7 +136,8 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   // tree VmHWM sum 2,374,684 KiB rounds to 3 GiB. Retained raw evidence:
   // SYSTEMIC-DELETE/step10-dependency-install{,-topological-setup}-measurement.log.
   'dependency-install': { memoryKiB: 3 * 1024 * 1024, cpuCores: 3, diskClass: 'dependency-install' },
-  'package-dist': { memoryKiB: Math.ceil(COMMAND_MEMORY_MEASUREMENTS['package-dist'].maxKiB / COMMAND_MEMORY_MEASUREMENTS['package-dist'].roundingKiB) * COMMAND_MEMORY_MEASUREMENTS['package-dist'].roundingKiB, cpuCores: 3, diskClass: 'package-dist' },
+  // A warm dist check from another identity cannot size a cold dependency build.
+  'package-dist': { memoryKiB: Math.ceil(COMMAND_MEMORY_MEASUREMENTS['package-dist'].maxKiB / COMMAND_MEMORY_MEASUREMENTS['package-dist'].roundingKiB) * COMMAND_MEMORY_MEASUREMENTS['package-dist'].roundingKiB, cpuCores: 3, diskClass: 'package-dist', coldMemoryRequiresExactIdentity: true },
   // 2026-10-29 linux1 x64 strict Protocol build, n2 cold + n2 warm:
   // sampled peak tree RSS 4,482,316 KiB; live VmHWM sum 4,483,876 KiB.
   // Plus the legacy unmeasured margin rounds to 6 GiB for that workload,

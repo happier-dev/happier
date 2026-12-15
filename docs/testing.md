@@ -1714,8 +1714,12 @@ The host observation publishes resident shared memory (`shmemKiB`) and swap
 usage. Linux already charges resident shared memory in `MemAvailable`. The
 broker also reserves room for pages that could return from swap, charging used
 swap minus its resident cache. The jobs cgroup's headroom remains an independent
-ceiling. Retained brokers adopt these changes when they next start with current
-source.
+ceiling. When Linux reports full memory pressure for at least half of the last
+10 seconds, new grants wait for recovery on the broker's existing observation
+path. Running work retains its grants. Hosts without PSI use their existing
+byte budget. A package distribution build without exact identity history uses
+the measured cold envelope because smaller related builds can be warm.
+Retained brokers adopt these changes when they next start with current source.
 
 On Linux, broker status also reports the capacity and used blocks of the
 `/dev/shm` tmpfs mount. The broker marks usage above 60% as advisory and clears

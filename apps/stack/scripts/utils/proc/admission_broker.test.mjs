@@ -2440,6 +2440,29 @@ test('a sample for a routed command answers the floor the broker would reserve f
     'an unrecorded identity takes the same related record the reservation would');
 });
 
+test('unprofiled package builds keep the measured cold floor despite smaller related builds', linux, async t => {
+  const gib = 1024 * 1024;
+  let availableMemoryKiB = 6 * gib;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 25 * gib }) });
+  const resourceClass = 'package-dist';
+  const component = 'packages/cli-common';
+  const entry = 'pnpm run build:local';
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [JSON.stringify([resourceClass, 'packages/other', entry, ['.']])]: [2.5 * gib],
+    [JSON.stringify([resourceClass, component, 'pnpm run build:retained', ['.']])]: [3 * gib],
+  }));
+  const options = { className: resourceClass, resourceClass, component, projects: ['.'], noWait: true };
+  const cold = await acquire(root, 5.5 * gib, t, { ...options, entry });
+  assert.equal((await cold.next()).reason, 'HSTACK_MEMORY_BUSY', 'the observed cold build needs more than 6 GiB');
+  const warm = await (await acquire(root, 5.5 * gib, t, { ...options, entry: 'pnpm run build:retained' })).admit();
+  assert.equal(warm.reserved.floorKiB, 3 * gib, 'the same identity can use its own recorded peak');
+  await warm.release();
+  availableMemoryKiB = 12 * gib;
+  const ready = await (await acquire(root, 5.5 * gib, t, { ...options, entry })).admit();
+  assert.equal(ready.reserved.floorKiB, 7 * gib, 'the broker maps the retained cold floor to the current measured envelope');
+  await ready.release();
+});
+
 test('a queued request uses its own newly recorded peak instead of its initial class estimate', linux, async t => {
   const gib = 1024 * 1024;
   let availableMemoryKiB = 35 * gib;
@@ -4585,6 +4608,42 @@ test('host admission preserves room for swapped-out pages and publishes Shmem fr
   await clock.tick();
   assert.equal(meminfoReads - beforeRecovery, 1, 'recovery samples meminfo once');
   await waiter.admit();
+});
+
+test('severe full Linux memory stalls queue new work even with nominal headroom', linux, async t => {
+  const gib = 1024 * 1024;
+  const clock = captureRecoveryClock(t);
+  let fullPressure = 0.54;
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === '/proc/meminfo') return `MemTotal: ${25 * gib} kB\nMemAvailable: ${9 * gib} kB\n`
+      + `SwapTotal: ${7 * gib} kB\nSwapFree: ${3 * gib} kB\nSwapCached: 0 kB\n`;
+    if (path === '/proc/pressure/memory') return `some avg10=95.00 avg60=65.00 avg300=10.00 total=99113\n`
+      + `full avg10=${fullPressure} avg60=50.10 avg300=8.20 total=89013\n`;
+    if (typeof path === 'string' && /\/happier-jobs\.slice\/memory\.(?:high|max)$/.test(path)) return 'max';
+    return read(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const { root } = await fixture(t, { readMemory: admissionMemory.readLinuxAdmissionMemory });
+  const healthy = await (await acquire(root, 2 * gib, t)).admit();
+
+  fullPressure = 91.8;
+  const urgent = await acquire(root, 2 * gib, t, { noWait: true });
+  assert.equal((await urgent.next()).reason, 'HSTACK_MEMORY_BUSY');
+  const arrival = Date.now() - 1000;
+  const queued = await acquire(root, 2 * gib, t, { arrivedAt: arrival });
+  const status = await requestAdmissionSample(root);
+  assert.equal(status.activeCount, 1, 'already admitted work keeps its slot');
+  assert.equal(status.waitingCount, 1);
+  assert.equal(status.memoryFullPressureAvg10, 91.8);
+  assert.equal(status.unreservedMemoryKiB, 0);
+  fullPressure = 49.99;
+  await clock.tick();
+  const recovered = await queued.admit();
+  assert.equal(recovered.reserved.floorKiB, 2 * gib);
+  await recovered.release();
+  await healthy.release();
 });
 
 test('the idle broker watch raises and clears a RAM-disk advisory through the Board writer', linux, async t => {

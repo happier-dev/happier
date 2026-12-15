@@ -56,7 +56,7 @@ heavyweight_memory_floor_kib() {
     source-bundle) heavyweight_policy_floor='12582912' ;;
     source-web-export) heavyweight_policy_floor='33554432' ;;
     dependency-install) heavyweight_policy_floor='3145728' ;;
-    package-dist) heavyweight_policy_floor='5767168' ;;
+    package-dist) heavyweight_policy_floor='7340032' ;;
     runtime-build) heavyweight_policy_floor='18874368' ;;
     compilation) heavyweight_policy_floor='17825792' ;;
     gate-type-coherence) heavyweight_policy_floor='37748736' ;;
