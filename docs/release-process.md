@@ -50,6 +50,12 @@ identifies affected products and validates the UI and store scope. If it reports
 `HOTFIX_SCOPE_CHANGED`, prepare the revised scope and obtain approval for it.
 The hotfix promotes the approved source to `main` and leaves `dev` alone.
 
+A hotfix branched from a stable tag runs that tag's `tests.yml`. Until the
+first stable release cut after `ab97c017900`, bring over the dev hotfix
+`run_release_contracts` predicate (the workflow hunk in `978e372c39b`) and its
+matching contract-test change (`dc0a12962c4`) from
+`hotfix/rel-dryrun-cli-1215` before pushing the hotfix.
+
 On GitHub, a separate read-only hotfix analysis job compares the candidate
 and native baselines before the coordinator starts the graph. That job has no
 release environment and receives only the read-only workflow token. The
