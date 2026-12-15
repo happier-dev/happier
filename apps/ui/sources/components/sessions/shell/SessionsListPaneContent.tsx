@@ -381,9 +381,10 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
     // Keep the column in its loading layout until the saved Spaces header can be composed.
     const waitingForSpaces = props.waitForInitialSpaces === true && !filterController.spacesReady;
 
-    // Only the Happier (cloud) source has sessions that leave; the read runs while the pane is data-active.
+    // Sessions leave Happier Cloud, so every source that lists cloud sessions has them: "all" (the default) and
+    // "persisted", not "direct". The read runs while the pane is data-active.
     return (
-        <LeavingSessionsProvider enabled={storageKind === 'persisted' && sessionListSurfaceDataActive}>
+        <LeavingSessionsProvider enabled={storageKind !== 'direct' && sessionListSurfaceDataActive}>
         <SessionListAttentionInteractionContext.Provider value={attentionInteraction}>
             <SessionsListPaneContentView
                 fallbackGuidanceVariant={props.fallbackGuidanceVariant}

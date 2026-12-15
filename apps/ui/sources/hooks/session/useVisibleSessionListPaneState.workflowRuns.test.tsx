@@ -301,6 +301,37 @@ describe('the mounted unified list feed', () => {
         }
     });
 
+    it('shows the leaving notice under the default list, and not under External sessions', async () => {
+        const leavesAt = Date.now() + 3 * 86_400_000;
+        home.answer(serverId, '/v2/sessions/leaving', { body: {
+            rule: { retentionDays: 60, noticeDays: 7, floorAt: 1 }, count: 1, newestLeavesAt: leavesAt,
+            sessions: [{ id: 'session-1', leavesAt }], nextCursor: null,
+        } });
+        storage.getState().mergeSessionListRowsForServerScope(serverId, [createSessionListRenderableSessionFixture()]);
+        storage.setState({
+            // With External sessions on, the list opens on "all"; without it the pane reads cloud sessions only.
+            settings: { ...storage.getState().settings, featureToggles: { automations: true, 'sessions.direct': true } },
+            ordinarySessionListMembershipByServerId: { [serverId]: ['session-1'] },
+            sessionListIndexByServerId: { [serverId]: [{ type: 'session', serverId, sessionId: 'session-1', groupKey: 'sessions', groupKind: 'project' }] },
+        });
+        await prepareSessionDraftPersistenceStorage();
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={null}>
+                <UniversalSearchRuntimeProvider value={{ open: () => {}, buildCommands: () => [] }}>
+                    <SessionsListPaneContent fallbackGuidanceVariant="sidebar" pathname="/" />
+                </UniversalSearchRuntimeProvider>
+            </InjectedAuthProvider>,
+        );
+        await flushHookEffects();
+        const controller = screen.findByType(SessionsListViewWithFilterController).props.filterController as ReturnType<typeof useSessionListViewFilterController>;
+        expect(controller).toMatchObject({ sourceAvailable: true, displayFilters: { source: 'all' } });
+        await vi.waitFor(() => expect(screen.findByTestId('leaving-foot')).not.toBeNull());
+
+        await act(async () => { controller.setSource('direct'); });
+        await flushHookEffects();
+        expect(screen.findByTestId('leaving-foot')).toBeNull();
+    });
+
     it.each(['you', 'triggers'] as const)('switches the Sessions destination from Sessions to Runs through its shared filter controller for %s', async (starter) => {
         readPage.mockResolvedValue({ runs: [
             runFixture({ id: 'user-run', startedBy: 'user' }),
