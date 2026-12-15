@@ -29,6 +29,7 @@ import { currentWorkspaceSource, type WorkspaceChildProcess } from '@/workspaces
 import { isSpawnWorkingDirectoryMissing } from '@/processes/spawnFailure/classifySpawnFailure';
 import { isHostGitPush, runHostGitPush } from './gitHostTransport';
 import { readScmRequesterCredentials } from './accountScope';
+import { readRequesterGitRelayConfig } from './requesterGitRelayConfig';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { isWithinScmCommandOperation, resolveScmCommandOperationInput } from './commandOperation';
 import { observeScmCommandResult, type ScmExecResult } from './commandDiagnostics';
@@ -390,15 +391,22 @@ function executeScmCommand(input: ScmCommandInput, useGitIdentity: boolean): Pro
             ...(!targetSource && (failureCode === 'plugin_exec_cwd_unavailable' || failureCode === 'plugin_exec_spawn_failed')
                 && isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}) };
     };
+    const requester = readScmRequesterCredentials();
     const executeRawCommand: ScmCommandRunner = command => {
-        const scoped = withEmptySafeDirectory(command);
+        const scoped = withEmptySafeDirectory(command, requester);
         return runner ? Promise.resolve().then(() => runner(scoped)).catch(failure) : runHostScmCommand(scoped);
     };
     const executeCommand: ScmCommandRunner = async command => executeRawCommand(useGitIdentity && isGitExecutable(command.bin) && gitCommandUsesIdentity(command.args)
         ? await applyGitIdentity(command, probe => executeRawCommand({ ...probe, signal: command.signal })) : command);
-    const execute = () => executeCommand(input);
+    const execute = async () => {
+        if (requester?.repositoryRelay && isGitExecutable(input.bin)) {
+            const refusal = await readRequesterGitRelayConfig(input, executeRawCommand);
+            if (refusal) return refusal;
+        }
+        return await executeCommand(input);
+    };
     // The host-private push transport authenticates with this Machine's own Git login.
-    const command = isHostGitPush(input) && !readScmRequesterCredentials()
+    const command = isHostGitPush(input) && !requester
         ? runHostGitPush(input, runHostScmCommand, lease?.registry.scmAgentIsolation, executeCommand).then(transport => transport ?? execute()) : execute();
     return command.catch(failure).then(result => observeScmCommandResult(input, result, startedAt)).finally(() => lease?.release());
 }
@@ -406,21 +414,23 @@ function executeScmCommand(input: ScmCommandInput, useGitIdentity: boolean): Pro
 /**
  * The daemon never relies on the host's `safe.directory`: an empty value resets the list for every
  * Git command it runs, so Git's ownership refusal holds even when the host config trusts every
- * directory. Appends to any inherited environment config rather than replacing it.
+ * directory. The custodian retains their other inherited environment config.
  */
-function withEmptySafeDirectory(input: ScmCommandInput): ScmCommandInput {
+function withEmptySafeDirectory(input: ScmCommandInput, requester: ReturnType<typeof readScmRequesterCredentials>): ScmCommandInput {
     if (!isGitExecutable(input.bin)) return input;
-    const environment = { ...sessionProcessEnvironment(), ...input.env };
-    const requester = readScmRequesterCredentials() !== undefined;
-    // Another person's request: Git may authenticate only through their connected account on the
-    // loopback repository transport. This Machine's helpers, header config, askpass programs, SSH
-    // keys and direct HTTPS (netrc) are never reachable, whichever call site issued the command.
+    const environment = requester ? {} : { ...sessionProcessEnvironment(), ...input.env };
     const config = appendGitConfigEnvironment(environment, [['safe.directory', ''],
         ...(requester ? [['credential.helper', ''], ['http.extraHeader', ''], ['core.askPass', '']] as const : [])]);
-    // A malformed count is left for Git to report, as before.
+    // A malformed count is left for Git to report for the custodian.
     if (!config) return input;
-    return { ...input, env: { ...input.env, ...config,
-        ...(requester ? { GIT_ASKPASS: '', SSH_ASKPASS: '', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'http:file' } : {}) } };
+    return { ...input, env: { ...input.env, ...config, ...(requester ? {
+        // An empty global path skips both Git's personal config locations on the executing OS.
+        GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_PARAMETERS: '', GIT_CONFIG: undefined,
+        GIT_ASKPASS: '', SSH_ASKPASS: '', GIT_TERMINAL_PROMPT: '0',
+        // Without the relay Git can only read repositories on disk. HTTP inside the relay goes to the local helper.
+        GIT_ALLOW_PROTOCOL: requester.repositoryRelay ? 'http:file' : 'file',
+        NO_PROXY: '*', no_proxy: '*',
+    } : {}) } };
 }
 
 function runHostScmCommand(input: ScmCommandInput): Promise<ScmExecResult> {

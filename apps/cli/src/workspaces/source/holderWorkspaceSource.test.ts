@@ -324,6 +324,14 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         const printed = await collect(source.spawn({ command: 'sh', args: ['-c', 'printf "%s|%s|%s|%s" "$HAPPIER_TEST_HOST_TOKEN" "$GIT_AUTHOR_NAME" "$LC_ALL" "$GIT_INDEX_FILE"'], cwd: addressedRoot,
             env: { HAPPIER_TEST_HOST_TOKEN: 'host-only', GIT_AUTHOR_NAME: 'Ann', LC_ALL: 'C', GIT_INDEX_FILE: join(addressedRoot, '.git/private') } }));
         expect(printed.stdout).toBe(`|Ann|C|${join(root, '.git/private')}`);
+        const gitPolicy = await collect(source.spawn({ command: 'sh', cwd: addressedRoot,
+            args: ['-c', 'printf "%s|%s|%s|%s|%s" "$GIT_ALLOW_PROTOCOL" "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM" "$GIT_CONFIG_PARAMETERS" "$no_proxy"'],
+            env: { GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_PARAMETERS: '', no_proxy: '*' } }));
+        expect(gitPolicy.stdout).toBe('file||1||*');
+        const prompts = await collect(source.spawn({ command: 'sh', cwd: addressedRoot,
+            args: ['-c', 'printf "%s|%s" "${GIT_ASKPASS-unset}" "${SSH_ASKPASS-unset}"'],
+            env: { GIT_ASKPASS: '', SSH_ASKPASS: '' } }));
+        expect(prompts.stdout).toBe('|');
         expect(() => source.spawn({ command: 'git', args: ['write-tree'], cwd: addressedRoot,
             env: { GIT_INDEX_FILE: join(directory, 'outside') } })).toThrow(expect.objectContaining({ code: 'workspace_root_unsafe' }));
     }, 60_000);

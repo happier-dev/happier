@@ -3,10 +3,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { runWithAdmittedScmRequesterCredentials } from './accountScope';
 
 import {
     resolveTildePath, createHostScmCommandRunner, probeScmExecutableAvailable as probeCanonicalScmExecutableAvailable,
@@ -481,4 +482,65 @@ describe('workingDirectoryMissing error-code gating', () => {
         expect(result.success).toBe(false);
         expect(result.workingDirectoryMissing).toBe(expectedMissing);
     });
+});
+
+
+describe.each(['global', 'local'] as const)('requester Git credential custody (%s config)', scope => {
+    it.each(['URL-scoped header', 'URL rewrite', 'cookie file', 'authenticated proxy'] as const)(
+        'keeps the Machine owner’s %s off a different requester’s fetch', async form => {
+            const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-requester-auth-'));
+            const markers: boolean[] = [];
+            const proxy = form === 'authenticated proxy';
+            const remote = createServer((request, response) => {
+                markers.push(Boolean(request.headers.authorization || request.headers.cookie || request.headers['proxy-authorization']));
+                response.writeHead(proxy ? 407 : 401, proxy ? { 'Proxy-Authenticate': 'Basic realm="fixture"' }
+                    : { 'WWW-Authenticate': 'Basic realm="fixture"' });
+                response.end();
+            });
+            try {
+                initRepo(cwd);
+                remote.listen(0, '127.0.0.1');
+                await once(remote, 'listening');
+                const address = remote.address();
+                if (!address || typeof address === 'string') throw new Error('Expected Git test remote to listen on TCP');
+                const url = `http://127.0.0.1:${address.port}/app.git`;
+                const globalConfig = join(cwd, 'fixture.gitconfig');
+                const configure = (key: string, value: string) => execFileSync('git', ['config',
+                    ...(scope === 'global' ? ['--file', globalConfig] : ['--local']), key, value], { cwd, stdio: 'pipe' });
+                if (form === 'URL-scoped header') {
+                    configure(`http.${url}.extraHeader`, 'Authorization: Basic fixture-owner');
+                } else if (form === 'URL rewrite') {
+                    const authenticated = new URL(url);
+                    authenticated.username = 'fixture-owner';
+                    authenticated.password = 'fixture-only';
+                    configure(`url.${authenticated.href}.insteadOf`, url);
+                } else if (form === 'cookie file') {
+                    const cookieFile = join(cwd, 'fixture.cookies');
+                    writeFileSync(cookieFile, '# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tsession\tfixture-only\n');
+                    configure('http.cookieFile', cookieFile);
+                } else {
+                    configure('http.proxy', `http://fixture-owner:fixture-only@127.0.0.1:${address.port}`);
+                    configure('http.proxyAuthMethod', 'basic');
+                }
+                const command = { bin: 'git', cwd, args: ['ls-remote', url], env: {
+                    GIT_CONFIG_GLOBAL: scope === 'global' ? globalConfig : devNull, GIT_CONFIG_NOSYSTEM: '1',
+                    GIT_CONFIG_COUNT: '0', GIT_CONFIG_PARAMETERS: undefined, GIT_TERMINAL_PROMPT: '0',
+                    HTTP_PROXY: undefined, HTTPS_PROXY: undefined, ALL_PROXY: undefined, NO_PROXY: '',
+                    http_proxy: undefined, https_proxy: undefined, all_proxy: undefined, no_proxy: '',
+                } };
+                const owner = await runCanonicalScmCommand(command);
+                expect(owner.success).toBe(false);
+                expect(markers).toContain(true);
+
+                const before = markers.length;
+                const requester = await runWithAdmittedScmRequesterCredentials(null, () => runCanonicalScmCommand(command));
+                expect(requester.success).toBe(false);
+                expect(markers.slice(before)).not.toContain(true);
+            } finally {
+                remote.closeAllConnections();
+                remote.close();
+                rmSync(cwd, { force: true, recursive: true });
+            }
+        },
+    );
 });

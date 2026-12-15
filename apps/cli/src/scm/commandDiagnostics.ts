@@ -1,8 +1,10 @@
 import type { BackendCommandRunResult } from '@happier-dev/plugin-sdk/scm/backend';
+import type { ScmOperationErrorCode } from '@happier-dev/protocol/scm/operationError';
 import { logger } from '@/ui/logger';
 
 /** Host execution facts; these do not change the public backend result contract. */
 export type ScmExecResult = BackendCommandRunResult & Readonly<{
+    errorCode?: ScmOperationErrorCode;
     signal?: string;
     aborted?: boolean;
     commandKind?: string;

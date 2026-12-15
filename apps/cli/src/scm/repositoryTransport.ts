@@ -2,6 +2,7 @@ import type { Readable, Writable } from 'node:stream';
 import { ReadableStream } from 'node:stream/web';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { runWithScmRequesterRepositoryRelay } from './accountScope';
 import { runScmCommand, type ScmCommandInput, type ScmCommandRunner, type ScmExecResult } from './runtime';
 
 class TransportReader {
@@ -144,10 +145,10 @@ export async function runAuthenticatedScmRepositoryCommand(input: RepositoryTran
         void serving.catch(() => { void helper.terminateTree(); });
         const rewrites = input.repositories.flatMap((repository, index) =>
             ['-c', `url.${endpoint.href}${index}/.insteadOf=${repository.url}`]);
-        return await runCommand({ ...input.command,
+        return await runWithScmRequesterRepositoryRelay(() => runCommand({ ...input.command,
             args: [...rewrites, '-c', 'credential.helper=', '-c', `http.${endpoint.href}.extraHeader=`,
                 '-c', 'protocol.http.allow=always', ...input.command.args],
-            env: { ...input.command.env, GIT_ALLOW_PROTOCOL: 'http:https:ssh:git:file' } });
+            env: { ...input.command.env, GIT_ALLOW_PROTOCOL: 'http:https:ssh:git:file' } }));
     } finally {
         input.command.signal?.removeEventListener('abort', abort);
         controller.abort();

@@ -63,6 +63,7 @@ export type ScmRequesterCredentials = Readonly<{
   /** Null: this request has no candidate at all, so every credential use settles as authentication required. */
   connectedAccounts: ScmRequesterConnectedAccounts | null;
   prepareOperationSelection?: ScmRequesterOperationSelection;
+  repositoryRelay?: true;
 }>;
 
 /**
@@ -126,6 +127,12 @@ export async function runWithScmRequesterCredentials<T>(input: Readonly<{
 /** Member child side: the parent already selected this requester; the child binds the same candidates. */
 export function runWithAdmittedScmRequesterCredentials<T>(connectedAccounts: ScmRequesterConnectedAccounts | null, effect: () => T): T {
   return requesterCredentials.run({ account: null, connectedAccounts }, effect);
+}
+
+/** Only the host-owned repository relay may enable Git HTTP for a requester command. */
+export function runWithScmRequesterRepositoryRelay<T>(effect: () => T): T {
+  const credentials = requesterCredentials.getStore();
+  return credentials ? requesterCredentials.run({ ...credentials, repositoryRelay: true }, effect) : effect();
 }
 
 export function readScmRequesterCredentials(): ScmRequesterCredentials | undefined {

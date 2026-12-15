@@ -1,12 +1,14 @@
-import { readFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { runWithAdmittedScmRequesterCredentials } from './accountScope';
 import { runAuthenticatedScmRepositoryCommand } from './repositoryTransport';
+import { createHostScmCommandRunner, runWithScmCommandRunner } from './runtime';
 
 describe('host authenticated Git transport', () => {
   it('clones binary smart HTTP while no credential crosses the target process boundary', async () => {
@@ -32,6 +34,54 @@ describe('host authenticated Git transport', () => {
       expect(targetRequests.join('\n')).not.toContain(authorizationHeader);
       expect(JSON.stringify(result)).not.toContain(authorizationHeader);
       expect(forge.requests.some(request => request.path.endsWith('/git-upload-pack') && request.status === 200)).toBe(true);
+    } finally { await forge.close(); }
+  });
+
+  it.each(['sslCert', 'sslKey', 'proxySslCert', 'proxySslKey'])(
+    'refuses a requester relay when the checkout config names the Machine owner’s %s', async key => {
+      const forge = await startGitSmartHttpFixture({});
+      try {
+        await appendFile(join(forge.sourceRepositoryPath, '.git', 'config'), `\n[http]\n\t${key} = fixture-only.pem\n`);
+        const result = await runWithAdmittedScmRequesterCredentials(null, () => runAuthenticatedScmRepositoryCommand({
+          repositories: [{ url: forge.url }],
+          command: { bin: 'git', cwd: forge.sourceRepositoryPath, args: ['ls-remote', forge.url] },
+        }));
+        expect(result).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED });
+        expect(forge.requests).toHaveLength(0);
+      } finally { await forge.close(); }
+    },
+  );
+
+  it('refuses the relay when the executing Git still reads global settings', async () => {
+    const forge = await startGitSmartHttpFixture({});
+    try {
+      const fixtureConfig = join(forge.rootDirectory, 'owner.gitconfig');
+      await writeFile(fixtureConfig, '[http]\n\textraHeader = Authorization: Basic fixture-only\n');
+      const run = createHostScmCommandRunner({ isCurrent: () => true });
+      // Older Git ignores GIT_CONFIG_GLOBAL. Keep real Git and emulate just that process boundary.
+      const result = await runWithScmCommandRunner(command => run({
+        ...command, env: { ...command.env, GIT_CONFIG_GLOBAL: fixtureConfig },
+      }), () => runWithAdmittedScmRequesterCredentials(null, () => runAuthenticatedScmRepositoryCommand({
+        repositories: [{ url: forge.url }],
+        command: { bin: 'git', cwd: forge.sourceRepositoryPath, args: ['ls-remote', forge.url] },
+      })));
+      expect(result).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED });
+      expect(forge.requests).toHaveLength(0);
+    } finally { await forge.close(); }
+  });
+
+  it('refuses relay credentials found in a checkout config include', async () => {
+    const forge = await startGitSmartHttpFixture({});
+    try {
+      const gitDir = join(forge.sourceRepositoryPath, '.git');
+      await writeFile(join(gitDir, 'local-owner.conf'), '[http]\n\textraHeader = Authorization: Basic fixture-only\n');
+      await appendFile(join(gitDir, 'config'), '\n[include]\n\tpath = local-owner.conf\n');
+      const result = await runWithAdmittedScmRequesterCredentials(null, () => runAuthenticatedScmRepositoryCommand({
+        repositories: [{ url: forge.url }],
+        command: { bin: 'git', cwd: forge.sourceRepositoryPath, args: ['ls-remote', forge.url] },
+      }));
+      expect(result).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED });
+      expect(forge.requests).toHaveLength(0);
     } finally { await forge.close(); }
   });
 
