@@ -168,9 +168,14 @@ it('lets a person stop their own waiting Session after their access to its Machi
   const invocations = async () => (await readFakeClaudeLogEvents(vendor.logPath)).filter(event => event.type === 'invocation');
   // Each step names itself in the log, and one that hangs fails with its name instead of holding the run open.
   const step = (name: string) => console.info(`[stop-journey] ${name} at ${Math.round(performance.now())} ms`);
-  const settles = async <T>(name: string, work: Promise<T>): Promise<T> => await Promise.race([work, new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error(`${name} did not settle within 120 s`)), 120_000).unref();
-  })]);
+  const settles = async <T>(name: string, work: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${name} did not settle within 120 s`)), 120_000);
+    });
+    // Cleared once the step settles, so a passing step leaves no timer behind.
+    try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
+  };
 
   const people: { member: typeof owner; principal: Readonly<{ kind: 'account'; accountId: string | null }>; sessionId: string;
     isRunning: () => boolean; otherWork: Record<string, () => ReturnType<typeof owner.execute>> }[] = [];
