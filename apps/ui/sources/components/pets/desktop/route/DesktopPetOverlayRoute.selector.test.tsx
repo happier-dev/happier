@@ -632,6 +632,45 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(status).not.toBeNull();
     });
 
+    it('collapses the open tray with Escape without clearing the underlying sessions', async () => {
+        sessionsState.current = [
+            createSessionFixture({ id: 'session-escape', active: true, pendingCount: 1 }),
+        ];
+        const listeners = new Map<string, (event: any) => void>();
+        vi.stubGlobal('document', {
+            addEventListener: (type: string, listener: (event: any) => void) => {
+                listeners.set(type, listener);
+            },
+            removeEventListener: (type: string, listener: (event: any) => void) => {
+                if (listeners.get(type) === listener) listeners.delete(type);
+            },
+        });
+        try {
+            const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+            const screen = await renderScreen(<DesktopPetOverlayRoute />);
+
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-open']).toBe('true');
+            expect(listeners.has('keydown')).toBe(true);
+            const preventDefault = vi.fn();
+            const stopPropagation = vi.fn();
+            await act(async () => {
+                listeners.get('keydown')?.({ key: 'Enter', preventDefault, stopPropagation });
+            });
+            expect(preventDefault).not.toHaveBeenCalled();
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-open']).toBe('true');
+
+            await act(async () => {
+                listeners.get('keydown')?.({ key: 'Escape', preventDefault, stopPropagation });
+            });
+            expect(preventDefault).toHaveBeenCalled();
+            expect(stopPropagation).toHaveBeenCalled();
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-open']).toBe('false');
+            expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-escape')).not.toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('renders collapsed tray bubbles without visible status text or heavy card borders', async () => {
         sessionsState.current = [
             createSessionFixture({ id: 'session-compact', active: true, pendingCount: 1 }),

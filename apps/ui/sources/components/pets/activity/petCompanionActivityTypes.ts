@@ -32,10 +32,23 @@ export type PetCompanionTrayItem = Readonly<{
     activityAtMs: number | null;
     expiresAtMs: number | null;
     actions: Readonly<{
-        open: true;
-        dismiss: true;
-        quickReply: true;
+        open: boolean;
+        dismiss: boolean;
+        quickReply: boolean;
     }>;
+    /** Where the displayed task comes from. Managed tasks remain authoritative. */
+    origin?: 'managed' | 'external';
+    machineId?: string | null;
+    sourceId?: string | null;
+    sourceName?: string | null;
+    nativeSessionId?: string | null;
+    runId?: string | null;
+    /** Validated #RRGGBB source color for external capsules. */
+    sourceColor?: string | null;
+    /** Completed/finished result that has not been read yet (green dot). */
+    unread?: boolean;
+    /** Waiting for approval/action (amber marker). */
+    waiting?: boolean;
 }>;
 
 export type PetCompanionActivityModel = Readonly<{

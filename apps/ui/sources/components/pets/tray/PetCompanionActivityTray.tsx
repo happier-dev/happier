@@ -188,6 +188,15 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     };
     const primaryButtonTheme = theme.colors.button.primary;
     const writingDirection = I18nManager.isRTL ? 'rtl' : 'ltr';
+    const sourceColor = props.item.sourceColor && /^#[0-9a-f]{6}$/i.test(props.item.sourceColor)
+        ? props.item.sourceColor
+        : null;
+    const canQuickReply = props.item.actions.quickReply !== false;
+    const attentionMarker = props.item.unread === true
+        ? 'unread'
+        : props.item.waiting === true || props.item.status === 'waiting'
+            ? 'waiting'
+            : 'none';
     const { onInteractionLayoutChange } = props;
     const replyOpen = props.replyOpen;
     const active = props.active || replyOpen;
@@ -242,6 +251,10 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
             testID={`desktop-pet-overlay-tray-item-${safeSessionId}`}
             data-pet-collapsed={active ? 'false' : 'true'}
             data-pet-reply-expanded={replyOpen ? 'true' : 'false'}
+            data-pet-origin={props.item.origin ?? 'managed'}
+            data-pet-attention={attentionMarker}
+            data-pet-source-id={props.item.sourceId ?? undefined}
+            data-pet-run-id={props.item.runId ?? undefined}
             accessibilityRole="button"
             accessibilityLabel={`${statusLabel}: ${props.item.title}`}
             onHoverIn={() => props.onActiveChange(props.item, true)}
@@ -268,6 +281,13 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                     backgroundFillStyle,
                 ]}
             />
+            {sourceColor ? (
+                <View
+                    pointerEvents="none"
+                    testID={`desktop-pet-overlay-tray-source-accent-${safeSessionId}`}
+                    style={[styles.sourceAccent, { backgroundColor: sourceColor }]}
+                />
+            ) : null}
             <View
                 {...noDragProps}
                 testID={`desktop-pet-overlay-tray-status-${safeSessionId}`}
@@ -307,12 +327,21 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                 <Icon name="x" size={14} color={bubbleTheme.textSecondary} />
             </Pressable>
             <View style={styles.copy}>
-                <Text
-                    numberOfLines={1}
-                    style={[styles.title, { color: bubbleTheme.text, writingDirection }]}
-                >
-                    {props.item.title}
-                </Text>
+                <View style={styles.titleRow}>
+                    <Text
+                        numberOfLines={1}
+                        style={[styles.title, { color: bubbleTheme.text, writingDirection, flexShrink: 1 }]}
+                    >
+                        {props.item.title}
+                    </Text>
+                    {props.item.unread === true ? (
+                        <View
+                            pointerEvents="none"
+                            testID={`desktop-pet-overlay-tray-unread-dot-${safeSessionId}`}
+                            style={[styles.unreadDot, { backgroundColor: theme.colors.state.success.foreground }]}
+                        />
+                    ) : null}
+                </View>
                 {props.item.subtitle ? (
                     <Text
                         testID={`desktop-pet-overlay-tray-subtitle-${safeSessionId}`}
@@ -326,132 +355,136 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                     </Text>
                 ) : null}
             </View>
-            <Pressable
-                {...noDragProps}
-                {...webStopPropagationProps}
-                testID={`desktop-pet-overlay-tray-reply-action-${safeSessionId}`}
-                pointerEvents={active && !replyOpen ? 'auto' : 'none'}
-                accessibilityRole="button"
-                accessibilityLabel={t('settingsPets.overlayReplyAction')}
-                onHoverIn={() => props.onActiveChange(props.item, true)}
-                onHoverOut={() => props.onActiveChange(props.item, false)}
-                onPressIn={stopEventPropagation}
-                onStartShouldSetResponder={claimResponder}
-                onPress={(event) => {
-                    event?.stopPropagation?.();
-                    props.onReplyOpenChange(props.item, true);
-                }}
-                style={({ pressed }) => [
-                    styles.replyAction,
-                    active && !replyOpen ? styles.visibleAction : styles.hiddenAction,
-                    { backgroundColor: pressed ? bubbleTheme.controlBackgroundPressed : bubbleTheme.controlBackground },
-                ]}
-            >
-                <Text
-                    disableUiFontScaling={true}
-                    style={[styles.replyActionText, { color: bubbleTheme.text }]}
-                >
-                    {t('settingsPets.overlayReplyAction')}
-                </Text>
-            </Pressable>
-            <View
-                {...noDragProps}
-                testID={`desktop-pet-overlay-tray-reply-row-${safeSessionId}`}
-                accessibilityElementsHidden={!replyOpen}
-                importantForAccessibility={replyOpen ? 'auto' : 'no-hide-descendants'}
-                style={[
-                    styles.replyRow,
-                    replyOpen ? styles.replyRowExpanded : styles.replyRowCollapsed,
-                    I18nManager.isRTL ? styles.rowReverse : null,
-                    replyOpen ? { maxHeight: replyInputHeight } : null,
-                ]}
-            >
-                {replyOpen ? (
-                    <Pressable
-                        {...noDragProps}
-                        {...webStopPropagationProps}
-                        testID={`desktop-pet-overlay-tray-reply-input-shell-${safeSessionId}`}
-                        onPress={stopEventPropagation}
-                        onPressIn={stopEventPropagation}
-                        onStartShouldSetResponder={() => true}
-                        style={[
-                            styles.replyInputShell,
-                            {
-                                height: replyInputHeight,
-                                minHeight: replyInputHeight,
-                                maxHeight: replyInputHeight,
-                            },
-                        ]}
-                    >
-                        <TextInput
-                            {...noDragProps}
-                            {...webStopPropagationProps}
-                            testID={`desktop-pet-overlay-tray-reply-input-${safeSessionId}`}
-                            accessibilityLabel={t('settingsPets.overlayQuickReplyPlaceholder')}
-                            placeholder={t('settingsPets.overlayQuickReplyPlaceholder')}
-                            multiline={true}
-                            numberOfLines={replyInputNumberOfLines}
-                            blurOnSubmit={false}
-                            value={draft}
-                            onChangeText={setDraft}
-                            onKeyPress={handleReplyKeyPress}
-                            onPress={stopEventPropagation}
-                            onPressIn={stopEventPropagation}
-                            onSubmitEditing={(event) => {
-                                stopEventPropagation(event);
-                                void handleSend();
-                            }}
-                            returnKeyType="send"
-                            style={[
-                                styles.replyInput,
-                                I18nManager.isRTL ? styles.replyInputRtl : null,
-                                webReplyInputControlStyle,
-                                {
-                                    backgroundColor: bubbleTheme.controlBackground,
-                                    color: bubbleTheme.text,
-                                    borderColor: bubbleTheme.controlBackgroundPressed,
-                                    height: replyInputHeight,
-                                    minHeight: replyInputHeight,
-                                    maxHeight: replyInputHeight,
-                                    overflowY: replyInputOverflowY,
-                                    writingDirection,
-                                } as unknown as TextStyle,
-                            ]}
-                            placeholderTextColor={bubbleTheme.textSecondary}
-                        />
-                        <Pressable
-                            {...noDragProps}
-                            {...webStopPropagationProps}
-                            testID={`desktop-pet-overlay-tray-reply-send-${safeSessionId}`}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('settingsPets.overlayQuickReplyAction')}
-                            disabled={!draft.trim()}
-                            onPressIn={stopEventPropagation}
-                            onStartShouldSetResponder={claimResponder}
-                            onPress={(event) => {
-                                event?.stopPropagation?.();
-                                void handleSend();
-                            }}
-                            style={({ pressed }) => [
-                                styles.sendButton,
-                                I18nManager.isRTL ? styles.sendButtonRtl : null,
-                                {
-                                    backgroundColor: draft.trim()
-                                        ? primaryButtonTheme.background
-                                        : primaryButtonTheme.disabled,
-                                    opacity: pressed ? 0.72 : 1,
-                                },
-                            ]}
-                        >
-                            <Icon
-                                name="arrow-up"
-                                size={14}
-                                color={primaryButtonTheme.tint}
-                            />
-                        </Pressable>
-                    </Pressable>
-                ) : null}
-            </View>
+            {canQuickReply ? (
+                <>
+                                <Pressable
+                                    {...noDragProps}
+                                    {...webStopPropagationProps}
+                                    testID={`desktop-pet-overlay-tray-reply-action-${safeSessionId}`}
+                                    pointerEvents={active && !replyOpen ? 'auto' : 'none'}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('settingsPets.overlayReplyAction')}
+                                    onHoverIn={() => props.onActiveChange(props.item, true)}
+                                    onHoverOut={() => props.onActiveChange(props.item, false)}
+                                    onPressIn={stopEventPropagation}
+                                    onStartShouldSetResponder={claimResponder}
+                                    onPress={(event) => {
+                                        event?.stopPropagation?.();
+                                        props.onReplyOpenChange(props.item, true);
+                                    }}
+                                    style={({ pressed }) => [
+                                        styles.replyAction,
+                                        active && !replyOpen ? styles.visibleAction : styles.hiddenAction,
+                                        { backgroundColor: pressed ? bubbleTheme.controlBackgroundPressed : bubbleTheme.controlBackground },
+                                    ]}
+                                >
+                                    <Text
+                                        disableUiFontScaling={true}
+                                        style={[styles.replyActionText, { color: bubbleTheme.text }]}
+                                    >
+                                        {t('settingsPets.overlayReplyAction')}
+                                    </Text>
+                                </Pressable>
+                                <View
+                                    {...noDragProps}
+                                    testID={`desktop-pet-overlay-tray-reply-row-${safeSessionId}`}
+                                    accessibilityElementsHidden={!replyOpen}
+                                    importantForAccessibility={replyOpen ? 'auto' : 'no-hide-descendants'}
+                                    style={[
+                                        styles.replyRow,
+                                        replyOpen ? styles.replyRowExpanded : styles.replyRowCollapsed,
+                                        I18nManager.isRTL ? styles.rowReverse : null,
+                                        replyOpen ? { maxHeight: replyInputHeight } : null,
+                                    ]}
+                                >
+                                    {replyOpen ? (
+                                        <Pressable
+                                            {...noDragProps}
+                                            {...webStopPropagationProps}
+                                            testID={`desktop-pet-overlay-tray-reply-input-shell-${safeSessionId}`}
+                                            onPress={stopEventPropagation}
+                                            onPressIn={stopEventPropagation}
+                                            onStartShouldSetResponder={() => true}
+                                            style={[
+                                                styles.replyInputShell,
+                                                {
+                                                    height: replyInputHeight,
+                                                    minHeight: replyInputHeight,
+                                                    maxHeight: replyInputHeight,
+                                                },
+                                            ]}
+                                        >
+                                            <TextInput
+                                                {...noDragProps}
+                                                {...webStopPropagationProps}
+                                                testID={`desktop-pet-overlay-tray-reply-input-${safeSessionId}`}
+                                                accessibilityLabel={t('settingsPets.overlayQuickReplyPlaceholder')}
+                                                placeholder={t('settingsPets.overlayQuickReplyPlaceholder')}
+                                                multiline={true}
+                                                numberOfLines={replyInputNumberOfLines}
+                                                blurOnSubmit={false}
+                                                value={draft}
+                                                onChangeText={setDraft}
+                                                onKeyPress={handleReplyKeyPress}
+                                                onPress={stopEventPropagation}
+                                                onPressIn={stopEventPropagation}
+                                                onSubmitEditing={(event) => {
+                                                    stopEventPropagation(event);
+                                                    void handleSend();
+                                                }}
+                                                returnKeyType="send"
+                                                style={[
+                                                    styles.replyInput,
+                                                    I18nManager.isRTL ? styles.replyInputRtl : null,
+                                                    webReplyInputControlStyle,
+                                                    {
+                                                        backgroundColor: bubbleTheme.controlBackground,
+                                                        color: bubbleTheme.text,
+                                                        borderColor: bubbleTheme.controlBackgroundPressed,
+                                                        height: replyInputHeight,
+                                                        minHeight: replyInputHeight,
+                                                        maxHeight: replyInputHeight,
+                                                        overflowY: replyInputOverflowY,
+                                                        writingDirection,
+                                                    } as unknown as TextStyle,
+                                                ]}
+                                                placeholderTextColor={bubbleTheme.textSecondary}
+                                            />
+                                            <Pressable
+                                                {...noDragProps}
+                                                {...webStopPropagationProps}
+                                                testID={`desktop-pet-overlay-tray-reply-send-${safeSessionId}`}
+                                                accessibilityRole="button"
+                                                accessibilityLabel={t('settingsPets.overlayQuickReplyAction')}
+                                                disabled={!draft.trim()}
+                                                onPressIn={stopEventPropagation}
+                                                onStartShouldSetResponder={claimResponder}
+                                                onPress={(event) => {
+                                                    event?.stopPropagation?.();
+                                                    void handleSend();
+                                                }}
+                                                style={({ pressed }) => [
+                                                    styles.sendButton,
+                                                    I18nManager.isRTL ? styles.sendButtonRtl : null,
+                                                    {
+                                                        backgroundColor: draft.trim()
+                                                            ? primaryButtonTheme.background
+                                                            : primaryButtonTheme.disabled,
+                                                        opacity: pressed ? 0.72 : 1,
+                                                    },
+                                                ]}
+                                            >
+                                                <Icon
+                                                    name="arrow-up"
+                                                    size={14}
+                                                    color={primaryButtonTheme.tint}
+                                                />
+                                            </Pressable>
+                                        </Pressable>
+                                    ) : null}
+                                </View>
+                </>
+            ) : null}
         </Pressable>
     );
 }

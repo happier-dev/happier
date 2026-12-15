@@ -106,6 +106,28 @@ export const styles = StyleSheet.create({
         paddingRight: 66,
         zIndex: 1,
     },
+    titleRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minWidth: 0,
+    },
+    unreadDot: {
+        width: 7,
+        height: 7,
+        borderRadius: 3.5,
+        flexShrink: 0,
+    },
+    sourceAccent: {
+        position: 'absolute',
+        left: 0,
+        top: 8,
+        bottom: 8,
+        width: 3,
+        borderTopRightRadius: 2,
+        borderBottomRightRadius: 2,
+        zIndex: 2,
+    },
     title: {
         fontSize: 14,
         lineHeight: 17,

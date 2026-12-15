@@ -389,6 +389,31 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         });
     }, [trayItemCount]);
     React.useEffect(() => {
+        if (!hasTrayItems || !trayOpen) return undefined;
+        const target = (globalThis as {
+            document?: {
+                addEventListener?: (type: string, listener: (event: any) => void) => void;
+                removeEventListener?: (type: string, listener: (event: any) => void) => void;
+            };
+            window?: {
+                addEventListener?: (type: string, listener: (event: any) => void) => void;
+                removeEventListener?: (type: string, listener: (event: any) => void) => void;
+            };
+        }).document ?? (globalThis as { window?: any }).window;
+        if (!target?.addEventListener || !target?.removeEventListener) return undefined;
+        const handleKeyDown = (event: { key?: string; preventDefault?: () => void; stopPropagation?: () => void }) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            setTrayOpen(false);
+        };
+        target.addEventListener('keydown', handleKeyDown);
+        return () => {
+            target.removeEventListener?.('keydown', handleKeyDown);
+        };
+    }, [hasTrayItems, trayOpen]);
+
+    React.useEffect(() => {
         if (!hasTrayItems) {
             setNativeHoveredSessionId(null);
             return undefined;
