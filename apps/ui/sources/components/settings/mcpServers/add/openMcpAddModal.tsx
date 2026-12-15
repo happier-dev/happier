@@ -178,18 +178,14 @@ function McpCustomDraftController(props: Readonly<{
   const customDraft = useMcpServerDraft(props.catalog, props.binding);
   const dirty = useMcpDraftDirty(customDraft);
   props.draftRef.current = customDraft;
-  const { draftRef, onDraft, onDirtyChange } = props;
+  const { onDraft, onDirtyChange } = props;
+  // Once visited, this controller lives with the modal. Publish changes without clearing the latest draft in cleanup.
   React.useLayoutEffect(() => {
     onDraft(customDraft);
   }, [customDraft, onDraft]);
   React.useLayoutEffect(() => {
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
-  React.useEffect(() => () => {
-    if (draftRef.current === customDraft) draftRef.current = null;
-    onDraft(null);
-    onDirtyChange(false);
-  }, [customDraft, draftRef, onDirtyChange, onDraft]);
   return null;
 }
 

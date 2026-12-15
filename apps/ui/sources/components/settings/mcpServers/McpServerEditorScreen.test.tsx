@@ -1170,6 +1170,32 @@ function createMcpAddRegistryFixture() {
 }
 
 describe('McpServerEditorScreen', () => {
+  it('mounts the editable Custom form on the first visit from Catalog', async () => {
+    const screen = await renderEditorScreen({
+      addModal: true,
+      addMode: 'catalog',
+      registry: createMcpAddRegistryFixture(),
+    });
+    const commandId = 'mcp.server.editor.command';
+    expect(screen.findAllByTestId(commandId)).toHaveLength(0);
+
+    await act(async () => screen.pressByTestId('mcp.add:mode:custom'));
+    // Supply the native layout event if Custom mounts its Collection.
+    // A blank Custom tab should fail on the missing form below.
+    const stage = screen
+      .findAllByTestId('mcp.add:collection:stage')
+      .find((node) => typeof node.props.onLayout === 'function');
+    if (stage) await measureAddStage(screen);
+
+    const command = () => configField(screen, commandId);
+    await vi.waitFor(() =>
+      expect(command(), 'Custom must show its editable command input').toBeDefined(),
+    );
+    await typeConfig(screen, commandId, 'test-command');
+    expect(command().props.value).toBe('test-command');
+    expect(rowMutationRequests).toHaveLength(0);
+  });
+
   it('writes nothing when a Store pending exact read settles after a same-Account credential renewal', async () => {
     const registry = createMcpAddRegistryFixture();
     let release!: () => void;

@@ -157,9 +157,13 @@ export function useMcpServerDraft(catalog: Catalog, binding: McpAddBinding): Mcp
         void liveReach.current.onChange({ kind: 'replace', rules: initialReach });
         store.setState({ server: initial, dirty: false, error: null });
     }, [initial, initialReach, store]);
-    return { store, initialName: initial.name, scope: binding.scope, current: binding.current, displayed: binding.displayed,
-        resolving: binding.resolving, writable: catalog.writable !== null,
-        reach: { ...reach, onChange: changeReach }, changeServer, create, reset };
+    const { scope, current, displayed, resolving } = binding;
+    const writable = catalog.writable !== null;
+    const { rules, where } = reach;
+    return React.useMemo(() => ({
+        store, initialName: initial.name, scope, current, displayed, resolving, writable,
+        reach: { rules, where, onChange: changeReach }, changeServer, create, reset,
+    }), [store, initial.name, scope, current, displayed, resolving, writable, rules, where, changeReach, changeServer, create, reset]);
 }
 
 
