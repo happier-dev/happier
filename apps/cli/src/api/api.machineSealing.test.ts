@@ -108,9 +108,9 @@ it.each(['content_public_key_mismatch', 'content_public_key_fingerprint_mismatch
   },
 );
 
-it('tells a restored predecessor how to re-pair and settles its registration retry', async () => {
+it.each([403, 409])('tells a restored predecessor how to re-pair and settles its registration retry (HTTP %i)', async status => {
   const f = await fixture();
-  f.refuseRegistration('machine_registration_sign_in_required', 409);
+  f.refuseRegistration('machine_registration_sign_in_required', status);
   const { shouldRetryMachineRegistrationError } = await import('@/daemon/machineRegistrationRetryPolicy');
   const error = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }))
     .catch((cause: unknown) => cause);

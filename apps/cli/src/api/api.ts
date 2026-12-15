@@ -1863,14 +1863,14 @@ export class ApiClient {
       // Registration may return an incumbent/winning row, never the proposed context.
       return await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
     } catch (error) {
-      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409) {
-        const body = error.response.data;
-        const recipientRefusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(body);
-        if ((recipientRefusal.success && recipientRefusal.data.reason === 'encryption_inconsistent')
-          || (body?.error === 'invalid-params' && body.reason === MACHINE_REGISTRATION_SIGN_IN_REQUIRED)) {
+      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response) {
+        const { data: body, status } = error.response;
+        const recipientRefusal = status === 409 ? AccountRecipientKeyUnavailableResponseSchema.safeParse(body) : undefined;
+        if ((body?.error === 'invalid-params' && body.reason === MACHINE_REGISTRATION_SIGN_IN_REQUIRED)
+          || (recipientRefusal?.success && recipientRefusal.data.reason === 'encryption_inconsistent')) {
           throw new MachineSignInRePairRequiredError();
         }
-        if (body?.error === 'invalid-params' && body.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {
+        if (status === 409 && body?.error === 'invalid-params' && body.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {
           throw new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in to the existing Machine.');
         }
       }
