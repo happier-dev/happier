@@ -66,8 +66,6 @@ async function listDirectories(path: string): Promise<readonly string[]> {
   }
 }
 
-const DEEPSEC_PNPM_SCAN_CONCURRENCY = 16;
-
 async function findBinaryInScope(scope: string, prefix: string, binary: string): Promise<string | null> {
   for (const name of await listDirectories(scope)) {
     if (!name.startsWith(prefix)) continue;
@@ -77,17 +75,14 @@ async function findBinaryInScope(scope: string, prefix: string, binary: string):
   return null;
 }
 
-async function findBinaryInScopesBounded(
+async function findBinaryInScopes(
   scopes: readonly string[],
   prefix: string,
   binary: string,
 ): Promise<string | null> {
-  for (let start = 0; start < scopes.length; start += DEEPSEC_PNPM_SCAN_CONCURRENCY) {
-    const batch = scopes.slice(start, start + DEEPSEC_PNPM_SCAN_CONCURRENCY);
-    const matches = await Promise.all(batch.map((scope) => findBinaryInScope(scope, prefix, binary)));
-    for (const match of matches) {
-      if (match !== null) return match;
-    }
+  for (const scope of scopes) {
+    const match = await findBinaryInScope(scope, prefix, binary);
+    if (match !== null) return match;
   }
   return null;
 }
@@ -127,9 +122,9 @@ export async function findDeepSecBundledClaude(
       if (entry.startsWith('@anthropic-ai+')) priorityScopes.push(scope);
       else fallbackScopes.push(scope);
     }
-    const prioritized = await findBinaryInScopesBounded(priorityScopes, prefix, binary);
+    const prioritized = await findBinaryInScopes(priorityScopes, prefix, binary);
     if (prioritized !== null) return prioritized;
-    const fallback = await findBinaryInScopesBounded(fallbackScopes, prefix, binary);
+    const fallback = await findBinaryInScopes(fallbackScopes, prefix, binary);
     if (fallback !== null) return fallback;
   }
   return null;

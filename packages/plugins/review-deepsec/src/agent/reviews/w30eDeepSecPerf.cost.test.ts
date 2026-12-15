@@ -66,6 +66,26 @@ describe('DeepSec findDeepSecBundledClaude pnpm scan cost contract (W30-E)', () 
     expect(counters.readdirCalls).toBeLessThanOrEqual(6);
   });
 
+  it('stops fallback filesystem reads after the first matching install', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'deepsec-fallback-first-'));
+    roots.push(root);
+    const install = join(root, 'deepsec', 'current');
+    const executable = join(install, 'bin', 'deepsec');
+    await mkdir(join(install, 'bin'), { recursive: true });
+    await writeFile(executable, '');
+    const pnpmRoot = join(install, 'workspace', 'node_modules', '.pnpm');
+    const target = join(pnpmRoot, 'a-wrapper@1.0.0', 'node_modules', '@anthropic-ai',
+      `claude-agent-sdk-${process.platform}-${process.arch}`);
+    const binary = join(target, process.platform === 'win32' ? 'claude.exe' : 'claude');
+    await mkdir(target, { recursive: true });
+    await writeFile(binary, '');
+    await mkdir(join(pnpmRoot, 'z-other@1.0.0'), { recursive: true });
+
+    expect(await findDeepSecBundledClaude(executable)).toBe(binary);
+    // One hoisted lookup, one .pnpm listing and one successful candidate lookup.
+    expect(counters.readdirCalls).toBe(3);
+  });
+
   it('still finds a Claude binary nested under a non-@anthropic-ai .pnpm package via bounded fallback scan', async () => {
     const root = await mkdtemp(join(tmpdir(), 'deepsec-fallback-perf-'));
     roots.push(root);
