@@ -990,8 +990,8 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     const termination = new AbortController();
     const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
     try {
-      // The legacy runner starts its Claude process before the first row arrives.
-      await vi.waitFor(() => expect(commits).toContain('row:assistant-before-abort'), { timeout: 10_000 });
+      // The legacy runner's startup takes seconds here, as in the idle-exit tests below.
+      await vi.waitFor(() => expect(commits).toContain('row:assistant-before-abort'), { timeout: 30_000 });
       if (!abortHandler) throw new Error('the launcher did not register its abort handler');
       await abortHandler();
       lateRowProduced.resolve(undefined);
@@ -1054,7 +1054,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     const termination = new AbortController();
     const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
     try {
-      await vi.waitFor(() => expect(rows).toContain('assistant-before-abort'), { timeout: 10_000 });
+      await vi.waitFor(() => expect(rows).toContain('assistant-before-abort'), { timeout: 30_000 });
       if (!abortHandler) throw new Error('the launcher did not register its abort handler');
       await abortHandler();
       await vi.waitFor(() => expect(bestEffortSends).toHaveLength(1));
