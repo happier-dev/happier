@@ -14,6 +14,31 @@ const custody = new URL('./remote_execution_custody.sh', import.meta.url).pathna
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const tempHelper = new URL('../../../../../scripts/testing/process/temporaryDirectories.mjs', import.meta.url).href;
 
+test('a cancel transport that overtakes PID publication prevents the delayed payload from starting', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'cancel-before-pid-' });
+  const execution = 'native-early-cancel-fixture';
+  const record = join(root, 'remote-exec', `${execution}.pid`);
+  const payloadMarker = join(root, 'payload-started');
+  const body = `printf started > ${quote(payloadMarker)}`;
+  // The actual SSH framing boundary can pause before the worker publishes
+  // its PID. Use separate processes for the two custody channels.
+  const run = spawn('/bin/bash', [custody, 'run', record, execution, '/bin/bash', '-c'], {
+    stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HAPPIER_REMOTE_EXEC_SCRIPT_STDIN: '1',
+      HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS: '60', TMPDIR: root },
+  });
+  const runComplete = once(run, 'close');
+  run.stdout.resume();
+  run.stderr.resume();
+  t.after(async () => { run.stdin.end(); await runComplete; });
+  const cancel = spawn('/bin/bash', [custody, 'cancel', record, execution], { stdio: 'ignore' });
+  assert.deepEqual(await once(cancel, 'close'), [0, null], 'the cancellation transport acknowledged');
+  run.stdin.end(`${Buffer.byteLength(body)}\n${body}`);
+  await runComplete;
+  await assert.rejects(access(payloadMarker), { code: 'ENOENT' }, 'a delayed worker must not start after cancellation returned');
+});
+
 // Observe the real signal syscall boundary, including its return status. Keep
 // custody's identity checks and process teardown real beneath this observer.
 function spawnObservedCustody(args, options) {

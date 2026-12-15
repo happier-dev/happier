@@ -4583,6 +4583,83 @@ ${transport.replace(/^#![^\n]*\n/, '')}`);
   assert.equal(await access(remoteRecord).then(() => true, () => false), false);
 });
 
+test('controller Stop revokes a native dispatch still in the SSH transport', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const bus = process.env.DBUS_SESSION_BUS_ADDRESS;
+  const systemctl = '/usr/bin/systemctl';
+  if (!bus) return t.skip('the worker has no user service bus');
+  const critical = spawnSync(systemctl, ['--user', 'show', 'happier-critical.slice',
+    '--property=LoadState', '--property=MemoryLow'], { encoding: 'utf8' });
+  if (critical.status !== 0 || !critical.stdout.includes('LoadState=loaded') ||
+    !critical.stdout.includes('MemoryLow=4294967296')) return t.skip('the worker has no controller critical slice');
+
+  const fixture = await memoryRoutingFixture(t);
+  const unit = `early-cancel-${fixture.root.split('/').at(-1)}.service`;
+  const control = join(repoRoot, 'apps/stack/bin/hstack-dev-target-control');
+  const transport = join(fixture.binDir, 'ssh');
+  const remoteCommand = join(fixture.root, 'remote-command');
+  const remoteFrame = join(fixture.root, 'remote-frame');
+  const payloadMarker = join(fixture.root, 'payload-started');
+  const reservationDir = join(fixture.stackDir, 'dev-target-command-load-native');
+  await unlink(join(fixture.binDir, 'systemctl'));
+  await executable(join(fixture.binDir, 'probe-command'), `#!/bin/sh\n: > ${posixQuote(payloadMarker)}\n`);
+  const original = await readFile(transport, 'utf8');
+  // Stage command delivery at the SSH process boundary. The cancel channel
+  // runs the actual worker custody command and returns its real exit status.
+  await executable(transport, `#!/bin/bash
+for argument in "$@"; do remote=$argument; done
+case "$remote" in
+  *remote_execution_custody.sh*' cancel '*) exec /bin/bash -c "$remote" ;;
+  *HAPPIER_REMOTE_EXEC_SCRIPT_STDIN=1*)
+    printf '%s' "$remote" > ${posixQuote(remoteCommand)}
+    IFS= read -r size || exit 255
+    { printf '%s\\n' "$size"; head -c "$size"; } > ${posixQuote(remoteFrame)}
+    printf 'dispatch-staged\\n'
+    exec /bin/cat >/dev/null ;;
+esac
+${original.replace(/^#![^\n]*\n/u, '')}`, { rawTransport: true });
+  // A transient service starts with the user manager's environment. Supply
+  // the source resolver to the launcher's own Node children as well as this test.
+  const sourceLoader = pathToFileURL(join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'));
+  const cleanInvocation = { ...fixture.invocation.env, DBUS_SESSION_BUS_ADDRESS: bus,
+    NODE_OPTIONS: `--conditions=happier-source --import=${sourceLoader.href}` };
+  const names = ['HOME', 'TMPDIR', 'PATH', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'NODE_OPTIONS',
+    'HAPPIER_EXEC_CONFIG_PATH', 'HAPPIER_STACK_STORAGE_DIR', 'HAPPIER_STACK_HOME_DIR', 'HAPPIER_STACK_REPO_DIR',
+    'HAPPIER_STACK_ENV_FILE', 'HAPPIER_STACK_DISABLE_STACK_ENV_AUTOLOAD', 'DISPATCHES', 'FIXTURE_TRACE', 'STARVED_SAMPLE'];
+  const service = spawn('/usr/bin/systemd-run', [
+    '--user', '--pipe', '--wait', '--collect', '--quiet', '--expand-environment=no',
+    `--unit=${unit}`, `--working-directory=${repoRoot}`, '--property=KillMode=control-group', '--',
+    '/usr/bin/env', ...names.map(name => `${name}=${cleanInvocation[name]}`),
+    control, '--', launcher, '--allow-target', '--target=roomy', '--', 'probe-command',
+  ], { env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: bus }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const { once } = await import('node:events');
+  const { createInterface } = await import('node:readline');
+  const outcome = once(service, 'close');
+  let stderr = '';
+  service.stderr.on('data', data => { stderr += data; });
+  const output = createInterface({ input: service.stdout });
+  t.after(async () => {
+    if (service.exitCode === null && service.signalCode === null) {
+      await once(spawn(systemctl, ['--user', 'stop', unit], { stdio: 'ignore' }), 'close');
+    }
+    await outcome;
+  });
+  assert.equal(await Promise.race([once(output, 'line').then(([line]) => line),
+    outcome.then(result => assert.fail(`service ended before staging dispatch: ${result} ${stderr}`))]), 'dispatch-staged');
+  assert.equal((await readdir(reservationDir)).filter(name => name.startsWith('roomy.active.')).length, 1);
+  assert.deepEqual(await once(spawn(systemctl, ['--user', 'stop', unit], { stdio: 'ignore' }), 'close'), [0, null]);
+  await outcome;
+  assert.equal((await readdir(reservationDir)).filter(name => name.startsWith('roomy.active.')).length, 0,
+    'Stop settled the dispatch reservation after remote cancellation');
+  const late = spawnSync('/bin/bash', ['-c', await readFile(remoteCommand, 'utf8')], {
+    ...fixture.invocation, input: await readFile(remoteFrame),
+  });
+  await assert.rejects(access(payloadMarker), { code: 'ENOENT' },
+    'an SSH delivery already in flight cannot start a payload after Stop returned');
+  assert.equal(late.status, 130, late.stderr);
+});
+
 test('dispatch reservation scans fork only for lifetime locks at the observed queue scale', {
   skip: process.platform !== 'linux',
 }, async t => {

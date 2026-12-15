@@ -108,6 +108,16 @@ publish_record() {
     mv -f -- "$pid_file.next" "$pid_file"
 }
 
+claim_record() {
+  # Initial launch and early cancellation compete for the same path. A hard
+  # link publishes the complete record atomically and cannot replace its owner.
+  local candidate="$pid_file.claim.$$" status=0
+  (umask 077; printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4" > "$candidate") || return 1
+  if [ -d "$pid_file" ] || ! ln -- "$candidate" "$pid_file" 2>/dev/null; then status=1; fi
+  rm -f -- "$candidate"
+  return "$status"
+}
+
 if [ "$mode" = payload ]; then
   wrapper_pid=$1
   wrapper_token=$2
@@ -360,6 +370,13 @@ fi
 
 if [ "$mode" = cancel ]; then
   initiating_execution_id=${2:-$execution_id}
+  if [ ! -f "$pid_file" ]; then
+    mkdir -p -- "${pid_file%/*}" || exit 1
+    # A payload SSH can be in flight before it publishes a PID. A successful
+    # cancel in that gap must leave a decision the delayed launch consumes.
+    if claim_record cancelled '' '' ''; then exit 0; fi
+    [ -f "$pid_file" ] || exit 1
+  fi
   cancel_record "${1:-custody_cancel}"
   exit $?
 fi
@@ -386,7 +403,7 @@ requested_execution_id=$execution_id
 for pid_file in "${requested_pid_file%/*}"/native-*.pid; do
   [ -f "$pid_file" ] || continue
   execution_id=${pid_file##*/}; execution_id=${execution_id%.pid}
-  pid=$(sed -n '1p' "$pid_file")
+  IFS= read -r pid 2>/dev/null < "$pid_file" || continue
   case "$pid" in ''|*[!0-9]*) continue ;; esac
   parent=$(ps -p "$pid" -o ppid= 2>/dev/null | tr -d ' ')
   if [ "$parent" = 1 ]; then
@@ -403,7 +420,14 @@ HAPPIER_REMOTE_EXECUTION_ID=$execution_id
 export HAPPIER_REMOTE_EXECUTION_ID
 mkdir -p -- "${pid_file%/*}"
 wrapper_token=$(heavyweight_process_token "$$")
-publish_record "$$" '' "$wrapper_token" '' || exit 1
+if ! claim_record "$$" '' "$wrapper_token" ''; then
+  IFS= read -r existing < "$pid_file" || exit 1
+  if [ "$existing" = cancelled ]; then
+    rm -f -- "$pid_file"
+    exit 130
+  fi
+  exit 1
+fi
 remote_child_pid=
 lifetime_pid=
 lifetime_token=
