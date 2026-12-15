@@ -92,7 +92,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
         });
     }, [navigation, router, returnToHost, params]);
     // Create addresses its own Home; an existing connection task keeps its admitted Home.
-    const connectionServerId = useMachineAddFlowServerId();
+    const connectionServerId = useMachineAddFlowServerId(requestedServerId);
     const serverId = routePath === 'create' && requestedServerId ? requestedServerId : connectionServerId;
     const separateCreateHome = routePath === 'create' && !areServerProfileIdentifiersEquivalent(serverId, connectionServerId);
     const homeName = resolveHomeDisplayName(getServerProfileById(serverId));
