@@ -282,15 +282,19 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   // checkout holds neither resource. A nested API must inherit the same lease.
   const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
     || (className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_COMPILE === '1');
-  const coherenceSlot = Number(env.HAPPIER_COMMIT_COHERENCE_SLOT || 1);
-  if (coherence && (!Number.isSafeInteger(coherenceSlot) || coherenceSlot < 1
-    || coherenceSlot > COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS)) {
+  const coherenceSlot = env.HAPPIER_COMMIT_COHERENCE_SLOT || '1';
+  const slot = Number(coherenceSlot);
+  if (coherence && coherenceSlot !== 'any'
+    && (!Number.isSafeInteger(slot) || slot < 1 || slot > COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS)) {
     throw Object.assign(new Error('Coherence requires an exact worker pool slot'),
       { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
   }
   // Slot one retains the incumbent lease path while older worker turns drain.
-  const coherenceLocks = coherence ? [{ path: resolve(root,
-    coherenceSlot === 1 ? 'commit-type-coherence.lock' : `commit-type-coherence-${coherenceSlot}.lock`) }] : [];
+  const coherencePath = index => resolve(root, index === 1 ? 'commit-type-coherence.lock' : `commit-type-coherence-${index}.lock`);
+  const coherenceLocks = !coherence ? [] : coherenceSlot === 'any'
+    ? [{ path: coherencePath(1), alternativePaths: Array.from({ length: COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS - 1 },
+      (_, index) => coherencePath(index + 2)) }]
+    : [{ path: coherencePath(slot) }];
   const resourceClass = coherence ? COMMIT_TYPE_COHERENCE_ADMISSION_CLASS : className;
   let measurementKiB;
   if (measureFullCoherenceMemory || measureCompilerMemory) {

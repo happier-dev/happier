@@ -311,7 +311,6 @@ test('scoped coherence is admitted below the full floor using the maximum exact 
 test('pooled coherence compares concurrent isolated worktrees with the same verdicts as serial runs',
   { skip: process.platform !== 'linux' }, async t => {
     const { repo, write, commitOnly, git } = await checkout(t);
-    const { withExactGateWorktree } = await import('./commitPackageTypecheck.mjs');
     const { requestAdmissionSample } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
     const base = git('rev-parse', 'HEAD').trim();
     await write('producer.ts', 'export const original = "broken";\n');
@@ -328,6 +327,7 @@ test('pooled coherence compares concurrent isolated worktrees with the same verd
     await broker.start();
     t.after(() => broker.close());
     const pool = join(repo, 'pool');
+    await mkdir(pool);
     const entry = new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href;
     const compile = (worktree, tree, env) => new Promise((resolve, reject) => {
       const script = `import { checkCommitTypeCoherence } from ${JSON.stringify(entry)};
@@ -352,18 +352,16 @@ test('pooled coherence compares concurrent isolated worktrees with the same verd
     assert.deepEqual(serial[1].fresh, []);
     const ready = Promise.withResolvers();
     const worktrees = new Set();
-    const run = tree => withExactGateWorktree(pool, async (state, slot) => {
-      const worktree = join(state, 'worktree');
+    const run = tree => runAdmittedTask({ ...options,
+      env: { ...options.env, HAPPIER_COMMIT_COHERENCE_SLOT: 'any' } }, async env => {
+      const worktree = join(pool, tree);
       execFileSync('git', ['clone', '--quiet', '--shared', repo, worktree]);
-      return await runAdmittedTask({ ...options, repoDir: worktree,
-        env: { ...options.env, HAPPIER_COMMIT_COHERENCE_SLOT: String(slot) } }, async env => {
-        worktrees.add(worktree);
-        if (worktrees.size === 2) ready.resolve();
-        await ready.promise;
-        assert.equal((await requestAdmissionSample(root)).activeCount, 2);
-        assert.equal(Number(env.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB), floor);
-        return await compile(worktree, tree, env);
-      });
+      worktrees.add(worktree);
+      if (worktrees.size === 2) ready.resolve();
+      await ready.promise;
+      assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+      assert.equal(Number(env.HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB), floor);
+      return await compile(worktree, tree, env);
     });
     assert.deepEqual(await Promise.all([run(broken), run(valid)]), serial);
     assert.equal(worktrees.size, 2);

@@ -44,7 +44,7 @@ import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
-import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock, createWorkspaceBundleLockPriorityScope,
+import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock,
   isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
@@ -55,7 +55,7 @@ import { generatedOutputDriftRepair, affectsBundledPluginCompile, readCommitTree
   isRollingDeferredPluginOutput, renderBundledProductOutputs } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
-import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
+import { createFileChangeObserver } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
 import { reportWorkerRowsProgress, startWorkerRowsCpuProgress, watchGitWorkerTransport, WORKER_ROWS_STALLED } from './workerRowsProgress.mjs';
 
@@ -531,8 +531,20 @@ export function treeDependencyPreparer({ repo, state, env = process.env, log = (
       return `pkg:${item.path}:${manifestDigestCache.get(cacheKey)}`;
     }).join('\0')).digest('hex');
   };
-  const prepared = treeId => existsSync(join(worktree, 'node_modules')) && existsSync(generationPath)
-    && readFileSync(generationPath, 'utf8').trim() === generation(treeId);
+  const matchesGeneration = treeId => {
+    let expected;
+    return candidate => {
+      if (!existsSync(join(candidate, 'worktree', 'node_modules'))) return false;
+      let installed;
+      try { installed = readFileSync(join(candidate, 'dependencies-generation'), 'utf8').trim(); }
+      catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+      return installed === (expected ??= generation(treeId));
+    };
+  };
+  const prepared = treeId => matchesGeneration(treeId)(state);
   const prepare = treeId => {
     if (prepared(treeId)) return false;
     moveWorktree({ repo, state, log, worktreeRev }, treeId);
@@ -542,6 +554,7 @@ export function treeDependencyPreparer({ repo, state, env = process.env, log = (
     return true;
   };
   prepare.prepared = prepared;
+  prepare.matchesGeneration = matchesGeneration;
   return prepare;
 }
 
@@ -2920,78 +2933,23 @@ function exactGateWorktreeSlots(state) {
   return Array.from({ length: EXACT_GATE_WORKTREE_SLOTS }, (_, index) => {
     const dir = index === 0 ? state : join(state, `slot-${index + 1}`);
     const lockPath = join(state, index === 0 ? 'worktree.lock' : `worktree-${index + 1}.lock`);
-    return { dir, lockPath, slot: index + 1 };
+    return { dir, lockPath };
   });
 }
 
-export async function withExactGateWorktree(state, run, { reportWaiting = false, executionScratch } = {}) {
-  // Routed execution custody already owns this private checkout. The compiler
-  // worktree locks below apply to its shared, retained checkouts.
-  if (executionScratch) return await run(executionScratch);
-  mkdirSync(state, { recursive: true });
-  const slots = exactGateWorktreeSlots(state);
-  const lockNames = new Set(slots.map(slot => basename(slot.lockPath)));
-  const observer = createFileChangeObserver([state], {
-    isRelevant: (_directory, name) => name == null || lockNames.has(String(name)),
-    onError: error => console.error(`[exact-commit-worker] worktree notification unavailable: ${error.message}`),
-  });
-  const available = () => slots.filter(({ lockPath }) => !isWorkspaceBundleLockActive(lockPath));
-  let waiter;
-  try {
-    for (;;) {
-      for (const { dir, lockPath, slot } of available()) {
-        try {
-          return await withWorkspaceBundleLock(() => {
-            waiter?.dispose();
-            waiter = undefined;
-            return run(dir, slot);
-          }, { lockPath, timeoutMs: null, wait: false });
-        } catch (error) {
-          if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
-        }
-      }
-      if (reportWaiting && !waiter) {
-        waiter = createWorkspaceBundleLockPriorityScope({ resources: [{ path: slots[0].lockPath }] });
-        waiter.activate();
-      }
-      await observer.wait({ snapshot: false, readSnapshot: () => available().length > 0,
-        maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
-    }
-  } finally {
-    observer.close();
-    waiter?.dispose();
+export async function prepareExactGateWorktree({ repo, state, ref, tree, signal }) {
+  // The existing worker store supplies the objects. The command scratch
+  // owner can remove the entire checkout without a linked registration.
+  for (const [cwd, args] of [
+    [repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, state]],
+    [state, ['-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', ref, '--']],
+  ]) {
+    const result = await runCaptureResult('git', args, { cwd, env: gitEnv(), signal, ownedProcessGroup: true });
+    signal?.throwIfAborted();
+    if (!result.ok) throw new Error(`Could not materialize exact tree ${tree}: ${result.err.trim()}`);
   }
-}
-
-export async function prepareExactGateWorktree({ repo, state, ref, tree, entry, signal, scratchCheckout = false, env = process.env }) {
-  if (scratchCheckout) {
-    // The existing worker store supplies the objects. The command scratch
-    // owner can remove the entire checkout without a linked registration.
-    for (const [cwd, args] of [
-      [repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, state]],
-      [state, ['-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', ref, '--']],
-    ]) {
-      const result = await runCaptureResult('git', args, { cwd, env: gitEnv(), signal, ownedProcessGroup: true });
-      signal?.throwIfAborted();
-      if (!result.ok) throw new Error(`Could not materialize exact tree ${tree}: ${result.err.trim()}`);
-    }
-    prepareExactTreeFeaturePolicies(state, process.env, null);
-    return state;
-  }
-  const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
-  assertCommitGateDisk(process.env, state);
-  const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref });
-  if (!prepare.prepared(tree)) {
-    const request = { repo, trees: [tree], ref };
-    const preparationEnv = { ...env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
-      HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(request) };
-    const command = admittedCommand(state, [process.execPath, entry, '--prepare-dependencies'],
-      false, undefined, 'dependency-install');
-    const child = spawn(command[0], command.slice(1), { env: preparationEnv, stdio: 'inherit' });
-    const [status] = await once(child, 'close');
-    if (status !== 0) throw new Error(`exact gate dependencies not ready (exit ${status})`);
-  }
-  return join(state, 'worktree');
+  prepareExactTreeFeaturePolicies(state, process.env, null);
+  return state;
 }
 
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit',
@@ -3044,7 +3002,24 @@ function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport,
   };
 }
 
-const EXACT_ENTRY_INSTALL_REQUIRED = 76;
+const EXACT_GATE_INSTALL_REQUIRED = 76;
+
+function admittedExactGateWorktree(slots, env = process.env) {
+  const leases = JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES ?? '[]');
+  const slot = slots.find(({ lockPath }) => leases.some(lease => callerHoldsWorkspaceBundleLock(lockPath, lease)));
+  if (!slot) throw new Error('Exact gate worker requires an admitted worktree lease');
+  return slot.dir;
+}
+
+function exactGateWorktreeAdmissionLocks(slots) {
+  // Prefer a free slot as the first choice for a retained broker that only
+  // observes the first path. Current brokers observe the whole pool.
+  const paths = slots.map(({ lockPath }) => ({ lockPath, active: isWorkspaceBundleLockActive(lockPath) }))
+    .sort((left, right) => Number(left.active) - Number(right.active))
+    .map(({ lockPath }) => lockPath);
+  const [path, ...alternativePaths] = paths;
+  return `--workspace-locks=${JSON.stringify([{ path, alternativePaths, timeoutMs: null }])}`;
+}
 
 async function workerRuntimeEntryLoads(argv, entry) {
   if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') return 75;
@@ -3072,10 +3047,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
   const slots = exactGateWorktreeSlots(pool);
   const stage = option('worker-entry-load-slot');
   if (stage !== undefined) {
-    const leases = JSON.parse(process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES ?? '[]');
-    const slot = slots.find(({ lockPath }) => leases.some(lease => callerHoldsWorkspaceBundleLock(lockPath, lease)));
-    if (!slot) throw new Error('Exact entry loads require the admitted worktree lease');
-    const state = slot.dir;
+    const state = admittedExactGateWorktree(slots);
     const worktree = join(state, 'worktree');
     const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref, log: console.error });
     if (stage === 'prepare') {
@@ -3083,7 +3055,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
       return 0;
     }
     if (stage !== 'execute') return 75;
-    if (!prepare.prepared(controllerTree)) return EXACT_ENTRY_INSTALL_REQUIRED;
+    if (!prepare.prepared(controllerTree)) return EXACT_GATE_INSTALL_REQUIRED;
     // Keep this rolling runtime check within its admitted worktree lease.
     if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== controllerTree) {
       moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, controllerTree);
@@ -3100,15 +3072,9 @@ async function workerRuntimeEntryLoads(argv, entry) {
     HAPPIER_COMMIT_GATE_ARRIVED_AT: process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now()),
   };
   const runStage = async (stage, className) => {
-    // Prefer a free slot as the first choice for a retained broker that only
-    // observes the first path. Current brokers observe the whole pool.
-    const paths = slots.map(({ lockPath }) => ({ lockPath, active: isWorkspaceBundleLockActive(lockPath) }))
-      .sort((left, right) => Number(left.active) - Number(right.active))
-      .map(({ lockPath }) => lockPath);
-    const [path, ...alternativePaths] = paths;
     const command = admittedCommand(pool, [process.execPath, entry, ...argv, `--worker-entry-load-slot=${stage}`],
       false, undefined, className, undefined, undefined, [
-        `--workspace-locks=${JSON.stringify([{ path, alternativePaths, timeoutMs: null }])}`,
+        exactGateWorktreeAdmissionLocks(slots),
         `--identity-arg=${process.execPath}`,
         `--identity-arg=${stage === 'prepare' ? 'scripts/workspaces/commitPackageTypecheck.mjs' : 'scripts/workspaces/commitTreeEntryLoads.mjs'}`,
       ]);
@@ -3121,7 +3087,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
   // admitted attempt completely before entering the next class's queue.
   for (;;) {
     const status = await runStage('execute', 'gate-entry-loads');
-    if (status !== EXACT_ENTRY_INSTALL_REQUIRED) return status;
+    if (status !== EXACT_GATE_INSTALL_REQUIRED) return status;
     const prepared = await runStage('prepare', 'dependency-install');
     if (prepared !== 0) return prepared;
   }
@@ -3153,30 +3119,66 @@ async function workerCoherence(argv, entry) {
   for (const id of [base, tree]) {
     if (git(['cat-file', '-t', id]).trim() !== 'tree') throw new Error(`Missing requested coherence tree ${id}`);
   }
-  return await withExactGateWorktree(pool, async (state, coherenceSlot) => {
-    const env = queueFirst ? { ...process.env, HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' } : process.env;
-    const worktree = await prepareExactGateWorktree({ repo, state, ref, tree, entry, env });
+  mkdirSync(pool, { recursive: true });
+  const slots = exactGateWorktreeSlots(pool);
+  const stage = option('worker-coherence-slot');
+  const runner = resolve(dirname(entry), '../..');
+  if (stage !== undefined) {
+    const state = admittedExactGateWorktree(slots);
+    const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
+    assertCommitGateDisk(process.env, state);
+    const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref, log: console.error });
+    if (stage === 'prepare') {
+      prepare(tree);
+      return 0;
+    }
+    if (stage !== 'execute') return 75;
+    if (!prepare.prepared(tree)) return EXACT_GATE_INSTALL_REQUIRED;
     if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== tree) {
       moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, tree);
     }
-    // The disposable runner supplies trusted controller tools. The warm
-    // checkout supplies the candidate's installation and source filesystem.
-    const runner = resolve(dirname(entry), '../..');
+    const worktree = join(state, 'worktree');
+    // The disposable runner supplies trusted tools and the leased checkout
+    // supplies the exact source and its dependency generation.
     symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
-    const launcher = join(runner, 'apps/stack/bin/hstack-exec');
-    const child = spawn(launcher, ['--heavyweight-admission', `--class=${COMMIT_TYPE_COHERENCE_ADMISSION_CLASS}`,
-      '--machine=worker', `--projects=${projects}`, `--repo-dir=${worktree}`,
-      ...(queueFirst ? ['--queue-first'] : []),
-      ...(measureFullCoherenceMemory ? ['--measure-full-coherence-memory', `--judged-trees=${base},${tree}`] : []),
-      `--identity-arg=${process.execPath}`, `--identity-arg=${COHERENCE_CHECKER}`,
-      '--exec-admitted', '--', process.execPath, join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
+    const child = spawn(process.execPath, [join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
       `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`]),
-      ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
-    { cwd: worktree, stdio: 'inherit', env: { ...process.env,
-      HAPPIER_COMMIT_COHERENCE_SLOT: String(coherenceSlot) } });
+      ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');
     return status ?? 75;
-  });
+  }
+
+  const env = { ...process.env,
+    HAPPIER_COMMIT_GATE_ARRIVED_AT: process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now()),
+    HAPPIER_COMMIT_COHERENCE_SLOT: 'any' };
+  const launcher = join(runner, 'apps/stack/bin/hstack-exec');
+  const runStage = async (step, candidates) => {
+    const compiling = step === 'execute';
+    const command = admittedCommand(pool, [process.execPath, entry, ...argv, `--worker-coherence-slot=${step}`],
+      false, compiling ? projects : undefined, compiling ? COMMIT_TYPE_COHERENCE_ADMISSION_CLASS : 'dependency-install',
+      undefined, launcher, [exactGateWorktreeAdmissionLocks(candidates),
+        ...(queueFirst ? ['--queue-first'] : []),
+        ...(compiling && measureFullCoherenceMemory ? ['--measure-full-coherence-memory', `--judged-trees=${base},${tree}`] : []),
+        `--identity-arg=${process.execPath}`,
+        `--identity-arg=${compiling ? COHERENCE_CHECKER : 'scripts/workspaces/commitPackageTypecheck.mjs'}`,
+      ]);
+    const child = spawn(command[0], command.slice(1), { cwd: runner, env, stdio: 'inherit' });
+    const [status] = await once(child, 'close');
+    return status ?? 75;
+  };
+  const prepare = treeDependencyPreparer({ repo, state: pool, worktreeRev: ref });
+  const hasPreparedGeneration = prepare.matchesGeneration(tree);
+  for (;;) {
+    // Readiness only guides placement. The admitted worker rechecks it under
+    // its actual lease, since another comparison can replace this generation.
+    const ready = slots.filter(({ dir }) => hasPreparedGeneration(dir));
+    if (ready.length) {
+      const status = await runStage('execute', ready);
+      if (status !== EXACT_GATE_INSTALL_REQUIRED) return status;
+    }
+    const status = await runStage('prepare', slots);
+    if (status !== 0) return status;
+  }
 }
 
 async function workerChangedTests(argv, entry) {

@@ -11,12 +11,12 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { inspectDependencyRefresh, publishDependencyRefreshMarker } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
-import { observeWorkspaceBundleLockPriority, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
+import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { workerRowsCpuTimes } from './workerRowsProgress.mjs';
-import { kickRollingHeadTypecheck, GIT_WORKER_TOOL_PATHS, withExactGateWorktree, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
+import { kickRollingHeadTypecheck, GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
 async function extractWorkerTools(repo, target) {
   const archive = join(target, 'worker-tools.tar');
@@ -3274,28 +3274,6 @@ test('entry-load worker executes in its admitted exact slot', { skip: process.pl
 });
 
 
-test('exact gate worktree jobs can hold four distinct turns at once', async t => {
-  const state = await mkdtemp(join(tmpdir(), 'exact-commit-pool-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const { promise: release, resolve: finish } = Promise.withResolvers();
-  const turns = new Set();
-  const jobs = Array.from({ length: 5 }, () => withExactGateWorktree(state, async slot => {
-    turns.add(slot);
-    await release;
-  }, { reportWaiting: true }));
-  const queue = () => JSON.parse(observeWorkspaceBundleLockPriority(join(state, 'worktree.lock')));
-  try {
-    await new Promise(resolve => setImmediate(resolve));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(turns.size, 4);
-    assert.equal(queue().length, 1, 'one queued packet registers one claim across the pool');
-  } finally {
-    finish();
-    await Promise.all(jobs);
-  }
-  assert.deepEqual(queue(), []);
-});
-
 test('a worker dispatch carries one run arrival to every admission of that run', async () => {
   // nl1 2026-12-14 19:41 UTC: without a carried arrival, a compile run queued once for
   // its dependency install and again for the compile after it.
@@ -4417,5 +4395,112 @@ test('a queued replay compiler leaves the shared worktree available to a second 
       admission.mock.restore();
       syncBuiltinESMExports();
     }
+  }
+});
+
+test('a queued coherence compiler leaves the last worktree available to a second exact comparison', {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const { commitPackageTypecheckMain } = await import('./commitPackageTypecheck.mjs');
+  const { isWorkspaceBundleLockActive } = await import('./workspaceBundleLock.mjs');
+  const { tryWorkspaceBuildResources } = await import('../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs');
+  const { repo, write, commit } = await workspace(t);
+  await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', `
+    import { mkdirSync } from 'node:fs';
+    mkdirSync('node_modules', { recursive: true });
+  `);
+  const first = await commit('source.txt', 'first\n');
+  await write('package.json', '{"name":"second-generation"}');
+  const second = await commit('source.txt', 'second\n');
+  const home = await mkdtemp(join(tmpdir(), 'coherence-pool-admission-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const slugState = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture');
+  const pool = join(slugState, 'lane-coherence');
+  const bare = join(slugState, 'repo.git');
+  const lastSlot = join(pool, 'worktree-4.lock');
+  const compiles = join(home, 'compiles');
+  await mkdir(pool, { recursive: true });
+  execFileSync('git', ['clone', '--quiet', '--bare', repo, bare]);
+  execFileSync('git', ['-C', bare, 'update-ref', 'refs/heads/rolling-coherence', second]);
+  const tree = rev => execFileSync('git', ['-C', bare, 'rev-parse', rev + '^{tree}'], { encoding: 'utf8' }).trim();
+  const firstTree = tree(first);
+  const secondTree = tree(second);
+  treeDependencyPreparer({ repo: bare, state: join(pool, 'slot-4') })(firstTree);
+  const makeRunner = async name => {
+    const scripts = join(home, name, 'scripts/workspaces');
+    await mkdir(scripts, { recursive: true });
+    const entry = join(scripts, 'commitPackageTypecheck.mjs');
+    await writeFile(entry, `
+      import { commitPackageTypecheckMain } from ${JSON.stringify(new URL('./commitPackageTypecheck.mjs', import.meta.url).href)};
+      process.exitCode = await commitPackageTypecheckMain(process.argv.slice(2), process.argv[1]);
+    `);
+    await writeFile(join(scripts, 'checkCommitTypeCoherence.mjs'), `
+      import { appendFileSync, readFileSync } from 'node:fs';
+      import assert from 'node:assert/strict';
+      import { execFileSync } from 'node:child_process';
+      const head = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim();
+      assert.ok(process.argv.includes('--tree=' + head));
+      appendFileSync(process.env.COHERENCE_FIXTURE_COMPILERS, readFileSync('source.txt', 'utf8'));
+    `);
+    return entry;
+  };
+  const [firstRunner, secondRunner] = await Promise.all(['first', 'second'].map(makeRunner));
+  const queued = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const originalSpawn = childProcess.spawn;
+  const admission = t.mock.method(childProcess, 'spawn', (launcher, args, options) => {
+    if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
+    const child = new EventEmitter();
+    const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
+    const locks = JSON.parse(args.find(arg => arg.startsWith('--workspace-locks='))?.slice('--workspace-locks='.length) ?? '[]');
+    void (async () => {
+      if (argv.includes(`--tree=${firstTree}`) && args.includes('--class=gate-type-coherence')) {
+        queued.resolve();
+        await release.promise;
+      }
+      const resources = await tryWorkspaceBuildResources({ locks, env: options.env });
+      assert.equal(resources.acquired, true);
+      try {
+        const payload = originalSpawn(executable, argv, { ...options, env: resources.env });
+        return (await once(payload, 'close'))[0];
+      } finally {
+        await resources.release();
+      }
+    })().then(status => child.emit('close', status), error => child.emit('error', error));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const env = { HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1', COHERENCE_FIXTURE_COMPILERS: compiles };
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const run = (tree, runner) => commitPackageTypecheckMain(['--worker-coherence', '--slug=fixture',
+    '--ref=rolling-coherence', `--base=${firstTree}`, `--tree=${tree}`], runner);
+  const occupy = (slot, observe) => slot === 4 ? observe() : withWorkspaceBundleLock(() => occupy(slot + 1, observe), {
+    lockPath: join(pool, slot === 1 ? 'worktree.lock' : `worktree-${slot}.lock`), wait: false,
+  });
+  try {
+    await occupy(1, async () => {
+      const firstJob = run(firstTree, firstRunner);
+      try {
+        assert.equal(await Promise.race([queued.promise.then(() => true), firstJob.then(() => false)]), true);
+        assert.equal(isWorkspaceBundleLockActive(lastSlot), false, 'a capacity waiter owns the last coherence worktree');
+        assert.equal(existsSync(compiles), false);
+        assert.equal(await run(secondTree, secondRunner), 0);
+        assert.equal(await readFile(compiles, 'utf8'), 'second\n');
+        release.resolve();
+        assert.equal(await firstJob, 0);
+        assert.equal(await readFile(compiles, 'utf8'), 'second\nfirst\n');
+      } finally {
+        release.resolve();
+        await firstJob;
+      }
+    });
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    admission.mock.restore();
+    syncBuiltinESMExports();
   }
 });

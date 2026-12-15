@@ -321,6 +321,32 @@ test('coherence slots admit two isolated worktrees and queue a third until host 
     }
   });
 
+test('a pooled coherence turn uses a host slot beside an incumbent numbered turn',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const floor = HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB;
+    const root = fixture.native.admissionRoot;
+    const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: floor * 2, totalMemoryKiB: floor * 2 }),
+      readCpuCapacity: () => 128 });
+    await broker.start();
+    t.after(() => broker.close());
+    const options = { root, className: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, floorKiB: 1,
+      machine: 'fixture', repoDir: fixture.root };
+    const env = buildNativeAdmissionFixtureEnv();
+    const { assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
+    await admissionClient.runAdmittedTask(optionsWithSlot('1'), async () => {
+      await admissionClient.runAdmittedTask({ ...optionsWithSlot('any'), noWait: true }, async acquired => {
+        assertInheritedWorkspaceBuildResources({ locks: [{ path: join(root, 'commit-type-coherence-2.lock') }], env: acquired });
+        assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+      });
+    });
+
+    function optionsWithSlot(slot) {
+      return { ...options, env: { ...env, HAPPIER_COMMIT_COHERENCE_SLOT: slot } };
+    }
+  });
+
 test('a Node payload in the jobs slice skips the launcher reentry while retaining process custody',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);

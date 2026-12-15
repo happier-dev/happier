@@ -2223,6 +2223,11 @@ preparation and the remaining bodies is still required.
 
 ## Run tests against an exact tree
 
+The exact commit type-coherence worker acquires a warm worktree with its host
+admission. Dependency installation and comparison take separate admissions
+and release their worktrees between phases. The comparison checks the
+dependency generation under the worktree lease before running the compiler.
+
 Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the
 recorded base and give test paths relative to the component.
