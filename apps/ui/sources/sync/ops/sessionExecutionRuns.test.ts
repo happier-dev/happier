@@ -264,7 +264,7 @@ describe('sessionExecutionRuns', () => {
         expect((response as any).errorCode).toBe('permission_denied');
     });
 
-    it('returns typed noRunCreated and emits no RPC when the preflight target witness changed', async () => {
+    it('refuses with a typed target change and emits no RPC when the preflight target witness changed', async () => {
         readMachineControlTargetMock.mockReturnValue({ machineId: 'machine-2' });
 
         const response = await sessionExecutionRuns.sessionExecutionRunStart('session-1', {
@@ -281,7 +281,6 @@ describe('sessionExecutionRuns', () => {
             ok: false,
             error: 'execution_run_target_changed',
             errorCode: 'execution_run_target_changed',
-            details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
         });
         expect(sessionRpcMock).not.toHaveBeenCalled();
     });

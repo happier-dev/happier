@@ -25,7 +25,6 @@ import {
     ExecutionRunStartResponseSchema,
     ExecutionRunSendResponseSchema,
     ExecutionRunStartFailureDetailsV1Schema,
-    withExecutionRunStartFailureDetails,
 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { requiresProviderSafeExecutionRunStartRpc } from '@happier-dev/protocol/execution/runs/startRequest';
 import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -322,7 +321,6 @@ export async function sessionExecutionRunStart(
                     ok: false,
                     error: 'execution_run_target_changed',
                     errorCode: 'execution_run_target_changed',
-                    details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
                 };
             }
         }

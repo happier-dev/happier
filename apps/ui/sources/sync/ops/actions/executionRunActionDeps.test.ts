@@ -252,7 +252,8 @@ describe('UI execution.run Action dependencies', () => {
         await expect(deps.executionRunWait('session_1', { runId: 'run_1' }, opts))
             .resolves.toEqual({ ok: true, status: 'succeeded', result: { run: { runId: 'run_1', status: 'succeeded' } } });
 
-        expect(sessionExecutionRunStartMock).toHaveBeenCalledWith('session_1', { intent: 'delegate' }, { serverId: 'server_1' });
+        expect(sessionExecutionRunStartMock).toHaveBeenCalledWith('session_1', { intent: 'delegate' },
+            { serverId: 'server_1', onIssued: expect.any(Function) });
         expect(sessionExecutionRunListMock).toHaveBeenCalledWith('session_1', {}, { serverId: 'server_1' });
         expect(sessionExecutionRunSendMock).not.toHaveBeenCalled();
         expect(sessionExecutionRunStopMock).toHaveBeenCalledWith('session_1', { runId: 'run_1' }, { serverId: 'server_1' });
@@ -281,7 +282,35 @@ describe('UI execution.run Action dependencies', () => {
         expect(sessionExecutionRunStartMock).toHaveBeenCalledWith(
             'session_1',
             { intent: 'delegate' },
-            { serverId: 'server_1', expectedMachineId: 'machine_admitted' },
+            { serverId: 'server_1', expectedMachineId: 'machine_admitted', onIssued: expect.any(Function) },
         );
+    });
+
+    it.each(['method_not_available', 'execution_run_target_changed'])(
+        'says no Run was created when a Session start is refused with %s before its request leaves the app', async (errorCode) => {
+            sessionExecutionRunStartMock.mockResolvedValue({ ok: false, error: errorCode, errorCode });
+            const deps = createUiExecutionRunActionDeps();
+
+            const result = ActionExecuteFailureSchema.parse(
+                await deps.executionRunStart('session_1', { intent: 'delegate' }, { serverId: 'server_1' }));
+
+            expect(result.errorCode).toBe(errorCode);
+            expect(result.details).toMatchObject({ executionRunStart: { runCreation: 'noRunCreated' } });
+        });
+
+    it('keeps an unknown outcome once the Session start request has left the app', async () => {
+        sessionExecutionRunStartMock.mockImplementation(async (_sessionId, _request, opts) => {
+            opts.onIssued();
+            return { ok: false, error: 'rpc_timeout', errorCode: 'rpc_timeout' };
+        });
+        const onTransportIssued = vi.fn();
+        const deps = createUiExecutionRunActionDeps();
+
+        const result = ActionExecuteFailureSchema.parse(
+            await deps.executionRunStart('session_1', { intent: 'delegate' }, { serverId: 'server_1', onTransportIssued }));
+
+        expect(result.errorCode).toBe('rpc_timeout');
+        expect(result.details).not.toMatchObject({ executionRunStart: { runCreation: 'noRunCreated' } });
+        expect(onTransportIssued).toHaveBeenCalledTimes(1);
     });
 });

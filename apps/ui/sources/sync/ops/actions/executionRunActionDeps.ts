@@ -107,6 +107,17 @@ async function callDetachedExecutionRunRpc(
 }
 
 /**
+ * A Run start whose request never left this app created nothing. Its refusal
+ * keeps its typed code and says so, instead of reading as an unknown outcome.
+ */
+function markRunStartNotIssued<T>(result: T) {
+    const failure = ActionExecuteFailureSchema.safeParse(result);
+    return failure.success
+        ? { ...failure.data, details: withExecutionRunStartFailureDetails(failure.data.details, 'noRunCreated') }
+        : result;
+}
+
+/**
  * UI transport adapter for the one shared execution.run Action family. Session
  * reads stay on session RPC. Requester-scoped launches and detached mutations
  * use the signed Account front door and its exact selected Machine.
@@ -155,9 +166,7 @@ export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, accou
                 ...(opts.originSessionId ?? sessionId ? { defaultSessionId: opts.originSessionId ?? sessionId ?? undefined } : {}),
                 ...(opts.signal ? { signal: opts.signal } : {}),
             } });
-        const failure = actionId === 'execution.run.start' && !issued ? ActionExecuteFailureSchema.safeParse(result) : null;
-        if (failure?.success) return { ...failure.data,
-            details: withExecutionRunStartFailureDetails(failure.data.details, 'noRunCreated') };
+        if (actionId === 'execution.run.start' && !issued) return markRunStartNotIssued(result);
         return result && typeof result === 'object' && 'ok' in result && result.ok === true && 'result' in result
             ? result.result : result;
     };
@@ -199,15 +208,17 @@ export function createUiExecutionRunActionDeps(scope?: ServerAccountScope, accou
                 const { launchOrigin: _launchOrigin, ...input } = request;
                 return await requesterRunAction('execution.run.start', { ...input, sessionId }, opts);
             }
-            return await sessionExecutionRunStart(sessionId, request, {
+            let issued = false;
+            const result = await sessionExecutionRunStart(sessionId, request, {
                 serverId: opts?.serverId,
                 ...(scope ? { scope } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}),
-                ...(opts?.onTransportIssued ? { onIssued: opts.onTransportIssued } : {}),
+                onIssued: () => { issued = true; opts?.onTransportIssued?.(); },
                 ...(normalizeId(opts?.exactMachineId) ?? normalizeId(opts?.targetMachineId)
                     ? { expectedMachineId: normalizeId(opts?.exactMachineId) ?? normalizeId(opts?.targetMachineId) }
                     : {}),
             });
+            return issued ? result : markRunStartNotIssued(result);
         }),
         executionRunList: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
             ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, request, opts)
