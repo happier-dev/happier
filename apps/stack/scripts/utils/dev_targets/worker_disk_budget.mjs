@@ -173,11 +173,11 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     const fs = observeFilesystem(path);
     observations.set(fs.device, { ...fs, path });
   }
-  const filesystems = [...observations.values()];
-  const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
   const fits = (fs, reservedBytes) => fs.availableBytes > 0
     && fs.availableBytes - reservedBytes - requiredAdditionalBytes >= minimumFreeBytes;
-  const fitsAlone = filesystems.every(fs => fits(fs, 0));
+  const filesystems = [...observations.values()].map(fs => ({ ...fs, fitsWithoutReservations: fits(fs, 0) }));
+  const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
+  const fitsAlone = filesystems.every(fs => fs.fitsWithoutReservations);
   const admitted = fitsAlone && (requiredAdditionalBytes === 0 || filesystems.every(fs => fits(fs, reservations.get(fs.device) ?? 0)));
   return { admitted, waitingForReservations: fitsAlone && !admitted, commandClass, filesystems,
     requiredAdditionalBytes,
@@ -275,10 +275,8 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
       // Placement consumes the same class decision without reclaiming or
       // entering admission. Status/diagnostic callers retain their JSON API.
       if (args.includes('--check')) {
-        if (!result.admitted) {
-          for (const fs of result.filesystems) {
-            process.stderr.write(`HSTACK_WORKER_DISK_REFUSED filesystem=${fs.hostFilesystem ?? fs.filesystem ?? fs.path} freeBytes=${fs.availableBytes} floorBytes=${options.minimumFreeBytes} requiredAdditionalBytes=${result.requiredAdditionalBytes}\n`);
-          }
+        for (const fs of result.filesystems.filter(fs => !fs.fitsWithoutReservations)) {
+          process.stderr.write(`HSTACK_WORKER_DISK_REFUSED filesystem=${fs.hostFilesystem ?? fs.filesystem ?? fs.path} freeBytes=${fs.availableBytes} floorBytes=${options.minimumFreeBytes} requiredAdditionalBytes=${result.requiredAdditionalBytes}\n`);
         }
         process.exitCode = result.admitted ? 0 : 76;
       }

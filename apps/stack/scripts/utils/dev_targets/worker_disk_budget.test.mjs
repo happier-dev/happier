@@ -167,7 +167,7 @@ test('read-only disk checks refuse exhausted filesystems without running reclama
     await writeFile(reads, '');
     await writeFile(join(bin, 'df'), `#!/bin/sh\nprintf x >> "$DISK_READS"\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1000000 999999 ${free} 100%% /\\n'\n`, { mode: 0o700 });
     const result = spawnSync(process.execPath, [owner, '--check', '--class=validation',
-      `--repo=${root}`, `--cache=${root}`], {
+      `--repo=${root}`, `--cache=${root}`, '--minimum-free-bytes=0'], {
       encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DISK_READS: reads },
     });
     assert.equal(result.status, free > 1_886_444 ? 0 : 76, result.stderr);
@@ -180,6 +180,33 @@ test('read-only disk checks refuse exhausted filesystems without running reclama
     }
     assert.equal(await readFile(reads, 'utf8'), 'x', 'one filesystem observation, no reclaim/reobservation at placement');
   }
+});
+
+test('a read-only multi-filesystem disk check reports only the failing filesystem', { skip: process.platform !== 'linux' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-disk-placement-' });
+  const cache = '/dev/shm';
+  if (!fs.existsSync(cache) || fs.statSync(cache).dev === fs.statSync(root).dev) {
+    t.skip('requires separate temporary and shared-memory filesystems');
+    return;
+  }
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  await writeFile(join(bin, 'df'), `#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+case "$2" in
+  /dev/shm) printf 'cache 1000000 1000000 0 100%% /fixture-cache\n' ;;
+  *) printf 'repo 1000000 100000 900000 10%% /fixture-repo\n' ;;
+esac
+`, { mode: 0o700 });
+  const owner = fileURLToPath(new URL('./worker_disk_budget.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [owner, '--check', '--class=dependency-install',
+    `--repo=${root}`, `--cache=${cache}`, '--minimum-free-bytes=1024'], {
+    encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+  });
+  assert.equal(result.status, 76);
+  assert.deepEqual(JSON.parse(result.stdout).filesystems.map(fs => fs.filesystem), ['/fixture-repo', '/fixture-cache']);
+  assert.match(result.stderr, /^HSTACK_WORKER_DISK_REFUSED filesystem=\/fixture-cache /m);
+  assert.doesNotMatch(result.stderr, /filesystem=\/fixture-repo /);
 });
 
 test('validation refuses less than the measured validation scratch footprint on its write filesystem', async () => {
