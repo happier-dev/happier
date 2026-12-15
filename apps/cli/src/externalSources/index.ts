@@ -29,3 +29,4 @@ export * from './noticeDelivery';
 export * from './privateFile';
 export * from './opencodePlugins';
 export * from './importInbox';
+export * from './legacyImport';

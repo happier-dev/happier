@@ -45,6 +45,27 @@ export async function writeEvent(root: string, event: PetEvent): Promise<void> {
  const safe=validateEvent(event), data=JSON.stringify(safe); if (Buffer.byteLength(data)>65536) throw new Error('Oversized event');
  await atomicJSON(path.join(root,'inbox',`${randomUUID()}.json`),safe);
 }
+export interface StoredCoreSnapshot {
+ sessions: SessionState[];
+ pending: PetEvent[];
+ notificationTransitions: SessionState[];
+}
+export function parseStoredCoreSnapshot(raw: unknown, outboxLimit = 1000): StoredCoreSnapshot {
+ if(raw===undefined)return {sessions:[],pending:[],notificationTransitions:[]};
+ const data=raw as Snapshot;
+ if (!Array.isArray(raw) && (!data || data.version!==1)) throw new Error('Unsupported stored snapshot version');
+ const sessions=Array.isArray(raw)?raw:data.sessions;
+ if (!Array.isArray(sessions)) throw new Error('Invalid stored snapshot');
+ const pending=Array.isArray(data.pending)?data.pending.map(validateEvent).slice(-1000):[];
+ if(data.notificationTransitions!==undefined&&!Array.isArray(data.notificationTransitions))throw new Error('Invalid notification outbox');
+ const notificationTransitions=(data.notificationTransitions??[]).map(loadState);
+ if(notificationTransitions.length>outboxLimit||notificationTransitions.some(s=>!terminal(s.kind)))throw new Error('Invalid notification outbox');
+ return {sessions:sessions.map(loadState).slice(0,1000),pending,notificationTransitions};
+}
+/** Read and validate a stored snapshot without mutating the source directory. */
+export async function readStoredCoreSnapshot(root: string, outboxLimit = 1000): Promise<StoredCoreSnapshot> {
+ return parseStoredCoreSnapshot(await readJSON(path.join(root,'sessions.json')), outboxLimit);
+}
 const terminal = (kind: EventKind): boolean => ['completed','failed','cancelled'].includes(kind);
 function transitionKey(s: SessionState): string { return JSON.stringify([s.sourceId,s.sessionId,s.runId,s.kind]); }
 function sessionKey(source: string, session: string): string { return `${source}\0${session}`; }
@@ -72,17 +93,10 @@ export class CoreStore {
  async saveSources(sources: SourceConfig[]): Promise<void> { await atomicJSON(path.join(this.root,'sources.json'),validateSources(sources)); }
  private async load(): Promise<void> {
   if (this.loaded) return;
-  const raw=await readJSON(path.join(this.root,'sessions.json'));
-  if (raw!==undefined) {
-   const data=raw as Snapshot;
-   if (!Array.isArray(raw) && (!data || data.version!==1)) throw new Error('Unsupported stored snapshot version');
-   const sessions=Array.isArray(raw)?raw:data.sessions;
-   if (!Array.isArray(sessions)) throw new Error('Invalid stored snapshot');
-   this.sessions=sessions.map(loadState).slice(0,1000); this.pending=Array.isArray(data.pending)?data.pending.map(validateEvent).slice(-1000):[];
-   if(data.notificationTransitions!==undefined&&!Array.isArray(data.notificationTransitions))throw new Error('Invalid notification outbox');
-   this.notificationOutbox=(data.notificationTransitions??[]).map(loadState);
-   if(this.notificationOutbox.length>this.outboxLimit||this.notificationOutbox.some(s=>!terminal(s.kind)))throw new Error('Invalid notification outbox');
-  }
+  const snapshot=await readStoredCoreSnapshot(this.root,this.outboxLimit);
+  this.sessions=snapshot.sessions;
+  this.pending=snapshot.pending;
+  this.notificationOutbox=snapshot.notificationTransitions;
   this.loaded=true;
  }
  consumeEvents(sources: SourceConfig[]): Promise<SessionState[]> {

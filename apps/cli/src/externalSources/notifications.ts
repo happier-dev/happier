@@ -71,6 +71,20 @@ function validStoredKey(input: unknown): input is string {
  } catch { return false; }
 }
 
+export function validateNotificationJournal(input: unknown, limit = 10000): string[] {
+ if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid notification journal');
+ const value = input as Record<string, unknown>;
+ if (
+  Object.keys(value).length !== 2
+  || value.version !== 1
+  || !Array.isArray(value.keys)
+  || value.keys.length > limit
+  || !value.keys.every(validStoredKey)
+  || new Set(value.keys).size !== value.keys.length
+ ) throw new Error('Invalid notification journal');
+ return value.keys as string[];
+}
+
 /** An append-only reservation journal. Only one ledger should own a journal path. */
 export class NotificationLedger {
  private keys = new Set<string>();
@@ -97,10 +111,7 @@ export class NotificationLedger {
   try {
    const raw = await readJSON(this.filePath);
    if (raw !== undefined) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid notification journal');
-    const value = raw as Record<string, unknown>;
-    if (Object.keys(value).length !== 2 || value.version !== 1 || !Array.isArray(value.keys) || value.keys.length > this.limit || !value.keys.every(validStoredKey) || new Set(value.keys).size !== value.keys.length) throw new Error('Invalid notification journal');
-    this.keys = new Set(value.keys);
+    this.keys = new Set(validateNotificationJournal(raw, this.limit));
     this.existingJournal = true;
    }
    this.loaded = true;
