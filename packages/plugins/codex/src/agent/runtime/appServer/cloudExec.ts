@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
-
 import { isPluginError, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   type createCloudTurnRuntime,
@@ -105,24 +103,12 @@ export function createCodexCloudSession(
 ): AgentSessionRuntime {
   let target = initialTarget;
   const { emit } = turn;
-  const openWorkspaceConfiguration = request.configuration && { ...request.configuration, workspaceWrites: 'allow' };
 
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
     ...turn.runtime,
     async cancel() {
       return { status: 'unsupported' };
-    },
-    async updateConfiguration(update) {
-      // The host may reassert an open workspace before dispatch. Cloud can
-      // acknowledge that no-op without changing the original conversation policy.
-      if (openWorkspaceConfiguration && isDeepStrictEqual(update, openWorkspaceConfiguration)) {
-        return { status: 'applied', changed: [] };
-      }
-      return {
-        status: 'unsupported',
-        diagnostic: diagnostic('codex_configuration_unsupported', 'Codex Cloud uses the configuration of its original conversation.'),
-      };
     },
     async send(input, options) {
       const signal = turn.signalFor(options?.signal);

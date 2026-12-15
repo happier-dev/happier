@@ -109,10 +109,10 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
     ...runtime,
     async updateConfiguration(update) {
+      const refusal = turn.readFixedConfigurationRefusal(update);
+      if (refusal) return { status: 'unsupported', diagnostic: refusal };
       const currentOptions = configuration?.options ?? {};
       if (update.mode.value !== (configuration?.mode.value ?? null)
-        || update.permissionIntent.value !== (configuration?.permissionIntent.value ?? null)
-        || update.workspaceWrites === 'deny' || update.providerBinding || update.mcpToolPolicy
         || Object.keys(update.options).length !== Object.keys(currentOptions).length
         || Object.entries(update.options).some(([id, option]) => currentOptions[id]?.value !== option.value)) {
         return { status: 'unsupported', diagnostic: problem('cursor_cloud_configuration_unsupported', 'Cursor Cloud supports changing the model for the next run.') };

@@ -119,10 +119,11 @@ describe('Codex Cloud Session Exec boundary', () => {
       ...fixture.request, cwd: '/checkout', sessionDirectoryKind: 'path', kind: 'create', configuration,
       runtimeDescriptorV1: fixture.runtime.sessions.resolveCloudSourceDescriptor({ kind: 'environment' })!,
     });
-    const update = { ...configuration, workspaceWrites: 'allow' as const };
+    const update = { ...configuration, workspaceWrites: 'allow' as const,
+      permissionIntent: { ...configuration.permissionIntent, updatedAtMs: 1 } };
     await expect(session.updateConfiguration?.(update)).resolves.toEqual({ status: 'applied', changed: [] });
     await expect(session.updateConfiguration?.({ ...update, workspaceWrites: 'deny' })).resolves.toMatchObject({
-      status: 'unsupported', diagnostic: { code: 'codex_configuration_unsupported' },
+      status: 'unsupported', diagnostic: { code: 'cloud_permission_policy_unsupported' },
     });
     const send = session.send(input);
     await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
@@ -252,7 +253,7 @@ describe('Codex Cloud Session Exec boundary', () => {
         model: { value: 'another-model', updatedAtMs: 1 },
         permissionIntent: { value: null, updatedAtMs: 0 },
         options: {},
-      })).toMatchObject({ status: 'unsupported', diagnostic: { code: 'codex_configuration_unsupported' } });
+      })).toMatchObject({ status: 'unsupported', diagnostic: { code: 'cloud_configuration_unsupported' } });
     } finally {
       child!.emit(assistantMessage, turnCompleted);
       child!.exit();

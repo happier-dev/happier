@@ -144,6 +144,26 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     }
   });
 
+  it('defers a model update during a hosted run opened without a configuration snapshot', async () => {
+    const { session, send, firstRunObserved, finishCancelStream } = await openFixture('cancel-raced');
+    const turn = send('first', 'Start here');
+    try {
+      await firstRunObserved;
+      const update = {
+        model: { value: 'another-hosted-model', updatedAtMs: 2, selectionSource: 'explicit' as const },
+        mode: { value: null, updatedAtMs: 2 }, permissionIntent: { value: null, updatedAtMs: 2 }, options: {},
+      };
+      await expect(session.updateConfiguration?.({ ...update, allowedTools: ['read-file'] })).resolves.toMatchObject({
+        status: 'unsupported', diagnostic: { code: 'cloud_permission_policy_unsupported' },
+      });
+      await expect(session.updateConfiguration?.(update)).resolves.toEqual({ status: 'deferred', changed: ['model'] });
+    } finally {
+      finishCancelStream();
+      await turn;
+      await session.dispose();
+    }
+  });
+
   it.each([
     { modelCatalogStatus: 200, code: 'cursor_cloud_model_unavailable' },
     { modelCatalogStatus: 403, code: 'provider_endpoint_auth_required' },

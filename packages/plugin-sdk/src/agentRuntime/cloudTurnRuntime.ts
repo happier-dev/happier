@@ -3,7 +3,15 @@ import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/c
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import { PluginError } from '../errors.js';
 import { publishAgentSessionInputCustody } from './projections.js';
-import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from './session.js';
+import type {
+  AgentSessionConfigurationResult,
+  AgentSessionConfigurationSnapshot,
+  AgentSessionConfigurationUpdate,
+  AgentSessionOpenRequest,
+  AgentSessionRuntime,
+  AgentSessionRuntimeEvent,
+  AgentSessionSendRequest,
+} from './session.js';
 
 type CloudEvent<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRuntimeEvent
   ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>
@@ -14,6 +22,25 @@ const unsupportedCloudPermissionPolicy: PluginDiagnosticData = {
   message: AGENT_STARTUP_FAILURE_PREVIEWS.cloud_permission_policy_unsupported,
   severity: 'error',
 };
+
+const unsupportedCloudConfiguration: PluginDiagnosticData = {
+  code: 'cloud_configuration_unsupported',
+  message: 'This Cloud session uses its original model, mode and options.',
+  severity: 'error',
+};
+
+function haveSameTools(opened: readonly string[] | undefined, updated: readonly string[] | undefined): boolean {
+  return opened === updated || (opened !== undefined && updated !== undefined
+    && opened.length === updated.length && opened.every((tool, index) => tool === updated[index]));
+}
+
+function haveSameOptionValues(
+  opened: AgentSessionConfigurationSnapshot['options'],
+  updated: AgentSessionConfigurationUpdate['options'],
+): boolean {
+  return Object.entries(opened).every(([id, option]) => option.value === (updated[id]?.value ?? null))
+    && Object.entries(updated).every(([id, option]) => option.value === (opened[id]?.value ?? null));
+}
 
 export function createCloudTurnRuntime(
   request: AgentSessionOpenRequest,
@@ -69,6 +96,20 @@ export function createCloudTurnRuntime(
     }
   }
 
+  function readFixedConfigurationRefusal(update: AgentSessionConfigurationUpdate): PluginDiagnosticData | undefined {
+    // Both fixed and configurable Cloud sessions keep the policy they opened with.
+    const unchanged = {
+      permissionIntent: (update.permissionIntent.value ?? 'default') === (configuration?.permissionIntent.value ?? 'default'),
+      workspaceWrites: (update.workspaceWrites ?? 'allow') === (configuration?.workspaceWrites ?? 'allow'),
+      allowedTools: haveSameTools(configuration?.allowedTools, update.allowedTools),
+      unlistedTools: update.unlistedTools === configuration?.unlistedTools,
+      nativeSandbox: update.nativeSandbox === configuration?.nativeSandbox,
+      providerBinding: update.providerBinding === undefined,
+      mcpToolPolicy: update.mcpToolPolicy === undefined,
+    } satisfies Record<Exclude<keyof AgentSessionConfigurationUpdate, 'mode' | 'model' | 'options'>, boolean>;
+    return Object.values(unchanged).every(Boolean) ? undefined : unsupportedCloudPermissionPolicy;
+  }
+
   const runtime = {
     nativeGoalControlsSupported: false,
     inFlightSteerSupported: false,
@@ -90,6 +131,19 @@ export function createCloudTurnRuntime(
         usageReporting,
       },
     },
+    async updateConfiguration(update: AgentSessionConfigurationUpdate): Promise<AgentSessionConfigurationResult> {
+      if (!configuration) return { status: 'unsupported', diagnostic: unsupportedCloudConfiguration };
+      const refusal = readFixedConfigurationRefusal(update);
+      if (refusal) return { status: 'unsupported', diagnostic: refusal };
+
+      if (update.mode.value !== configuration.mode.value
+        || update.model.value !== configuration.model.value
+        || (update.model.selectionSource ?? 'inherited') !== (configuration.model.selectionSource ?? 'inherited')
+        || !haveSameOptionValues(configuration.options, update.options)) {
+        return { status: 'unsupported', diagnostic: unsupportedCloudConfiguration };
+      }
+      return { status: 'applied', changed: [] };
+    },
     watch(listener) {
       listeners.add(listener);
       return { dispose() { listeners.delete(listener); } };
@@ -99,7 +153,7 @@ export function createCloudTurnRuntime(
       listeners.clear();
     },
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
-    | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'watch' | 'dispose'>;
+    | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, readTurnRefusal };
+  return { runtime, stamp, emit, signalFor, reject, readTurnRefusal, readFixedConfigurationRefusal };
 }
