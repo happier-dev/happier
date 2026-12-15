@@ -3423,6 +3423,8 @@ jobs:
             conclusion: value?.conclusion ?? null,
             outputs: value?.outputs ?? {},
           }));
+          // Release admission reads this JSON declaration from the trusted workflow.
+          const splitCliLaneIds = ["cli", "cli-unit"];
           const requestedLaneGroups = {
             REQUEST_RUN_UI_E2E: ['ui-e2e'],
             REQUEST_RUN_NETWORK_TRANSFER: ['network-transfer'],
@@ -3432,7 +3434,7 @@ jobs:
             REQUEST_RUN_SHARED_PACKAGES: ['shared-packages-unit', 'process-identity-windows'],
             REQUEST_RUN_SERVER: ['server'],
             REQUEST_RUN_SERVER_DB_CONTRACT: ['server-db-contract'],
-            REQUEST_RUN_CLI: ['cli', 'cli-unit'],
+            REQUEST_RUN_CLI: splitCliLaneIds,
             REQUEST_RUN_STACK: ['stack'],
             REQUEST_RUN_RELEASE_CONTRACTS: ['release-contracts'],
             REQUEST_RUN_INSTALLERS_SMOKE: ['installers-smoke-linux', 'installers-smoke-macos', 'installers-smoke-windows'],
@@ -3460,7 +3462,7 @@ jobs:
             run_ui: ['ui-unit', 'ui-integration', 'ui'],
             run_shared_packages: ['shared-packages-unit', 'process-identity-windows'],
             run_server: ['server'],
-            run_cli: ['cli', 'cli-unit'],
+            run_cli: splitCliLaneIds,
             run_stack: ['stack'],
             run_ui_e2e: ['ui-e2e'],
             run_network_transfer: ['network-transfer'],

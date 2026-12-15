@@ -2,6 +2,7 @@
 // @ts-check
 
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +25,7 @@ export const DEFAULT_RELEASE_CI_LANES = Object.freeze([
 const CLASSIFIED_CI_LANE_GROUPS = Object.freeze({
   run_ui: ['ui-unit', 'ui-integration', 'ui', 'shared-packages-unit'],
   run_server: ['server'],
-  run_cli: ['cli', 'cli-unit'],
+  run_cli: ['cli'],
   run_stack: ['stack'],
   run_ui_e2e: ['ui-e2e'],
   run_server_db_contract: ['server-db-contract'],
@@ -35,6 +36,15 @@ const CLASSIFIED_CI_LANE_GROUPS = Object.freeze({
   run_e2e_core: ['e2e-core'],
   run_typecheck: ['typecheck'],
 });
+
+function readSplitCliLaneIds() {
+  // This verifier also runs before dependencies are installed. Parse only the
+  // collector's JSON declaration, without executing the workflow.
+  const workflow = readFileSync(new URL('../../../.github/workflows/' + CANONICAL_RELEASE_CI_WORKFLOW, import.meta.url), 'utf8');
+  const declaration = workflow.match(/^[ \t]+const splitCliLaneIds = (\[[^\r\n]+\]);\r?$/m);
+  if (!declaration) throw new Error('Tests workflow is missing the split CLI lane group');
+  return /** @type {string[]} */ (JSON.parse(declaration[1]));
+}
 
 /**
  * @param {unknown} value
@@ -124,14 +134,19 @@ export function validateCiLaneSummary(summaryValue, expected) {
   }
   if (expected.requiredLanes.includes('ci_plan')) {
     const outputs = requireRecord(lanes.get('ci_plan')?.outputs);
-    // Historical summaries carried both CLI suites in the cli lane.
-    const splitCli = summary.cliLaneFormat === 'split' || lanes.has('cli-unit');
     for (const [selection, laneIds] of Object.entries(CLASSIFIED_CI_LANE_GROUPS)) {
       const selected = outputs[selection];
       if (selected !== 'true' && selected !== 'false') throw new Error(`CI lane summary classifier output ${selection} is invalid`);
       if (selected !== 'true') continue;
-      for (const laneId of laneIds) {
-        if (laneId === 'cli-unit' && !splitCli) continue;
+      let requiredIds = laneIds;
+      if (selection === 'run_cli') {
+        const splitLaneIds = readSplitCliLaneIds();
+        // Historical summaries carried both CLI suites in the cli lane.
+        if (summary.cliLaneFormat === 'split' || splitLaneIds.some((id) => !laneIds.includes(id) && lanes.has(id))) {
+          requiredIds = splitLaneIds;
+        }
+      }
+      for (const laneId of requiredIds) {
         if (lanes.get(laneId)?.result !== 'success') throw new Error(`CI lane summary classifier-selected lane ${laneId} did not succeed`);
       }
     }

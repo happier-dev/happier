@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import YAML from 'yaml';
 import { validateCiLaneSummary } from '../pipeline/release/verify-existing-ci.mjs';
 import { projectSourceSuiteReuse } from '../pipeline/release/source-suite-evidence.mjs';
@@ -173,7 +174,9 @@ test('CI summary attributes skipped binary consumers to the failed build while r
 });
 
 test('release admission requires both selected CLI lanes in the published split summary', async (t) => {
-  const { jobs } = YAML.parse(await readFile(join(process.cwd(), '.github', 'workflows', 'tests.yml'), 'utf8'));
+  const workflowPath = '.github/workflows/tests.yml';
+  const raw = await readFile(join(process.cwd(), workflowPath), 'utf8');
+  const { jobs } = YAML.parse(raw);
   const collector = jobs.ci_summary.steps[0].run.match(/<<'NODE'\n([\s\S]*?)\nNODE/)[1];
   const cwd = await mkdtemp(join(tmpdir(), 'ci-split-cli-summary-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -183,29 +186,32 @@ test('release admission requires both selected CLI lanes in the published split 
   const outputs = Object.fromEntries(Object.keys(jobs.ci_plan.outputs)
     .filter((name) => name.startsWith('run_'))
     .map((name) => [name, String(name === 'run_cli')]));
-  const result = spawnSync(process.execPath, ['--input-type=module'], {
-    input: collector,
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      SELECT_JOBS_EXPLICITLY: 'false',
-      CI_RUN_ID: runId,
-      CI_SOURCE_SHA: sourceSha,
-      NEEDS_JSON: JSON.stringify({
-        ci_plan: { result: 'success', outputs },
-        trusted_ref_guard: { result: 'success' },
-        cli: { result: 'success' },
-        'cli-unit': { result: 'success' },
-        'release-contracts': { result: 'success', outputs: {
-          source_suite: 'release-contracts', source_sha: sourceSha,
-          source_profile: 'integrated', source_policy: 'preview',
-        } },
-      }),
-    },
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const summary = JSON.parse(await readFile(join(cwd, 'ci-summary.json'), 'utf8'));
+  const collect = async (input, unitLane) => {
+    const result = spawnSync(process.execPath, ['--input-type=module'], {
+      input,
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        SELECT_JOBS_EXPLICITLY: 'false',
+        CI_RUN_ID: runId,
+        CI_SOURCE_SHA: sourceSha,
+        NEEDS_JSON: JSON.stringify({
+          ci_plan: { result: 'success', outputs },
+          trusted_ref_guard: { result: 'success' },
+          cli: { result: 'success' },
+          [unitLane]: { result: 'success' },
+          'release-contracts': { result: 'success', outputs: {
+            source_suite: 'release-contracts', source_sha: sourceSha,
+            source_profile: 'integrated', source_policy: 'preview',
+          } },
+        }),
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(await readFile(join(cwd, 'ci-summary.json'), 'utf8'));
+  };
+  const summary = await collect(collector, 'cli-unit');
   const validate = (value) => validateCiLaneSummary(value, { runId, sourceSha, requiredLanes });
   assert.doesNotThrow(() => validate(summary));
   assert.equal(projectSourceSuiteReuse(summary, { runId, sourceSha, profile: 'integrated' }).source_contracts_preview, 'success');
@@ -223,6 +229,31 @@ test('release admission requires both selected CLI lanes in the published split 
       }
     });
   }
+  await t.test('a lane renamed in the workflow is required even if its row is missing', async () => {
+    const unitLane = 'cli-unit-renamed';
+    const workflow = raw.replaceAll('cli-unit', unitLane);
+    const renamed = await collect(collector.replaceAll('cli-unit', unitLane), unitLane);
+    const verifierPath = 'scripts/pipeline/release/verify-existing-ci.mjs';
+    for (const path of [
+      verifierPath,
+      'scripts/pipeline/release/source-suite-evidence.mjs',
+      'scripts/pipeline/release/lib/public-release-rings.mjs',
+      'packages/release-runtime/releaseRings.cjs',
+    ]) {
+      const target = join(cwd, path);
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(join(process.cwd(), path), target);
+    }
+    await mkdir(dirname(join(cwd, workflowPath)), { recursive: true });
+    await writeFile(join(cwd, workflowPath), workflow);
+    const verifier = await import(pathToFileURL(join(cwd, verifierPath)).href);
+    const validateRenamed = (value) => verifier.validateCiLaneSummary(value, { runId, sourceSha, requiredLanes });
+    assert.throws(
+      () => validateRenamed({ ...renamed, lanes: renamed.lanes.filter((lane) => lane.id !== unitLane) }),
+      /classifier-selected lane cli-unit-renamed did not succeed/,
+    );
+    assert.doesNotThrow(() => validateRenamed(renamed));
+  });
 });
 
 test('the CLI matrix partitions all unit work and runs all integration shards once', async () => {
