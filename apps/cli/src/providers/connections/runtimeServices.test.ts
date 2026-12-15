@@ -3,6 +3,7 @@ import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedC
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderConnectionV1Schema, ProviderContributionV1Schema, SavedSecretSchema, createProviderErrorV1, createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -25,13 +26,13 @@ const persistenceBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn() }
 vi.mock('@/persistence', async importOriginal => ({ ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: persistenceBoundary.readStoredCredentials }));
 
-function mockProviderCatalogReadHttp(catalog: ProviderConnectionsCatalogV1) {
+function mockProviderCatalogReadHttp(catalog: ProviderConnectionsCatalogV1, revision = 1) {
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-      status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+      status: 'present', revision, content: { t: 'plain', v: catalog } } };
     if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
     const history = emptyAccountSettingsHistoryCaptureResponse(path);
@@ -455,6 +456,86 @@ describe('runtime Provider connection composition', () => {
     } finally { await controller.shutdown({ timeoutMs: 0 }); }
   });
 
+  it.each(['bundled', 'installed'] as const)(
+    'creates from the explicit Machine review of the %s OpenRouter declaration', async source => {
+      const { pluginReloadController: controller } = await import('@/plugins/runtime/reload/singleton');
+      const { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+      const { createPluginManifestV2Fixture } = await import('@/plugins/testkit/manifestV2Fixture');
+      const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
+      const { resolveCliFeatureDecision } = await import('@/features/featureDecisionService');
+      const { createRuntimeProviderServices } = await import('@/providers/probe/runtimeServices');
+      const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
+      const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+      const pluginId = 'happier.provider.openrouter';
+      const contributionKey = 'happier.provider.openrouter/openrouter';
+      persistenceBoundary.readStoredCredentials.mockResolvedValue(null);
+      const bundled = await createAdmittedPluginRuntimeFixture({ controller, runtimeOptions: { pluginIds: [pluginId] } });
+      onTestFinished(() => bundled.dispose());
+      const definition = bundled.registry.contributes.providersByContributionKey.get(contributionKey)?.definition;
+      const endpoint = definition?.endpointTemplates[0];
+      if (!definition || !endpoint?.baseUrl) throw new Error('Missing bundled OpenRouter endpoint');
+
+      const credentials: StoredCredentials = { token: 'provider-account-authoring', encryption: null };
+      persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
+      const { defaultsByAgentTargetKey: _defaults, ...empty } = DEFAULT_PROVIDER_SETTINGS_V1;
+      let catalog: ProviderConnectionsCatalogV1 = empty;
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } });
+      mockProviderCatalogReadHttp(catalog);
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        expect(new URL(String(url)).pathname).toBe('/v1/account/entity-rows/provider-connections');
+        const { ProviderConnectionsRowMutationV1Schema } = await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+        const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+        if (mutation.content?.t !== 'plain') throw new Error('Expected a plain Account catalog');
+        catalog = mutation.content.v;
+        mockProviderCatalogReadHttp(catalog, 2);
+        return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
+      });
+      const features = FeaturesResponseSchema.parse({ features: { providers: { enabled: true } }, capabilities: {} });
+      const machine = { machineId: 'machine-a', happyHomeDir: configuration.happyHomeDir,
+        featureGate: { isEnabled: (featureId: 'providers' | 'providers.localDiscovery') =>
+          resolveCliFeatureDecision({ featureId, env: {}, serverSnapshot: { status: 'ready', features } }).state === 'enabled' } };
+      const runtime = createRuntimeProviderServices(machine);
+      const services = createRuntimeProviderConnectionServices({ ...machine, credentials, runtimeSummary: runtime.summary });
+      const connectionId = ProviderConnectionIdSchema.parse('pc_openrouter_review');
+      const review = async (normalizedUrl: string) => {
+        const response = await services.describeConnections({ machineId: machine.machineId, authoringPreview: {
+          connectionId, contributionKey, displayName: null, selectedCandidateId: null, endpointOverrides: [],
+        } });
+        expect(response).toMatchObject({ status: 'success', authoringPreview: { status: 'resolved', scope: 'account',
+          candidateId: null, endpoints: expect.arrayContaining([expect.objectContaining({ endpointTemplateId: endpoint.id, normalizedUrl })]) } });
+        if (response.status !== 'success' || response.authoringPreview?.status !== 'resolved') throw new Error('Expected Account review');
+        return response.authoringPreview;
+      };
+      const create = (preview: Awaited<ReturnType<typeof review>>) => services.mutateConnection({
+        action: 'createContribution', machineId: machine.machineId, connectionId: preview.connectionId,
+        contributionKey, displayName: null, savedSecretId: null, enable: false,
+        authoringReview: { candidateId: preview.candidateId, fingerprint: preview.fingerprint, revision: preview.revision, endpointOverrides: [] },
+      });
+      let baseUrl: string = endpoint.baseUrl;
+      let preview = await review(baseUrl);
+      if (source === 'installed') {
+        baseUrl = 'https://installed.example.test/v1';
+        const installed = await createAuthoredAdmittedPluginRuntimeFixture({
+          controller, happyHomeDir: bundled.happyHomeDir, coldStart: true,
+          plugins: [{ manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { providers: [{
+            ...definition, endpointTemplates: definition.endpointTemplates.map(item => item.id === endpoint.id ? { ...item, baseUrl } : item),
+          }] } }), files: { 'daemon.mjs': 'export function activate() {}' } }],
+          resolveContributes: happyHomeDir => resolveMergedContributionRegistry({ happyHomeDir, pluginIds: [pluginId],
+            accountStorageDependencies: { readCredentials: async () => null, resolveBaseUrl: () => 'https://account.example.test' } }),
+        });
+        onTestFinished(() => installed.dispose());
+        await expect(create(preview)).resolves.toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
+        expect(catalog.connections).toHaveLength(0);
+        preview = await review(baseUrl);
+      }
+      await expect(create(preview)).resolves.toMatchObject({ status: 'success', created: true, connection: {
+        connectionId, endpoints: expect.arrayContaining([expect.objectContaining({ endpointTemplateId: endpoint.id, baseUrl })]),
+      } });
+      expect(catalog.connections).toMatchObject([{ id: connectionId, source: { kind: 'contribution', contributionKey } }]);
+    });
+
   it('saves Account authoring without resolving machine endpoints or runtime state', async () => {
     const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const credentials: StoredCredentials = { token: 'provider-account-daemon-edit', encryption: null };
@@ -517,15 +598,15 @@ describe('runtime Provider connection composition', () => {
     expect(post).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['none', 'row', 'history'] as const)('loads the Provider row through the admitted HTTP boundary without a Settings root (outage: %s)', async outage => {
+  it.each(['none', 'row', 'history'] as const)('loads the Provider row through the admitted HTTP boundary during source cleanup and recovery (outage: %s)', async outage => {
     const { setActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const credentials: StoredCredentials = { token: 'provider-runtime-row-test', encryption: null };
+    let historyUnavailable = outage === 'history';
+    let raw: Readonly<Record<string, unknown>> = historyUnavailable ? { providerSettingsV1: DEFAULT_PROVIDER_SETTINGS_V1 } : {};
+    let settingsVersion = 4;
     setActiveAccountSettingsSnapshot({
-      source: 'network', settings: AccountSettingsSchema.parse({}),
-      // A catalog-only snapshot still needs source/history inspection. A
-      // known empty root deliberately bypasses that optional maintenance.
-      ...(outage === 'history' ? {} : { rawSettings: {} }),
-      settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      source: 'network', settings: AccountSettingsSchema.parse(raw), rawSettings: raw,
+      settingsVersion, loadedAtMs: 1, settingsSecretsReadKeys: [],
       scopeKey: resolveAccountSettingsScopeKey(credentials),
     });
     const { defaultsByAgentTargetKey: _defaults, ...emptyCatalog } = DEFAULT_PROVIDER_SETTINGS_V1;
@@ -542,20 +623,30 @@ describe('runtime Provider connection composition', () => {
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-        mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        mode: 'plain', version: 1, settingsVersion, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (path === '/v1/account/entity-rows/provider-connections') {
         if (!rowAvailable) throw new Error('Temporary Home outage');
         return { status: 200, data: { status: 'present', revision: rowRevision, content: { t: 'plain', v: catalog } } };
       }
-      if (path === '/v2/account/settings') return { status: 200, data: { version: 4, content: { t: 'plain', v: {} } } };
-      // 80c169c430b6: empty history skips Profile authority; fail the history boundary itself.
-      if (path === '/v2/account/settings/history') return { status: outage === 'history' ? 503 : 200, data: { snapshots: [] } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: settingsVersion, content: { t: 'plain', v: raw } } };
+      if (path === '/v2/account/settings/history') return { status: historyUnavailable ? 503 : 200, data: { snapshots: [] } };
       const historyResponse = emptyAccountSettingsHistoryCaptureResponse(path);
       if (historyResponse) return historyResponse;
       throw new Error(`Unexpected Provider HTTP boundary: ${path}`);
     });
-    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected Provider row read mutation'));
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (outage !== 'history' || new URL(String(url)).pathname !== '/v2/account/settings') {
+        throw new Error('Unexpected Provider row read mutation');
+      }
+      const mutation = AccountSettingsV2UpdateRequestSchema.parse(body);
+      if (mutation.content?.t !== 'plain' || mutation.expectedVersion !== settingsVersion) {
+        throw new Error('Expected a Plain settings update at the current version');
+      }
+      raw = mutation.content.v;
+      settingsVersion++;
+      return { status: 200, data: { success: true, version: settingsVersion } };
+    });
     const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
     const { createRuntimeProviderServices } = await import('@/providers/probe/runtimeServices');
     const registry = { providersByContributionKey: new Map() };
@@ -579,10 +670,11 @@ describe('runtime Provider connection composition', () => {
       httpPaths: get.mock.calls.map(call => new URL(String(call[0])).pathname) })).toMatchObject({
       status: 'success', connections: [{ connectionId: 'pc_row', displayName: 'Row Provider' }],
     });
-    expect(post).not.toHaveBeenCalled();
+    if (outage !== 'history') expect(post).not.toHaveBeenCalled();
+    if (outage === 'row') return;
+    const { refreshDemandedActiveProviderConnectionsCatalog } = await import('@/providers/settings/hydrate');
+    persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
     if (outage === 'none') {
-      const { refreshDemandedActiveProviderConnectionsCatalog } = await import('@/providers/settings/hydrate');
-      persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
       rowRevision += 1;
       catalog = { ...catalog, connections: catalog.connections.map(connection => ({ ...connection,
         revision: connection.revision + 1, displayName: 'Current Row Provider' })) };
@@ -590,10 +682,21 @@ describe('runtime Provider connection composition', () => {
       expect(await services.describeConnections({ machineId: 'machine-a' })).toMatchObject({
         status: 'success', connections: [{ connectionId: 'pc_row', revision: 1, displayName: 'Current Row Provider' }],
       });
+      return;
     }
-    if (outage === 'history') await vi.waitFor(() => expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({
-      status: 'ready', cleanup: { status: 'cleanup-pending' },
+    await vi.waitFor(() => expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({
+      status: 'ready', cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' },
     }));
+    const historyReads = () => get.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/account/settings/history');
+    expect(historyReads()).toHaveLength(1);
+    expect(raw).not.toHaveProperty('providerSettingsV1');
+    historyUnavailable = false;
+    await refreshDemandedActiveProviderConnectionsCatalog({ token: credentials.token });
+    expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({
+      status: 'ready', cleanup: { status: 'complete' },
+    });
+    expect(historyReads()).toHaveLength(2);
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('describes token-only account connections without starting Agent activation and releases the active registry lease', async () => {
