@@ -951,15 +951,19 @@ export async function resolveLocalTestSelection(commandArgs, { repoRoot = COMMAN
   return { files };
 }
 
-/** Finite work owns publication resources, not installed-tree consumption.
- * Actual imports use explicit scopes; dependency-input writers retain exclusion. */
+/** Finite work owns its publication resources. Finite validation also reads the
+ * installed tree through checkout links for its whole run (a test resolves its
+ * mocks and later imports through them), so it holds one dependency generation
+ * start to end: a switch waits for it, and it waits for a switch in progress.
+ * Dependency-input writers retain exclusion instead. */
 export function resolveCommandWorkspaceLocks(policy, repoRoot, env = process.env) {
+  const writer = ['dependency-input-writer', 'dependency-install'].includes(policy.commandClass);
+  const dependencyLockPath = () => resolveDependencyRefreshLockPath(repoRoot, env);
   return [
     ...(policy.workspaceLock ? [{ path: resolve(repoRoot, policy.workspaceLock) }] : []),
-    ...(['dependency-input-writer', 'dependency-install'].includes(policy.commandClass) ? [{
-      kind: 'dependency-input-writer', installDir: repoRoot,
-      path: resolveDependencyRefreshLockPath(repoRoot, env),
-    }] : []),
+    ...(writer ? [{ kind: 'dependency-input-writer', installDir: repoRoot, path: dependencyLockPath() }]
+      : policy.validation === '1' && policy.bootstrap === '1' && policy.selfPublisher !== '1'
+        ? [{ kind: 'dependency', installDir: repoRoot, stableCheckout: true, path: dependencyLockPath() }] : []),
   ];
 }
 

@@ -351,6 +351,50 @@ test('a routed payload keeps the generation it started on through a switch, and 
   assert.deepEqual(await readdir(container), [second]);
 });
 
+test('a finite test payload resolves one generation from start to end; the switch waits for it', { timeout: 20_000 }, async t => {
+  // 2026-12-14 mac-host: a Vitest run resolved checkout imports through links a
+  // switch replaced mid-run, so its mocks and later imports named two generations.
+  const { env, installDir } = await setup(t);
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  const { resolveCommandWorkspaceLocks } = await import('../dev_targets/remote_commands.mjs');
+  const { withWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
+  const locks = resolveCommandWorkspaceLocks({ validation: '1', bootstrap: '1', selfPublisher: '0', workspaceLock: '',
+    commandClass: 'targeted-validation' }, installDir, env);
+  let release, started, waiting;
+  const held = new Promise(resolve => { release = resolve; });
+  const firstRead = new Promise(resolve => { started = resolve; });
+  const writerWaits = new Promise(resolve => { waiting = resolve; });
+  const reads = [];
+  const payload = withWorkspaceBuildResources({ locks, env, signal: t.signal }, async () => {
+    reads.push(readInstalled(installDir));
+    started();
+    await held;
+    reads.push(readInstalled(installDir));
+  });
+  await firstRead;
+  await writeFile(join(installDir, 'pnpm-lock.yaml'), '# v2\n');
+  const writeStderr = process.stderr.write;
+  const notice = t.mock.method(process.stderr, 'write', function (chunk, ...args) {
+    if (String(chunk).includes('waiting for dependency consumers lock')) waiting();
+    return writeStderr.call(this, chunk, ...args);
+  });
+  const refresh = dependencies.withDependencyRefresh({ installDir, signal: t.signal, generationInstall: true,
+    env: { ...env, HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' } }, async ({ installCwd, publishInstallation }) => {
+    await fakeInstall(installCwd, 'v2');
+    await publishInstallation();
+  });
+  try {
+    await Promise.race([writerWaits, refresh]);
+  } finally {
+    notice.mock.restore();
+    release();
+    await Promise.all([payload, refresh]);
+  }
+  assert.deepEqual(reads, [['module.exports = "v1";\n', 'module.exports = "v1";\n'],
+    ['module.exports = "v1";\n', 'module.exports = "v1";\n']], 'the payload saw one generation');
+  assert.ok(readInstalled(installDir).every(content => content.includes('v2')), 'the switch landed after the payload');
+});
+
 test('a Stack process started on the checkout keeps the generation it started on, even when it starts after a switch inventory', async t => {
   const { fixture, env, installDir } = await setup(t);
   const first = (await moveInPlaceInstallationIntoGeneration(installDir)).name;

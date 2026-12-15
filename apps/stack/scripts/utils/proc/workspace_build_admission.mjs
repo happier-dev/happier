@@ -322,7 +322,8 @@ async function withLocks(locks, env, signal, run, priorityScope, index = 0) {
     };
     try {
       return lock.kind === 'dependency'
-        ? await withDependencyConsumption({ installDir: lock.installDir, env, signal, wait: false }, next)
+        ? await withDependencyConsumption({ installDir: lock.installDir, env, signal, wait: false,
+          stableCheckout: lock.stableCheckout === true }, next)
         : await withDependencyRefreshLock({ installDir: lock.installDir, env, signal, wait: false },
           context => next(resolveLockedInstallEnv(env, context)));
     } catch (error) {

@@ -593,15 +593,15 @@ test('a changed input refresh waits for a live local consumer and installs exact
   }
   assert.equal(installs, 1);
 });
-// Coordination 2026-10-30 20:16: explicit actual-import scopes retain readers;
-// docs/testing.md permits loud, retryable late-load failures during refresh.
-test('an idle payload retains zero dependency readers after its dependency read finishes', async t => {
+// Ordinary commands can release custody after an explicit import. Finite tests
+// have a separate contract because they resolve imports throughout the run.
+test('an idle ordinary payload retains zero dependency readers after its dependency read finishes', async t => {
   const { fixture, env } = await dependencyReadScopeFixture(t);
   const dependency = fixture.path('node_modules', 'initial-load.cjs');
   const lateDependency = fixture.path('node_modules', 'late-load.cjs');
   await writeFile(dependency, 'module.exports = "complete";');
   await writeFile(lateDependency, 'module.exports = "late";');
-  const locks = resolveCommandWorkspaceLocks(resolveRemoteCommandPolicy(['node', '--test', 'load.test.mjs'],
+  const locks = resolveCommandWorkspaceLocks(resolveRemoteCommandPolicy(['node', 'load.mjs'],
     { repoRoot: fixture.root }), fixture.root, env);
   const loaded = Promise.withResolvers(), finish = Promise.withResolvers();
   const payload = withWorkspaceBuildResources({ locks, env, signal: t.signal }, async () => {

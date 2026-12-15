@@ -943,13 +943,20 @@ test('tracked-source API publications use the real package manifests without rel
   }
 });
 
-test('finite validation resources retain publication custody without dependency consumption', () => {
+test('finite validation holds one dependency generation for its whole payload; other work holds none', () => {
+  // P03 2026-12-14 17:28: a test run sees one generation from start to end.
+  const reader = { kind: 'dependency', installDir: '/fixture', stableCheckout: true,
+    path: resolveDependencyRefreshLockPath('/fixture', {}) };
   for (const validation of ['0', '1']) for (const bootstrap of ['0', '1']) {
     const policy = { validation, bootstrap, selfPublisher: '0', workspaceLock: '' };
-    assert.deepEqual(commandPolicy.resolveCommandWorkspaceLocks(policy, '/fixture'), []);
-    assert.deepEqual(commandPolicy.resolveCommandWorkspaceLocks({ ...policy, workspaceLock: 'publisher.lock' }, '/fixture'),
-      [{ path: join('/fixture', 'publisher.lock') }]);
+    const held = validation === '1' && bootstrap === '1' ? [reader] : [];
+    assert.deepEqual(commandPolicy.resolveCommandWorkspaceLocks(policy, '/fixture', {}), held);
+    assert.deepEqual(commandPolicy.resolveCommandWorkspaceLocks({ ...policy, workspaceLock: 'publisher.lock' }, '/fixture', {}),
+      [{ path: join('/fixture', 'publisher.lock') }, ...held]);
   }
+  // A dependency writer cannot also hold a reader of the tree it replaces.
+  assert.deepEqual(commandPolicy.resolveCommandWorkspaceLocks({ validation: '1', bootstrap: '1', commandClass: 'dependency-install' },
+    '/fixture', {}).map(lock => lock.kind), ['dependency-input-writer']);
 });
 
 test('package binary invocations use payload placement instead of same-named scripts', async t => {
@@ -2180,7 +2187,7 @@ test('the real UI hit area native probe has no workspace dist demand', async () 
   assert.equal(policy.bootstrap, '1');
   assert.equal(policy.heavyClass, 'validation');
   assert.ok(!policy.placementHeavyClass || policy.placementHeavyClass === 'validation');
-  assert.deepEqual(commandPolicy.resolveCommandWorkspaceLocks(policy, repoRoot), []);
+  assert.deepEqual(commandPolicy.resolveCommandWorkspaceLocks(policy, repoRoot).filter(lock => lock.kind !== 'dependency'), []);
 });
 
 test('shared source Vitest resolvers skip publication while emitted configs and overrides retain preparation', async () => {
