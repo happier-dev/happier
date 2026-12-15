@@ -1,3 +1,4 @@
+import type { Metadata } from '@/api/types';
 import { appendArgvOptions } from '@/cli/commands/shared/argvFlags';
 import { isTerminalMode, type TerminalMode } from './terminalConfig';
 
@@ -11,6 +12,8 @@ export type TerminalRuntimeFlags = {
   herdrSocketPath?: string;
   herdrTerminalId?: string;
   herdrPaneId?: string;
+  /** The herdr-core terminal this terminal-started process runs in; resolved at dispatch, never passed as a flag. */
+  herdrCore?: NonNullable<NonNullable<Metadata['terminal']>['herdrCore']>;
   attachmentId?: string;
   windowId?: string;
   title?: string;

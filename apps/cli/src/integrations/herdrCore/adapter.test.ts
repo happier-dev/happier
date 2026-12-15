@@ -361,6 +361,32 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
     });
   });
 
+  it('drives a terminal the session runs in without owning it, and never ends or removes it', async () => {
+    await withHerdrCoreApi(async (api) => {
+      const adapter = adapterFor(api.socketPath);
+      // A person's own terminal: their shell, no Happier label.
+      const terminal = api.addTerminal({ address: 't7', pid: 5150, argv: ['bash', '-l'] });
+      const handle = await adapter.adoptExistingHost!({
+        kind: 'herdr_core', sessionName: 'adopted-t7-5150', terminalId: 't7', socketPath: api.socketPath,
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' },
+      });
+      expect(await adapter.evaluateLiveness(handle)).toMatchObject({ paneAlive: true, panePid: 5150 });
+      expect(await adapter.injectUserPrompt(handle, prompt('from the app'))).toMatchObject({ status: 'injected' });
+      expect(api.requests.filter((request) => request.method === 'terminal.send').at(-1)?.params)
+        .toMatchObject({ terminal: 't7', text: 'from the app' });
+
+      await adapter.dispose(handle);
+      await adapter.releaseEndedHost?.(handle);
+      expect(api.terminals.get('t7')).toMatchObject({ state: 'live' });
+      expect(api.requests.some((request) => ['terminal.kill', 'terminal.rm'].includes(request.method))).toBe(false);
+
+      // Core replaced the program at that address (holder loss): it is no longer the session's terminal.
+      terminal.pid = 6160;
+      expect(await adapter.evaluateLiveness(handle)).toMatchObject({ paneAlive: false, paneDead: true });
+      expect(await adapter.injectUserPrompt(handle, prompt('late'))).toMatchObject({ status: 'failed', reason: 'pane_dead' });
+    });
+  });
+
   it('drops only its own finished record once the session terminal has ended', async () => {
     await withHerdrCoreApi(async (api) => {
       const adapter = adapterFor(api.socketPath);

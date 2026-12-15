@@ -233,7 +233,7 @@ function resolveCurrentTerminalHost(session: Session): Readonly<{
   handle: import('@/integrations/terminalHost/_types').TerminalHostHandle;
   lifecycle: 'owned' | 'borrowed';
 }> | null {
-  if (session.terminalRuntime?.mode !== 'herdr') return null;
+  if (!session.terminalRuntime) return null;
   const terminal = buildTerminalMetadataFromRuntimeFlags(session.terminalRuntime);
   const handle = terminal ? buildTerminalHostHandleFromAttachmentMetadata(terminal) : null;
   const lifecycle = resolveInheritedTerminalHostLifecycle({ terminal, startedBy: session.startedBy });

@@ -3,12 +3,17 @@ import { normalizeHerdrCoreTerminalIdentity } from '@happier-dev/protocol';
 import type { Metadata } from '@/api/types';
 import type { TerminalHostHandle } from '@/integrations/terminalHost/_types';
 
-/** Only Herdr currently supplies verified current-pane context at shared CLI dispatch. */
+/**
+ * Herdr panes and herdr-core terminals are the hosts whose current terminal shared CLI dispatch verifies.
+ * A terminal-started process borrows that terminal; a daemon-started runner was placed in its own.
+ */
 export function resolveInheritedTerminalHostLifecycle(metadata: Readonly<{
   terminal?: Metadata['terminal'];
   startedBy?: Metadata['startedBy'];
 }>): 'owned' | 'borrowed' | null {
-  if (metadata.terminal?.mode !== 'herdr' || !buildTerminalHostHandleFromAttachmentMetadata(metadata.terminal)) return null;
+  const terminal = metadata.terminal;
+  if (!terminal || (terminal.mode !== 'herdr' && terminal.mode !== 'herdr_core')) return null;
+  if (!buildTerminalHostHandleFromAttachmentMetadata(terminal)) return null;
   return metadata.startedBy === 'daemon' ? 'owned' : 'borrowed';
 }
 

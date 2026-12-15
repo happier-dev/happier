@@ -1807,8 +1807,10 @@ and its `schema/README.md`, observed on `0.1.22`):
   the environment) as `not_started`. The adapter keeps the handoff when a launch error
   could have occurred after dispatch. Liveness, adoption, input and `happier attach`
   (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
-  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  the managed runner's command, or, for a terminal-started session's own terminal (below),
+  the root program it was adopted with. Herdr Core can restart a lost kept terminal as a shell
   with the same address and labels. Happier retires the attachment and leaves that shell available.
+  `dispose` and `releaseEndedHost` act only on terminals Happier launched.
   Herdr Core keeps a
   finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
   Herdr panes do not, so the shared confirmed-dead retirement in
@@ -1831,7 +1833,26 @@ host; a provider with no terminal presentation starts headless, as with every ot
 daemon also admits the running core before spawning the runner, resolving the socket from the
 runner's environment (a session or profile environment can name another core), so a missing or
 unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
-runner. Running a provider manually inside an `hc` terminal does not adopt that terminal.
+runner.
+
+A session command started inside an `hc` terminal adopts that terminal, as an inherited Herdr pane
+is adopted. `terminal/runtime/inheritedHerdrCoreRuntime.ts` runs at CLI dispatch after the Herdr
+check (a Herdr pane is the innermost terminal when both are present) and only when no host mode was
+passed in. herdr-core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
+it did not start (a tmux server, for example) can inherit them, so adoption requires the core to
+report the terminal live and its root program to be an OS ancestor of the process
+(`terminal/runtime/processAncestry.ts`, shared with native client custody). A core that cannot be
+reached or admitted fails the command with a message instead of falling back to another host; a
+terminal that is gone, finished or not an ancestor is not adopted. The adopted identity's session
+name is `adopted-<address>-<root pid>` (`adoptedHerdrCoreSessionName`), so a program Core later
+starts at that address is not the session's; nothing is written to the terminal (no label). The
+runtime mode `herdr_core` makes it the active unified host regardless of the Claude **Terminal
+host** setting, and the launcher passes it as the borrowed current terminal: Claude runs as the
+wrapper's child on the terminal's own tty with the core's `HC_*` environment, so Claude Code reports
+its status to herdr-core itself, and no tmux or zellij layer is created. App prompts and controls
+use the herdr-core adapter for that terminal. The borrowed lifecycle releases the attachment when
+the session stops; the terminal and its shell are never ended or removed. Other agents and the
+classic local Claude path record the same `terminal.herdrCore` identity, as for inherited Herdr panes.
 Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`, and
 `happier attach` runs `hc attach <terminalId>` against the recorded socket.
 

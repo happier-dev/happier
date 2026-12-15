@@ -8,6 +8,8 @@ import { partitionProviderSessionArgs, type ProviderSessionArgPartitionResult } 
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
 import { prepareProfileSessionStart } from '@/cli/profileDefaultAgentRouting';
 import { resolveInheritedHerdrRuntime } from '@/terminal/runtime/inheritedHerdrRuntime';
+import { resolveInheritedHerdrCoreRuntime } from '@/terminal/runtime/inheritedHerdrCoreRuntime';
+import { readStartedByArg } from './readStartedByArg';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { argvForHeadlessTmuxChild, extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
 import { applyDaemonAutostartEnvForSession } from '@/daemon/ensureDaemon';
@@ -75,6 +77,18 @@ function editDistance(a: string, b: string): number {
     previous = current;
   }
   return previous[b.length];
+}
+
+
+/** The innermost terminal a session command runs in: a Herdr pane, else a herdr-core terminal. */
+async function resolveInheritedTerminalRuntime(
+  terminalRuntime: TerminalRuntimeFlags | null,
+  args: readonly string[],
+): Promise<TerminalRuntimeFlags | null> {
+  const herdr = await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env });
+  return await resolveInheritedHerdrCoreRuntime({
+    terminalRuntime: herdr, env: process.env, startedBy: readStartedByArg(args).value,
+  });
 }
 
 export async function dispatchCli(params: Readonly<{
@@ -236,7 +250,7 @@ export async function dispatchCli(params: Readonly<{
       initialPrompt,
       ...(sessionStart ? { sessionStart } : {}),
       terminalRuntime: startsSession
-        ? await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env })
+        ? await resolveInheritedTerminalRuntime(terminalRuntime, args)
         : terminalRuntime,
     });
     return;
@@ -251,6 +265,6 @@ export async function dispatchCli(params: Readonly<{
     rawArgv,
     initialPrompt,
     ...(sessionStart ? { sessionStart } : {}),
-    terminalRuntime: await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env }),
+    terminalRuntime: await resolveInheritedTerminalRuntime(terminalRuntime, args),
   });
 }

@@ -87,17 +87,27 @@ export function resolveHerdrSpaceForDirectory(
 }
 
 /** Core can retain the address and labels after losing the runner, then start a shell there. */
-function ownsSessionTerminal(terminal: HerdrCoreTerminal | null, sessionName: string): terminal is HerdrCoreTerminal {
-  return terminal !== null
-    && terminal.labels[HAPPIER_SESSION_LABEL] === sessionName
+function launchedSessionTerminal(terminal: HerdrCoreTerminal, sessionName: string): boolean {
+  return terminal.labels[HAPPIER_SESSION_LABEL] === sessionName
     && isTerminalLaunchSpecRunnerArgv(terminal.argv);
+}
+
+/**
+ * The session name of a person's own terminal that a terminal-started session runs in. It names the
+ * terminal's program, not just its address, so a program Core starts there later is not the session's.
+ * Happier never labels, ends or removes such a terminal.
+ */
+export function adoptedHerdrCoreSessionName(terminal: Readonly<{ address: string; pid: number }>): string {
+  return `adopted-${terminal.address}-${terminal.pid}`;
 }
 
 export function runsSession(
   terminal: HerdrCoreTerminal | null,
   sessionName: string,
 ): terminal is HerdrCoreTerminal & { state: 'live'; pid: number } {
-  return ownsSessionTerminal(terminal, sessionName) && terminal.state === 'live' && terminal.pid !== null;
+  if (terminal === null || terminal.state !== 'live' || terminal.pid === null) return false;
+  return launchedSessionTerminal(terminal, sessionName)
+    || sessionName === adoptedHerdrCoreSessionName({ address: terminal.address, pid: terminal.pid });
 }
 
 function terminalGone(error: unknown): boolean {
@@ -181,7 +191,9 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
     if (!address) return;
     const client = clientFor(handle);
     const terminal = await client.get(address);
-    if (ownsSessionTerminal(terminal, handle.sessionName) && terminal.state === 'finished') {
+    // Only a terminal Happier launched is ended or removed; an adopted one belongs to its person.
+    if (!terminal || !launchedSessionTerminal(terminal, handle.sessionName)) return;
+    if (terminal.state === 'finished') {
       await client.remove(address);
     } else if (!options.onlyFinished && runsSession(terminal, handle.sessionName)) {
       await client.close(address);
