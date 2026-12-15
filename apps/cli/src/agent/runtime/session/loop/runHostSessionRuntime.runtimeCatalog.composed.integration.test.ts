@@ -5652,7 +5652,7 @@ describe('runHostSessionRuntime', () => {
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
       expect(createSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
-        providerBindingMaterialization: materialization,
+        providerBindingLaunchHandoff: { v: 1, materialization, sessionBindingMetadata },
         metadata: expect.objectContaining({ providerBindingV1: sessionBindingMetadata }),
       }));
       expect(process.env[HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]).toBeUndefined();
@@ -5920,15 +5920,14 @@ describe('runHostSessionRuntime', () => {
   });
 
   it('fails closed before runtime creation when a Provider handoff omits or mismatches the selected exact model', async () => {
-    for (const { model, expectedError } of [
+    for (const { model, code } of [
       {
         model: undefined,
-        // A handoff without its launch model descriptor is not a validated binding at all.
-        expectedError: 'Provider-bound model selection requires a validated provider binding handoff',
+        code: 'provider_materialization_failed',
       },
       {
         model: { id: 'different-provider-model', name: 'Different Provider Model' },
-        expectedError: 'Provider binding handoff model does not match the selected model',
+        code: 'provider_binding_changed',
       },
     ] as const) {
       const harness = createHarness();
@@ -5981,7 +5980,9 @@ describe('runHostSessionRuntime', () => {
       };
 
       await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps))
-        .rejects.toThrow(expectedError);
+        .rejects.toMatchObject({
+          code, failureCause: { code, phase: 'client_start', failureReason: 'session_configuration_invalid' },
+        });
       expect(createSessionRuntime).not.toHaveBeenCalled();
     }
   });
@@ -6274,8 +6275,7 @@ describe('runHostSessionRuntime', () => {
     expect(enteredPromptLoop).toBe(true);
     expect(createRuntime).toHaveBeenCalled();
     if (admission === 'environment') expect(createRuntime).toHaveBeenCalledWith(expect.objectContaining({
-      providerBindingMaterialization: materialization,
-      providerBinding: handoff.providerBinding,
+      providerBindingLaunchHandoff: handoff,
     }));
   });
 

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { writeExecutableShimSync } from '../../../../apps/cli/src/testkit/fs/executableShim';
 
 /** Synthetic OpenCode V1 process for journeys that need the owned serve launch. */
-export async function writeOpenCodeResponsesBoundary(directory: string): Promise<void> {
+export async function writeOpenCodeResponsesBoundary(directory: string, options?: { auditNativeSessions?: boolean }): Promise<void> {
   const script = join(directory, 'fake-opencode-native.mjs');
   await writeFile(script, String.raw`
 import { randomUUID } from 'node:crypto';
@@ -20,6 +20,7 @@ if (!process.argv.includes('serve') || portAt < 0) process.exit(1);
 const port = Number(process.argv[portAt + 1]);
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
 const sessions = new Map();
+const auditNativeSessions = ${options?.auditNativeSessions === true};
 const expandEnvironment = value => value?.replace(/\{env:([^}]+)\}/g, (_match, key) => process.env[key] ?? '');
 const vendorReply = async (input, requestedModel) => {
   const slash = config.model?.indexOf('/') ?? -1;
@@ -62,6 +63,13 @@ createServer(async (request, response) => {
     const session = { id: 'ses_' + randomUUID(), projectID: 'fixture', directory: process.cwd(),
       title: 'Synthetic OpenCode Session', version: '1.2.27', time: { created: now, updated: now } };
     sessions.set(session.id, { session, messages: [] });
+    if (auditNativeSessions) {
+      const separator = config.model?.indexOf('/') ?? -1;
+      const provider = separator < 0 ? undefined : config.provider?.[config.model.slice(0, separator)];
+      appendFileSync(new URL('./native-opencode-sessions.log', import.meta.url), JSON.stringify({
+        modelId: separator < 0 ? null : config.model.slice(separator + 1), baseUrl: provider?.options?.baseURL ?? null,
+      }) + '\n');
+    }
     return reply(session);
   }
   if (path === '/session/status' || path === '/global/config') return reply({});

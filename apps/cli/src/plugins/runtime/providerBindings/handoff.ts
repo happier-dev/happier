@@ -4,8 +4,10 @@ import type { AgentProviderBindingLaunchMaterializationV1, SessionProviderBindin
 import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
-import { ConnectedAccountSessionModelRefV2Schema, type ConnectedAccountSessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, ConnectedAccountSessionModelRefV2Schema, type ConnectedAccountSessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export const HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY =
@@ -20,6 +22,47 @@ export type ProviderBindingLaunchHandoffV1 = Readonly<{
     | Readonly<{ sessionBindingMetadata: SessionProviderBindingMetadataV1; providerBinding?: never; selection?: never; connectedAccountBinding?: never }>
     | Readonly<{ providerBinding: AgentSessionProviderBinding; selection: ConnectedAccountSessionModelRefV2; connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1; sessionBindingMetadata?: never }>
 );
+
+export function providerBindingLaunchFailure(
+    code: 'provider_materialization_failed' | 'provider_binding_changed',
+    message: string,
+): Error {
+    const failureCause = { code, phase: 'client_start', failureReason: 'session_configuration_invalid',
+        retryable: false } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>;
+    return Object.assign(new Error(message), { code, failureCause });
+}
+
+export function assertProviderBindingHandoffMatchesSelection(input: Readonly<{
+    selection?: Pick<ProviderBoundModelRef, 'providerConnectionId' | 'modelId'>;
+    connectedAccountSelection?: ConnectedAccountSessionModelRefV2;
+    handoff: ProviderBindingLaunchHandoffV1;
+}>): void {
+    const binding = input.handoff.sessionBindingMetadata;
+    if (!binding) {
+        if (!areConnectedAccountSessionModelRefsEqual(input.connectedAccountSelection, input.handoff.selection)) {
+            throw providerBindingLaunchFailure('provider_binding_changed', 'Provider binding handoff model does not match the selected model');
+        }
+        return;
+    }
+    if (input.connectedAccountSelection) {
+        throw providerBindingLaunchFailure('provider_binding_changed', 'Provider binding handoff model does not match the selected model');
+    }
+    if (!input.selection?.providerConnectionId) {
+        throw providerBindingLaunchFailure('provider_binding_changed', 'Native model selection cannot include a provider binding handoff');
+    }
+    if (binding.connectionId !== input.selection.providerConnectionId) {
+        throw providerBindingLaunchFailure('provider_binding_changed', 'Provider-bound model selection requires a validated provider binding handoff');
+    }
+    if (binding.model === undefined) {
+        throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound native Agent session requires the exact launch model descriptor');
+    }
+    if (binding.model.id !== input.selection.modelId) {
+        throw providerBindingLaunchFailure('provider_binding_changed', 'Provider binding handoff model does not match the selected model');
+    }
+    if (input.handoff.materialization.kind !== binding.materialization) {
+        throw providerBindingLaunchFailure('provider_binding_changed', 'Provider binding handoff materialization does not match its session metadata');
+    }
+}
 
 const ProviderBindingLaunchHandoffV1Schema: z.ZodMiniType<ProviderBindingLaunchHandoffV1> = z.union([
     z.strictObject({

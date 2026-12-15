@@ -3,7 +3,8 @@ import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 
-import { createWorkflowSessionStepExecutor } from './sessionStepExecutor';
+import { createProductionWorkflowSessionStepExecutor, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
+import { createAdmittedFreshWorkflowSessionConversation } from './workflowSessionStartup.testkit';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -73,4 +74,37 @@ it('retains failed Session review receipts while leaving attention and cancellat
   expect(await executeSessionReview({ kind: 'failed', runtimeIssueV1: { ...issue, source: 'usage_limit' } }))
     .toMatchObject({ kind: 'needs_attention', code: 'session_input_failed' });
   expect(await executeSessionReview({ kind: 'cancelled' })).toMatchObject({ kind: 'cancelled', code: 'session_input_cancelled' });
+});
+
+
+it('retains the startup Action cause when an admitted reviewer Agent is no longer installed', async () => {
+  const absent = async () => { throw new Error('The removed Agent cannot reach Session transport'); };
+  const host = { credentials: { token: 'token', encryption: null }, machineId: 'machine', machineAdmissionTransport: absent };
+  const execute = createProductionWorkflowSessionStepExecutor({ ...host,
+    createFreshConversation: createAdmittedFreshWorkflowSessionConversation({
+      ...host, serverId: 'home', originRunId: 'actual-workflow', workDepth: 0,
+    }),
+    resolveSharedRunConversation: absent, resolveProducerConversation: absent, resolveExistingSessionConversation: absent,
+  });
+  const result = await execute({ runId: 'actual-workflow',
+    step: { kind: 'step', id: 'review', document: { text: 'Inspect', references: [], attachments: [] }, input: [],
+      result: { kind: 'json', schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema) } },
+    invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'review', scope: [] },
+      attempt: '1', logicalInvocationRecordId: 'actual-invocation' },
+    input: { text: 'Inspect', references: [], attachments: [], values: [{ reviewRound },
+      { kind: 'review_session.v1', reviewerId: 'step-1-reviewer-1' }] },
+    execution: { conversation: { kind: 'fresh' }, agentTarget: { kind: 'agent',
+      identity: { pluginId: 'happier.agent.claude', localId: 'removed-fixture-contribution' } } },
+    executionTarget: { kind: 'session' },
+    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' },
+    beforeInputAdmission: absent, onInputAccepted: absent,
+  });
+  expect(result.kind).toBe('completed');
+  if (result.kind !== 'completed') throw new Error('Expected the retained Review startup receipt');
+  expect(ReviewStartTerminalValueV1Schema.parse(result.result).perEngineOutcome).toEqual([
+    { key: 'step-1-reviewer-1', outcome: 'failed', errorCode: 'target_unavailable', finishedAt: expect.any(Number),
+      failureCause: { phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable',
+        httpStatus: null } },
+  ]);
 });

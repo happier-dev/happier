@@ -1,11 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ProviderConnectionIdSchema, SessionModelSelectionV1Schema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
+import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { watch } from 'node:fs';
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { reportP03HomeJourney, p03WorkflowStoragePath } from '../../src/testkit/p03HomeJourneyCapture';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { ensureManagedJavaScriptRuntimeCommand, managedJavaScriptRuntimeBinPath, resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents';
-import { connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
+import { connectUiSignedInActionClient, continueUiRequesterMachineFirstFullUse } from '@happier-tests/ui-action-client';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -16,30 +23,43 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 import { AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { readReviewWorkflowStartActionResultV1, ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
+import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewGetResponseV1Schema, ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { normalizeExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import panelNativeReview from '../../../plugins/review-panels/src/agent/reviews/fixtures/selected-review.json';
 import { readMuseLoginRecording, readMuseMspProcessAudit, waitForMuseMspProcessAudit } from '../../../plugins/muse/src/agent/testkit/mspProcess';
 import { readMuseRecord } from '../../../plugins/muse/src/agent/nativeInput';
 import { buildMuseNativeAuth } from '../../../plugins/muse/src/connectedAccounts/nativeAuth';
+import { createTestAuth } from '../../src/testkit/auth';
+import { fetchJson } from '../../src/testkit/http';
 import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { writeFinMuseExecutable } from '../../src/testkit/finMuse';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { postEncryptedSessionMessage } from '../../src/testkit/memoryRpc';
 import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
+import { HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY } from '../../../../apps/cli/src/plugins/runtime/providerBindings/handoff';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { repoRootDir } from '../../src/testkit/paths';
 
@@ -47,6 +67,7 @@ const run = createRunDirs({ runLabel: 'core' });
 const muse = { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } } as const;
 const modelId = 'meta/muse-spark-1.3-contributor';
 const document = (text: string) => ({ text, references: [], attachments: [] });
+const providerReviewJourney = 'carries a saved Provider model into an OpenCode Workflow reviewer';
 const sourceClaim = 'The assistant reported all tests passed, but the test command was skipped.';
 
 // Public Action -> encrypted Home/Postgres -> daemon -> retained Review and Check
@@ -83,7 +104,9 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
     managedRuntimeDirectory = dirname(dirname(command));
     // Home migration and source startup belong to the suite. Each case still
     // receives a fresh Account, Machine, workspace and native executable state.
-    const features = { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+    const features = { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+      HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' };
     const databaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
       ?? (postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false })).homeDatabaseUrl;
     fixture = await startFinJourneyFixture({ testDir: run.testDir('home'), dbProvider: 'postgres', requestObservation: {
@@ -118,7 +141,21 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
     // Request/response framing and lifecycle remain the captured MSP protocol.
     await writeFile(recordingPath, JSON.stringify(recording).replaceAll('"PEBBLE"', JSON.stringify(JSON.stringify(value))));
   }
-  beforeEach(async () => {
+  async function readReviewRecord(reviewId: string) {
+    // The preissued Action credential can authorize metadata reads, but the
+    // recovered credential is the one enrolled with the Account content root.
+    const { serversDir } = resolveCliHomeStoragePaths(machine.homeDir);
+    const stored = JSON.parse(await readFile(join(serversDir, machine.cliServerId, 'access.key'), 'utf8'));
+    const credentials = decodeStoredCredentials(stored);
+    if (!credentials || readAccountIdFromToken(credentials.token) !== readAccountIdFromToken(owner.auth.token)) {
+      throw new Error('Review record reader did not find the recovered fixture Account');
+    }
+    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+      createCredentialedAccountArtifactStore(credentials),
+    ));
+    return runWithServerHttpBaseUrl(fixture!.server.baseUrl, () => records.read(reviewId));
+  }
+  beforeEach(async ({ task }) => {
     const testDir = run.testDir(`fin-review-model-${randomUUID()}`);
     const bin = join(testDir, 'bin');
     const managedToolsRoot = join(testDir, 'managed-tools');
@@ -231,10 +268,51 @@ else {
   }]));
 }
 `, { mode: 0o755 });
-    const features = { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+    const features: NodeJS.ProcessEnv = { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+      HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' };
+    if (task.name === providerReviewJourney) {
+      await writeOpenCodeResponsesBoundary(bin, { auditNativeSessions: true });
+      features.HAPPIER_OPENCODE_PATH = join(bin, process.platform === 'win32' ? 'opencode.cmd' : 'opencode');
+      // Corrupt the real daemon-to-Session-host HTTP request after admission.
+      // Keep the connection, runner and every downstream failure carrier real.
+      const preload = join(testDir, 'provider-handoff-fixture.mjs');
+      await writeFile(preload, `
+        import { ClientRequest } from 'node:http';
+        import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+        const key = ${JSON.stringify(HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY)};
+        const control = ${JSON.stringify(join(testDir, 'provider-handoff-fault'))};
+        const end = ClientRequest.prototype.end;
+        ClientRequest.prototype.end = function(...args) {
+          if (this.path === '/v1/session-host/add' && typeof args[0] === 'string' && existsSync(control)) {
+            const request = JSON.parse(args[0]);
+            const encoded = request.env?.[key];
+            if (encoded) {
+              const fault = readFileSync(control, 'utf8');
+              const handoff = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+              const metadata = handoff.sessionBindingMetadata;
+              if (!metadata?.model) throw new Error('Expected the admitted Provider model for the launch boundary fixture');
+              const admittedModel = metadata.model.id;
+              if (fault === 'missing') delete metadata.model;
+              else if (fault === 'mismatch') metadata.model.id = 'different-fixture-model';
+              else throw new Error('Unexpected launch boundary fixture fault');
+              request.env[key] = Buffer.from(JSON.stringify(handoff), 'utf8').toString('base64url');
+              args[0] = JSON.stringify(request);
+              this.setHeader('content-length', Buffer.byteLength(args[0]));
+              appendFileSync(control + '.log', JSON.stringify({ fault, admittedModel }) + String.fromCharCode(10));
+            }
+          }
+          return Reflect.apply(end, this, args);
+        };
+      `);
+      features.NODE_OPTIONS = withWorkspaceSourceRuntime({
+        ...features,
+        NODE_OPTIONS: [features.NODE_OPTIONS, '--import', pathToFileURL(preload).href].filter(Boolean).join(' '),
+      }).NODE_OPTIONS;
+    }
     fixture!.requestProxy?.clear();
-    owner = await fixture!.createAccount(`review-owner-${randomUUID()}`);
-    machine = await fixture!.enrollDaemon(owner, { prepareHome: async homeDir => {
+    const providerReview = task.name === providerReviewJourney;
+    owner = await fixture!.createAccount(`review-owner-${randomUUID()}`, providerReview ? { enrollPqRecovery: true } : undefined);
+    machine = await fixture!.enrollDaemon(owner, { ...(providerReview ? { recoverMachineContentRoot: true } : {}), prepareHome: async homeDir => {
       // Authoring uses this installation's managed runtime path. Reuse the
       // genuine provisioned runtime within each case's private tool root.
       const runtimeEnv = { ...process.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_MANAGED_TOOLS_ROOT: managedToolsRoot };
@@ -250,7 +328,7 @@ else {
       await mkdir(packageDir, { recursive: true });
       await writeFile(join(packageDir, 'package.json'), JSON.stringify({ name: 'clawpatch', version: '0.8.4', bin: { clawpatch: 'index.cjs' } }));
       await writeFile(join(packageDir, 'index.cjs'), await readFile(join(bin, 'clawpatch')));
-    }, env: { ...features,
+    }, env: { ...features, HAPPIER_OPENCODE_BACKEND_MODE: 'server',
       HAPPIER_MUSE_PATH: executablePath, PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter), MUSE_INSTALL_DIR: bin,
       // Keep the seeded package ready through the native runtime boundary;
       // setup would otherwise install a runtime and replace it with stock npm.
@@ -260,11 +338,7 @@ else {
       HOME: nativeHome, XDG_CONFIG_HOME: join(nativeHome, 'config'), XDG_DATA_HOME: join(nativeHome, 'data'),
       XDG_CACHE_HOME: join(nativeHome, 'cache'), CODEX_HOME: join(nativeHome, 'codex'),
     } });
-    await initGitRepo({ repoDir: machine.workspaceDir });
-    await writeFile(join(machine.workspaceDir, 'README.md'), 'Review fixture\n');
-    execGit(machine.workspaceDir, ['add', 'README.md']);
-    execGit(machine.workspaceDir, ['commit', '-m', 'test: review baseline']);
-    await writeFile(join(machine.workspaceDir, 'README.md'), 'Review fixture with a change\n');
+    await seedReviewWorkspace(machine.workspaceDir);
     ui = await connectUiSignedInActionClient({ serverUrl: fixture!.actionServerApiUrl, accountSecret: owner.auth.accountSigningSeed });
     const sourceSession = await createSourceSession();
     sourceSessionId = sourceSession.sessionId;
@@ -278,17 +352,25 @@ else {
       await machine?.daemon.stop();
     }
   });
-  async function execute(actionId: ActionId, input: unknown, defaultSessionId?: string) {
-    if (!ui) throw new Error('Review Action client is not mounted');
-    return ui.executeConfirmed(actionId, input, { surface: 'ui', authority: 'present_user',
-      ...(defaultSessionId === undefined ? {} : { defaultSessionId }),
-      actionCaller: { kind: 'host' }, serverId: ui.serverId, serverIdentityId: fixture!.serverId,
-      executionRunTargetMachineId: machine.target.machineId,
-      actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
-      project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } });
+  async function seedReviewWorkspace(workspaceDir: string) {
+    await initGitRepo({ repoDir: workspaceDir });
+    await writeFile(join(workspaceDir, 'README.md'), 'Review fixture\n');
+    execGit(workspaceDir, ['add', 'README.md']);
+    execGit(workspaceDir, ['commit', '-m', 'test: review baseline']);
+    await writeFile(join(workspaceDir, 'README.md'), 'Review fixture with a change\n');
   }
-  async function act(actionId: ActionId, input: unknown, defaultSessionId?: string) {
-    const result = await execute(actionId, input, defaultSessionId);
+  type SignedInActionClient = NonNullable<typeof ui>;
+  async function execute(actionId: ActionId, input: unknown, defaultSessionId?: string, client = ui, targetMachine = machine) {
+    if (!client) throw new Error('Review Action client is not mounted');
+    return client.executeConfirmed(actionId, input, { surface: 'ui', authority: 'present_user',
+      ...(defaultSessionId === undefined ? {} : { defaultSessionId }),
+      actionCaller: { kind: 'host' }, serverId: client.serverId, serverIdentityId: fixture!.serverId,
+      executionRunTargetMachineId: targetMachine.target.machineId,
+      actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: targetMachine.target.machineId,
+      project: { machineId: targetMachine.target.machineId, directory: targetMachine.workspaceDir } } });
+  }
+  async function act(actionId: ActionId, input: unknown, defaultSessionId?: string, client?: SignedInActionClient, targetMachine = machine) {
+    const result = await execute(actionId, input, defaultSessionId, client, targetMachine);
     expect(result.ok, `${actionId}: ${JSON.stringify(result)}`).toBe(true);
     if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
     return result.result;
@@ -1160,4 +1242,216 @@ else {
     });
     expect(nativeAudit?.turnInputs ?? []).toHaveLength(0);
   });
+  it(providerReviewJourney, async () => {
+    const bin = join(dirname(auditPath), 'bin');
+    const selectedModelId = 'deepseek-flash';
+    const marker = 'Check the fixture change through the selected Provider.';
+    const upstream = createServer((request, response) => {
+      if (request.url !== '/v1/chat/completions') {
+        response.writeHead(404).end();
+        return;
+      }
+      request.resume();
+      const content = JSON.stringify({ summary: 'No findings in the selected comparison.', reviewOutcome: 'complete', findings: [] });
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+    upstream.listen(0, '127.0.0.1');
+    onTestFinished(() => new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve())));
+    await once(upstream, 'listening');
+    const address = upstream.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture upstream port');
+
+    const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const selectProviderModel = async (id: string, modelId: string, baseUrl: string, client?: SignedInActionClient, targetMachine = machine) => {
+      const connectionId = ProviderConnectionIdSchema.parse(id);
+      // A loopback Provider needs Machine approval. The distinct requester uses
+      // an Account-enabled manual catalog and only the synthetic native open.
+      const machineScope = client ? {} : { machineId: targetMachine.target.machineId };
+      expect(await act('providers.connections.create_custom', {
+        action: 'createCustom', connectionId, savedSecretId: null, enable: true, ...machineScope,
+        template: normalizeCustomProviderTemplateV1({ name: 'Synthetic saved DeepSeek connection', protocol: 'openai-chat',
+          baseUrl, catalog: 'manual' }),
+        manualModels: [{ id: modelId }],
+      }, undefined, client, targetMachine)).toMatchObject({ status: 'success', created: true });
+      if (machineScope.machineId) {
+        expect(await act('providers.connections.enabled.set', {
+          action: 'setEnabled', scope: 'machine', enabled: true, connectionId, ...machineScope,
+        })).toMatchObject({ status: 'success' });
+      }
+      const projection = DaemonProviderModelProjectionResponseV1Schema.parse(await act('providers.models.projection',
+        { agentTargetKey, ...machineScope }, undefined, client, targetMachine));
+      if (projection.status !== 'success') throw new Error(`Provider projection failed: ${projection.error.code}`);
+      const group = projection.groups.find(group => group.connectionId === connectionId);
+      const selectedModel = group?.rows.find(row => row.ref.modelId === modelId);
+      if (!group || !selectedModel) throw new Error(`Saved Provider model ${modelId} was absent from the selected Machine catalog`);
+      const compatibility = selectedModel.compatibility;
+      if (compatibility.result.status === 'experimental' && !compatibility.confirmed) {
+        expect(await act('providers.models.experimental.confirm', {
+          action: 'confirmExperimental', connectionId, agentTargetKey, expectedConnectionRevision: group.connectionRevision,
+          modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : modelId,
+          compatibilityFingerprint: compatibility.compatibilityFingerprint,
+        }, undefined, client, targetMachine)).toMatchObject({ status: 'success' });
+      }
+      return SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: Date.now(), ref: selectedModel.ref });
+    };
+    const launchFor = (targetMachine: typeof machine) => ({
+      executionTarget: targetMachine.target, directory: { kind: 'path' as const, path: targetMachine.workspaceDir },
+      agentTarget, permissionMode: 'read-only' as const, terminal: { mode: 'plain' as const },
+      connectedServices: { v: 2 as const, bindingsByServiceId: {} },
+    });
+    const launchBase = launchFor(machine);
+    const ownerBaseUrl = `http://127.0.0.1:${address.port}/v1`;
+    const launch = { ...launchBase, modelSelection: await selectProviderModel('pc_workflow_review_fixture', selectedModelId, ownerBaseUrl) };
+    const nativeSessionAudit = join(bin, 'native-opencode-sessions.log');
+    const openedModels = async () => (await readFile(nativeSessionAudit, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean)
+      .map(line => JSON.parse(line));
+    const ordinaryOpen = { modelId: null, baseUrl: null };
+    const ownerOpen = { modelId: selectedModelId, baseUrl: ownerBaseUrl };
+    expect(SessionSpawnNewActionResultV1Schema.parse(await act('session.spawn_new', launchBase)))
+      .toMatchObject({ type: 'success' });
+    expect(await openedModels()).toEqual([ordinaryOpen]);
+    const directResult = await execute('session.spawn_new', launch);
+    const direct = SessionSpawnNewActionResultV1Schema.parse(directResult.ok ? directResult.result : directResult.details);
+    expect(direct).toMatchObject({ type: 'success' });
+    expect(await openedModels()).toEqual([ordinaryOpen, ownerOpen]);
+
+    const captureComparison = async (client?: SignedInActionClient, targetMachine = machine) => {
+      const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
+        cwd: targetMachine.workspaceDir, source: { kind: 'workingTree', area: 'both' },
+      }, undefined, client, targetMachine));
+      if (!captured.success) throw new Error(captured.errorCode);
+      return captured.comparison.id;
+    };
+    const startReview = async (instructions: string, comparisonId: string,
+      modelSelection = launch.modelSelection, client?: SignedInActionClient, targetMachine = machine) => {
+      const admitted = readReviewWorkflowStartActionResultV1(await act('review.start', {
+        target: { kind: 'detached' }, cwd: targetMachine.workspaceDir, comparisonId,
+        instructions, reviewCommentAuthorIntent: 'open', reviewers: [{ kind: 'model', launch: { ...launchFor(targetMachine), modelSelection } }],
+      }, undefined, client, targetMachine));
+      if (!admitted?.reviewRound) throw new Error('Saved-model Review did not admit its Workflow and round');
+      expect(await act('workflow.run.wait', { runId: admitted.workflow.runId, conditions: ['terminal'] }, undefined, client, targetMachine))
+        .toMatchObject({ observation: 'terminal' });
+      return { reviewId: admitted.reviewRound.reviewId, runId: admitted.workflow.runId };
+    };
+    const ownerComparison = await captureComparison();
+    await startReview(marker, ownerComparison);
+    expect(await openedModels()).toEqual([ordinaryOpen, ownerOpen, ownerOpen]);
+
+    const faultPath = join(dirname(auditPath), 'provider-handoff-fault');
+    const boundaryFaults = [];
+    for (const [fault, code] of [
+      ['missing', 'provider_materialization_failed'], ['mismatch', 'provider_binding_changed'],
+    ] as const) {
+      await writeFile(faultPath, fault);
+      const cause = { code, phase: 'client_start', failureReason: 'session_configuration_invalid', retryable: false };
+      const directFailure = await execute('session.spawn_new', launch);
+      expect.soft(SessionSpawnNewActionResultV1Schema.parse(directFailure.ok ? directFailure.result : directFailure.details))
+        .toMatchObject({ type: 'error', retryable: false, launchError: { code, failureCause: cause } });
+      const { reviewId, runId } = await startReview(`Exercise the ${fault} protected Provider descriptor.`, ownerComparison);
+      const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', { runId, includeContent: true }));
+      const reviewer = history.invocationDetails?.find(row => row.progress.invocationPath.blockId.startsWith('step-1-reviewer-'));
+      const receipt = ReviewStartTerminalValueV1Schema.parse(reviewer?.progress.result);
+      expect.soft(receipt.perEngineOutcome).toMatchObject([{ outcome: 'failed', errorCode: code,
+        runtimeIssueV1: { code, failureCause: cause } }]);
+      const record = await readReviewRecord(reviewId);
+      expect.soft(record?.rounds.at(-1)).toMatchObject({
+        state: 'failed',
+        reviewerOutcomes: [{ outcome: 'failed', reason: { runtimeIssue: {
+          code, failureCause: { phase: 'client_start', failureReason: 'session_configuration_invalid' },
+        } } }],
+      });
+      boundaryFaults.push({ fault, admittedModel: selectedModelId }, { fault, admittedModel: selectedModelId });
+      expect(await openedModels()).toEqual([ordinaryOpen, ownerOpen, ownerOpen]);
+    }
+    const faultLog = await readFile(faultPath + '.log', 'utf8');
+    expect(faultLog.split('\n').filter(Boolean).map(line => JSON.parse(line))).toEqual(boundaryFaults);
+
+    await fixture!.claimHomeOwner(owner);
+    const home = HomeGovernanceProjectionV1Schema.parse(await act('home.governance.get', {}));
+    expect(home.policy.authentication).toEqual({ status: 'inherited' });
+    const registrationPolicy = HomeGovernancePolicyProjectionV1Schema.parse(await act('home.policy.set', {
+      expectedRevision: home.policy.revision, confirmWidening: true,
+      authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' },
+    }));
+    const registerPlainAccount = async () => {
+      const account = await createTestAuth(fixture!.server.baseUrl, { allowPlain: true });
+      const currentness = await fetchJson(`${fixture!.server.baseUrl}/v1/account/encryption/currentness`, {
+        headers: { Authorization: `Bearer ${account.token}` },
+      });
+      expect(currentness).toMatchObject({ status: 200, data: { mode: 'plain' } });
+      expect(account).not.toHaveProperty('accountMachineKey');
+      return account;
+    };
+    const custodian = await registerPlainAccount();
+    const member = await registerPlainAccount();
+    await act('home.policy.set', { expectedRevision: registrationPolicy.revision, authenticationPolicy: null });
+    const custodianAccountId = readAccountIdFromToken(custodian.token);
+    const memberAccountId = readAccountIdFromToken(member.token);
+    const ownerAccountId = readAccountIdFromToken(owner.auth.token);
+    if (!custodianAccountId || !memberAccountId || !ownerAccountId
+      || new Set([custodianAccountId, memberAccountId, ownerAccountId]).size !== 3) {
+      throw new Error('Expected three distinct Account identities');
+    }
+    const team = TeamSummaryV1Schema.parse(await act('teams.create', {
+      v: 1, name: 'Provider Review requesters', initialOwnerAccountId: ownerAccountId, requestKey: randomUUID(),
+    }));
+    for (const accountId of [custodianAccountId, memberAccountId]) {
+      await act('teams.members.add', { v: 1, teamId: team.id, accountId, role: 'member', historyAccess: 'all_existing' });
+    }
+    const principal = { kind: 'account', accountId: memberAccountId };
+    const incompatibleGrant = await act('machines.access.grant.set', {
+      ...machine.target, principal, level: 'view',
+    });
+    expect(incompatibleGrant, JSON.stringify(incompatibleGrant)).toEqual({ kind: 'refused', code: 'recipient_encryption_incompatible' });
+
+    // The test client mounts the process-wide UI Account lifecycle. Close it before switching Accounts.
+    await ui?.close();
+    ui = undefined;
+    const plainToolsRoot = join(dirname(auditPath), 'plain-tools');
+    const plainNativeHome = join(dirname(auditPath), 'plain-native-home');
+    await mkdir(plainNativeHome, { recursive: true });
+    const plainMachine = await fixture!.enrollDaemon({ name: 'plain-custodian', auth: custodian, mode: 'plain' }, {
+      prepareHome: async homeDir => {
+        const runtimeEnv = { ...process.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_MANAGED_TOOLS_ROOT: plainToolsRoot };
+        await cp(managedRuntimeDirectory, dirname(dirname(managedJavaScriptRuntimeBinPath(runtimeEnv))), { recursive: true });
+      },
+      env: {
+        HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
+        HAPPIER_OPENCODE_BACKEND_MODE: 'server', HAPPIER_OPENCODE_PATH: join(bin, process.platform === 'win32' ? 'opencode.cmd' : 'opencode'),
+        HAPPIER_JS_RUNTIME_PATH: undefined, HAPPIER_MANAGED_NODE_BIN: undefined, HAPPIER_NODE_PATH: undefined,
+        HAPPIER_MANAGED_TOOLS_ROOT: plainToolsRoot,
+        HOME: plainNativeHome, XDG_CONFIG_HOME: join(plainNativeHome, 'config'), XDG_DATA_HOME: join(plainNativeHome, 'data'),
+        XDG_CACHE_HOME: join(plainNativeHome, 'cache'),
+      },
+    });
+    await seedReviewWorkspace(plainMachine.workspaceDir);
+    const connectPlainClient = (account: typeof member) => connectUiSignedInActionClient({ serverUrl: fixture!.actionServerApiUrl,
+      accountSecret: account.accountSigningSeed, accountEncryptionMode: 'plain' });
+    const custodianClient = ui = await connectPlainClient(custodian);
+    const grant = await act('machines.access.grant.set',
+      { ...plainMachine.target, principal, level: 'view' }, undefined, custodianClient, plainMachine);
+    expect(grant, JSON.stringify(grant)).toMatchObject({ kind: 'saved' });
+    const privateSelection = await selectProviderModel('pc_custodian_review_fixture', 'custodian-deepseek-flash',
+      'https://custodian-provider.invalid/v1', custodianClient, plainMachine);
+    await custodianClient.close();
+    ui = undefined;
+    const memberClient = ui = await connectPlainClient(member);
+    const access = await act('machines.access.grants.list', { ...plainMachine.target, includeAccessClass: true },
+      undefined, memberClient, plainMachine);
+    const grantedAccess = MachineAccessGrantsListResponseV1Schema.parse(access);
+    expect(grantedAccess, JSON.stringify(access)).toMatchObject({
+      access: { custodian: { accountId: custodianAccountId }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+    });
+
+    const refusedResult = await continueUiRequesterMachineFirstFullUse({
+      serverId: memberClient.serverId, machineId: plainMachine.target.machineId, memberAccountId,
+      owner: grantedAccess.custodian.displayName || custodianAccountId,
+    }, () =>
+      execute('session.spawn_new', { ...launchFor(plainMachine), modelSelection: privateSelection },
+        undefined, memberClient, plainMachine));
+    const refused = SessionSpawnNewActionResultV1Schema.parse(refusedResult.ok ? refusedResult.result : refusedResult.details);
+    expect(refused, JSON.stringify(refused)).toMatchObject({ type: 'error', providerError: { code: 'provider_connection_not_found' } });
+    expect(await openedModels()).toEqual([ordinaryOpen, ownerOpen, ownerOpen]);
+  }, 0);
 });

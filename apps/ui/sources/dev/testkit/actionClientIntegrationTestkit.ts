@@ -1,4 +1,4 @@
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 import { Modal } from '@/modal';
 import { createModalModuleMock } from './mocks/modal';
 import { installNativeRuntimeFetchBoundary } from './harness/nativeRuntimeFetch';
@@ -112,6 +112,53 @@ export function installPersonTransientConfirmationBoundary(): () => void {
     const show = vi.spyOn(Modal, 'show').mockImplementation(boundary.module.Modal.show);
     const restoreTransfer = installNativeRuntimeFetchBoundary();
     return () => { restoreTransfer(); show.mockRestore(); };
+}
+
+/**
+ * Answer the first Full-use disclosure at the native alert boundary used by the headless client.
+ * The actual disclosure callback and Account notice write still go through their owners.
+ */
+export async function continueUiRequesterMachineFirstFullUse<T>(
+    expected: Readonly<{ serverId: string; machineId: string; memberAccountId: string; owner: string }>,
+    execute: () => Promise<T>,
+): Promise<T> {
+    const [{ Alert }, { t }, { resolveServerScopedMachine }, { keepHyphenatedNameTogether, readDisplayedMachineName }] = await Promise.all([
+        import('react-native'), import('@/text'), import('@/sync/domains/machines/resolveServerScopedMachine'),
+        import('@/utils/sessions/machineDisplayNames'),
+    ]);
+    const alert = vi.spyOn(Alert, 'alert').mockImplementation((title, body, buttons) => {
+        const record = resolveServerScopedMachine(storage.getState(), expected.serverId, expected.machineId);
+        const machine = keepHyphenatedNameTogether(readDisplayedMachineName(record) ?? expected.machineId);
+        expect(title).toBe(t('machines.sharing.accessClass.firstUseTitle', { owner: expected.owner }));
+        expect(body).toBe(t('machines.sharing.accessClass.firstUseBody', { owner: expected.owner, machine }));
+        const proceed = buttons?.find(button => button.text === t('machines.sharing.accessClass.firstUseContinue'));
+        if (!proceed?.onPress) throw new Error('Expected the requester Machine Full-use disclosure');
+        proceed.onPress();
+    });
+    let result: T;
+    try {
+        result = await execute();
+        expect(alert).toHaveBeenCalledTimes(1);
+    } finally {
+        alert.mockRestore();
+    }
+
+    const [{ captureLazyActionAccountContext }, { createAccountKvJsonTransport }, { requesterMachineNoticeKey }] = await Promise.all([
+        import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/account/accountKvJsonTransport'),
+        import('@happier-dev/protocol/machines/managed/requesterMachineNotice'),
+    ]);
+    const account = await captureLazyActionAccountContext(expected.serverId);
+    try {
+        expect(account.accountId).toBe(expected.memberAccountId);
+        const notice = await createAccountKvJsonTransport({
+            credentials: account.credentials, request: account.request, shouldContinue: account.accountLifetime.isCurrent,
+            key: requesterMachineNoticeKey(expected.machineId),
+        }).read();
+        expect(notice.value).toBe(true);
+    } finally {
+        account.dispose();
+    }
+    return result;
 }
 
 export const pressUiEnvironmentDatabaseAction: typeof import('./actionClientIntegrationTestkit.d.mts').pressUiEnvironmentDatabaseAction =

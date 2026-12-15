@@ -28,7 +28,6 @@ import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSess
 import type {
   AccountSettings,
   AgentExecutionTargetV1,
-  AgentProviderBindingLaunchMaterializationV1,
   BackendTargetRefV2,
   BackendTargetRefV2Input,
   ProviderBoundModelRef,
@@ -41,7 +40,6 @@ import type {
 } from '@happier-dev/protocol';
 import type {
   AgentSessionHostServices,
-  AgentSessionProviderBinding,
   AgentSessionModelsSource,
   AgentSessionModesSource,
   AgentSessionRuntime,
@@ -272,7 +270,9 @@ import {
   isAgentNativeResumeIdentityMismatchError,
 } from '@/session/agentTransition/agentNativeReturn';
 import {
+  assertProviderBindingHandoffMatchesSelection,
   consumeProviderBindingLaunchHandoffFromEnvironments,
+  providerBindingLaunchFailure,
   type ProviderBindingLaunchHandoffV1,
 } from '@/plugins/runtime/providerBindings/handoff';
 import { logger } from '@/ui/logger';
@@ -628,8 +628,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   accountSettingsAuthority?: HostSessionRuntimeAuthority['scope'];
   /** Explicit runtime credential reader for scoped compositions; ordinary hosts use their existing persistence reader. */
   readCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
-  providerBindingMaterialization?: AgentProviderBindingLaunchMaterializationV1;
-  providerBinding?: AgentSessionProviderBinding;
+  providerBindingLaunchHandoff?: ProviderBindingLaunchHandoffV1;
   /** True only for the exact matching local cross-agent native-return record. */
   strictNativeResumeIdentity?: boolean;
   pendingQueueDeliveryTiming?: AccountSettings['sessionPendingQueueDeliveryTiming'];
@@ -1038,40 +1037,6 @@ function readPersistedTakeoverAdmission(
   }
 }
 
-function assertProviderBindingHandoffMatchesSelection(input: Readonly<{
-  selection: ProviderBoundModelRef;
-  connectedAccountSelection?: ConnectedAccountSessionModelRefV2;
-  handoff: ProviderBindingLaunchHandoffV1;
-}>): void {
-  if (input.handoff.providerBinding) {
-    if (!areConnectedAccountSessionModelRefsEqual(input.connectedAccountSelection, input.handoff.selection)) {
-      throw new Error('Provider binding handoff model does not match the selected model');
-    }
-    return;
-  }
-  if (input.connectedAccountSelection) {
-    throw new Error('Provider binding handoff model does not match the selected model');
-  }
-  const connectionId = input.selection.providerConnectionId;
-  if (connectionId === null) {
-    throw new Error('Native model selection cannot include a provider binding handoff');
-  }
-  const binding = input.handoff.sessionBindingMetadata;
-  const model = binding.model;
-  if (
-    binding.connectionId !== connectionId
-    || model === undefined
-  ) {
-    throw new Error('Provider-bound model selection requires a validated provider binding handoff');
-  }
-  if (model.id !== input.selection.modelId) {
-    throw new Error('Provider binding handoff model does not match the selected model');
-  }
-  if (input.handoff.materialization.kind !== binding.materialization) {
-    throw new Error('Provider binding handoff materialization does not match its session metadata');
-  }
-}
-
 /**
  * Run one Session. The process hosting it may host others; this Session's
  * environment, owner tag and fatal errors stay in its own scope.
@@ -1266,33 +1231,15 @@ async function runHostedSessionRuntime(
   const launchConnectedAccountSelection = runtimeOpts.modelSelection?.v === 2
     && runtimeOpts.modelSelection.ref.source === 'connected_account' ? runtimeOpts.modelSelection.ref : undefined;
   const selectedProviderConnectionId = launchModelRef?.providerConnectionId;
-  if (
-    (selectedProviderConnectionId || launchConnectedAccountSelection)
-    && !hasLateEnvironmentAdmission
-  ) {
-    if (!providerBindingHandoff) {
-      throw new Error('Provider-bound model selection requires a validated provider binding handoff');
-    }
+  if (providerBindingHandoff) {
     assertProviderBindingHandoffMatchesSelection({
-      selection: launchModelRef!,
+      selection: launchModelRef,
       connectedAccountSelection: launchConnectedAccountSelection,
       handoff: providerBindingHandoff,
     });
-  } else if (
-    (selectedProviderConnectionId === null
-      || selectedProviderConnectionId === undefined)
-    && providerBindingHandoff
-  ) {
-    if (!runtimeOpts.modelSelection) {
-      throw new Error('Native model selection cannot include a provider binding handoff');
-    }
-    assertProviderBindingHandoffMatchesSelection({
-      selection: launchModelRef!,
-      connectedAccountSelection: launchConnectedAccountSelection,
-      handoff: providerBindingHandoff,
-    });
+  } else if ((selectedProviderConnectionId || launchConnectedAccountSelection) && !hasLateEnvironmentAdmission) {
+    throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound model selection requires a validated provider binding handoff');
   }
-  const providerBindingMaterialization = providerBindingHandoff?.materialization;
   const providerBindingMetadataUpdate = providerBindingHandoff?.sessionBindingMetadata
     ?? (launchModelRef?.providerConnectionId === null ? null : undefined);
   let disposeAgentSessionRealtimeVoiceRpc: (() => void) | null = null;
@@ -3463,8 +3410,7 @@ async function runHostedSessionRuntime(
     ...(runtimeAuthority.scope === 'session'
       ? { readCredentials: async () => runtimeAuthority.sessionCredentials }
       : {}),
-    ...(providerBindingMaterialization ? { providerBindingMaterialization } : {}),
-    ...(providerBindingHandoff?.providerBinding ? { providerBinding: providerBindingHandoff.providerBinding } : {}),
+    ...(providerBindingHandoff ? { providerBindingLaunchHandoff: providerBindingHandoff } : {}),
     ...(isTrackedNativeReturn ? { strictNativeResumeIdentity: true } : {}),
     pendingQueueDeliveryTiming,
     permissionHandler,
@@ -3669,7 +3615,7 @@ async function runHostedSessionRuntime(
       handoff: activeProviderBindingHandoff,
     });
   } else if (initialActiveSelection.providerConnectionId !== null || initialConnectedAccountSelection) {
-    throw new Error('Provider-bound model selection requires a validated provider binding handoff');
+    throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound model selection requires a validated provider binding handoff');
   }
   const initialActiveTargetBasis: AuthorizedSessionModelTransitionTarget = {
     selection: initialActiveSelection,

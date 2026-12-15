@@ -953,11 +953,13 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (error instanceof WorkflowSessionCompositionError && isActionOutcomeUnknownErrorCodeV1(error.code)) {
         return { kind: 'outcome_uncertain', code: error.code };
       }
-      if (error instanceof WorkflowSessionCompositionError) return { kind: workflowRuntimeFailureKind(error.runtimeIssueV1), code: error.code,
+      if (error instanceof WorkflowSessionCompositionError) return projectWorkflowSessionReviewResult(params, {
+        kind: workflowRuntimeFailureKind(error.runtimeIssueV1), code: error.code,
         ...(error.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}),
         ...(error.failureCause ? { failureCause: error.failureCause } : {}),
         ...(error.details ? { reasonDetails: error.details } : {}),
-        ...(error.message === error.code ? {} : { message: error.message }) };
+        ...(error.message === error.code ? {} : { message: error.message }),
+      });
       throw error;
     }
     if (prepared.inputPath === 'origin_session' && prepared.existing && onOriginInputOffered) {

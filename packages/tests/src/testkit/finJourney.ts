@@ -16,9 +16,10 @@ import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { signPluginInstallationPublisherHeader } from '../../../../apps/cli/src/plugins/installations/publisherProof';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth } from './auth';
+import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth, type TestSigningAuth } from './auth';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from './cliAuth';
 import { startTestDaemon, type StartedDaemon } from './daemon/daemon';
+import { enrollProjectDaemonHome } from './daemon/projectDaemon';
 import { fakeClaudeFixturePath } from './fakeClaude';
 import { fetchJson } from './http';
 import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
@@ -74,7 +75,10 @@ export async function startFinJourneyFixture(params: Readonly<{
         },
       };
     }
-    async function enrollDaemon(account: Pick<Awaited<ReturnType<typeof createAccount>>, 'name' | 'auth'>, options: Readonly<{
+    type DaemonAccount =
+      | Pick<Awaited<ReturnType<typeof createAccount>>, 'name' | 'auth'>
+      | Readonly<{ name: string; auth: TestSigningAuth; mode: 'plain' }>;
+    async function enrollDaemon(account: DaemonAccount, options: Readonly<{
       env?: Record<string, string | undefined>;
       prepareHome?: (homeDir: string) => Promise<void>;
       credentialMode?: Parameters<typeof seedCliAuthForTestAccount>[0]['mode'];
@@ -87,6 +91,10 @@ export async function startFinJourneyFixture(params: Readonly<{
       await Promise.all([mkdir(workspaceDir, { recursive: true }), mkdir(claudeConfigDir, { recursive: true })]);
       await options.prepareHome?.(homeDir);
       const enrollment = await (async () => {
+        if ('mode' in account) {
+          return await enrollProjectDaemonHome({ serverUrl: server.baseUrl, serverId, sourceOptions,
+            account: { auth: account.auth, uiCredentials: { token: account.auth.token } }, testDir: directory, homeDir });
+        }
         if (!options.recoverMachineContentRoot) {
           return await seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: server.baseUrl, auth: account.auth,
             mode: options.credentialMode ?? 'dataKey' });

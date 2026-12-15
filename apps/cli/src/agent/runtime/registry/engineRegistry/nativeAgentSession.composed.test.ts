@@ -497,9 +497,11 @@ function externalProviderBindingMetadata(
     connectionId: string,
     modelId: string,
     agentTargetKey: `backend:${string}`,
+    materialization: 'engineConfig' | 'configFile' = 'engineConfig',
 ) {
     return {
         ...providerBindingMetadata(connectionId, modelId),
+        materialization,
         contributionKey: 'plugin.openrouter/openrouter',
         adapterBindingKey: 'openrouter',
         runtimeBindingBasis: {
@@ -517,7 +519,7 @@ function externalProviderBindingMetadata(
             runtimeCredentialTransport: null,
             prepared: {
                 v: 1 as const,
-                materialization: 'engineConfig' as const,
+                materialization,
                 adapterBindingKey: 'openrouter',
             },
             adapterVersion: 1,
@@ -538,7 +540,7 @@ function externalProviderBindingMetadata(
                     suppressConnectedServiceIds: [],
                     ownedEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY'],
                 },
-                materialization: 'engineConfig' as const,
+                materialization,
                 applyPolicy: 'live' as const,
                 supportsFreeformModelIds: true,
             },
@@ -3671,6 +3673,7 @@ describe('native Agent session host adapter', () => {
             'pc_retained',
             'retained-model',
             agentTargetKey,
+            'configFile',
         );
         const contributions = {
             backend: {
@@ -8334,19 +8337,14 @@ describe('native Agent session host adapter', () => {
 
         const created = await plan.config.createSessionRuntime({
             directory: '/tmp/acme-provider-bound-agent',
-            metadata: {
-                providerBindingV1: externalProviderBindingMetadata(
-                    'pc_work',
-                    'provider-model-exact',
-                    `backend:${agentId}`,
-                ),
-            },
+            metadata: {},
             machineId: 'machine-1',
             session: createNativeSessionClientTestPort('session-provider-bound'),
             transcriptSession: {},
             messageBuffer: {},
             mcpServers: {},
-            providerBindingMaterialization: materialization,
+            providerBindingLaunchHandoff: { v: 1, materialization,
+                sessionBindingMetadata: externalProviderBindingMetadata('pc_work', 'provider-model-exact', `backend:${agentId}`) },
             permissionHandler: {},
             getPermissionMode: () => 'default',
             setThinking: () => undefined,
@@ -8547,11 +8545,6 @@ describe('native Agent session host adapter', () => {
     it.each([true, false])('defers runner-managed Provider materialization until custody preparation (late environment: %s)', async (hasLateEnvironment) => {
         const agentId = 'acme-runner-late-provider-agent';
         const contributions = createExternalContributionFixtures(agentId);
-        const metadata = managedProviderBindingMetadata(
-            'pc_public_late',
-            'provider-model-public-late',
-            `backend:${agentId}`,
-        );
         const events: string[] = [];
         const expectedFailure = new Error(
             'fixture-managed-provider-prepare-stop',
@@ -8590,6 +8583,7 @@ describe('native Agent session host adapter', () => {
             sessionInput: buildPluginSessionBindingInput({
                 credentials,
                 directory: '/tmp/acme-runner-late-provider-agent',
+                startedBy: 'daemon',
                 backendTarget: { kind: 'backend', backendId: agentId },
                 modelSelection: {
                     v: 1,
@@ -8628,7 +8622,7 @@ describe('native Agent session host adapter', () => {
 
         await expect(plan.config.createSessionRuntime({
             directory: '/tmp/acme-runner-late-provider-agent',
-            metadata: { providerBindingV1: metadata },
+            metadata: {},
             machineId: 'machine-1',
             session,
             transcriptSession: {},
@@ -8829,7 +8823,8 @@ describe('native Agent session host adapter', () => {
         const created = await plan.config.createSessionRuntime({
             directory: '/tmp/acme-runner-public-provider-agent',
             metadata: { providerBindingV1: metadata },
-            providerBindingMaterialization: { v: 1, kind: 'spawnEnv' },
+            providerBindingLaunchHandoff: { v: 1, materialization: { v: 1, kind: 'spawnEnv' },
+                sessionBindingMetadata: metadata },
             machineId: 'machine-1',
             session,
             transcriptSession: {},
@@ -8991,7 +8986,9 @@ describe('native Agent session host adapter', () => {
         const created = await plan.config.createSessionRuntime({
             directory: '/tmp/acme-runner-direct-provider-agent',
             metadata: { providerBindingV1: metadata },
-            ...(handoffPhase === 'early' ? { providerBindingMaterialization: materialization } : {}),
+            ...(handoffPhase === 'early' ? {
+                providerBindingLaunchHandoff: { v: 1, materialization, sessionBindingMetadata: metadata },
+            } : {}),
             machineId: 'machine-1',
             session: createNativeSessionClientTestPort(
                 'session-runner-direct-provider',
@@ -9136,12 +9133,17 @@ describe('native Agent session host adapter', () => {
             transcriptSession: {},
             messageBuffer: {},
             mcpServers: {},
-            providerBindingMaterialization: materialization,
+            ...(materialization ? { providerBindingLaunchHandoff: { v: 1, materialization,
+                sessionBindingMetadata: externalProviderBindingMetadata('pc_work', 'pairing-model', `backend:${agentId}`) } } : {}),
             permissionHandler: {},
             getPermissionMode: () => 'default',
             setThinking: () => undefined,
             memoryRecallGuidanceEnabled: false,
-        } as never)).rejects.toThrow(expectedError);
+        } as never)).rejects.toMatchObject({
+            message: expectedError,
+            failureCause: { phase: 'client_start', failureReason: 'session_configuration_invalid',
+                code: materialization ? 'provider_binding_changed' : 'provider_materialization_failed' },
+        });
 
         expect(open).not.toHaveBeenCalled();
     });
@@ -9196,18 +9198,14 @@ describe('native Agent session host adapter', () => {
                         modelId: 'attached-provider-model',
                     },
                 },
-                providerBindingV1: externalProviderBindingMetadata(
-                    'pc_attached',
-                    'attached-provider-model',
-                    `backend:${agentId}`,
-                ),
             },
             machineId: 'machine-1',
             session: createNativeSessionClientTestPort('session-attached-provider'),
             transcriptSession: {},
             messageBuffer: {},
             mcpServers: {},
-            providerBindingMaterialization: materialization,
+            providerBindingLaunchHandoff: { v: 1, materialization,
+                sessionBindingMetadata: externalProviderBindingMetadata('pc_attached', 'attached-provider-model', `backend:${agentId}`) },
             permissionHandler: {},
             getPermissionMode: () => 'default',
             setThinking: () => undefined,
@@ -9298,12 +9296,15 @@ describe('native Agent session host adapter', () => {
             transcriptSession: {},
             messageBuffer: {},
             mcpServers: {},
-            providerBindingMaterialization: materialization,
+            providerBindingLaunchHandoff: { v: 1, materialization,
+                sessionBindingMetadata: externalProviderBindingMetadata('pc_launch_b', 'launch-model-b', `backend:${agentId}`) },
             permissionHandler: {},
             getPermissionMode: () => 'default',
             setThinking: () => undefined,
             memoryRecallGuidanceEnabled: false,
-        } as never)).rejects.toThrow('Attached Provider model selection does not match launch binding');
+        } as never)).rejects.toMatchObject({
+            failureCause: { phase: 'client_start', failureReason: 'session_configuration_invalid', code: 'provider_binding_changed' },
+        });
 
         expect(createInvocationServices).not.toHaveBeenCalled();
         expect(open).not.toHaveBeenCalled();

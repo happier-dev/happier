@@ -15,6 +15,11 @@ export function installBundledPluginUiArtifactsForTests(artifacts: BundledPlugin
 export function installBundledPluginUiDeclarationsForTests(declarations: readonly PluginHostBundledUiDeclaration[]): () => void;
 export function installPersonTransientConfirmationBoundary(): () => void;
 
+export function continueUiRequesterMachineFirstFullUse<T>(
+    expected: Readonly<{ serverId: string; machineId: string; memberAccountId: string; owner: string }>,
+    execute: () => Promise<T>,
+): Promise<T>;
+
 export function pressUiEnvironmentDatabaseAction(params: Readonly<{
     target: Extract<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiSurfaceTargetV1, { kind: 'deploymentEnvironment' }>;
     action: PluginContributionIdentityV1;

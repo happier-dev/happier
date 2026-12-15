@@ -46,7 +46,7 @@ import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/s
 import { UsageRequestAttributionSchema, type UsageRequestAttribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { DiscussionAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
-import { applySessionProviderBindingMetadataV1, projectAgentSessionProviderBindingV1, readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { ExternalSessionsAgentIdSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { materializeSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readLeadingSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
@@ -262,8 +262,10 @@ import {
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import {
+    assertProviderBindingHandoffMatchesSelection,
     consumeProviderBindingLaunchHandoffFromEnvironments,
     HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY,
+    providerBindingLaunchFailure,
 } from '@/plugins/runtime/providerBindings/handoff';
 import type {
     ProviderBindingLaunchHandoffV1,
@@ -1187,17 +1189,29 @@ function isHostOwnedToolTraceEnvironmentKey(key: string): boolean {
         || key === 'HAPPIER_STACK_TOOL_TRACE_FILE';
 }
 
+function assertNativeProviderHandoffMatchesModel(
+    handoff: ProviderBindingLaunchHandoffV1,
+    modelSelection: PluginSessionBindingInput['runtimePreferences']['modelSelection'],
+): void {
+    assertProviderBindingHandoffMatchesSelection({
+        handoff,
+        selection: modelSelection && { providerConnectionId: readSessionModelSelectionProviderConnectionId(modelSelection),
+            modelId: modelSelection.ref.modelId },
+        connectedAccountSelection: modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account'
+            ? modelSelection.ref : undefined,
+    });
+}
+
 function buildNativeAgentSessionOpenInputs(
     agentId: string,
     input: PluginSessionBindingInput,
     metadata: Readonly<Record<string, unknown>>,
-    providerBindingMaterialization: HostSessionRuntimeFactoryParams['providerBindingMaterialization'],
+    providerBindingHandoff: ProviderBindingLaunchHandoffV1 | undefined,
     hostPermissionMode: string,
     getWorkspaceWrites: (() => 'allow' | 'deny' | undefined) | undefined,
     buildOptions: Readonly<{
         runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];
         allowPendingProviderBinding?: boolean;
-        providerBinding?: HostSessionRuntimeFactoryParams['providerBinding'];
         admittedPermissionIntent?: AgentSessionConfigurationSnapshot['permissionIntent'];
         sessionConnectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
         idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
@@ -1239,13 +1253,9 @@ function buildNativeAgentSessionOpenInputs(
         ? { ...modelSelection.ref, providerConnectionId: readSessionModelSelectionProviderConnectionId(modelSelection) }
         : undefined;
     const providerConnectionId = modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
-    const providerBindingMetadata = readSessionProviderBindingMetadataV1(metadata);
-    const providerModelOptions = buildOptions.providerBinding?.model.modelOptions
-        ?? (providerConnectionId !== null
-            && providerBindingMetadata?.connectionId === providerConnectionId
-            && providerBindingMetadata.model?.id === configurationModelSelection?.modelId
-            ? providerBindingMetadata.model?.modelOptions
-            : undefined);
+    const admittedBinding = providerBindingHandoff?.providerBinding;
+    const providerModelOptions = admittedBinding?.model.modelOptions
+        ?? providerBindingHandoff?.sessionBindingMetadata?.model?.modelOptions;
     const workspaceWrites = getWorkspaceWrites ? getWorkspaceWrites() : readSessionWorkspaceWritesV1(metadata);
     const controllerToolPolicy = readSessionTargetWorkspacePlacement(sessionProcessEnvironment())?.controllerWorkspace?.toolPolicy;
     const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({
@@ -1294,8 +1304,8 @@ function buildNativeAgentSessionOpenInputs(
         ))
         : undefined;
     if (providerConnectionId === null) {
-        if (providerBindingMaterialization !== undefined && !buildOptions.providerBinding) {
-            throw new Error('Native model selection cannot include Provider binding materialization');
+        if (providerBindingHandoff && !admittedBinding) {
+            throw providerBindingLaunchFailure('provider_binding_changed', 'Native model selection cannot include Provider binding materialization');
         }
         return Object.freeze({
             sessionDirectoryKind,
@@ -1303,12 +1313,12 @@ function buildNativeAgentSessionOpenInputs(
             ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
             configuration,
             stateSharing,
-            ...(buildOptions.providerBinding ? { providerBinding: buildOptions.providerBinding } : {}),
+            ...(admittedBinding ? { providerBinding: admittedBinding } : {}),
             ...(buildOptions.idleCompaction ? { idleCompaction: buildOptions.idleCompaction } : {}),
             ...(connectedAccounts ? { connectedAccounts } : {}),
         });
     }
-    if (providerBindingMaterialization === undefined) {
+    if (!providerBindingHandoff) {
         if (buildOptions.allowPendingProviderBinding === true) {
             return Object.freeze({
                 sessionDirectoryKind,
@@ -1320,24 +1330,18 @@ function buildNativeAgentSessionOpenInputs(
                 ...(connectedAccounts ? { connectedAccounts } : {}),
             });
         }
-        throw new Error('Provider-bound native Agent session requires Provider binding materialization');
+        throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound native Agent session requires Provider binding materialization');
     }
-    if (!modelSelection) {
-        throw new Error('Provider-bound native Agent session requires an exact model selection');
-    }
-    if (
-        !providerBindingMetadata?.model
-        || providerBindingMetadata.connectionId !== providerConnectionId
-        || providerBindingMetadata.model.id !== modelSelection.ref.modelId
-    ) {
-        throw new Error('Provider-bound native Agent session requires the exact launch model descriptor');
+    const providerBindingMetadata = providerBindingHandoff.sessionBindingMetadata;
+    if (!providerBindingMetadata) {
+        throw providerBindingLaunchFailure('provider_binding_changed', 'Provider binding handoff model does not match the selected model');
     }
     if (
         launchModelSelection?.ref.agentTargetKey !== modelSelection?.ref.agentTargetKey
         || (launchModelSelection ? readSessionModelSelectionProviderConnectionId(launchModelSelection) : null) !== providerConnectionId
         || launchModelSelection?.ref.modelId !== modelSelection?.ref.modelId
     ) {
-        throw new Error('Attached Provider model selection does not match launch binding');
+        throw providerBindingLaunchFailure('provider_binding_changed', 'Attached Provider model selection does not match launch binding');
     }
     return Object.freeze({
         sessionDirectoryKind,
@@ -1349,7 +1353,7 @@ function buildNativeAgentSessionOpenInputs(
         ...(connectedAccounts ? { connectedAccounts } : {}),
         providerBinding: projectAgentSessionProviderBindingV1({
             metadata: providerBindingMetadata,
-            materialization: providerBindingMaterialization,
+            materialization: providerBindingHandoff.materialization,
         }),
     });
 }
@@ -4901,8 +4905,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 metadata: hostRuntimeParams.metadata,
             });
             let openInputs: ReturnType<typeof buildNativeAgentSessionOpenInputs>;
-            const resolveLateEnvironment =
-                params.sessionInput.bootstrap.resolveLateEnvironment;
             let resolvedLateEnvironmentValues:
                 Readonly<Record<string, string>> | null = null;
             let resolvedLateLaunchSecretValues: readonly string[] = [];
@@ -4920,20 +4922,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     Readonly<Record<string, string>>) | null = null;
             const selectedProviderConnectionId =
                 modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
-            const authoritativeProviderBindingMetadata =
-                readSessionProviderBindingMetadataV1(
-                    hostRuntimeParams.metadata,
-                );
-            // A fresh daemon child has no early handoff to seed metadata.
-            // Its existing daemon producer must supply the exact binding after Session ACK.
-            const useRunnerManagedProviderBinding =
-                selectedProviderConnectionId !== null
-                && (authoritativeProviderBindingMetadata
-                    ?.runtimeBindingBasis?.deployment.kind === 'managedLocal'
-                    || (params.sessionInput.bootstrap.source === 'daemon'
-                        && authoritativeProviderBindingMetadata === null
-                        && hostRuntimeParams.providerBindingMaterialization === undefined
-                        && params.prepareManagedProviderBinding !== undefined));
+            const earlyProviderBindingHandoff = hostRuntimeParams.providerBindingLaunchHandoff;
+            let useRunnerManagedProviderBinding = false;
             const cleanupLateProviderBindingMaterialization = () => {
                 const cleanup = lateProviderBindingMaterializationCleanup;
                 lateProviderBindingMaterializationCleanup = null;
@@ -4971,51 +4961,22 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     }) : null);
                 }
                 recordOpenPhase('startup_prompt_plan');
-                openInputs = buildNativeAgentSessionOpenInputs(
-                    identity.agentId,
-                    sessionInput,
-                    hostRuntimeParams.metadata,
-                    useRunnerManagedProviderBinding
-                        ? undefined
-                        : hostRuntimeParams.providerBindingMaterialization,
-                    hostRuntimeParams.getPermissionMode(),
-                    hostRuntimeParams.getWorkspaceWrites,
-                    { runtimeDescriptorV1, idleCompaction, admittedPermissionIntent, providerBinding: hostRuntimeParams.providerBinding,
-                        allowPendingProviderBinding: resolveLateEnvironment !== undefined
-                        || (useRunnerManagedProviderBinding && params.prepareManagedProviderBinding !== undefined) },
-                );
-                if (
-                    selectedProviderConnectionId !== null
-                    && (
-                        authoritativeProviderBindingMetadata
-                            ? authoritativeProviderBindingMetadata.connectionId !== selectedProviderConnectionId
-                            : !useRunnerManagedProviderBinding
-                    )
-                ) {
-                    throw new Error(
-                        'Provider-bound model selection requires exact authoritative Provider binding metadata',
-                    );
+                const lateEnvironment = resolvedLateEnvironment && { ...resolvedLateEnvironment.environmentVariables };
+                const privateProviderBindingHandoff = lateEnvironment
+                    ? consumeProviderBindingLaunchHandoffFromEnvironments([lateEnvironment]) : undefined;
+                const launchHandoff = privateProviderBindingHandoff ?? earlyProviderBindingHandoff;
+                // The admitted deployment chooses runner custody. A daemon
+                // child without a handoff gets its existing post-ACK admission.
+                useRunnerManagedProviderBinding = selectedProviderConnectionId !== null
+                    && (launchHandoff?.sessionBindingMetadata?.runtimeBindingBasis?.deployment.kind === 'managedLocal'
+                        || (!launchHandoff && params.sessionInput.bootstrap.source === 'daemon'
+                            && params.prepareManagedProviderBinding !== undefined));
+                if (useRunnerManagedProviderBinding && !params.prepareManagedProviderBinding) {
+                    throw providerBindingLaunchFailure('provider_materialization_failed', 'Managed Provider binding requires runner custody preparation');
                 }
-                if (
-                    useRunnerManagedProviderBinding
-                    && !params.prepareManagedProviderBinding
-                ) {
-                    throw new Error(
-                        'Managed Provider binding requires runner custody preparation',
-                    );
-                }
-                if (resolvedLateEnvironment) {
-                    const lateEnvironment = {
-                        ...resolvedLateEnvironment.environmentVariables,
-                    };
-                    const privateProviderBindingHandoff =
-                        consumeProviderBindingLaunchHandoffFromEnvironments([
-                            lateEnvironment,
-                        ]);
-                    const providerBindingHandoff =
-                        useRunnerManagedProviderBinding
-                            ? null
-                            : privateProviderBindingHandoff;
+                let sessionInputForOpen = sessionInput;
+                if (resolvedLateEnvironment && lateEnvironment) {
+                    const providerBindingHandoff = useRunnerManagedProviderBinding ? undefined : privateProviderBindingHandoff;
                     if (
                         useRunnerManagedProviderBinding
                         && privateProviderBindingHandoff
@@ -5056,30 +5017,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             );
                         }
                     }
-                    if (
-                        selectedProviderConnectionId !== null
-                        && !useRunnerManagedProviderBinding
-                        && (
-                            providerBindingHandoff
-                                ? providerBindingHandoff.sessionBindingMetadata === undefined
-                                    || providerBindingHandoff.sessionBindingMetadata.connectionId !== selectedProviderConnectionId
-                                : hostRuntimeParams.providerBindingMaterialization === undefined
-                        )
-                    ) {
-                        throw new Error(
-                            'Provider-bound model selection requires a validated late provider binding handoff',
-                        );
+                    if (providerBindingHandoff) {
+                        assertNativeProviderHandoffMatchesModel(providerBindingHandoff, sessionInput.runtimePreferences.modelSelection);
                     }
-                    if (
-                        selectedProviderConnectionId === null
-                        && providerBindingHandoff
-                        && !('providerBinding' in providerBindingHandoff)
-                    ) {
-                        throw new Error(
-                            'Native model selection cannot include a late provider binding handoff',
-                        );
-                    }
-                    const lateInput: PluginSessionBindingInput = Object.freeze({
+                    sessionInputForOpen = Object.freeze({
                         ...sessionInput,
                         bootstrap: Object.freeze({
                             ...params.sessionInput.bootstrap,
@@ -5098,39 +5039,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             ),
                         }),
                     });
-                    const metadataForOpen = providerBindingHandoff?.sessionBindingMetadata !== undefined
-                        ? applySessionProviderBindingMetadataV1(
-                            hostRuntimeParams.metadata,
-                            providerBindingHandoff.sessionBindingMetadata,
-                        )
-                        : hostRuntimeParams.metadata;
-                    openInputs = buildNativeAgentSessionOpenInputs(
-                        identity.agentId,
-                        lateInput,
-                        metadataForOpen,
-                        providerBindingHandoff?.materialization
-                            ?? (useRunnerManagedProviderBinding
-                                ? undefined
-                                : hostRuntimeParams.providerBindingMaterialization),
-                        hostRuntimeParams.getPermissionMode(),
-                        hostRuntimeParams.getWorkspaceWrites,
-                        {
-                            runtimeDescriptorV1,
-                            idleCompaction,
-                            admittedPermissionIntent,
-                            providerBinding: providerBindingHandoff && 'providerBinding' in providerBindingHandoff
-                                ? providerBindingHandoff.providerBinding
-                                : hostRuntimeParams.providerBinding,
-                            allowPendingProviderBinding:
-                                useRunnerManagedProviderBinding,
-                            ...(resolvedLateEnvironment.sessionConnectedAccounts
-                                ? {
-                                    sessionConnectedAccounts:
-                                        resolvedLateEnvironment.sessionConnectedAccounts,
-                                }
-                                : {}),
-                        },
-                    );
                     resolvedLateEnvironmentValues =
                         Object.freeze(lateEnvironment);
                     const sensitiveEnvironmentVariableNames = resolvedLateEnvironment.sensitiveEnvironmentVariableNames;
@@ -5150,9 +5058,19 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ];
                     resolvedLateSessionConnectedAccounts =
                         resolvedLateEnvironment.sessionConnectedAccounts;
-                    resolvedLateProviderBindingHandoff =
-                        providerBindingHandoff;
+                    resolvedLateProviderBindingHandoff = providerBindingHandoff;
                 }
+                openInputs = buildNativeAgentSessionOpenInputs(
+                    identity.agentId,
+                    sessionInputForOpen,
+                    hostRuntimeParams.metadata,
+                    useRunnerManagedProviderBinding ? undefined : launchHandoff,
+                    hostRuntimeParams.getPermissionMode(),
+                    hostRuntimeParams.getWorkspaceWrites,
+                    { runtimeDescriptorV1, idleCompaction, admittedPermissionIntent,
+                        allowPendingProviderBinding: useRunnerManagedProviderBinding,
+                        ...(resolvedLateSessionConnectedAccounts ? { sessionConnectedAccounts: resolvedLateSessionConnectedAccounts } : {}) },
+                );
             } catch (error) {
                 ownedAbortController.abort(error);
                 await params.retireRuntimeSource?.().catch(() => undefined);
@@ -5589,89 +5507,64 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         readActiveTurnAdmissionWitness: () =>
                             readActiveTurnAdmissionWitness(),
                     }));
-                const providerConnectionId =
-                    selectedProviderConnectionId;
-                if (
-                    providerConnectionId !== null
-                    && (
-                        !publicBinding
-                        || publicBinding.handoff.sessionBindingMetadata === undefined
-                        || publicBinding.handoff.sessionBindingMetadata.connectionId
-                            !== providerConnectionId
-                    )
-                ) {
-                    throw new Error(
-                        'Provider-bound model selection requires the exact public managed Provider binding',
-                    );
+                if (!publicBinding) {
+                    throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound model selection requires the exact public managed Provider binding');
                 }
-                if (providerConnectionId === null && publicBinding) {
-                    publicBinding.cleanup?.();
-                    throw new Error(
-                        'Native model selection cannot include a public managed Provider binding',
-                    );
-                }
-                if (publicBinding?.handoff.sessionBindingMetadata !== undefined) {
-                    transformAgentChildLaunchEnvironment =
-                        publicBinding
-                            .transformAgentChildLaunchEnvironment;
-                    const lateEnvironment = {
-                        ...(resolvedLateEnvironmentValues ?? {}),
-                    };
-                    for (const entry of publicBinding.environmentOverlay) {
-                        if (entry.value === null) {
-                            delete lateEnvironment[entry.name];
-                        } else {
-                            lateEnvironment[entry.name] = entry.value;
-                        }
+                lateProviderBindingMaterializationCleanup = publicBinding.cleanup;
+                assertNativeProviderHandoffMatchesModel(publicBinding.handoff, modelSelection);
+                transformAgentChildLaunchEnvironment =
+                    publicBinding
+                        .transformAgentChildLaunchEnvironment;
+                const lateEnvironment = {
+                    ...(resolvedLateEnvironmentValues ?? {}),
+                };
+                for (const entry of publicBinding.environmentOverlay) {
+                    if (entry.value === null) {
+                        delete lateEnvironment[entry.name];
+                    } else {
+                        lateEnvironment[entry.name] = entry.value;
                     }
-                    const lateInput: PluginSessionBindingInput =
-                        Object.freeze({
-                            ...sessionInput,
-                            runtimePreferences: Object.freeze({
-                                ...params.sessionInput.runtimePreferences,
-                                // Validate this lifetime's admitted binding against its current intent.
-                                ...(modelSelection ? { modelSelection } : {}),
-                            }),
-                            bootstrap: Object.freeze({
-                                ...params.sessionInput.bootstrap,
-                                environmentVariables: Object.freeze({
-                                    ...(params.sessionInput.bootstrap
-                                        .environmentVariables ?? {}),
-                                    ...lateEnvironment,
-                                }),
-                            }),
-                        });
-                    openInputs = buildNativeAgentSessionOpenInputs(
-                        identity.agentId,
-                        lateInput,
-                        applySessionProviderBindingMetadataV1(
-                            hostRuntimeParams.metadata,
-                            publicBinding.handoff
-                                .sessionBindingMetadata,
-                        ),
-                        publicBinding.handoff.materialization,
-                        hostRuntimeParams.getPermissionMode(),
-                        hostRuntimeParams.getWorkspaceWrites,
-                        {
-                            runtimeDescriptorV1,
-                            idleCompaction,
-                            admittedPermissionIntent,
-                            ...(resolvedLateSessionConnectedAccounts ? {
-                                sessionConnectedAccounts:
-                                    resolvedLateSessionConnectedAccounts,
-                            } : {}),
-                        },
-                    );
-                    cleanupLateProviderBindingMaterialization();
-                    lateProviderBindingMaterializationCleanup =
-                        publicBinding.cleanup;
-                    resolvedLateProviderBindingHandoff =
-                        publicBinding.handoff;
-                    resolvedLateLaunchSecretValues = Object.freeze([
-                        ...resolvedLateLaunchSecretValues,
-                        ...publicBinding.additionalRedactionValues,
-                    ]);
                 }
+                const lateInput: PluginSessionBindingInput =
+                    Object.freeze({
+                        ...sessionInput,
+                        runtimePreferences: Object.freeze({
+                            ...params.sessionInput.runtimePreferences,
+                            // Validate this lifetime's admitted binding against its current intent.
+                            ...(modelSelection ? { modelSelection } : {}),
+                        }),
+                        bootstrap: Object.freeze({
+                            ...params.sessionInput.bootstrap,
+                            environmentVariables: Object.freeze({
+                                ...(params.sessionInput.bootstrap
+                                    .environmentVariables ?? {}),
+                                ...lateEnvironment,
+                            }),
+                        }),
+                    });
+                openInputs = buildNativeAgentSessionOpenInputs(
+                    identity.agentId,
+                    lateInput,
+                    hostRuntimeParams.metadata,
+                    publicBinding.handoff,
+                    hostRuntimeParams.getPermissionMode(),
+                    hostRuntimeParams.getWorkspaceWrites,
+                    {
+                        runtimeDescriptorV1,
+                        idleCompaction,
+                        admittedPermissionIntent,
+                        ...(resolvedLateSessionConnectedAccounts ? {
+                            sessionConnectedAccounts:
+                                resolvedLateSessionConnectedAccounts,
+                        } : {}),
+                    },
+                );
+                resolvedLateProviderBindingHandoff =
+                    publicBinding.handoff;
+                resolvedLateLaunchSecretValues = Object.freeze([
+                    ...resolvedLateLaunchSecretValues,
+                    ...publicBinding.additionalRedactionValues,
+                ]);
             }
             const teamCredentialBinding = sessionInput.teamCredentialBindings?.find((candidate) => (
                 candidate.slot.kind === 'provider_model'
@@ -6501,8 +6394,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         if (openRequest.providerBinding && 'connectionId' in openRequest.providerBinding && openRequest.providerBinding.connectionId) {
                             return UsageRequestAttributionSchema.parse({ v: 1, turnId, source: {
                                 kind: 'provider', providerConnectionId: openRequest.providerBinding.connectionId,
-                                providerId: authoritativeProviderBindingMetadata?.connectionId === openRequest.providerBinding.connectionId
-                                    ? authoritativeProviderBindingMetadata.contributionKey ?? null : null,
+                                providerId: (resolvedLateProviderBindingHandoff ?? earlyProviderBindingHandoff)
+                                    ?.sessionBindingMetadata?.contributionKey ?? null,
                             } });
                         }
                         if (!openRequest.providerBinding && appliedTeamCredentialModel === null && openedWithoutConnectedServices) {

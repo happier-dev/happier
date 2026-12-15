@@ -38,6 +38,7 @@ export function projectWorkflowSessionReviewResult(
     result: projectNativeJsonValueForTransport({ reviewRound: prepared.data.reviewRound,
       reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{ key: selection.data.reviewerId,
         outcome: 'failed', errorCode: result.code,
+        ...(result.failureCause ? { failureCause: result.failureCause } : {}),
         ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}), finishedAt: Date.now() }],
     } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>),
   };
