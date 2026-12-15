@@ -2321,9 +2321,12 @@ script runs focused tests followed by a full CLI typecheck. Keep diagnostics
 and compare them by file, line and code against the baseline. A wrapper that exits
 according to which source it sees cannot establish a RED or GREEN result.
 
-The controller sends Git objects to an eligible Linux worker. It builds patched
-trees in a private index from the named base. The worker checks the named files
-and verifies the frozen lockfile from Git before asking for a test slot. If
+The controller sends Git objects to an eligible Linux worker. Transfers to
+the same worker run one at a time. The transfer lock is released before
+worker admission, and transfers to other workers can proceed independently.
+The controller builds patched trees in a private index from the named base.
+The worker checks the named files and verifies the frozen lockfile from Git
+before asking for a test slot. If
 pnpm reports missing offline registry metadata, the check refills it once with
 scripts disabled and the lockfile frozen, then verifies offline again. Once
 admitted, it checks out one phase, mounts the dependencies, generates Protocol

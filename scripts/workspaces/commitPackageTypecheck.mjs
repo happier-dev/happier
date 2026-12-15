@@ -2478,13 +2478,19 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           return push;
         };
         const retire = () => exactTests && isolated ? io.retire?.(ssh, `refs/heads/${turnRef}`, commit) : undefined;
-        const transferStarted = performance.now();
+        // Serialize controller-side Git packing by worker across lanes and repositories.
+        // Release the transfer lock before the remote command can wait for admission.
+        const transferLock = join(homedir(), '.happier-stack', 'cache', 'commit-typecheck', 'source-transfers', `${worker}.lock`);
+        let transferStarted;
         let push;
         try {
-          push = await pushTurn(commit);
+          push = await withWorkspaceBundleLock(() => {
+            transferStarted = performance.now();
+            return pushTurn(commit);
+          }, { lockPath: transferLock, signal, timeoutMs: null });
           signal?.throwIfAborted();
         } catch (error) {
-          await retire();
+          if (transferStarted !== undefined) await retire();
           throw error;
         }
         if (push.status !== 0) {
