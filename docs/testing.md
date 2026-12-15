@@ -1110,9 +1110,10 @@ class p99 describes the run's own payload admission only: preparation steps and
 producers inside the payload do not inherit it (windows2-linux 2026-11-18: a 1 h 50 min
 plugin batch carried its run's 404 s p99 and disabled backfill). The broker instead
 gives a request without a duration the nearest-rank p99 of its command identity's
-successful admitted run times (`identity-durations.json`, 200 per identity, recorded
-when the client reports a zero exit); an identity without a recorded success has
-no duration. Past one p99, an existing resource observation can replace the
+successful admitted run times (`identity-durations.json`, 200 per identity). A
+zero exit teaches the current broker even when it adopted the slot from a
+previous broker. Duration starts at the original admission time. An identity
+without a recorded success has no duration. Past one p99, an existing resource observation can replace the
 slot's floor with its current dedicated-scope working set. That memory is already
 charged to the host. The original floor still applies if a valid scope sample
 is unavailable. The broker reports an `overruns` entry once a running slot passes

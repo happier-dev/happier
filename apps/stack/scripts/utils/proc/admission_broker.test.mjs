@@ -2609,6 +2609,41 @@ test('a slot keeps its expected peak through its recorded median duration then c
   assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 92);
 });
 
+for (const status of [0, 1]) {
+  test(`broker succession records duration only for a successful recovered payload (exit ${status})`,
+    { ...linux, timeout: 10_000 }, async t => {
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      const { root, broker, sampleResources } = await fixture(t);
+      const identity = { className: 'focused-validation', component: '.', entry: 'node recovered-duration.mjs', projects: [] };
+      const key = JSON.stringify([identity.className, identity.component, identity.entry, identity.projects]);
+      const history = join(root, 'identity-durations.json');
+      await writeFile(history, '{}');
+      const started = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      const task = runAdmittedTask({ root, repoDir: root, env: {}, floorKiB: 60, ...identity }, () => {
+        started.resolve();
+        return finish.promise;
+      });
+      t.after(async () => { finish.resolve(status); await task; });
+      await started.promise;
+
+      now += 1_000;
+      await broker.close();
+      const replacement = createAdmissionBroker({ root, sampleResources, readCpuCapacity: () => 128 });
+      t.after(() => replacement.close());
+      await replacement.start();
+      assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+
+      now += 2_000;
+      finish.resolve(status);
+      assert.equal(await task, status);
+      while ((await requestAdmissionSample(root)).activeCount !== 0) await new Promise(setImmediate);
+      const saved = JSON.parse(await readFile(history, 'utf8'));
+      assert.deepEqual(saved[key], status === 0 ? [3_000] : undefined);
+    });
+}
+
 test('working-set reads use anon, shmem and kernel and ignore the file cache and lifetime peak', linux, () => {
   const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/happier-jobs-123-fixture.scope`;
   const files = new Map([

@@ -1335,7 +1335,7 @@ export function createAdmissionBroker({ root,
     if (slot.admitted && !slot.recovered) {
       try { recordIdentityResources(slot); } catch (error) { recordFailure(error); }
     }
-    if (slot.succeeded && slot.identityKey && slot.admitted && Number.isFinite(slot.admittedAt)) {
+    if (slot.succeeded && slot.identityKey && (slot.admitted || slot.recovered) && Number.isFinite(slot.admittedAt)) {
       try { recordIdentityDuration(slot.identityKey, Math.max(1, Date.now() - slot.admittedAt)); } catch (error) { recordFailure(error); }
     }
     await releaseDecision();
