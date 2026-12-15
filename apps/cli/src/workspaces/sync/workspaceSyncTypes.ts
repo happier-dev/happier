@@ -119,6 +119,6 @@ export interface ManagedWorkspaceSync {
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1,
     ownershipHandles: readonly WorkspaceRootOwnershipHandle[],
     action: () => Promise<T>,
-    acceptedTargetWorkspace?: WorkspaceRefV1,
+    endpoints?: WorkspaceSyncSourceSeedEndpoints,
   ): Promise<T>;
 }

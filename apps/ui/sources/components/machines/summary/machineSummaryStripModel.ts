@@ -122,8 +122,8 @@ export function buildMachineSummaryInstruments(summary: MachineResourceSummaryV1
     const memory = summary.memory;
     const memoryUsed = memory.availableBytes !== null && memory.totalBytes !== null && memory.totalBytes > 0
         ? Math.max(0, Math.min(1, 1 - memory.availableBytes / memory.totalBytes)) : null;
-    const pressureWord = memory.pressure === 'critical' ? t('machineSummary.pressure.critical')
-        : memory.pressure === 'elevated' ? t('machineSummary.pressure.elevated') : null;
+    const pressureWord = memory.pressure === 'critical' ? t('machineVitals.memory.levels.critical')
+        : memory.pressure === 'elevated' ? t('machineVitals.memory.levels.elevated') : null;
     const pressured = pressureWord !== null && memory.tone !== 'calm';
     const memoryFree = memory.availableBytes !== null ? formatHappierDataBytes(memory.availableBytes, { kind: 'memory' }) : null;
     const memoryExact = memoryFree === null ? null : memory.availableBytes !== null && memory.totalBytes !== null

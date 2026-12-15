@@ -131,7 +131,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Shared setup', setup } };
     const sealed = mode === 'plain' ? { content, recipients: [] } : sealCurrentness.signedXWingRecipient
       && await transitionManagedMachinePresetContentEncryptionModeV1({ presetId, fromMode: 'plain', toMode: 'e2ee',
-        source: { content, recipientEnvelope: null }, accountId,
+        source: { content, recipientEnvelope: null }, accountId, targetContentPublicKey: null,
         targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient.binding), randomBytes });
     if (!sealed) throw new Error('Expected encrypted Team preset');
     const source = { kind: 'accountPresetOpaque', presetId, presetRevision: 2, setupRevision: 1, contentEncryptionMode: mode } satisfies MachineSetupOpaquePresetSourceV1;
@@ -900,7 +900,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     // This native command fixture models Linux, independently of the test host.
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { value: 'linux' });
-    onTestFinished(() => Object.defineProperty(process, 'platform', platform));
+    onTestFinished(() => { Object.defineProperty(process, 'platform', platform); });
     const commands: string[] = [];
     const planAction = createMachineSetupPlanAction({ apiMachine: fixture.client,
       machineId: fixture.machine.id, homeId: 'srv_home', runNative: async command => {
@@ -933,7 +933,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     Object.defineProperty(process, 'platform', { value: 'linux' });
-    onTestFinished(() => Object.defineProperty(process, 'platform', platform));
+    onTestFinished(() => { Object.defineProperty(process, 'platform', platform); });
     const plan = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
       input: { homeId: 'srv_home', machineId: fixture.machine.id, sources: fixture.sources, mode: 'effects' },
       context: fixture.context('machines.setup.plan'),

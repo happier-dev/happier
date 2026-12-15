@@ -424,7 +424,7 @@ it('admits requester MCP through the exact Home of a named profile without its o
 });
 
 async function home(options: Readonly<{ sessionId?: string; creationMachineId?: string; bot?: boolean; custodianAccountId?: string; requesterReadsOnly?: boolean;
-  machineGrantCount?: number;
+  machineGrantCount?: number; pqEnrollmentAvailable?: boolean;
   sessionActive?: boolean; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
   transcriptStoredContentUnavailable?: boolean;
   beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string }> = {}) {
@@ -489,6 +489,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   app.get('/v1/account/encryption', async () => ({ mode: accountMode, updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => ({ mode: accountMode, version: 1,
     ...(options.accountSettingsCiphertext ? { settingsVersion: 1, accountScopedWriteV2At: 1 } : {}),
+    ...(options.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true } : {}),
     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
   app.post('/v1/actions/session.open/execution-authorization/verify', async () => ({ ok: access }));
   app.post('/v1/actions/session.message.send/execution-authorization/verify', async (_request, reply) =>

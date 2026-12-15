@@ -217,11 +217,13 @@ export async function checkElevatedMachineSetupPlan(input: Pick<RunElevatedEffec
 
 /** Inspect retains the existing elevation owner's typed refusal and recovery. */
 export async function checkElevatedMachineSetupPlanResult(input: Parameters<typeof checkElevatedMachineSetupPlan>[0],
-    dependencies: MachineElevationDependencies): Promise<MachineElevatedResultV1 | CheckedPlan> {
+    dependencies: MachineElevationDependencies): Promise<Exclude<MachineElevatedResultV1, { outcome: 'applied' }> | CheckedPlan> {
     const result = await runElevatedProcess(input, input.allowPrompt === false ? { ...dependencies, prompt: undefined } : dependencies,
         { kind: 'check', basis: input.basis, steps: input.steps,
         ...(input.checks !== undefined ? { checks: input.checks } : {}) });
-    if (result.outcome === 'checked' && 'security' in result) return { outcome: 'not_applied', reasonCode: 'native_protocol_invalid' };
+    if (result.outcome === 'applied' || (result.outcome === 'checked' && 'security' in result)) {
+        return { outcome: 'not_applied', reasonCode: 'native_protocol_invalid' };
+    }
     return input.allowPrompt === false && result.outcome === 'needs_attendance'
         ? { outcome: 'not_applied', reasonCode: 'not_preauthorized',
             recovery: { kind: 'configure_admin_access', mode: 'preauthorized' } }
