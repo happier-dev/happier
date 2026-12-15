@@ -8,11 +8,12 @@ import { prepareSourceTreeRuntimeComponents, resolveSourceTreeRevision } from '.
 import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { readSourceRuntimeBundleRecord, projectRemoteGuestCliPayloadEnvironment } from '../runtime/shared/source_bundle_record.mjs';
-import { chmod, copyFile, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { installSourceAdmissionFixture, installSourcePreparationInputs } from '../testkit/core/source_runtime_fixture.mjs';
 import { captureBuildInputFiles, mountInstalledNodeModules } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
@@ -25,7 +26,7 @@ import { adoptDependencyInstallation, resolveDependencyRefreshMarkerPath } from 
 import cliDistBuildManifest from '../../../../packages/cli-common/cliDistBuildManifest.cjs';
 import { createCliSourceLoader } from '../../../../packages/cli-common/cliSourceLoader.mjs';
 import { CLI_BINARY_TARGETS, resolveCliToolsPlatformDir, resolveCurrentBinaryTarget } from '../../../../packages/cli-common/src/componentArtifacts/targets.ts';
-import { readSourceGuestPayloadArchiveImports, readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment } from './source_guest_payload.mjs';
+import { buildSourceGuestPayload, readSourceGuestPayloadArchiveImports, readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment } from './source_guest_payload.mjs';
 
 test('retained producer archives never enable a Home whose operator left export off', () => {
   const env = sourceGuestPayloadEnvironment({ root: '/retained/guest', identity: 'captured',
@@ -61,7 +62,7 @@ test('registered archive for a locally rebuilt target logs why it is skipped', (
 
 const compilerFixtureOptions = { skip: process.platform === 'win32' ? 'compiler-process fixture uses POSIX executable scripts' : false };
 
-async function createGuestPayloadFixture(t) {
+async function createGuestPayloadFixture(t, { admission = true } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-guest-payload-', registerCleanup: false });
   t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });
   const repoDir = fixture.path('repo');
@@ -141,7 +142,7 @@ async function createGuestPayloadFixture(t) {
       fs.writeFileSync(path.join(toolsDir, 'unpacked/.happier-tools-manifest.json'), JSON.stringify({platformDir,tools:{}}));
     };
   `);
-  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const native = admission && process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
   const bin = fixture.path('compiler-bin');
   await mkdir(bin);
   // Fake only external compilers and cross-toolchain availability probes. The
@@ -178,6 +179,27 @@ async function createGuestPayloadFixture(t) {
   const target = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS });
   return { fixture, repoDir, cliDir, sourceCommon, native, env, target };
 }
+
+test('guest payload vendors the outer capture’s borrowed install and respects a pinned install', compilerFixtureOptions, async t => {
+  const { fixture, repoDir, cliDir, env, target } = await createGuestPayloadFixture(t, { admission: false });
+  const sourceRepoDir = fixture.path('outer');
+  const lender = fixture.path('install');
+  const installed = join(lender, 'apps/cli/node_modules');
+  const borrowed = join(sourceRepoDir, 'apps/cli/node_modules');
+  await mkdir(installed, { recursive: true });
+  await rename(join(cliDir, 'node_modules/guest-support-fixture'), join(installed, 'guest-support-fixture'));
+  await mountInstalledNodeModules({ sourceModules: installed, targetModules: borrowed });
+  await mountInstalledNodeModules({ sourceModules: borrowed, targetModules: join(cliDir, 'node_modules') });
+  withPatchedProcessEnv(t, { PATH: env.PATH, HAPPIER_STACK_REPO_DIR: sourceRepoDir,
+    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: lender, HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: undefined });
+  const build = dependencyRootDir => buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir,
+    outputDir: fixture.path('output'), targets: [{ target, relativeDir: '' }], env: process.env });
+  const payload = await build();
+  assert.equal(await readFile(join(payload.root, 'node_modules/guest-support-fixture/index.cjs'), 'utf8'), 'exports.ready = true;');
+  await assert.rejects(build(sourceRepoDir), /outside the caller-approved root/);
+  process.env.HAPPIER_STACK_REPO_DIR = fixture.root;
+  await assert.rejects(build(), /outside the caller-approved root/);
+});
 
 test('guest payload retains host and target holders and includes native support in its identity', compilerFixtureOptions, async t => {
   const { fixture, repoDir, cliDir, env, target } = await createGuestPayloadFixture(t);

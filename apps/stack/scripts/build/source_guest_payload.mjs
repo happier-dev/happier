@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CLI_BINARY_TARGETS, resolveCliToolsPlatformDir, resolveCurrentBinaryTarget, resolveExecutableName } from '../../../../packages/cli-common/src/componentArtifacts/targets.ts';
+import { resolveRuntimeDependencyRoots } from '../../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { readBuildInputIdentity } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
@@ -198,10 +199,13 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
   });
   const importedArchives = readSourceGuestPayloadArchiveImports(env);
   const exportArchives = env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1';
-  // The caller owns these captured inputs. Reuse canonical capture containment
-  // for mounted installed dependencies; tree callers also name their pinned install.
+  // A routed checkout can itself be a capture. Carry its installed source
+  // through the nested guest capture unless the revision pinned its own.
+  const installedSource = dependencyRootDir ?? resolveRuntimeDependencyRoots({
+    physicalApprovedRoot: realpathSync(sourceRepoDir), env,
+  }).dependencyRootDir;
   const captureContext = { HAPPIER_STACK_REPO_DIR: repoDir,
-    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: dependencyRootDir ?? sourceRepoDir };
+    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: installedSource || sourceRepoDir };
   const previousContext = Object.fromEntries(Object.keys(captureContext).map(key => [key, process.env[key]]));
   const captureEnv = { ...env, ...captureContext };
   // Vendor tool archives retain their installed-input lifecycle. Every authored

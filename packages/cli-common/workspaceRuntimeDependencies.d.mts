@@ -63,6 +63,12 @@ export function assertResolvedRuntimeDependencyMatchesDeclaration(params: Readon
   resolvedPackageJson: any;
 }>): void;
 
+export function resolveRuntimeDependencyRoots(params: Readonly<{
+  physicalApprovedRoot: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  realpathSyncImpl?: (path: string) => string;
+}>): Readonly<{ dependencyRootDir?: string; identityRepoDir?: string }>;
+
 export function assertPhysicalPathWithinApprovedRoot(params: Readonly<{
   approvedRootDir: string;
   sourcePath: string;

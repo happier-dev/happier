@@ -702,6 +702,31 @@ function readOwnSourceRevisionTree(physicalApprovedRoot) {
   }
 }
 
+export function resolveRuntimeDependencyRoots({ physicalApprovedRoot, env = process.env, realpathSyncImpl = realpathSync }) {
+  const sourceTree = readOwnSourceRevisionTree(physicalApprovedRoot);
+  if (sourceTree) {
+    const installDir = sourceTree.dependencyInstallDir;
+    return typeof installDir === 'string' && isAbsolute(installDir) ? { dependencyRootDir: installDir } : {};
+  }
+
+  // Captured builds mount the source checkout's installed dependencies. Only
+  // the capture's repository-wide boundary can approve that source repository;
+  // inherited identity must not widen a package-local or unrelated copy root.
+  // A worker or nested capture can have a physical source distinct from the
+  // original producer identity, while external installs still resolve there.
+  const captureRepoDir = env.HAPPIER_STACK_REPO_DIR;
+  const identityRepoDir = env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR;
+  const dependencyRootDir = env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
+  if (captureRepoDir && (dependencyRootDir || identityRepoDir)) {
+    try {
+      if (realpathSyncImpl(captureRepoDir) === physicalApprovedRoot) return { dependencyRootDir, identityRepoDir };
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+    }
+  }
+  return {};
+}
+
 export function assertPhysicalPathWithinApprovedRoot({
   approvedRootDir,
   sourcePath,
@@ -719,35 +744,10 @@ export function assertPhysicalPathWithinApprovedRoot({
   };
   if (containsSource(physicalApprovedRoot)) return physicalSourcePath;
 
-  const sourceTree = readOwnSourceRevisionTree(physicalApprovedRoot);
-  const installDir = sourceTree?.dependencyInstallDir;
-  if (typeof installDir === 'string' && isAbsolute(installDir)) {
+  const { dependencyRootDir, identityRepoDir } = resolveRuntimeDependencyRoots({ physicalApprovedRoot, realpathSyncImpl });
+  for (const root of new Set([dependencyRootDir, identityRepoDir].filter(Boolean))) {
     try {
-      if (containsSource(realpathSyncImpl(installDir))) return physicalSourcePath;
-    } catch (error) {
-      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
-    }
-  }
-
-  // Captured builds mount the source checkout's installed dependencies. Only
-  // the capture's repository-wide boundary can approve that source repository;
-  // inherited identity must not widen a package-local or unrelated copy root.
-  // A worker or nested capture can have a physical source distinct from the
-  // original producer identity, while external installs still resolve there.
-  const captureRepoDir = process.env.HAPPIER_STACK_REPO_DIR;
-  const identityRepoDir = process.env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR;
-  const captureSourceRepoDir = process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
-  if (!sourceTree && captureRepoDir && (captureSourceRepoDir || identityRepoDir)) {
-    try {
-      if (realpathSyncImpl(captureRepoDir) === physicalApprovedRoot) {
-        for (const root of new Set([captureSourceRepoDir, identityRepoDir].filter(Boolean))) {
-          try {
-            if (containsSource(realpathSyncImpl(root))) return physicalSourcePath;
-          } catch (error) {
-            if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
-          }
-        }
-      }
+      if (containsSource(realpathSyncImpl(root))) return physicalSourcePath;
     } catch (error) {
       if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
     }
