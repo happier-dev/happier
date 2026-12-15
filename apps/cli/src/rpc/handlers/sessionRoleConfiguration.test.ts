@@ -98,7 +98,7 @@ describe('session role configuration RPC', () => {
     registerSessionRoleConfigurationHandler({ rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
       sessionId: 'child', readSessionMetadata: () => metadata,
       readRoleSources: createRoleSourceReaderV1({}),
-      readSettingsOverrides: () => ({ status: 'unavailable', reason: 'catalog-loading' }),
+      readSettingsOverrides: () => ({ status: 'unavailable', reason: 'loading' }),
       stageSessionStateMutation: async (mutation) => { metadata = applyRegisteredSessionStateFieldMutationToMetadata(metadata, mutation); } });
     expect(await handlers.get(SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET)!({ sessionId: 'child',
       configuration: { overrides: {}, sessionRoles: {}, notes: 'Unobserved authority' } },

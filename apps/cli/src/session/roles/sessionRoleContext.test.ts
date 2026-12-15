@@ -12,6 +12,7 @@ import type { TokenOnlyCredentials } from '@/persistence';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRoleSourceReader } from './roleSources';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -421,8 +422,7 @@ describe('session role prompt-plan context', () => {
     resetActiveAccountSettingsSnapshotForTests();
   });
   it('uses current typed override admission and refuses unavailable catalogs instead of widening deny', async () => {
-    let current: Readonly<{ status: 'ready'; overrides: { builder: { roleId: string; workspaceWrites: 'deny'; instructionsOverride: string } } }>
-      | Readonly<{ status: 'unavailable'; reason: string }> = { status: 'ready', overrides: {
+    let current: AccountRoleOverridesReadV1 = { status: 'ready', overrides: {
         builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'CURRENT_CATALOG' },
       } };
     const owner = createSessionRoleContext({ readMetadata: () => ({ work: { sessionRolesV1: { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: '' } } }),

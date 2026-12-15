@@ -152,7 +152,7 @@ describe('role Action effects', () => {
     }
     expect(queued).toEqual([]);
   });
-  it.each(['loading', 'source-unavailable', 'scope-retired'])('retains the closed override refusal reason %s', async reason => {
+  it.each(['loading', 'source-unavailable', 'scope-retired'] as const)('retains the closed override refusal reason %s', async reason => {
     const execute = createRoleActionExecutor({ sessionId: 'session-1', readSessionMetadata: () => createTestMetadata(),
       readRoleSources: createRoleSourceReaderV1({}),
       readSettingsOverrides: () => ({ status: 'unavailable', reason }),
@@ -380,7 +380,7 @@ describe('role Action effects', () => {
   it('refuses Session writes when Account override authority is unavailable', async () => {
     const queued: RegisteredSessionStateFieldMutationV1[] = [];
     const execute = createRoleActionExecutor({ sessionId: 'session-1', readSessionMetadata: () => createTestMetadata(),
-      readSettingsOverrides: () => ({ status: 'unavailable', reason: 'catalog-loading' }),
+      readSettingsOverrides: () => ({ status: 'unavailable', reason: 'loading' }),
       stageSessionStateMutation: async (mutation) => { queued.push(mutation); },
     });
     await expect(execute({ actionId: 'session.role.set', input: { sessionId: 'session-1', roleId: 'builder' },

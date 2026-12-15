@@ -146,7 +146,7 @@ describe('host agent-start snapshots', () => {
     } } });
     expect(context?.roles.builder.workspaceWrites).toBe('deny');
     expect(resolveCliAgentStartContextV1({ ...input, accountRoleOverrides: {
-      status: 'unavailable', reason: 'catalog-loading',
+      status: 'unavailable', reason: 'loading',
     } })).toMatchObject({ ok: false, details: { reason: 'role_overrides_unavailable' } });
   });
   it('distinguishes an incomplete Role source from absent caller identity without exposing content', () => {

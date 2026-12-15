@@ -8,7 +8,7 @@ describe('review Run Reviewer role', () => {
       builder: { roleId: 'builder', workspaceWrites: 'deny' },
     } } })?.workspaceWrites).toBe('deny');
     expect(() => resolveExecutionRunRoleV1({ roleId: 'builder', accountRoleOverrides: {
-      status: 'unavailable', reason: 'catalog-loading',
+      status: 'unavailable', reason: 'loading',
     } })).toThrow(expect.objectContaining({ code: 'account_role_overrides_unavailable' }));
   });
   it('consumes the accepted role selection without rereading changed Account instructions', () => {
