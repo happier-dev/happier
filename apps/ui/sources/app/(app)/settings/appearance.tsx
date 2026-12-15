@@ -61,6 +61,7 @@ const UI_FONT_SCALE_PRESETS = {
 } as const;
 
 type UiFontScalePresetId = keyof typeof UI_FONT_SCALE_PRESETS;
+const UI_FONT_SCALE_PRESET_IDS = Object.keys(UI_FONT_SCALE_PRESETS) as UiFontScalePresetId[];
 type UiItemDensity = LocalSettings['uiItemDensity'];
 type DetailsPaneTabsBehavior = LocalSettings['detailsPaneTabsBehavior'];
 
@@ -154,17 +155,7 @@ export default React.memo(function AppearanceSettingsScreen() {
         return `${activeLightThemeProfile?.name ?? defaultTheme} / ${activeDarkThemeProfile?.name ?? defaultTheme}`;
     }, [activeDarkThemeProfile?.name, activeLightThemeProfile?.name]);
     const textSizeMenuItems = React.useMemo((): readonly DropdownMenuItem[] => {
-        return [
-            { id: 'xxsmall', title: t('settingsAppearance.textSizeOptions.xxsmall') },
-            { id: 'xsmall', title: t('settingsAppearance.textSizeOptions.xsmall') },
-            { id: 'small', title: t('settingsAppearance.textSizeOptions.small') },
-            { id: 'default', title: t('settingsAppearance.textSizeOptions.default') },
-            { id: 'large', title: t('settingsAppearance.textSizeOptions.large') },
-            { id: 'xlarge', title: t('settingsAppearance.textSizeOptions.xlarge') },
-            { id: 'xxlarge', title: t('settingsAppearance.textSizeOptions.xxlarge') },
-            { id: 'huge', title: t('settingsAppearance.textSizeOptions.huge') },
-            { id: 'giant', title: t('settingsAppearance.textSizeOptions.giant') },
-        ];
+        return UI_FONT_SCALE_PRESET_IDS.map((id) => ({ id, title: t(`settingsAppearance.textSizeOptions.${id}`) }));
     }, []);
 
     const detailsTabsMenuItems = React.useMemo(() => {
@@ -265,11 +256,10 @@ export default React.memo(function AppearanceSettingsScreen() {
     }, []);
 
     const selectedTextSizeId = React.useMemo(() => {
-        const entries = Object.entries(UI_FONT_SCALE_PRESETS) as Array<[UiFontScalePresetId, number]>;
         let best: UiFontScalePresetId = 'default';
         let bestDist = Number.POSITIVE_INFINITY;
-        for (const [id, scale] of entries) {
-            const dist = Math.abs((uiFontScale ?? 1) - scale);
+        for (const id of UI_FONT_SCALE_PRESET_IDS) {
+            const dist = Math.abs((uiFontScale ?? 1) - UI_FONT_SCALE_PRESETS[id]);
             if (dist < bestDist) {
                 bestDist = dist;
                 best = id;
