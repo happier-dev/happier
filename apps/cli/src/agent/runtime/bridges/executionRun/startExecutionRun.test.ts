@@ -305,7 +305,7 @@ describe('startExecutionRun', () => {
         latestToolResult: { error: { code: expectedCode, message: 'Native setup refused' } },
       }));
       expect(ExecutionRunErrorSchema.parse(runs.get(started.runId)?.error)).toEqual({
-        code: expectedCode, message: 'Native setup refused',
+        code: expectedCode, message: 'Native setup refused', inputDispatch: 'not_attempted',
       });
     } finally { await voiceAgentManager.dispose(); }
   });
