@@ -19,6 +19,7 @@ import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/socket
 import { isRpcMethodNotAvailableError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import axios from '@/api/client/credentialAxios';
+import { isAxiosError } from 'axios';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createUserScopedSocketConnection } from '@/api/session/sockets';
@@ -406,7 +407,18 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
       timeout: params.timeoutMs,
       ...(params.signal ? { signal: params.signal } : {}),
     },
-  );
+  ).catch((error: unknown) => {
+    if (isAxiosError<unknown>(error) && error.response?.status === 404) {
+      const body = error.response.data;
+      // Home deliberately sends the same response for missing and hidden Machines.
+      if (body && typeof body === 'object' && 'error' in body && body.error === 'Machine not found') {
+        throw new RpcError('Machine access denied', 'access_denied', {
+          phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'access_denied', httpStatus: 404,
+        });
+      }
+    }
+    throw error;
+  });
   const raw = response.data?.machine as
     | {
         id?: unknown;

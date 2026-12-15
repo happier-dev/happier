@@ -1176,6 +1176,8 @@ The JSON response has `v: 1` and `kind: "session_preflight"`. When all five chec
 | `workspacePath` | Whether the existing directory is usable on the selected Machine |
 | `agent` | Whether the selected native Agent is runnable and its sign-in is known to be ready |
 
+The `remoteMachine` check reports `access_denied` when the selected Machine is missing or your Account cannot access it.
+
 An inconclusive or unsupported read is `unknown`. Each read uses its existing timeout. For example, the relay profile request defaults to 5 seconds and an exact Machine RPC defaults to 20 seconds. The command leaves the selected Home, services, directories, and sessions alone. It never logs in or launches Agent work. The report excludes credentials, IDs, paths, and raw diagnostics.
 
 Exit status `0` means all five checks are `ready`. Exit status `1` means one or more checks need attention or the arguments were invalid. An invalid invocation returns `ok: false` with `error.code: "invalid_arguments"`. A ready report describes the observation at the time of the read.

@@ -12,6 +12,7 @@ import {
 import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import {
   projectSessionCreationTargetPreparationRpcFailureV1,
   SessionCreationTargetPreparationResultV1Schema,
@@ -32,7 +33,7 @@ import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
 type CheckCode = NonNullable<ActiveServerAuthReadiness['credentialReason']>
   | Exclude<MachineAgentExecutionStateV1, 'ready' | 'unknown' | 'checking'>
   | Extract<SessionCreationTargetPreparationResultV1, { ok: false }>['code']
-  | 'not_authenticated' | 'directory_creation_required' | 'machine_unavailable' | 'permission_denied';
+  | 'not_authenticated' | 'directory_creation_required' | 'machine_unavailable' | 'permission_denied' | 'access_denied';
 type Check = Readonly<{ status: 'ready' | 'not_ready' | 'unknown'; code?: CheckCode }>;
 
 const ready: Check = { status: 'ready' };
@@ -87,6 +88,10 @@ async function readWorkspace(input: Readonly<{
       ? { status: 'not_ready', code: 'directory_creation_required' } : ready };
   } catch (error) {
     input.signal?.throwIfAborted();
+    const code = readRpcErrorCode(error);
+    if (code === 'access_denied') {
+      return { machine: { status: 'not_ready', code }, workspace: unknown };
+    }
     const refusal = projectSessionCreationTargetPreparationRpcFailureV1(error);
     return {
       machine: isMachineRequestReachabilityFailureV1(error) ? { status: 'not_ready', code: 'machine_unavailable' } : unknown,

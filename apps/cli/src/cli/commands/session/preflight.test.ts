@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { io } from 'socket.io-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -20,6 +20,12 @@ afterEach(() => {
 });
 
 const target = ['--machine-id', 'private-machine-id', '--path', '/private/project', '--agent', 'codex'];
+
+const inaccessibleMachineChecks = {
+  remoteMachine: { status: 'not_ready', code: 'access_denied' },
+  workspacePath: { status: 'unknown' },
+  agent: { status: 'unknown' },
+};
 
 describe('session preflight', () => {
   it('reports the signed-out state without disclosing the target or guessing remote readiness', async () => {
@@ -45,6 +51,15 @@ describe('session preflight', () => {
   });
 
   it.each([
+    { scenario: 'missing Machine', requestedMachineId: 'private-missing-machine-id', directory: 'timeout', inventory: 'timeout',
+      expected: inaccessibleMachineChecks },
+    { scenario: 'inaccessible Machine', requestedMachineId: 'private-shared-machine-id', directory: 'timeout', inventory: 'timeout',
+      expected: inaccessibleMachineChecks },
+    { scenario: 'ready Machine, directory and Agent', directory: 'ready', inventory: 'ready', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'ready' },
+      agent: { status: 'ready' },
+    } },
     { scenario: 'missing directory and signed-out Agent', directory: 'missing', inventory: 'signedOut', expected: {
       remoteMachine: { status: 'ready' },
       workspacePath: { status: 'not_ready', code: 'directory_creation_required' },
@@ -65,9 +80,14 @@ describe('session preflight', () => {
       workspacePath: { status: 'unknown' },
       agent: { status: 'unknown' },
     } },
-  ])('reports $scenario without preparing a Session', async ({ directory, inventory, expected }) => {
-    const machineId = 'private-machine-id';
+  ])('reports $scenario without preparing a Session', async ({ requestedMachineId = 'private-machine-id', directory, inventory, expected }) => {
+    const machineId = requestedMachineId;
     const accountId = 'requester';
+    const machineOwners = new Map([
+      ['private-machine-id', accountId],
+      ['private-shared-machine-id', 'another-account'],
+    ]);
+    const visibleMachine = machineOwners.get(machineId) === accountId;
     const subject = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
     const credentials = decodeStoredCredentials({ token: `e30.${subject}.signature` });
     if (!credentials) throw new Error('Invalid stored credential fixture');
@@ -79,6 +99,13 @@ describe('session preflight', () => {
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (new URL(String(url)).pathname !== `/v1/machines/${machineId}`) throw new Error('Unexpected Home read');
+      if (!visibleMachine) {
+        const headers = new AxiosHeaders();
+        const config = { headers };
+        throw new AxiosError('Request failed with status code 404', AxiosError.ERR_BAD_REQUEST, config, undefined, {
+          status: 404, statusText: 'Not Found', data: { error: 'Machine not found' }, headers, config,
+        });
+      }
       return { status: 200, data: { machine: { id: machineId, active: true, kind: 'persistent', storageMode: 'plain',
         installationId: 'installation-1', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         revokedAt: null, replacedByMachineId: null } } };
@@ -97,7 +124,7 @@ describe('session preflight', () => {
           if (directory === 'timeout') throw new Error('operation has timed out');
           if (directory === 'unavailable') return { ok: false, error: 'private raw diagnostic', errorCode: 'machine_unavailable' };
           result = directory === 'malformed' ? { ok: true, directory: '/private/invalid-reply' }
-            : { ok: true, directory: '/private/project', directoryKind: 'path', directoryCreationRequired: true, checkout: null };
+            : { ok: true, directory: '/private/project', directoryKind: 'path', directoryCreationRequired: directory === 'missing', checkout: null };
           break;
         case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE:
           result = { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
@@ -109,7 +136,7 @@ describe('session preflight', () => {
           if (inventory === 'timeout') throw new Error('operation has timed out');
           result = { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
             installed: true, version: '1.2.3', latestVersion: '1.2.4', update: { supported: false, command: null },
-            signIn: { status: 'signedOut', loginSupport: 'unsupported' },
+            signIn: { status: inventory === 'ready' ? 'signedIn' : 'signedOut', loginSupport: 'unsupported' },
             platform: inventory === 'unsupported' ? { supported: false, reason: 'os' } : { supported: true },
             install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
           } } } };
@@ -122,18 +149,23 @@ describe('session preflight', () => {
     const output = captureConsoleText();
     const exitCode = process.exitCode;
     try {
-      await handleSessionCommand(['preflight', ...target, '--json'], { readCredentialsFn: async () => credentials });
-      expect(methods.sort()).toEqual([
+      await handleSessionCommand(['preflight', '--machine-id', machineId, ...target.slice(2), '--json'],
+        { readCredentialsFn: async () => credentials });
+      expect(methods.sort()).toEqual(visibleMachine ? [
         RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
         RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
         RPC_METHODS.CAPABILITIES_DETECT,
-      ].sort());
-      expect(JSON.parse(output.text())).toMatchObject({ v: 1, ok: false, error: { code: 'session_preflight_not_ready', checks: {
-        relayAuth: { status: 'ready' },
-        ...expected,
-      } } });
-      expect(output.text()).not.toMatch(/\/private\/|private raw diagnostic|private-machine-id/u);
-      expect(process.exitCode).toBe(1);
+      ].sort() : []);
+      const envelope = JSON.parse(output.text());
+      const checks = envelope.ok ? envelope.data : envelope.error.checks;
+      expect(envelope).toMatchObject({ v: 1, kind: 'session_preflight' });
+      expect(checks).toEqual({ relayAuth: { status: 'ready' },
+        localDaemon: { status: expect.stringMatching(/^(ready|not_ready|unknown)$/u) }, ...expected });
+      if (directory !== 'ready') {
+        expect(envelope).toMatchObject({ ok: false, error: { code: 'session_preflight_not_ready' } });
+        expect(process.exitCode).toBe(1);
+      }
+      expect(output.text()).not.toMatch(/\/private\/|private raw diagnostic|private-(?:missing-|shared-)?machine-id/u);
     } finally {
       process.exitCode = exitCode;
       output.restore();
