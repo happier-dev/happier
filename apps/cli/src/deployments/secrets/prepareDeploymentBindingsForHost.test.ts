@@ -1130,3 +1130,270 @@ it('allows a PAT with admitted accountArtifacts to prepare non-secret bindings w
         preparedPat?.dispose();
     }
 });
+
+it.each(['plain', 'e2ee'] as const)(
+    'drops retired managed data-role bindings during an ordinary %s bindings save while refusing explicit retired-link sets',
+    async (mode) => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const serverId = `srv_ordinary_retired_${mode}`;
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', mode })).toString('base64url')}.signature`;
+        const machineKey = new Uint8Array(32).fill(49);
+        const credentials: StoredCredentials = {
+            token,
+            encryption: mode === 'plain' ? null : {
+                type: 'dataKey',
+                machineKey,
+                publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+                contentRoot: deriveAccountContentRootV2(machineKey),
+            },
+        };
+        const currentness = mode === 'e2ee'
+            ? await createAccountSealCurrentnessFixture(credentials, serverId)
+            : createAccountEncryptionCurrentnessFixture({ mode });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'saved-secret', credentials, mode });
+        const encode = (value: unknown) => resource.mode === 'plain'
+            ? encodePlainArtifactStoredContent(value)
+            : encodeBase64(encryptWithDataKey(value, resource.dataKey));
+        const serverHttpBaseUrl = 'https://home.test';
+        const seed = new Uint8Array(32).fill(35);
+        const keys = nacl.sign.keyPair.fromSeed(seed);
+        const installation = {
+            machineId: 'machine-a',
+            installationId: 'installation-a',
+            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey,
+        };
+        const controllerSeed = new Uint8Array(32).fill(36);
+        const controllerKeys = nacl.sign.keyPair.fromSeed(controllerSeed);
+        const controller = {
+            machineId: 'machine-controller',
+            installationId: 'installation-controller',
+            publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
+            xWingPublicKey: (await machineSecretGrantTestKeys(controllerSeed)).wire.xWingPublicKey,
+        };
+        vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1,
+            installationId: installation.installationId,
+            publicKey: installation.publicKey,
+            privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+            createdAt: 1,
+        });
+        vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        const retiredDataLink = createDeploymentTargetLinkHeaderV1({
+            id: 'retired-neon-link',
+            environmentId: detail.environment.id,
+            role: 'data',
+            targetKind: 'neon',
+            machines: [],
+            members: [],
+            detachedAtMs: 1_700_000_000_000,
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.neon', localId: 'database' } },
+        });
+        const activeDataLink = createDeploymentTargetLinkHeaderV1({
+            id: 'active-neon-link',
+            environmentId: detail.environment.id,
+            role: 'data',
+            targetKind: 'neon',
+            machines: [],
+            members: [],
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.neon', localId: 'database' } },
+        });
+        const environment = {
+            ...detail.environment,
+            serverId,
+            buildMachineId: undefined,
+            runtimeTargetLinkId: undefined,
+        };
+        const ref = formatSharedSavedSecretRefV1('saved-reader');
+        detail.content.bindings = [{
+            purpose: 'dataRole',
+            targetLinkId: retiredDataLink.id,
+            role: 'readOnlyPassword',
+            source: { kind: 'secret', ref, resourceRevision: 1 },
+        }];
+        const existingGrant = await sealMachineSecretGrant({
+            issuer: { homeId: serverId, accountId: 'owner' },
+            subject: {
+                v: 1,
+                kind: 'secret',
+                environmentId: environment.id,
+                machineId: controller.machineId,
+                installationId: controller.installationId,
+                resourceId: 'saved-reader',
+                resourceRevision: 1,
+            },
+            installationXWingPublicKey: Buffer.from(controller.xWingPublicKey, 'base64url'),
+            content: { kind: 'secret', value: 'postgresql://reader:secret@neon.test/app' },
+        });
+        const storedSecret = resource.mode === 'plain'
+            ? sealSavedSecretResourceStoredContentV1({
+                resourceId: 'saved-reader',
+                mode: 'plain',
+                content: { v: 1, name: 'Saved Reader', kind: 'password', value: 'postgresql://reader:secret@neon.test/app' },
+            })
+            : sealSavedSecretResourceStoredContentV1({
+                resourceId: 'saved-reader',
+                mode: 'e2ee',
+                content: { v: 1, name: 'Saved Reader', kind: 'password', value: 'postgresql://reader:secret@neon.test/app' },
+                resourceDataKey: resource.dataKey,
+                randomBytes: getRandomBytes,
+            });
+        const documents = new Map<string, unknown>();
+        documents.set(detail.environment.contentArtifactId, {
+            id: detail.environment.contentArtifactId,
+            ownerAccountId: 'owner',
+            access: 'owner',
+            publicAudience: 'none',
+            encryptionMode: mode,
+            dataEncryptionKey: resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey,
+            header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' }),
+            body: encode({ body: JSON.stringify(detail.content) }),
+            headerVersion: 1,
+            bodyVersion: 1,
+            seq: 1,
+            createdAt: 1,
+            updatedAt: 1,
+        });
+        const admittedDataRoleLinkIds: string[][] = [];
+        vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+            if (new URL(url, serverHttpBaseUrl).pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+            if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
+            if (url.endsWith('/v1/account/saved-secrets/resources/materials')) {
+                return {
+                    status: 200,
+                    data: {
+                        resources: [{
+                            resourceId: 'saved-reader',
+                            encryptionMode: mode,
+                            recipientEnvelope: resource.mode === 'plain' ? null : {
+                                encryptedDataKey: resource.dataEncryptionKey,
+                                recipientContentPublicKeyFingerprint: 'owner-content-key',
+                            },
+                            entry: {
+                                ref,
+                                source: 'shared_resource',
+                                relationship: 'owner',
+                                name: 'Saved Reader',
+                                kind: 'password',
+                                ownerAccountId: 'owner',
+                                revision: 1,
+                                materialStatus: 'ready',
+                                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                            },
+                            storedContent: storedSecret,
+                        }],
+                    },
+                };
+            }
+            if (url.includes('/v1/artifacts/')) {
+                const document = documents.get(decodeURIComponent(new URL(url).pathname.split('/').at(-1)!));
+                return { status: document ? 200 : 404, data: document ?? {} };
+            }
+            return { status: 404, data: {} };
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+            expect(url).toBe(`${serverHttpBaseUrl}/v1/artifacts`);
+            const record = body as { id: string };
+            documents.set(record.id, {
+                ...record,
+                ownerAccountId: 'owner',
+                access: 'owner',
+                publicAudience: 'none',
+                encryptionMode: mode,
+                headerVersion: 1,
+                bodyVersion: 1,
+                seq: 1,
+                createdAt: 1,
+                updatedAt: 1,
+            });
+            return { status: 200, data: { id: record.id, headerVersion: 1, bodyVersion: 1 } };
+        });
+        vi.spyOn(axios, 'request').mockImplementation(async (config) => {
+            if (config.url?.endsWith('/secret-launch-admission')) {
+                const admission = EnvironmentSecretAdmissionRequestV1Schema.parse(config.data);
+                const linkIds = 'kind' in admission
+                    ? admission.kind === 'clientBindings' ? admission.dataRoleTargetLinkIds ?? [] : []
+                    : admission.materialization.kind === 'bindings' ? admission.materialization.dataRoleTargetLinkIds ?? [] : [];
+                admittedDataRoleLinkIds.push([...linkIds]);
+                if (linkIds.some(id => id !== activeDataLink.id)) {
+                    return {
+                        status: 403,
+                        data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: false, error: 'deployment_access_denied' }),
+                    };
+                }
+                return {
+                    status: 200,
+                    data: {
+                        ok: true,
+                        grants: [existingGrant],
+                        bindingPreparation: {
+                            runtimeInstallations: [],
+                            controllerInstallation: controller,
+                        },
+                    },
+                };
+            }
+            return {
+                status: 200,
+                data: { ok: true, environment, targetLinks: [retiredDataLink, activeDataLink] },
+            };
+        });
+        const operation = createInvocationSavedSecretOperationContextV1({
+            credentials,
+            serverHttpBaseUrl,
+            snapshot: {
+                source: 'network',
+                settings: accountSettingsParse({}),
+                settingsVersion: 1,
+                loadedAtMs: 1,
+                settingsSecretsReadKeys: [],
+                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+            },
+            async isCurrent() { return true; },
+        });
+        const prepare = createPrepareDeploymentBindingsForHost({
+            credentials,
+            ...(mode === 'e2ee' ? { accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId }) } : {}),
+            serverId,
+            serverHttpBaseUrl,
+            machineId: installation.machineId,
+            savedSecretOperationContext: operation,
+            resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
+        });
+        const prepared = await prepare({
+            input: {
+                serverId,
+                environmentId: environment.id,
+                expectedRevision: environment.revision,
+                set: [{
+                    purpose: 'dataRole',
+                    targetLinkId: activeDataLink.id,
+                    role: 'readOnlyPassword',
+                    source: { kind: 'secret', ref, resourceRevision: 1 },
+                }],
+                remove: [],
+            },
+            context: { surface: 'cli', authority: 'present_user' },
+        });
+        expect(prepared, JSON.stringify(prepared)).not.toHaveProperty('errorCode');
+        expect(admittedDataRoleLinkIds).toEqual([[activeDataLink.id]]);
+
+        const explicitRetired = await prepare({
+            input: {
+                serverId,
+                environmentId: environment.id,
+                expectedRevision: environment.revision,
+                set: [{
+                    purpose: 'dataRole',
+                    targetLinkId: retiredDataLink.id,
+                    role: 'readOnlyPassword',
+                    source: { kind: 'secret', ref, resourceRevision: 1 },
+                }],
+                remove: [],
+            },
+            context: { surface: 'cli', authority: 'present_user' },
+        });
+        expect(explicitRetired).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+        expect(admittedDataRoleLinkIds).toEqual([[activeDataLink.id], [retiredDataLink.id]]);
+    },
+);

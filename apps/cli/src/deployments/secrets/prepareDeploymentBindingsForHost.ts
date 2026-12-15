@@ -235,9 +235,11 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             if (!current.ok) return refuseDeploymentArtifactRead(current);
             const { telemetryCollector: _previousPin, ...unpinned } = current.content;
             const definition = current.content.definition;
-            // A reviewed reader bind can remove old bindings for links Home has already retired.
+            // Writers that own managed data-role bindings can drop inherited rows for links Home has already retired.
             // Apply the authored patch afterwards so an attempt to set a retired link still reaches admission.
-            const retiredLinkIds = new Set(databaseReadAccessChild ? loaded.targetLinks.filter(link => link.role === 'data'
+            const managesDataRoleBindings = !request.buildMachineId && !request.environmentUpdate
+                && (!platformBindingWrite || managedPlatformBindings);
+            const retiredLinkIds = new Set(managesDataRoleBindings ? loaded.targetLinks.filter(link => link.role === 'data'
                 && link.source.kind === 'plugin' && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined))
                 .map(link => link.id) : []);
             const incumbentBindings = retiredLinkIds.size === 0 ? current.content.bindings : current.content.bindings.filter(binding =>

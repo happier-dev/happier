@@ -822,3 +822,103 @@ it.each(['a live link', 'a retired link in another Environment'] as const)(
     }
   }, 120_000,
 );
+
+it('reattaches the same Neon database and binds the saved reader through an ordinary bindings save while refusing an explicit retired link', async () => {
+  const { home, lifetime, environment, postgres, reader, incumbent, artifacts, daemon, admitReadSetup } =
+    await openReadSetup('plain', 'attach', 'account', 'neon');
+  const storage = `/v1/deployments/environments/${environment.id}`;
+  const post = async (path: string, input: unknown) => {
+    const response = await fetch(`${home.baseUrl}${path}`, {
+      method: 'POST', headers: { authorization: `Bearer ${home.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const body: unknown = await response.json();
+    expect(response.ok, JSON.stringify(body)).toBe(true);
+    return body;
+  };
+  const ordinarySave = (targetLinkId: string, expectedRevision: number) =>
+    runWithServerHttpBaseUrl(home.baseUrl, () => daemon.deploymentAction!(
+      DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+      {
+        serverId, environmentId: environment.id, expectedRevision,
+        set: [{
+          purpose: 'dataRole', targetLinkId, role: 'readOnlyPassword',
+          source: { kind: 'secret', ref: reader.ref, resourceRevision: 1 },
+        }],
+        remove: [],
+      },
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: home.accountId, signal: lifetime.signal },
+    ));
+  try {
+    const { parent, context } = await admitReadSetup(postgres);
+    const initial = await runWithServerHttpBaseUrl(home.baseUrl, () => invokeHostReviewedChildV1({
+      parent, context, environmentId: environment.id,
+      child: {
+        action: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+        role: DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1,
+        input: normalizeStrictJsonValue({
+          serverId, environmentId: environment.id, expectedRevision: 8,
+          set: [{ purpose: 'dataRole', targetLinkId: postgres.id, role: 'readOnlyPassword',
+            source: { kind: 'secret', ref: reader.ref, resourceRevision: 1 } }],
+          remove: [],
+        }),
+      },
+      execute: async (value, childContext) => {
+        const result = await daemon.deploymentAction!(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+          value as Parameters<NonNullable<typeof daemon.deploymentAction>>[1], childContext);
+        return 'errorCode' in result ? result : { ok: true as const, result };
+      },
+    }));
+    expect(initial, JSON.stringify(initial)).toMatchObject({ ok: true });
+
+    const unlinked = DeploymentActionOutputSchemasV1['deployments.targets.unlink'].parse(await post(
+      `${storage}/targets/${postgres.id}/unlink`, {
+        serverId, environmentId: environment.id, expectedRevision: 9,
+        targetLinkId: postgres.id, expectedTargetLinkRevision: postgres.revision,
+        requestKey: randomUUID(), detachKeepRunning: true,
+      },
+    ));
+    if (!unlinked.ok) throw new Error(unlinked.error);
+
+    const attached = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(await post(`${storage}/targets`, {
+      serverId, environmentId: environment.id, expectedRevision: unlinked.revision, requestKey: randomUUID(),
+      targetId: 'database', role: 'data', source: { kind: 'plugin',
+        contribution: { pluginId: 'happier.deploy.neon', localId: 'database' } }, targetKind: 'neon', machines: [],
+      contentArtifactId: postgres.contentArtifactId, contentHeaderVersion: postgres.contentHeaderVersion,
+      contentBodyVersion: postgres.contentBodyVersion,
+    }));
+    if (!attached.ok) throw new Error(attached.error);
+    expect(attached.targetLinkId).not.toBe(postgres.id);
+
+    // Ordinary bindings save on the replacement link drops retired data-role linkage and seals the saved reader.
+    const rebound = await ordinarySave(attached.targetLinkId, attached.revision);
+    expect(rebound, JSON.stringify(rebound)).toMatchObject({ ok: true, revision: attached.revision + 1 });
+
+    const stored = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } });
+    const artifact = await runWithServerHttpBaseUrl(home.baseUrl, () => artifacts.read(stored.contentArtifactId));
+    const read = readDeploymentEnvironmentArtifactV1(stored, artifact);
+    if (!read.ok) throw new Error(read.error);
+    const expectedReader = {
+      purpose: 'dataRole', targetLinkId: attached.targetLinkId, role: 'readOnlyPassword',
+      source: { kind: 'secret', ref: reader.ref, resourceRevision: 1 },
+    };
+    expect(read.content.bindings).toContainEqual(expectedReader);
+    expect(read.content.bindings.filter(binding =>
+      binding.purpose === 'dataRole' && 'targetLinkId' in binding && binding.targetLinkId === postgres.id)).toEqual([]);
+    expect(read.content.bindings).toEqual(expect.arrayContaining(incumbent.filter(binding =>
+      binding.purpose !== 'dataRole' || binding.targetLinkId !== postgres.id)));
+
+    // Explicitly setting the retired link in input.set still reaches admission and is refused.
+    const retiredAttempt = await ordinarySave(postgres.id, attached.revision + 1);
+    expect(retiredAttempt, JSON.stringify(retiredAttempt)).toMatchObject({
+      ok: false, errorCode: 'deployment_access_denied',
+    });
+    const afterRefusal = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } });
+    expect(afterRefusal.revision).toBe(attached.revision + 1);
+    expect(afterRefusal.contentArtifactId).toBe(stored.contentArtifactId);
+  } finally {
+    lifetime.abort();
+    await home.close();
+  }
+}, 120_000);
