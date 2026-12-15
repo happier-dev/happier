@@ -205,9 +205,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
     }
 
     if (overflowIds.has('resume') && opts.onResumeClick) {
-        const resumeAgentLabel = opts.agentLabel
-            ?? resolveAgentDisplayLabel(opts.agentId);
-        const resumeChipTitle = t('newSession.resume.chipOptional', { agent: resumeAgentLabel });
+        const resumeChipTitle = t('newSession.resume.title');
         controlActionsById.resume = [{
             id: 'resume',
             label: formatResumeChipLabel({

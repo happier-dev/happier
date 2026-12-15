@@ -507,6 +507,8 @@ interface AgentInputProps {
     /** The Session submit owner admits reset-bound text for its current recipient. */
     resetStartEnabled?: boolean;
     submitAccessibilityLabel?: string;
+    /** A named primary action, such as creating an automation from a New Session draft. */
+    submitLabel?: string;
     submitTooltipLabel?: string;
     sendIcon?: React.ReactNode;
     permissionMode?: PermissionMode;
@@ -4622,7 +4624,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             testID={isConversation ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
             sessionId={props.sessionId}
             submitAccessibilityLabel={submitAccessibilityLabel}
-            submitLabel={redirectLabel}
+            submitLabel={redirectLabel ?? props.submitLabel}
             // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
             submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
                 : withShortcut(props.submitTooltipLabel, sendMenuShortcuts[props.alternateSendMode ?? 'agent_queue'])}

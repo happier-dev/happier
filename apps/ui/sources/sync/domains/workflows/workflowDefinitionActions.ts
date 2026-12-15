@@ -166,6 +166,7 @@ export async function createWorkflowDefinition(params: Readonly<{
     definition: unknown;
     metadata: WorkflowDefinitionMetadataV1;
     intendedTriggers?: readonly WorkflowIntendedTriggerV1[];
+    schedule?: import('@happier-dev/protocol/workflows/actionsV1').WorkflowDefinitionCreateRequestV1['schedule'];
     context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }> & WorkflowActionOperation): Promise<WorkflowDefinitionCreateResultV1> {
@@ -174,6 +175,7 @@ export async function createWorkflowDefinition(params: Readonly<{
         definition: params.definition,
         metadata: params.metadata,
         ...(params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers }),
+        ...(params.schedule === undefined ? {} : { schedule: params.schedule }),
     });
     return callDefinitionAction({
         actionId: 'workflow.definition.create',

@@ -82,7 +82,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
       || rawCode === 'automation_stored_content_unavailable' ? 'content_unavailable'
     : rawCode === 'artifact_access_forbidden' || rawCode === 'credential_scope_denied'
       || rawCode === 'discussion_read_denied' ? 'run_access_denied'
-    : rawCode === 'version_mismatch' || rawCode === 'automation_template_version_conflict'
+    : rawCode === 'version_mismatch' || rawCode === 'automation_template_version_conflict' || rawCode === 'automation_create_conflict'
       || rawCode === 'automation_trigger_revision_conflict' || rawCode === 'event_contribution_not_current' ? 'currentness_conflict'
     // This is Account-wide preparation, before any role is selected. Keep
     // its specific read failure in content details rather than refusing a role.
@@ -103,7 +103,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : error !== null && typeof error === 'object' && 'details' in error ? error.details : undefined;
   const sourceCause = thrown && 'failureCause' in thrown && thrown.failureCause !== undefined
     ? readActionFailureCauseV1(thrown.failureCause) : undefined;
-  const projectedCause = sourceCause ?? projectActionFailureCauseV1(error, phase);
+  const projectedCause = sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: rawCode === 'automation_create_conflict' });
   // Codeless failures still identify their class and failing boundary. In
   // particular, an internal schema failure must not lose that cause merely
   // because it has no native code or HTTP response.

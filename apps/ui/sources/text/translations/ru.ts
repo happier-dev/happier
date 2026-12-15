@@ -5878,7 +5878,7 @@ export const ru: TranslationStructure = {
       groupReadySubtitle: 'Использовать активного участника с доступным резервом',
       groupExhaustedSubtitle: 'Все включённые участники ожидают восстановления квоты',
       groupNeedsMembersSubtitle: 'Добавьте или включите участника перед использованием группы',
-      nativeAuthTitle: "Нативная авторизация бэкенда",
+      nativeAuthTitle: "Собственный вход",
       nativeAuthSubtitle: "Используйте вход, уже настроенный на этой машине",
             groupSubtitle: 'Группа аккаунтов',
       connectedServicesTitle: "Использовать подключённые сервисы",
@@ -8466,6 +8466,10 @@ export const ru: TranslationStructure = {
   },
 
   newSession: {
+    composerAgentAndModel: "Агент и модель",
+    composerSessionType: "Тип сессии",
+    composerRunWorkflow: "Запустить рабочий процесс",
+    composerExecutionRunControls: "Начало проверки или запуска",
   cloudWhere: {
     checking: "Проверка готовности облака…",
     check: "Проверить готовность облака",
@@ -11580,7 +11584,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
 
       ohMyPi: "oh-my-pi",},
     auggieIndexingChip: {
-      on: "Индексация включена",
+      on: "Индексация",
       off: "Индексация выключена",
     },
       model: {

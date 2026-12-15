@@ -72,7 +72,7 @@ function CheckoutChip(props: Readonly<{
             accessibilityRole="button"
             accessibilityLabel={t('newSession.checkout.selectTitle')}
         >
-            {normalizeNodeForView(<Icon name="stack-simple" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={ctx.iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />)}
+            {normalizeNodeForView(<Icon name="git-branch" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={ctx.iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />)}
             {ctx.showLabel ? (
                 <Text numberOfLines={1} style={ctx.textStyle}>
                     {props.label}
@@ -297,7 +297,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
                 presentation: 'list',
                 title: t('newSession.checkout.selectTitle'),
                 label,
-                icon: (tint: string) => normalizeNodeForView(<Icon name="stack-simple" size={16} color={tint} />),
+                icon: (tint: string) => normalizeNodeForView(<Icon name="git-branch" size={16} color={tint} />),
                 rootStep,
                 selectedOptionId: pullRequestStep ? undefined : picker?.selectedOptionId,
                 onSelect: () => {

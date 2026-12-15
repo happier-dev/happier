@@ -199,11 +199,11 @@ export function useSessionAuthoringControls(
     }, [agentId, input.modelMode, metadata, composerOptionsInput, input.sessionActive, input.currentRunnerProcessIdentity]);
 
     const selectedModelLabel = React.useMemo(() => {
+        if (effectiveModelPolicy.selectedModelId === 'default') return null;
         const found = findModelOptionForEffectiveModelId(modelOptions, effectiveModelPolicy.selectedModelId);
         if (found && found.label !== found.value) return found.label;
         const label = resolveSessionModelLabel(agentId, composerOptionsInput, effectiveModelPolicy.selectedModelId);
         if (label) return label;
-        if (effectiveModelPolicy.selectedModelId === 'default') return t('agentInput.model.useCliSettings');
         const retained = input.modelCatalogNames?.retainedModelName?.(effectiveModelPolicy.selectedModelId);
         if (retained) return retained;
         return input.modelCatalogNames?.namesPending ? null : effectiveModelPolicy.selectedModelId;

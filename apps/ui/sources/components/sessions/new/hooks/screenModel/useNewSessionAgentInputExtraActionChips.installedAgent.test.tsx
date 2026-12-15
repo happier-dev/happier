@@ -45,8 +45,6 @@ const INDEXING_CHIP_BEHAVIOR = Object.freeze({
 
 const BASE_PARAMS = {
     agentOptionState: { allowIndexing: false },
-    showAutomationActionChips: false,
-    automationLabel: 'Automate',
     showServerPickerChip: false,
     targetServerId: null,
     targetServerName: 'Server A',
@@ -90,7 +88,6 @@ describe('useNewSessionAgentInputExtraActionChips (installed Agent)', () => {
                 runtimeCarrierAgentId: params.runtimeCarrierAgentId,
                 selectedMachineId: params.selectedMachineId,
                 setAgentOptionState: vi.fn(),
-                onOpenAutomationEditor: vi.fn(),
                 onTranscriptStorageChange: vi.fn(),
                 onWindowsRemoteSessionLaunchModeChange: vi.fn(),
                 onActionShortcutPress: vi.fn(),

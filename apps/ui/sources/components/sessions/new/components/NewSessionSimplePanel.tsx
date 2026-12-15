@@ -30,6 +30,8 @@ import { PopoverBoundaryProvider } from '@/components/ui/popover';
 import type { AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { HandleCreateSessionOptions } from '../hooks/useCreateNewSession';
+import type { NewSessionAutomationSubmit } from '../hooks/screenModel/useNewSessionAutomationCreation';
+import type { NewSessionAutomationStatusLineProps } from './NewSessionAutomationStatusLine';
 import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { layout } from '@/components/ui/layout/layout';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
@@ -63,6 +65,8 @@ export type NewSessionSimplePanelProps = Readonly<{
     composerFileScope?: React.ComponentProps<typeof AgentInput>['composerFileScope'];
     setSessionPrompt: (v: string) => void;
     handleCreateSession: (opts?: HandleCreateSessionOptions) => void;
+    automationSubmit?: NewSessionAutomationSubmit;
+    automationStatus?: Omit<NewSessionAutomationStatusLineProps, 'onRetry'>;
     newSessionAfterSendMode?: React.ComponentProps<typeof AgentInput>['newSessionAfterSendMode'];
     /**
      * Registers this panel's Send as the one submission owner a Temporary

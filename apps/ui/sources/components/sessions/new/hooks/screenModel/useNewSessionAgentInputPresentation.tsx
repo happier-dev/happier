@@ -9,8 +9,6 @@ import type { ImperativeRouter } from 'expo-router';
 
 import { useNewSessionCheckoutActionChip, type NewSessionPullRequestReview } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutActionChip';
 import { useNewSessionAgentInputExtraActionChips } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentInputExtraActionChips';
-import { getAutomationChipLabel } from '@/components/sessions/new/modules/automationChipModel';
-import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import type { AgentId } from '@/agents/catalog/catalog';
@@ -47,8 +45,6 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     selectedMachine: Machine | null;
     selectedMachineSpawnReadiness?: MachineSpawnReadiness | null;
     selectedMachineManagedPresence?: MachineManagedPresence | null;
-    automationFeatureEnabled: boolean;
-    automationDraft: NewSessionAutomationDraft;
     repoScmSnapshot: ScmWorkingSnapshot | null;
     checkoutChipModel: NewSessionCheckoutChipModel;
     checkoutPickerOpen: boolean;
@@ -80,12 +76,10 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     multiProviderPoolChip?: AgentInputExtraActionChip | null;
     organizationPlacementActionChips?: readonly AgentInputExtraActionChip[];
     sessionAccess?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['sessionAccess'];
-    showAutomationActionChips: boolean;
+    newSessionAutomation?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['newSessionAutomation'];
     showInitialTriggers?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['showInitialTriggers'];
     initialTriggers?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['initialTriggers'];
     onInitialTriggersChange?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['onInitialTriggersChange'];
-    /** Hands the composed draft to the shared Automation editor. */
-    onOpenAutomationEditor: () => void;
     showServerPickerChip: boolean;
     targetServerId: string | null;
     targetServerName: string;
@@ -264,12 +258,10 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         selectedMachineId: params.selectedMachineId,
         connectedServicesAuthChip: params.connectedServicesAuthChip,
         multiProviderPoolChip: params.multiProviderPoolChip,
-        showAutomationActionChips: params.showAutomationActionChips,
+        newSessionAutomation: params.newSessionAutomation,
         showInitialTriggers: params.showInitialTriggers,
         initialTriggers: params.initialTriggers,
         onInitialTriggersChange: params.onInitialTriggersChange,
-        automationLabel: getAutomationChipLabel(params.automationDraft),
-        onOpenAutomationEditor: params.onOpenAutomationEditor,
         checkoutActionChip,
         organizationPlacementActionChips: params.organizationPlacementActionChips,
         sessionAccess: params.sessionAccess,

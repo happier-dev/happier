@@ -7,7 +7,7 @@ import type { AgentInputPlacementDescriptor } from './agentInputControlTypes';
 import { buildConfiguredActionShortcutPlacementDefinitions } from '../sessionActions/agentInputActionShortcutPlacements';
 import { getCapabilitiesActionChipPlacement } from '../../capabilities/capabilitiesActionChipPlacement';
 import { getBrowserContextActionChipPlacement, getLinkedFilesActionChipPlacement } from '../definitions/agentInputActionChipPlacements';
-import { getNewSessionCheckoutActionChipPlacement, getNewSessionOrganizationActionChipPlacement } from '../../new/newSessionActionChipPlacements';
+import { getNewSessionCheckoutActionChipPlacement, getNewSessionSpaceActionChipPlacement, getNewSessionOrganizationActionChipPlacement } from '../../new/newSessionActionChipPlacements';
 import { getExecutionRunStartChipDefinition } from '../../runs/launcher/executionRunStartChipPlacements';
 import { AGENT_INPUT_COMPACT_CONTROL_IDS, getAgentInputFieldAccessoryPlacement } from './agentInputControlRegistry';
 
@@ -32,7 +32,7 @@ describe('composer control catalog', () => {
             title: 'agentInput.model.title', icon: 'sparkle',
         });
         expect(controls.find(control => control.id === 'sessionAccess:workflow-start-visibility')).toMatchObject({
-            title: 'workflows.start.visibility.title', icon: 'users',
+            title: 'session.access.title', icon: 'users',
         });
         expect(controls.find(control => control.id === 'shortcuts:browser-context')).toMatchObject({
             title: 'actionFamilies.browser_context', icon: 'globe',
@@ -64,7 +64,7 @@ describe('composer control catalog', () => {
         expect(AGENT_INPUT_CONTROL_REGISTRY.find(control => control.id === 'organization')).toMatchObject({ titleKey: 'sessionsList.sectionTitle' });
         expect(getNewSessionCheckoutActionChipPlacement().title).toBe('newSession.sessionType.worktree');
         expect(getNewSessionOrganizationActionChipPlacement('organization').title).toBe('sessionsList.sectionTitle');
-        expect(getNewSessionOrganizationActionChipPlacement('tags').title).toBe('settingsSession.sessionList.tagsTitle');
+        expect(getNewSessionOrganizationActionChipPlacement('tags').title).toBe('sessionTags.title');
         const reviewers = getExecutionRunStartChipDefinition('reviewersAdd');
         expect(reviewers.placement.title).toBe('runPage.review.reviewers');
         expect(reviewers.title).toBe('agentStart.chips.addReviewer');
@@ -75,6 +75,35 @@ describe('composer control catalog', () => {
         expect(sessionIds).not.toContain('shortcuts:workflow-step-options');
         expect(sessionIds).not.toContain('machine:workflow-start-where');
     });
+    it('puts listing controls in one menu group and joins the location row only when set', () => {
+        for (const getPlacement of [getNewSessionSpaceActionChipPlacement,
+            () => getNewSessionOrganizationActionChipPlacement('organization'),
+            () => getNewSessionOrganizationActionChipPlacement('tags')]) {
+            expect(getPlacement()).toMatchObject({ defaultPlacement: 'auto', hasContent: false, menu: { group: 'listing' } });
+        }
+        for (const id of ['organization', 'tags'] as const) {
+            expect(getNewSessionOrganizationActionChipPlacement(id, { chosen: true })).toMatchObject({
+                defaultPlacement: 'auto', hasContent: true, line: 'secondary',
+            });
+        }
+        expect(getNewSessionSpaceActionChipPlacement({ chosen: true })).toMatchObject({
+            defaultPlacement: 'auto', hasContent: true,
+        });
+    });
+
+    it('keeps new-session listing and start controls in the composer order', () => {
+        const catalog = buildAgentInputPlacementCatalog({ context: 'newSession' });
+        const listingIds = catalog.filter(control => control.menu?.group === 'listing').map(control => control.id);
+        expect(listingIds).toEqual(['organization:new-session-space', 'organization', 'tags']);
+        const startControls = catalog.filter(control => control.menu?.group === 'start').map(control => control.controlId);
+        expect(startControls).toEqual(['automation', 'resume']);
+        // fPlus group 2: Runs through, Capabilities, Approval profile, Session type.
+        const controls = catalog.map(control => control.controlId);
+        expect(controls).toEqual(expect.arrayContaining(['capabilities', 'approvalProfile', 'storage']));
+        expect(controls.indexOf('approvalProfile')).toBeGreaterThan(controls.indexOf('capabilities'));
+        expect(controls.indexOf('approvalProfile')).toBeLessThan(controls.indexOf('storage'));
+    });
+
     it('declares placement defaults and locks at the canonical registry', () => {
         expect(AGENT_INPUT_CONTROL_REGISTRY.find(control => control.id === 'permission')).toMatchObject({
             defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'overflow'],
@@ -91,7 +120,7 @@ describe('composer control catalog', () => {
     it('uses device defaults, location locks and field slots without changing identity', () => {
         const coreControls = (['checkout', 'path', 'resume', 'machine', 'permission', 'stop', 'actionMenu'] as const).map(id => ({ id, title: id }));
         const desktop = buildAgentInputPlacementDescriptors({ coreControls, newSession: true, accessories: [{ id: 'dictate', title: 'Dictate', pending: true }] });
-        expect(desktop.map(control => control.id)).toEqual(['permission', 'machine', 'path', 'resume', 'checkout', 'dictate']);
+        expect(desktop.map(control => control.id)).toEqual(['permission', 'machine', 'path', 'checkout', 'resume', 'dictate']);
         expect(desktop.find(control => control.id === 'path')?.allowedPlacements).toEqual(['pinned', 'overflow']);
         expect(desktop.find(control => control.id === 'checkout')?.defaultPlacement).toBe('pinned');
         expect(desktop.at(-1)).toMatchObject({ id: 'dictate', slot: 'fieldAccessory', defaultPlacement: 'pinned', pending: true });
@@ -139,7 +168,7 @@ describe('composer control catalog', () => {
 
     it('groups known controls by their actual composer context, with no duplicate placement ids', () => {
         const groups = buildAgentInputPlacementCatalogGroups();
-        expect(groups.map(group => group.id)).toEqual(['session', 'newSession', 'workflow', 'discussion']);
+        expect(groups.map(group => group.id)).toEqual(['session', 'newSession', 'workflow', 'discussion', 'executionRun']);
         for (const group of groups) {
             expect(new Set(group.descriptors.map(control => control.id)).size).toBe(group.descriptors.length);
         }
@@ -178,9 +207,14 @@ describe('composer control catalog', () => {
         expect(buildAgentInputPlacementCatalog({ context: 'workflow' }).map(control => control.id)).not.toContain('shortcuts:workflow-step-options');
         expect(buildAgentInputPlacementCatalog({ context: 'discussion' }).map(control => control.id)).toContain('shortcuts:mention');
         const newSession = buildAgentInputPlacementCatalog({ context: 'newSession' });
+        const executionIds = buildAgentInputPlacementCatalog({ context: 'executionRun' }).map(control => control.id);
+        expect(executionIds).toContain('delivery:execution-run-start-report');
+        expect(executionIds).toContain('reviewComments:execution-run-start-reviewers-add');
+        expect(newSession.map(control => control.id)).not.toContain('delivery:execution-run-start-report');
+        expect(newSession.map(control => control.id)).not.toContain('reviewComments:execution-run-start-reviewers-add');
         expect(newSession.map(control => control.id)).not.toContain('connectedServices');
         // The approval profile is a New Session setup choice in the chip row (UI refinements 21:36Z, lab composer P3).
-        expect(newSession.find(control => control.id === 'approvalProfile')?.defaultPlacement).toBe('pinned');
+        expect(newSession.find(control => control.id === 'approvalProfile')?.defaultPlacement).toBe('auto');
         expect(buildAgentInputPlacementCatalog({ context: 'session' }).map(control => control.id)).not.toContain('approvalProfile');
         expect(newSession.find(control => control.id === 'path')?.allowedPlacements).toEqual(['pinned', 'overflow']);
         // "Runs through" defaults to In + (plan P3 §3.4, lab Kdef; owner 11-07), one registry decision for a running Session and a new one.

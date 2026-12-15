@@ -18,9 +18,9 @@ type AgentInputActionMenuPopoverContentProps = Readonly<{
 }>;
 
 /**
- * The composer's + menu (calm-shell C2plus): the controls placed In + with their current values, a hairline
- * between their declared groups (Attach and Link first), then "Customize composer…" on its own below a
- * hairline. It reads as a menu, so it carries no section title.
+ * The composer's + menu (variant B, owner 2026-12-12): the controls placed In + on one line each with their current
+ * values right-aligned, a hairline between their declared groups (Attach and Link first), then "Customize composer…"
+ * on its own below a hairline. It reads as a menu: only "Where it's listed" keeps a title, naming what its rows decide.
  */
 export function AgentInputActionMenuPopoverContent(props: AgentInputActionMenuPopoverContentProps) {
     const { theme } = useUnistyles();
@@ -52,7 +52,8 @@ export function AgentInputActionMenuPopoverContent(props: AgentInputActionMenuPo
             onPointerLeave={props.onPointerLeave}
         >
             {groups.map((actions, index) => (
-                <ActionListSection key={actions[0]!.section} separatorAbove={index > 0} actions={actions} />
+                <ActionListSection key={actions[0]!.section} separatorAbove={index > 0} actions={actions}
+                    {...(actions[0]!.section === 'listing' ? { title: t('navigationPlacement.plusMenuListed') } : {})} />
             ))}
             {customizeActions.length > 0 ? <ActionListSection separatorAbove={hasActions} actions={customizeActions} /> : null}
             {props.children}

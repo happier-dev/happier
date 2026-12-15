@@ -784,6 +784,7 @@ function createTriagePlugin(): TriagePlugin {
           // control would open a picker whose attachment nothing can hold, and
           // `participantMessage` has no approved V1 journey.
           scopes: ['session', 'newSession', 'pendingMessage', 'discussion'],
+          placement: { menu: { group: 'add' } },
           // The control is the affordance that opens the picker; the attachment is
           // what the draft carries. They are deliberately different local ids.
           interaction: {

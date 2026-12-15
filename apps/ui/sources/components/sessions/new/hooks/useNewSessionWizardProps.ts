@@ -169,6 +169,8 @@ export function useNewSessionWizardProps(params: Readonly<{
     composerFileScope?: NewSessionWizardFooterProps['composerFileScope'];
     setSessionPrompt: (v: string) => void;
     handleCreateSession: () => void;
+    automationSubmit?: NewSessionWizardFooterProps['automationSubmit'];
+    automationStatus?: NewSessionWizardFooterProps['automationStatus'];
     newSessionAfterSendMode?: NewSessionWizardFooterProps['newSessionAfterSendMode'];
     registerTemporaryComputerReplacementLaunch?: NewSessionWizardFooterProps['registerTemporaryComputerReplacementLaunch'];
     canCreate: boolean;
@@ -573,6 +575,8 @@ export function useNewSessionWizardProps(params: Readonly<{
             composerFileScope: params.composerFileScope,
             setSessionPrompt: params.setSessionPrompt,
             handleCreateSession: params.handleCreateSession,
+            automationSubmit: params.automationSubmit,
+            automationStatus: params.automationStatus,
             newSessionAfterSendMode: params.newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch: params.registerTemporaryComputerReplacementLaunch,
             canCreate: params.canCreate,
@@ -620,6 +624,8 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.emptyAutocompleteKinds,
         params.emptyAutocompleteSuggestions,
         params.handleCreateSession,
+        params.automationSubmit,
+        params.automationStatus,
         params.newSessionAfterSendMode,
         params.registerTemporaryComputerReplacementLaunch,
         params.isCreating,

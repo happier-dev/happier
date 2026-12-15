@@ -30,7 +30,7 @@ describe('plugin Composer placement metadata', () => {
                     occurrenceId: 'compose-generation-1',
                     definition: {
                         id: 'mode', label: { key: 'modeControl', fallback: 'Composer mode' }, icon: 'add',
-                        defaultPlacement: 'pinned', scopes: ['newSession'], state: { resource: 'mode-state' },
+                        defaultPlacement: 'pinned', placement: { menu: { group: 'add' } }, scopes: ['newSession'], state: { resource: 'mode-state' },
                         interaction: { kind: 'action', action: 'refresh' },
                     },
                 }),
@@ -46,9 +46,28 @@ describe('plugin Composer placement metadata', () => {
             {
                 controlId: `plugin:control:${qualifiedId}`,
                 contexts: ['newSession'],
-                placement: { id: `plugin:control:${qualifiedId}`, title: 'Mode de composition', icon: 'plus', defaultPlacement: 'pinned' },
+                placement: { id: `plugin:control:${qualifiedId}`, title: 'Mode de composition', icon: 'plus', defaultPlacement: 'pinned', menu: { group: 'add' } },
             },
         ]);
+    });
+
+    it('marks a control that opens its own picker with the + menu disclosure, beside its declared group', () => {
+        const control = (id: string, interaction: unknown) => PluginProjectedComposerControlEntryV1Schema.parse({
+            id: `acme.compose/${id}`, pluginId: 'acme.compose', identity: { pluginId: 'acme.compose', localId: id },
+            occurrenceId: 'compose-generation-1', definition: {
+                id, label: id, icon: 'add', scopes: ['newSession'], placement: { menu: { group: 'add' } }, interaction,
+            },
+        });
+        const definitions = buildPluginComposerPlacementDefinitions({
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            composerControlsById: Object.fromEntries([
+                control('picker', { kind: 'attachmentPicker', attachment: 'entry', presentation: 'popover', layout: 'content' }),
+                control('refresh', { kind: 'action', action: 'refresh' }),
+            ].map(entry => [entry.id, entry])),
+        });
+        const menuOf = (id: string) => definitions.find(definition => definition.controlId === `plugin:control:acme.compose/${id}`)?.placement.menu;
+        expect(menuOf('picker')).toEqual({ group: 'add', disclosure: true });
+        expect(menuOf('refresh')).toEqual({ group: 'add' });
     });
 
     it('projects declared scope restrictions without making global Actions or unrelated control scopes available in every context', () => {

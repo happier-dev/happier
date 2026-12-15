@@ -10,6 +10,8 @@ export type NewSessionAutomationTriggerDraft = Readonly<{
 }>;
 
 export type NewSessionAutomationDraft = Readonly<{
+    /** A schedule authored in the composer, independently of Session birth. */
+    creationMode?: 'composer';
     /** Stable definition identity retained with the inline draft across save retries. */
     pendingAutomationId?: string | null;
     enabled: boolean;
@@ -102,6 +104,7 @@ export function sanitizeNewSessionAutomationDraft(input: unknown): NewSessionAut
         ? record.pendingAutomationId.trim() || null
         : null;
     return {
+        ...(record.creationMode === 'composer' ? { creationMode: 'composer' as const } : {}),
         pendingAutomationId: pendingAutomationId ?? (enabled ? createAutomationEditorAutomationId() : null),
         enabled,
         name: typeof record.name === 'string' ? record.name : '',

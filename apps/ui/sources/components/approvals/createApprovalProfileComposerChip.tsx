@@ -76,13 +76,14 @@ const ApprovalProfileChip = React.memo(function ApprovalProfileChip(props: ChipP
 /** The profile follows the composer’s automatic placement, using the same choices from either entry. */
 export function createApprovalProfileComposerChip(params: ChipParams): AgentInputExtraActionChip {
     const title = t('workflows.triggers.guided.profile.title');
+    const { label, chosen } = chipLabel(params);
     return {
         key: CHIP_KEY,
         controlId: 'approvalProfile',
         onIntent: () => requestProfiles(params),
         placement: { id: 'approvalProfile', title, icon: 'list-checks', hasContent: params.explicitlySelected },
         collapsedOptionsPopover: {
-            presentation: 'list', title, label: chipLabel(params).label,
+            presentation: 'list', title, label: chosen ? label : t('common.default'),
             icon: (tint) => normalizeNodeForView(<Icon name="list-checks" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={tint} />),
             buildRootStep: () => buildRootStep(params),
             selectedOptionId: approvalProfileChoiceId('draft', params.value),

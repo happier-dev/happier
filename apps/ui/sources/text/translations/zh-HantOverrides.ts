@@ -4008,7 +4008,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             removeGroupTitle: '移除',
         },
         authModal: {
-            nativeAuthTitle: '後端原生驗證',
+            nativeAuthTitle: '自己的登入',
             nativeAuthSubtitle: '使用這台機器上已有的登入',
             groupSubtitle: '帳戶群組',
             connectedServicesTitle: '使用已連線服務',
@@ -7341,6 +7341,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
   newSession: {
+    composerAgentAndModel: '代理程式和模型',
+    composerSessionType: '工作階段類型',
+    composerRunWorkflow: '執行工作流程',
+    composerExecutionRunControls: '開始審查或執行',
     kiloCloud: {
     inCloud: "在 Kilo 雲端執行",
     repository: "GitHub 儲存庫",
@@ -7712,7 +7716,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
         },
         resume: {
-            title: '恢復工作階段',
+            title: '繼續工作階段',
             optional: '恢復：可選',
             chipOptional: ({ agent }: { agent: string }) => `恢復 ${agent} 工作階段`,
             pickerTitle: '恢復工作階段',

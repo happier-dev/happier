@@ -44,6 +44,11 @@ export type WorkflowSentenceChipProps = Readonly<{
   /** A trigger that is turned off reads struck through (lab Q2). */
   struck?: boolean;
   disabled?: boolean;
+  /**
+   * Draws the caret after an `option`: a choice set among ordinary words (the composer's Automations sentence, "Run
+   * this prompt [every weekday ⌄]"), where nothing else marks it as one you can change. A `verb` always has it.
+   */
+  caret?: boolean;
   hasPopup?: 'menu' | 'dialog' | 'listbox';
   accessibilityHint?: string;
   /**
@@ -165,7 +170,7 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
         <Text numberOfLines={1} style={labelStyle}>
           {props.label}
         </Text>
-        {props.kind === 'verb' ? (
+        {props.kind === 'verb' || props.caret === true ? (
           <Icon
             name="caret-down"
             size={ICON_SIZE.xs}

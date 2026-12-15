@@ -11,7 +11,6 @@ export function createResumeActionChip(params: Readonly<{
     onPress?: () => void;
     blurInput: () => void;
     showLabel: boolean;
-    agentLabel: string;
     resumeSessionId: string | null | undefined;
     resumeIsChecking?: boolean;
     tint: string;
@@ -22,7 +21,7 @@ export function createResumeActionChip(params: Readonly<{
         return null;
     }
 
-    const chipTitle = t('newSession.resume.chipOptional', { agent: params.agentLabel });
+    const chipTitle = t('newSession.resume.title');
 
     return (
         <ResumeChip

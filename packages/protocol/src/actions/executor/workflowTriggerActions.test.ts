@@ -8,6 +8,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '../../auth/hostedTermsAcceptance.js
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { WorkflowDefinitionCreateRequestV1Schema } from '../../workflows/actionsV1.js';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { getWorkflowStarterExamplesV1 } from '../../workflows/builtins/examples.js';
 import { resolveWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionResolverV1.js';
@@ -78,6 +79,53 @@ const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
 const trigger = { kind: 'schedule' as const, enabled: true,
   schedule: { kind: 'interval' as const, scheduleExpr: null, everyMs: 60_000, timezone: null } };
 const project = { machineId: 'machine-one', directory: '/workspace' };
+
+it('arms a Project schedule on definition creation, preserving Home refusal and retry identity', async () => {
+  const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
+  const triggerId = '7dc5735c-2924-4a63-ae9a-bd025ab40fdd';
+  const input = WorkflowDefinitionCreateRequestV1Schema.parse({
+    definitionId, definition, metadata: { title: 'Review' },
+    schedule: { project, triggers: [{ triggerId, trigger }] },
+  });
+  const { deps, rows } = fixture();
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const refusal = Object.assign(new Error('Home schedule conflicts with an existing create'), { code: 'automation_create_conflict' });
+  let homeFailure = true;
+  const homeCreate = deps.automations.create;
+  let artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
+  const triggers = createWorkflowTriggerActions({ ...deps, automations: { ...deps.automations, create: async (request) => {
+    expect(artifact?.artifactId).toBe(definitionId);
+    if (homeFailure) throw refusal;
+    return homeCreate(request);
+  } } });
+  const definitions = createWorkflowDefinitionActions({
+    artifactStore: {
+      list: async () => ({ items: [] }),
+      read: async (id) => artifact?.artifactId === id ? artifact : null,
+      create: async (request) => {
+        if (artifact) throw Object.assign(new Error('Artifact exists'), { code: 'conflict' });
+        artifact = { ...request, ownerAccountId: 'owner', access: 'owner', updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 } };
+      },
+      update: async () => { throw new Error('Unexpected Artifact update'); },
+      delete: async () => { throw new Error('Unexpected Artifact deletion'); },
+    },
+    encodeListCursor: (row) => row.artifactId,
+    saveWorkflowSchedule: (schedule, caller) => triggers.saveWorkflowSchedule(schedule, caller),
+  });
+
+  await expect(definitions.create(input, undefined, caller)).rejects.toBe(refusal);
+  expect(normalizeWorkflowActionThrownError(refusal, undefined, false, 'workflow.definition.create')).toMatchObject({
+    errorCode: 'currentness_conflict', failureCause: { errorCode: 'automation_create_conflict' },
+  });
+  expect(rows.size).toBe(0);
+  homeFailure = false;
+  await expect(definitions.create(input, undefined, caller)).resolves.toMatchObject({ definitionId });
+  expect([...rows.values()]).toMatchObject([{
+    id: definitionId, workflowDefinitionId: definitionId, enabled: true, lastRunAt: null,
+    assignments: [{ machineId: project.machineId, enabled: true }],
+    triggers: [{ id: triggerId, enabled: true, schedule: trigger.schedule }],
+  }]);
+});
 
 it('retains the saved trigger identity when the Home refuses a webhook subscription', async () => {
   const { deps } = fixture();

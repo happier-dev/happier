@@ -9858,7 +9858,11 @@ without rewriting saved preferences. Physical wrap/scroll remains separate.
 
 `composer.controls` declarations accept optional `defaultPlacement: 'pinned' |
 'overflow'` from the shared Protocol UI placement schema. Omission means
-overflow; saved user placement wins. Actions retain their existing
+overflow and saved user placement wins. Optional `placement.menu.group`
+selects the composer + section (`add`, `controls`, `listing`, or `start`).
+The host defaults a control to `controls` when the declaration omits it.
+Both the live composer and its settings inventory consume the same placement
+projection. Actions retain their existing
 `composer.primary` / `composer.more` bindings, deduplicated by qualified Action
 id with primary taking precedence. Host preference ids distinguish
 `plugin:control:<qualified-id>` from `plugin:action:<qualified-id>`, including

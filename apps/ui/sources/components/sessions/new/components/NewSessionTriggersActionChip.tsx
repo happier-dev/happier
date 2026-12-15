@@ -6,9 +6,9 @@ import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput
 import { getNewSessionTriggersActionChipPlacement, NEW_SESSION_TRIGGERS_CHIP_KEY as CHIP_KEY } from '../newSessionActionChipPlacements';
 export { getNewSessionTriggersActionChipPlacement } from '../newSessionActionChipPlacements';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Item } from '@/components/ui/lists/Item';
@@ -20,12 +20,21 @@ import { describeTriggerTarget } from '@/components/workflows/triggers/sessionTr
 import { formatTriggerSetSummary, formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { SESSION_TRIGGER_WHEN_KINDS, readTriggerThen, readTriggerWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { useTriggerThenOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
+import { useUnistyles } from 'react-native-unistyles';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
+import type { NewSessionAutomationControls } from '../hooks/screenModel/useNewSessionAutomationCreation';
+import { NewSessionAutomationSentence } from './NewSessionAutomationSentence';
+
+/** The lab's Automations form width (`fAuto`). */
+const AUTOMATION_SENTENCE_WIDTH = 432;
+const EMPTY_SCHEDULED: NonNullable<NewSessionAutomationControls['triggers']> = [];
+
 type InitialTriggersProps = Readonly<{
     initialTriggers: SessionInitialTriggerV1[];
+    newSessionAutomation?: NewSessionAutomationControls;
     onInitialTriggersChange: React.Dispatch<React.SetStateAction<SessionInitialTriggerV1[]>>;
     machineId: string | null;
     serverId: string | null;
@@ -33,13 +42,14 @@ type InitialTriggersProps = Readonly<{
 
 /** Draft-only consumer. Session birth is the sole trigger writer. */
 export function createNewSessionTriggersActionChip(props: InitialTriggersProps): AgentInputExtraActionChip {
-    const label = props.initialTriggers.length === 0 ? t('workflows.triggers.section.title')
-        : formatTriggerSetSummary(props.initialTriggers.map((entry) => entry.trigger));
+    const triggers = [...props.initialTriggers.map((entry) => entry.trigger),
+        ...(props.newSessionAutomation?.triggers.map((entry) => entry.definition) ?? [])];
+    const label = triggers.length === 0 ? t('workflows.triggers.section.title') : formatTriggerSetSummary(triggers);
     return {
         key: CHIP_KEY,
         controlId: 'automation',
-        placement: getNewSessionTriggersActionChipPlacement(),
-        stabilityKey: JSON.stringify([props.initialTriggers, props.machineId, props.serverId]),
+        placement: getNewSessionTriggersActionChipPlacement({ chosen: triggers.length > 0 }),
+        stabilityKey: JSON.stringify([triggers, props.machineId, props.serverId, props.newSessionAutomation?.availability]),
         collapsedAction: ({ openCollapsedPopover, tint }) => ({
             id: CHIP_KEY, label,
             icon: <Icon name="lightning" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint} />,
@@ -67,14 +77,30 @@ function NewSessionTriggersPopover(props: InitialTriggersProps & Readonly<{
     const activeScope = useActiveServerAccountScope();
     const libraryEnabled = props.serverId === null || (activeScope !== null
         && areServerProfileIdentifiersEquivalent(activeScope.serverId, props.serverId));
+    const { theme } = useUnistyles();
     const options = useTriggerThenOptions({ libraryEnabled });
-    const libraryNotice = libraryEnabled ? null : <Item testID="new-session-triggers-library-unavailable"
-        mode="info" title={t('workflows.triggers.then.workflow')} showChevron={false} subtitleLines={0}
-        subtitle={t('workflows.triggers.creation.savedWorkflowsUnavailable')} />;
-    const [editing, setEditing] = React.useState<number | 'new' | null>(() => props.initialTriggers.length ? null : 'new');
+    const scheduled = props.newSessionAutomation?.triggers ?? EMPTY_SCHEDULED;
+    // With nothing set, the chip opens straight on the sentence (lab `fAuto`); with something set, on its list.
+    const [editing, setEditing] = React.useState<number | 'new' | null>(() =>
+        props.initialTriggers.length + scheduled.length === 0 ? 'new' : null);
     const original = typeof editing === 'number' ? props.initialTriggers[editing] : undefined;
     const when = original ? readTriggerWhen(original.trigger) : null;
-    if (editing !== null) {
+    if (editing === 'new') {
+        return <AgentInputSelectionPopover open anchorRef={props.anchorRef} maxWidthCap={AUTOMATION_SENTENCE_WIDTH} maxHeightCap={640}
+            phonePresentation="sheet" accessibilityLabel={t('workflows.triggers.section.title')}
+            autoFocusOnOpen onRequestClose={props.onRequestClose}>
+            {({ maxHeight, presentation }) => <NewSessionAutomationSentence maxHeight={maxHeight}
+                titled={presentation !== 'sheet'}
+                {...(props.newSessionAutomation ? { newSession: props.newSessionAutomation } : {})}
+                onAddThisSession={(entry) => props.onInitialTriggersChange((current) => [...current, entry])}
+                onDone={props.onRequestClose}
+                onCancel={() => props.initialTriggers.length + scheduled.length === 0 ? props.onRequestClose() : setEditing(null)} />}
+        </AgentInputSelectionPopover>;
+    }
+    if (original && when) {
+        const libraryNotice = libraryEnabled ? null : <Item testID="new-session-triggers-library-unavailable"
+            mode="info" title={t('workflows.triggers.then.workflow')} showChevron={false} subtitleLines={0}
+            subtitle={t('workflows.triggers.creation.savedWorkflowsUnavailable')} />;
         return <TriggerPopover testID="new-session-trigger-popover" anchorRef={props.anchorRef}
             onRequestClose={props.onRequestClose} creatingSession sessionId={null}
             shell={AgentInputSelectionPopover}
@@ -82,41 +108,46 @@ function NewSessionTriggersPopover(props: InitialTriggersProps & Readonly<{
             unavailableKinds={{ prComment: t('workflows.triggers.kindDescription.pullRequestUnavailable'),
                 ciFailed: t('workflows.triggers.kindDescription.pullRequestUnavailable') }}
             initialWhen={{ kind: 'sessionStarts' }}
-            initial={original && when ? { when, enabled: original.trigger.enabled,
-                then: readTriggerThen(original.target, undefined, original.inputs ?? {}) } : null}
+            initial={{ when, enabled: original.trigger.enabled,
+                then: readTriggerThen(original.target, undefined, original.inputs ?? {}) }}
             workflowOptions={options.workflowOptions} machineId={props.machineId} serverId={props.serverId}
             libraryWorkflowsAvailable={libraryEnabled} afterRows={libraryNotice}
             onSubmit={async (value, write) => {
                 if (!write.trigger || !write.target) return;
                 // The compact editor does not author lifecycle policies or run-context overrides.
-                const trigger = original?.trigger.kind === 'sessionLifecycle' && write.trigger.kind === 'sessionLifecycle'
-                    && when?.kind === value.when.kind
+                const trigger = original.trigger.kind === 'sessionLifecycle' && write.trigger.kind === 'sessionLifecycle'
+                    && when.kind === value.when.kind
                     ? { ...write.trigger, events: original.trigger.events, policy: original.trigger.policy } : write.trigger;
                 const entry = SessionInitialTriggerV1Schema.parse({ ...original, trigger, target: write.target, inputs: write.inputs });
-                props.onInitialTriggersChange((current) => editing === 'new' ? [...current, entry]
-                    : current.map((value, index) => index === editing ? entry : value));
+                props.onInitialTriggersChange((current) => current.map((value, index) => index === editing ? entry : value));
             }}
-            {...(original ? {
-                onToggleEnabled: { enabled: original.trigger.enabled, onPress: () => props.onInitialTriggersChange((current) => current.map((entry, index) =>
-                    index === editing ? { ...entry, trigger: { ...entry.trigger, enabled: !original.trigger.enabled } } : entry)) },
-                onDelete: async () => props.onInitialTriggersChange((current) => current.filter((_, index) => index !== editing)),
-            } : {})} />;
+            onToggleEnabled={{ enabled: original.trigger.enabled, onPress: () => props.onInitialTriggersChange((current) => current.map((entry, index) =>
+                index === editing ? { ...entry, trigger: { ...entry.trigger, enabled: !original.trigger.enabled } } : entry)) }}
+            onDelete={async () => props.onInitialTriggersChange((current) => current.filter((_, index) => index !== editing))} />;
     }
-    return <AgentInputSelectionPopover open anchorRef={props.anchorRef} maxWidthCap={420} maxHeightCap={640}
+    const replaceScheduled = props.newSessionAutomation?.replaceTriggers;
+    return <AgentInputSelectionPopover open anchorRef={props.anchorRef} maxWidthCap={AUTOMATION_SENTENCE_WIDTH} maxHeightCap={640}
+        phonePresentation="sheet" accessibilityLabel={t('workflows.triggers.section.title')}
         autoFocusOnOpen onRequestClose={props.onRequestClose}>
-        {({ maxHeight }) => <AgentInputPopoverSurface maxHeight={maxHeight}>
-            {/* A configuration section, as in the trigger editor: its rows sit on the popover itself
-                (no card inside it) and its title carries Add (lab T1). */}
+        {({ maxHeight, presentation }) => <AgentInputPopoverSurface maxHeight={maxHeight}>
+            {/* The automations this composer will make, each removable, then Add another (lab `fAuto` chip). */}
             <ListPresentationProvider value="page">
-            <ItemGroup surface="none" title={t('workflows.triggers.section.title')} action={<RoundButton testID="new-session-triggers-add"
-                size="small" title={t('workflows.triggers.section.add')} onPress={() => setEditing('new')} />}>
-                {libraryNotice}
+            <ItemGroup surface="none" {...(presentation === 'sheet' ? {} : { title: t('workflows.triggers.section.title') })}>
+                {scheduled.map((row) => <Item key={row.clientId} testID={`new-session-automation-row:${row.clientId}`}
+                    title={formatTriggerSummary(row.definition)} subtitle={t('workflows.triggers.composerSentence.listNewSession')}
+                    showChevron={false}
+                    rightElement={replaceScheduled ? <IconButton testID={`new-session-automation-row:${row.clientId}-remove`}
+                        iconName="x" variant="plain" accessibilityLabel={`${t('common.remove')} ${formatTriggerSummary(row.definition)}`}
+                        onPress={() => replaceScheduled(scheduled.filter((candidate) => candidate.clientId !== row.clientId))} /> : undefined} />)}
                 {props.initialTriggers.map((entry, index) => <TriggerRow key={index} testID={`new-session-trigger-draft:${index}`}
                     title={describeTriggerTarget(entry.target, options.resolveWorkflowTitle)} qualifier={formatTriggerSummary(entry.trigger)}
                     enabled={entry.trigger.enabled}
                     {...(readTriggerWhen(entry.trigger) ? { onPress: () => setEditing(index) } : {})}
                     onToggle={(enabled) => props.onInitialTriggersChange((current) => current.map((value, itemIndex) =>
                         itemIndex === index ? { ...value, trigger: { ...value.trigger, enabled } } : value))} />)}
+                <Item testID="new-session-triggers-add" title={t('workflows.triggers.composerSentence.addAnother')}
+                    icon={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+                    showChevron={false} onPress={() => setEditing('new')} />
             </ItemGroup>
             </ListPresentationProvider>
         </AgentInputPopoverSurface>}

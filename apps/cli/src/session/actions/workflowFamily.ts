@@ -204,6 +204,10 @@ export function createCliWorkflowFamily(
         if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         return resolveWorkflowMaterializer(target);
       },
+      saveWorkflowSchedule: (input, caller) => {
+        if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        return workflowTriggers.saveWorkflowSchedule(input, caller);
+      },
       removeWorkflowTriggers: async (definitionId, caller) => {
         if (!workflowTriggers) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
         await workflowTriggers.removeForWorkflow(definitionId, caller);

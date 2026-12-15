@@ -4,8 +4,7 @@ type UseNewSessionAgentInputPresentationParams = Parameters<typeof useNewSession
 type UseNewSessionAgentInputPresentationResult = ReturnType<typeof useNewSessionAgentInputPresentation>;
 
 type UseNewSessionScreenAgentInputPresentationParams = Readonly<
-    Omit<UseNewSessionAgentInputPresentationParams, 'showAutomationActionChips' | 'effectiveWindowsRemoteSessionLaunchMode'> & {
-        showAutomationActionChipsFromAuthoringContext: boolean;
+    Omit<UseNewSessionAgentInputPresentationParams, 'effectiveWindowsRemoteSessionLaunchMode'> & {
         effectiveWindowsRemoteSessionLaunchMode:
             UseNewSessionAgentInputPresentationParams['effectiveWindowsRemoteSessionLaunchMode'] | undefined;
     }
@@ -15,14 +14,12 @@ export function useNewSessionScreenAgentInputPresentation(
     params: UseNewSessionScreenAgentInputPresentationParams,
 ): UseNewSessionAgentInputPresentationResult {
     const {
-        showAutomationActionChipsFromAuthoringContext,
         effectiveWindowsRemoteSessionLaunchMode,
         ...agentInputPresentationParams
     } = params;
 
     return useNewSessionAgentInputPresentation({
         ...agentInputPresentationParams,
-        showAutomationActionChips: showAutomationActionChipsFromAuthoringContext,
         effectiveWindowsRemoteSessionLaunchMode: effectiveWindowsRemoteSessionLaunchMode ?? null,
     });
 }

@@ -242,6 +242,14 @@ Happier creates a dedicated private working folder in the selected daemon's data
 
 The private folder survives daemon restarts and archiving. Deleting the session stops its tracked process and removes its private files; if the machine is offline when you delete, cleanup waits until the daemon reconnects. See [resume](/sessions/session-resume#resume-a-folderless-session), [forking](/sessions/session-forking#fork-a-folderless-session), and [handoff](/sessions/session-handoff#handoff-a-folderless-session) for continuity rules.
 
+### Schedule a new session
+
+In 0.3 development, choose **Automations** in the new-session composer and write the
+prompt. Set when it should run and choose a new session as its destination. Review
+the schedule, then choose **Create automation**. Happier saves it to
+[Workflows](/extras/automations), and the session starts when the schedule runs. Use
+**Run now** to start one immediately.
+
 ### Bot drafts
 
 <Callout type="info">

@@ -3,6 +3,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 // The real Action owner asks for destructive confirmation before deleting.
 vi.mock('@/modal', async () => {
@@ -45,6 +47,38 @@ beforeEach(async () => {
 afterEach(async () => { await home.reset(); storage.setState(previous); publishAppliedActiveServerSnapshot(applied, available); });
 
 describe('workflow definition Action client through Account Artifact storage', () => {
+    it('saves and arms the reviewed Claude workflow without starting a Run or a Session', async () => {
+        const automations = createWorkflowAutomationHttpBoundary();
+        home.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-1', status: 'found',
+            machine: { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'definition-owner' }), accessClass: 'full' } }] } });
+        home.answer(serverId, 'POST /v3/automations', { select: async (_input, request) => {
+            const response = await automations.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Expected the Home Automation persistence boundary');
+            return { status: response.status, body: await response.json() as unknown };
+        } });
+        const draft = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            modelSelection: { v: 1, updatedAt: 42, ref: { agentTargetKey: 'agent:happier.agent.claude/claude',
+                providerConnectionId: null, modelId: 'claude-opus-4-5' } },
+            permissionMode: 'plan',
+        }, blocks: [{ kind: 'step', id: 'review', document: { text: 'Read the release notes.', references: [], attachments: [] },
+            input: [], result: { kind: 'text' } }] });
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const schedule = { kind: 'cron' as const, everyMs: null, scheduleExpr: '0 9 * * 1-5', timezone: 'UTC' };
+        const triggerId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
+
+        await createWorkflowDefinition({ definitionId, definition: draft, metadata,
+            schedule: { project, triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true, schedule } }] } });
+
+        expect((await getWorkflowDefinition({ definitionId })).definition).toEqual(draft);
+        expect(automations.rows.get(definitionId)).toMatchObject({ workflowDefinitionId: definitionId, enabled: true, lastRunAt: null,
+            assignments: [{ machineId: project.machineId, enabled: true }],
+            executionRecipe: { workflow: { t: 'plain', v: { workspace: { directory: project.directory } } } },
+            triggers: [{ id: triggerId, enabled: true, schedule }] });
+        expect(automations.creates).toHaveLength(1);
+        expect(home.requests.filter(request => request.method === 'POST' && /(?:\/runs(?:\/|$)|\/sessions(?:\/|$))/u.test(request.path))).toEqual([]);
+    });
+
     it('saves the first Event reference with its intended trigger, rejects an invalid leaf, and copies without triggers', async () => {
         const event = { pluginId: 'com.acme.events', localId: 'pull-request' };
         const intendedTriggers = [{ kind: 'pluginEvent' as const, eventRef: event, observationTransport: {

@@ -93,21 +93,6 @@ describe('useNewSessionAgentInputPresentation', () => {
             },
             selectedMachine: machine,
             selectedMachineSpawnReadiness: readiness,
-            automationFeatureEnabled: false,
-            automationDraft: {
-                enabled: false,
-                name: '',
-                description: '',
-                triggers: [{
-                    clientId: 'schedule-half-hourly',
-                    definition: {
-                        kind: 'schedule',
-                        enabled: true,
-                        schedule: { kind: 'interval', scheduleExpr: null, everyMs: 30 * 60_000, timezone: null },
-                    },
-                }],
-            },
-            onOpenAutomationEditor: vi.fn(),
             repoScmSnapshot: null,
             checkoutChipModel: {
                 selectedOptionId: 'current_path',
@@ -134,7 +119,6 @@ describe('useNewSessionAgentInputPresentation', () => {
             agentOptionState: null,
             setAgentOptionStateForCurrentAgent: vi.fn(),
             connectedServicesAuthChip: null,
-            showAutomationActionChips: false,
             showServerPickerChip: false,
             targetServerId: 'srv',
             targetServerName: 'Server A',
@@ -249,21 +233,6 @@ describe('useNewSessionAgentInputPresentation', () => {
             },
             // A line that speaks (the key is still on its way), so its identity is worth keeping.
             selectedMachineSpawnReadiness: { status: 'keyUnavailable', machineId: 'm1' },
-            automationFeatureEnabled: false,
-            automationDraft: {
-                enabled: false,
-                name: '',
-                description: '',
-                triggers: [{
-                    clientId: 'schedule-half-hourly',
-                    definition: {
-                        kind: 'schedule',
-                        enabled: true,
-                        schedule: { kind: 'interval', scheduleExpr: null, everyMs: 30 * 60_000, timezone: null },
-                    },
-                }],
-            },
-            onOpenAutomationEditor: vi.fn(),
             repoScmSnapshot: null,
             checkoutChipModel: {
                 selectedOptionId: 'current_path',
@@ -290,7 +259,6 @@ describe('useNewSessionAgentInputPresentation', () => {
             agentOptionState: null,
             setAgentOptionStateForCurrentAgent: vi.fn(),
             connectedServicesAuthChip: null,
-            showAutomationActionChips: false,
             showServerPickerChip: false,
             targetServerId: 'srv',
             targetServerName: 'Server A',
@@ -350,94 +318,6 @@ describe('useNewSessionAgentInputPresentation', () => {
         await hook.unmount();
     });
 
-    it('exposes automation controls via an action chip (no inline automation section)', async () => {
-        const { useNewSessionAgentInputPresentation } = await import('./useNewSessionAgentInputPresentation');
-        const routerMock = createExpoRouterMock();
-        const router = {
-            back: () => routerMock.state.router.back(),
-            canGoBack: vi.fn(() => false),
-            push: (value: any) => routerMock.state.router.push(value),
-            navigate: vi.fn<ImperativeRouter['navigate']>(),
-            replace: (value: any) => routerMock.state.router.replace(value),
-            dismiss: vi.fn<ImperativeRouter['dismiss']>(),
-            dismissTo: vi.fn<ImperativeRouter['dismissTo']>(),
-            dismissAll: vi.fn<ImperativeRouter['dismissAll']>(),
-            canDismiss: vi.fn(() => false),
-            setParams: vi.fn() as any,
-            reload: vi.fn<ImperativeRouter['reload']>(),
-            prefetch: vi.fn<ImperativeRouter['prefetch']>(),
-        } as unknown as ImperativeRouter;
-
-        const hook = await renderHook(() => useNewSessionAgentInputPresentation({
-            theme: {
-                colors: {
-                    state: {
-                        success: { foreground: '#0f0', textForeground: '#075' },
-                        danger: { foreground: '#f00', textForeground: '#800' },
-                    },
-                },
-            },
-            selectedMachine: null,
-            automationFeatureEnabled: true,
-            automationDraft: {
-                enabled: true,
-                name: 'Nightly',
-                description: 'Run nightly work',
-                triggers: [{
-                    clientId: 'schedule-half-hourly',
-                    definition: {
-                        kind: 'schedule',
-                        enabled: true,
-                        schedule: { kind: 'interval', scheduleExpr: null, everyMs: 30 * 60_000, timezone: null },
-                    },
-                }],
-            },
-            onOpenAutomationEditor: vi.fn(),
-            repoScmSnapshot: null,
-            checkoutChipModel: {
-                selectedOptionId: 'current_path',
-                options: [{ id: 'current_path', kind: 'current_path', path: '/repo' }],
-            },
-            checkoutPickerOpen: false,
-            setCheckoutPickerOpen: vi.fn(),
-            checkoutCreationDraft: null,
-            selectedMachineId: null,
-            selectedPath: '/repo',
-            setSelectedPath: vi.fn(),
-            setCheckoutCreationDraft: vi.fn(),
-            pendingGitWorktreeBaseRefRef: { current: null },
-            pendingGitWorktreeSourceKindRef: { current: 'current' },
-            shouldReconcileInitialHydratedCheckoutCreationDraftRef: { current: false },
-            router,
-            promptStore: createNewSessionPromptStore(''),
-            setSessionPrompt: vi.fn(),
-            handleCreateSession: vi.fn(),
-            backendTarget: { kind: 'backend', backendId: 'claude' },
-            agentType: 'claude',
-            staticAgentId: 'claude',
-            runtimeCarrierAgentId: 'claude',
-            agentOptionState: null,
-            setAgentOptionStateForCurrentAgent: vi.fn(),
-            connectedServicesAuthChip: null,
-            showAutomationActionChips: true,
-            showServerPickerChip: false,
-            targetServerId: null,
-            targetServerName: 'Server A',
-            capabilitiesChip: null,
-            externalSessionsFeatureEnabled: false,
-            supportsDirectTranscriptStorage: false,
-            transcriptStorage: 'persisted',
-            hasUserSelectedTranscriptStorageRef: { current: false },
-            setTranscriptStorage: vi.fn(),
-            selectedMachineIsWindows: false,
-            effectiveWindowsRemoteSessionLaunchMode: null,
-            windowsTerminalAvailable: false,
-            setWindowsRemoteSessionLaunchModeOverride: vi.fn(),
-        }));
-
-        expect(hook.getCurrent().agentInputExtraActionChips.some((chip) => chip.key === 'new-session-automate')).toBe(true);
-    });
-
     it('adds a link-file chip that appends the selected file path into the draft prompt', async () => {
         const { useNewSessionAgentInputPresentation } = await import('./useNewSessionAgentInputPresentation');
         const routerMock = createExpoRouterMock();
@@ -478,21 +358,6 @@ describe('useNewSessionAgentInputPresentation', () => {
                 },
             },
             selectedMachine: null,
-            automationFeatureEnabled: true,
-            automationDraft: {
-                enabled: false,
-                name: '',
-                description: '',
-                triggers: [{
-                    clientId: 'schedule-half-hourly',
-                    definition: {
-                        kind: 'schedule',
-                        enabled: true,
-                        schedule: { kind: 'interval', scheduleExpr: null, everyMs: 30 * 60_000, timezone: null },
-                    },
-                }],
-            },
-            onOpenAutomationEditor: vi.fn(),
             repoScmSnapshot: null,
             checkoutChipModel: {
                 selectedOptionId: 'current_path',
@@ -519,7 +384,6 @@ describe('useNewSessionAgentInputPresentation', () => {
             agentOptionState: null,
             setAgentOptionStateForCurrentAgent: vi.fn(),
             connectedServicesAuthChip: null,
-            showAutomationActionChips: false,
             showServerPickerChip: false,
             targetServerId: 'srv',
             targetServerName: 'Server A',
@@ -622,21 +486,6 @@ describe('useNewSessionAgentInputPresentation', () => {
         const presentationParams: Parameters<typeof useNewSessionAgentInputPresentation>[0] = {
             theme: sessionAgentInputTheme,
             selectedMachine: null,
-            automationFeatureEnabled: false,
-            automationDraft: {
-                enabled: false,
-                name: '',
-                description: '',
-                triggers: [{
-                    clientId: 'schedule-half-hourly',
-                    definition: {
-                        kind: 'schedule',
-                        enabled: true,
-                        schedule: { kind: 'interval', scheduleExpr: null, everyMs: 30 * 60_000, timezone: null },
-                    },
-                }],
-            },
-            onOpenAutomationEditor: vi.fn(),
             repoScmSnapshot: null,
             checkoutChipModel: {
                 selectedOptionId: 'current_path',
@@ -663,7 +512,6 @@ describe('useNewSessionAgentInputPresentation', () => {
             agentOptionState: null,
             setAgentOptionStateForCurrentAgent: vi.fn(),
             connectedServicesAuthChip: null,
-            showAutomationActionChips: false,
             showServerPickerChip: false,
             targetServerId: 'srv',
             targetServerName: 'Server A',

@@ -5763,7 +5763,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             removeGroupTitle: 'Entfernen',
         },
         authModal: {
-            nativeAuthTitle: 'Native Backend-Auth',
+            nativeAuthTitle: "Eigene Anmeldung",
             nativeAuthSubtitle: 'Die bereits auf diesem Computer vorhandene Anmeldung verwenden',
             groupSubtitle: 'Eine verbundene Kontogruppe nutzen',
             groupReadySubtitle: 'Das aktive Mitglied nutzen, Fallback steht bereit',
@@ -8681,6 +8681,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     },
 
     newSession: {
+      composerAgentAndModel: "Agent und Modell",
+      composerSessionType: "Sitzungstyp",
+      composerRunWorkflow: "Workflow ausführen",
+      composerExecutionRunControls: "Review oder Lauf starten",
     cloudWhere: {
       checking: "Cloud-Bereitschaft wird geprüft…",
       check: "Cloud-Bereitschaft prüfen",
@@ -9221,7 +9225,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
         },
         resume: {
-            title: 'Session fortsetzen',
+            title: "Sitzung fortsetzen",
             optional: 'Fortsetzen: optional',
             chipOptional: ({ agent }: { agent: string }) => `Fortsetzen ${agent} Session`,
             pickerTitle: 'Session fortsetzen',
@@ -11713,7 +11717,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
             ohMyPi: 'oh-my-pi',},
         auggieIndexingChip: {
-            on: 'Indizierung an',
+            on: 'Indizierung',
             off: 'Indizierung aus',
         },
           model: {

@@ -5975,7 +5975,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       removeGroupTitle: "Retirer",
     },
     authModal: {
-      nativeAuthTitle: "Auth native du backend",
+      nativeAuthTitle: "Sa propre connexion",
       nativeAuthSubtitle: "Utilise la connexion déjà présente sur cette machine",
             groupSubtitle: 'Utiliser un groupe de comptes connectés',
       groupReadySubtitle: 'Utiliser le membre actif, avec un compte de repli disponible',
@@ -8536,6 +8536,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
   },
 
   newSession: {
+    composerAgentAndModel: "Agent et modèle",
+    composerSessionType: "Type de session",
+    composerRunWorkflow: "Exécuter un workflow",
+    composerExecutionRunControls: "Lancer une revue ou une exécution",
   cloudWhere: {
     checking: "Vérification de la disponibilité du cloud…",
     check: "Vérifier la disponibilité du cloud",
@@ -9095,7 +9099,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       },
     },
     resume: {
-      title: "Reprendre la session",
+      title: "Reprendre une session",
       optional: "Reprise : optionnelle",
       chipOptional: ({ agent }: { agent: string }) => `Reprendre une session ${agent}`,
       pickerTitle: "Reprendre la session",
@@ -11558,7 +11562,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
 
       ohMyPi: "oh-my-pi",},
     auggieIndexingChip: {
-      on: "Indexation activée",
+      on: "Indexation",
       off: "Indexation désactivée",
     },
       model: {

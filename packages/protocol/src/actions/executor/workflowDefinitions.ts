@@ -150,6 +150,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   assertDefinitionWriteAllowed?: (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => void | Promise<void>;
   resolveMaterializer?: (target: Readonly<{ machineId: string; directory: string; signal?: AbortSignal }>) => Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
   removeWorkflowTriggers?: (definitionId: string, caller?: DefinitionCaller) => Promise<void>;
+  saveWorkflowSchedule?: ReturnType<typeof createWorkflowTriggerActions>['saveWorkflowSchedule'];
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
   readWorkflowTriggerSummaries?: ReturnType<typeof createWorkflowTriggerActions>['readWorkflowSummaries'];
   readWorkflowTriggerEvents?: ReturnType<typeof createWorkflowTriggerActions>['readWorkflowTriggerEvents'];
@@ -549,15 +550,20 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     read,
     get,
     create: async (input: CreateInput, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
+      const { saveWorkflowSchedule } = params;
+      if (input.schedule && !saveWorkflowSchedule) {
+        throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+      }
       const definition = await normalizeForSave(input, context);
       await assertWriteAllowed(definition, context, caller);
       const initialRevision = { headerVersion: 1, bodyVersion: 1 };
       const actor = savedBy(caller);
+      let accepted;
       try {
         await params.artifactStore.create({ artifactId: input.definitionId,
           header: header(input.definitionId, initialRevision, input.metadata, definition),
           body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: actor });
-        return receipt({
+        accepted = receipt({
           definitionId: input.definitionId,
           revision: initialRevision,
           definition,
@@ -576,13 +582,16 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           }
           throw error;
         }
-        const accepted = parseReadArtifact(input.definitionId, committed);
-        if (!sameWorkflowDefinitionAuthoringContentV1(accepted.definition, definition)
-          || !sameStrictJsonValue(accepted.metadata, input.metadata)) {
+        const existing = parseReadArtifact(input.definitionId, committed);
+        if (!sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
+          || !sameStrictJsonValue(existing.metadata, input.metadata)) {
           throw Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
         }
-        return receipt(accepted);
+        accepted = receipt(existing);
       }
+      if (input.schedule) await saveWorkflowSchedule?.({ ...input.schedule, definitionId: input.definitionId,
+        definition: accepted.definition, metadata: accepted.metadata }, caller);
+      return accepted;
     },
     update: async (input: UpdateInput, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
       const definition = await normalizeForSave(input, context);

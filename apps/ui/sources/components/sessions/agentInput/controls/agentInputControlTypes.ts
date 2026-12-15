@@ -1,15 +1,15 @@
+import { COMPOSER_CONTROL_MENU_GROUPS_V1 } from '@happier-dev/protocol/plugins/contributions/composerControls';
 import type { AgentInputActionBarLayout } from '@/components/sessions/agentInput/layout/actionBarLogic';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { NavigationDefaultPlacement, NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
 
-export type AgentInputPlacementContext = 'session' | 'newSession' | 'workflow' | 'discussion';
+export type AgentInputPlacementContext = 'session' | 'newSession' | 'workflow' | 'discussion' | 'executionRun';
 
 /** The + menu section a control's row sits in: `add` (put something into the message) leads, above a hairline. */
-export type AgentInputControlMenuGroup = 'add' | 'controls';
+export const AGENT_INPUT_CONTROL_MENU_GROUPS = COMPOSER_CONTROL_MENU_GROUPS_V1;
+export type AgentInputControlMenuGroup = typeof AGENT_INPUT_CONTROL_MENU_GROUPS[number];
 
 export type AgentInputControlMenuMetadata = Readonly<{
-    /** Used only when the action has neither a current value nor an authored subtitle. */
-    description?: string;
     /** The admitted owner opens a detail picker/popover, rather than executing an operation. */
     disclosure?: boolean;
     /** The control's one + menu group; undeclared is `controls`. */

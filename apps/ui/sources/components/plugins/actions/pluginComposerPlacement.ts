@@ -66,8 +66,16 @@ export function createPluginComposerControlPlacement(
             title: localize(control.pluginId, control.definition.label),
             icon: resolvePluginUiIconName(control.definition.icon),
             defaultPlacement: control.definition.defaultPlacement ?? 'overflow',
+            ...control.definition.placement,
+            // A control that opens its own picker or surface reads as a disclosure row in the + menu (caret), like core pickers.
+            ...(opensDetail(control.definition.interaction)
+                ? { menu: { ...control.definition.placement?.menu, disclosure: true } } : {}),
         },
     };
+}
+
+function opensDetail(interaction: PluginProjectedComposerControlEntryV1['definition']['interaction']): boolean {
+    return interaction.kind === 'attachmentPicker' || interaction.kind === 'surface' || interaction.kind === 'choices';
 }
 
 /** Primary descriptors win before any node or placement definition is created. */

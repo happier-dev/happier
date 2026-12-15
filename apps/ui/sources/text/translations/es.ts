@@ -6150,7 +6150,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       groupReadySubtitle: 'Usa el miembro activo, con respaldo disponible',
       groupExhaustedSubtitle: 'Todos los miembros habilitados esperan a que se restablezca su cuota',
       groupNeedsMembersSubtitle: 'Añade o habilita un miembro antes de usar este grupo',
-      nativeAuthTitle: "Autenticación nativa del backend",
+      nativeAuthTitle: "Su propio inicio de sesión",
       nativeAuthSubtitle: "Usa el inicio de sesión que ya existe en esta máquina",
             groupSubtitle: 'Grupo de cuentas',
       connectedServicesTitle: "Usar servicios conectados",
@@ -8715,6 +8715,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
   },
 
   newSession: {
+    composerAgentAndModel: "Agente y modelo",
+    composerSessionType: "Tipo de sesión",
+    composerRunWorkflow: "Ejecutar un flujo de trabajo",
+    composerExecutionRunControls: "Iniciar una revisión o una ejecución",
   cloudWhere: {
     checking: "Comprobando la disponibilidad de la nube…",
     check: "Comprobar la disponibilidad de la nube",
@@ -9274,7 +9278,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       },
     },
     resume: {
-      title: "Reanudar sesión",
+      title: "Reanudar una sesión",
       optional: "Reanudar: Opcional",
       chipOptional: ({ agent }: { agent: string }) => `Reanudar sesión de ${agent}`,
       pickerTitle: "Reanudar sesión",
@@ -11725,7 +11729,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
 
       ohMyPi: "oh-my-pi",},
     auggieIndexingChip: {
-      on: "Indexación activada",
+      on: "Indexación",
       off: "Indexación desactivada",
     },
       model: {

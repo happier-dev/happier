@@ -6259,7 +6259,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       groupReadySubtitle: 'Use o membro ativo, com fallback disponível',
       groupExhaustedSubtitle: 'Todos os membros habilitados estão aguardando cota',
       groupNeedsMembersSubtitle: 'Adicione ou habilite um membro antes de usar este grupo',
-      nativeAuthTitle: "Autenticação nativa do backend",
+      nativeAuthTitle: "Seu próprio login",
       nativeAuthSubtitle: "Use o login já disponível nesta máquina",
             groupSubtitle: 'Grupo de contas',
       connectedServicesTitle: "Usar serviços conectados",
@@ -8824,6 +8824,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
   },
 
   newSession: {
+    composerAgentAndModel: "Agente e modelo",
+    composerSessionType: "Tipo de sessão",
+    composerRunWorkflow: "Executar um fluxo de trabalho",
+    composerExecutionRunControls: "Iniciar uma revisão ou execução",
   cloudWhere: {
     checking: "Verificando a disponibilidade da nuvem…",
     check: "Verificar disponibilidade da nuvem",
@@ -9380,7 +9384,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
     },
     resume: {
-      title: "Retomar sessão",
+      title: "Retomar uma sessão",
       optional: "Retomar: Opcional",
       chipOptional: ({ agent }: { agent: string }) => `Retomar sessão do ${agent}`,
       pickerTitle: "Retomar sessão",
@@ -11838,7 +11842,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
 
       ohMyPi: "oh-my-pi",},
     auggieIndexingChip: {
-      on: "Indexação ativada",
+      on: "Indexação",
       off: "Indexação desativada",
     },
       model: {

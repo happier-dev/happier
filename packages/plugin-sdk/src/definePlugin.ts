@@ -682,6 +682,12 @@ export interface PluginComposerControlDefinition {
     readonly scopes?: readonly ProtocolComposerRefV1['kind'][];
     readonly order?: number;
     readonly defaultPlacement?: PluginDefaultPlacement;
+    /**
+     * Chooses the control’s group when shown in the Composer’s + menu, without changing its row
+     * placement. Use add for prompt content, controls for how it runs, listing for organization,
+     * or start for alternate starts. Omission uses controls.
+     */
+    readonly placement?: ComposerControlManifestProjection['placement'];
     readonly labelPolicy?: 'always' | 'auto-hide';
     readonly state?: Readonly<{ resource: string }>;
     readonly interaction: ComposerControlAuthorInteraction;

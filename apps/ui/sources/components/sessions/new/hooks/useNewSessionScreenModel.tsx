@@ -1,5 +1,4 @@
 import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
-import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
@@ -84,10 +83,7 @@ import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAre
 import type { NewSessionData } from '@/utils/sessions/tempDataStore';
 import { useNewSessionTargetRequest } from './screenModel/useNewSessionTargetRequest';
 import { navigateWithBlurOnWeb } from '@/utils/platform/deferOnWeb';
-import {
-    buildNewSessionAutomationHandoffSeed,
-    storeNewSessionAutomationHandoffSeed,
-} from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
+import { useNewSessionAutomationCreation } from './screenModel/useNewSessionAutomationCreation';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { readBackendNewSessionOptionStateByTargetKey, type BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -2479,6 +2475,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         promptStore,
         setSessionPrompt,
         automationDraft,
+        setAutomationDraft,
         automationRequestedByRoute,
         initialTriggers,
         setInitialTriggers,
@@ -3375,10 +3372,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         [hydratedInitialSessionFacts, draftId],
     );
     const {
-        authoringContext: newSessionAuthoringContext,
         currentAuthoringDraft,
         buildCurrentAuthoringDraft,
-        effectiveAutomationDraft,
         canCreate: canCreateFromAuthoring,
         buildCurrentPersistedDraft,
         persistDraftIfEnabled,
@@ -3691,38 +3686,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentOptionState,
         pluginProjectionV2: currentProjectionInputs?.pluginProjectionV2 ?? null,
     });
-    // New Session's Automation entry transfers the composed draft to the one
-    // workflow editor instead of embedding a second settings surface.
-    // The source draft is not cleared: Back or cancel returns to it intact.
-    const openAutomationEditor = React.useCallback((automation: NewSessionAutomationDraft) => {
-        if (!automationFeatureEnabled) return false;
-        // Read the live composer and rebuild the draft here, not from the last
-        // render: the model does not rerender per keystroke, so a chip press
-        // straight after typing would otherwise transfer older text and the
-        // destination could save or run a prompt nobody saw. The snapshot goes
-        // over whole — ranges, staged bytes, caret — for the destination's
-        // composer custody; the handoff derives the portable draft from it.
-        const composerSnapshot = newSessionComposerDocument.readCurrentDocumentSnapshot();
-        const seed = buildNewSessionAutomationHandoffSeed({
-            draftId: `workflow-new-session-${randomUUID()}`,
-            authoring: buildCurrentAuthoringDraft(automation),
-            automation,
-            ...(composerSnapshot === null ? {} : { composer: composerSnapshot }),
-        });
-        if (seed.kind === 'incomplete') return false;
-        const seedId = storeNewSessionAutomationHandoffSeed(seed);
-        // "Make this prompt a workflow…" (04 §5.5): the neutral editor reviews the composed prompt;
-        // its triggers are added in Runs automatically and written through `workflow.trigger.*`.
-        navigateWithBlurOnWeb(() => router.push({
-            pathname: '/workflows/new',
-            params: { newSessionDraftSeedId: seedId },
-        } as never));
-        return true;
-    }, [automationFeatureEnabled, buildCurrentAuthoringDraft, newSessionComposerDocument, router]);
-    openAutomationEditorRef.current = openAutomationEditor;
-    const openAutomationEditorWithComposedDraft = React.useCallback(() => {
-        openAutomationEditor(effectiveAutomationDraft);
-    }, [effectiveAutomationDraft, openAutomationEditor]);
+    const newSessionAutomation = useNewSessionAutomationCreation({
+        availability: automationAvailability,
+        draft: automationDraft,
+        setDraft: setAutomationDraft,
+        accountLifetime: temporaryComputerTargetBinding,
+        buildAuthoringDraft: buildCurrentAuthoringDraft,
+        readComposer: newSessionComposerDocument.readCurrentDocumentSnapshot,
+        composerDocument: newSessionComposerDocument,
+        router,
+    });
+    openAutomationEditorRef.current = (automation) => newSessionAutomation.handoff(automation) === null;
     const onLaunchUserAttemptIdChange = React.useCallback((nextUserAttemptId: string | null) => {
         const normalized = typeof nextUserAttemptId === 'string' && nextUserAttemptId.trim().length > 0
             ? nextUserAttemptId.trim()
@@ -4893,10 +4867,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachine,
         selectedMachineSpawnReadiness,
         selectedMachineManagedPresence,
-        automationFeatureEnabled,
-        automationDraft,
-        onOpenAutomationEditor: openAutomationEditorWithComposedDraft,
-        showInitialTriggers: automationFeatureEnabled,
+        newSessionAutomation: newSessionAutomation.controls,
+        showInitialTriggers: automationAvailability !== 'feature_unavailable',
         initialTriggers,
         onInitialTriggersChange: setInitialTriggers,
         repoScmSnapshot: cloudSelected ? null : repoScmSnapshot,
@@ -4930,7 +4902,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
         multiProviderPoolChip,
-        showAutomationActionChipsFromAuthoringContext: newSessionAuthoringContext.showAutomationActionChips,
         showServerPickerChip,
         targetServerId,
         targetServerName,
@@ -5086,14 +5057,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     );
     const composerBottomContent = React.useMemo(() => <>
         {input?.composerBottomContent}
-        {automationAvailability === 'cloud_unavailable' ? (
-            <ComposerAuxiliaryFrame>
-                <Text testID="new-session-cloud-automation-unavailable" variant="meta" accessibilityLiveRegion="polite"
-                    style={{ color: theme.colors.text.secondary }}>
-                    {t('newSession.cloudAutomationUnavailable')}
-                </Text>
-            </ComposerAuxiliaryFrame>
-        ) : null}
         {!cloudSelected && targetServerId && selectedMachineId && selectedPath && !managedMachineSelection && !managedPlacementPreset && !managedWake
             ? <SameFolderWorktreeHint key={`worktree-hint:${draftId}`} serverId={targetServerId} machineId={selectedMachineId}
                 path={selectedPath} machineHomeDir={selectedMachineHomeDir}
@@ -5102,7 +5065,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 sameFolderSelectedRef={sameFolderSelectedRef} /> : null}
         {draftScope && hasActionDefault ? <NewSessionActionDefaults key={`action-defaults:${draftId}`} scope={draftScope} draftId={draftId}
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
-    </>, [authoringExecution.executeValue, automationAvailability, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
+    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedWake,
         repoScmSnapshot, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
         setSelectedProfileId, targetServerId, theme.colors.text.secondary]);
@@ -5194,6 +5157,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     </> : suppliedComposerTopContent, [draftScope, input?.draftConflict, linkedTargetRows, newSessionComposerDocument.ref,
         promptLinkBanner.collapsed, promptLinkBanner.dismiss, promptLinkBanner.entryRevision, promptLinkBanner.offer,
         promptLinkBanner.toggle, suppliedComposerTopContent]);
+    const { status, openCreated, runCreated, runPending, dismissStatus } = newSessionAutomation;
+    const automationStatus = status === null ? undefined : {
+        status, onOpen: openCreated, onRunNow: () => void runCreated(), runNowPending: runPending, onDismiss: dismissStatus,
+    };
 
     const {
         layout: wizardLayoutProps,
@@ -5356,6 +5323,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composerFileScope: newSessionComposerFileScope,
             setSessionPrompt,
             handleCreateSession,
+            automationSubmit: newSessionAutomation.automationSubmit,
+            automationStatus,
             newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch,
             canCreate,
@@ -5414,6 +5383,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composerFileScope: newSessionComposerFileScope,
             setSessionPrompt,
             handleCreateSession,
+            automationSubmit: newSessionAutomation.automationSubmit,
+            automationStatus,
             newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch,
             canCreate,

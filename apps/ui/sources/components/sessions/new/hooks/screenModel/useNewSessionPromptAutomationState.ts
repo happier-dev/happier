@@ -158,16 +158,12 @@ export function useNewSessionPromptAutomationState(params: Readonly<{
         });
     }, [params.exactTurnRetargetRequest, setAutomationDraft]);
 
-    // New Session does not write Automations. A draft saved before creation
-    // moved to the shared Automation editor can still hydrate with an enabled
-    // inline Automation, and an old `/new?automation=1` link still asks for
-    // one. Either is handed, once, to that editor through the chip's handoff,
-    // and this draft continues as an ordinary New Session draft.
+    // Older inline drafts and /new?automation=1 links still open the shared editor.
     const handOffLegacyAutomationRef = React.useRef(params.handOffLegacyAutomation);
     handOffLegacyAutomationRef.current = params.handOffLegacyAutomation;
     const legacyAutomationHandedOffRef = React.useRef(false);
     const legacyAutomationEntry = params.handOffLegacyAutomation != null
-        && (automationDraft.enabled || automationRequestedByRoute);
+        && (automationRequestedByRoute || (automationDraft.enabled && automationDraft.creationMode !== 'composer'));
     React.useEffect(() => {
         if (!legacyAutomationEntry || legacyAutomationHandedOffRef.current) return;
         legacyAutomationHandedOffRef.current = true;

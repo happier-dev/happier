@@ -41,7 +41,7 @@ export function getRecipientActionChipPlacement(context: AgentInputRecipientPlac
 
 export function getAgentInputResetStartPlacement(): AgentInputControlPlacement {
     return { id: 'delivery:resetStart', title: t('usage.board.plans.sendAtReset'), icon: 'clock', pending: false,
-        menu: { description: t('usage.board.plans.resetStartMeta'), disclosure: true } };
+        menu: { disclosure: true } };
 }
 
 export function getExecutionRunRequestedActionChipPlacement(): AgentInputControlPlacement {

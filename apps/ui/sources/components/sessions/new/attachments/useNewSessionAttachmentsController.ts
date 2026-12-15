@@ -8,6 +8,7 @@ import { createAttachmentActionChip } from '@/components/sessions/agentInput/ses
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ReviewCommentDraftMessageV1Schema } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
+import type { NewSessionAutomationSubmit } from '../hooks/screenModel/useNewSessionAutomationCreation';
 
 import type {
     AgentInputAttachmentsRowItem,
@@ -118,6 +119,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     isCreating: boolean;
     promptStore: NewSessionPromptStore;
     handleCreateSession: HandleCreateSession;
+    automationSubmit?: NewSessionAutomationSubmit;
     selectedProfileId: string | null;
     targetServerId?: string | null;
     selectedMachineId?: string | null;
@@ -335,6 +337,19 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     const latestParamsRef = React.useRef(params);
     latestParamsRef.current = params;
     const handleSend = React.useCallback((options?: NewSessionAgentInputSendOptions) => {
+        const automation = params.automationSubmit;
+        if (automation) {
+            if (automation.disabled || automation.pending) return;
+            const hasStagedAttachments = getDraftsSnapshot().length > 0 || hasReviewCommentDrafts;
+            blurActiveElementOnWeb();
+            deferOnWeb(() => {
+                if (latestParamsRef.current.automationSubmit?.submit !== automation.submit) return;
+                fireAndForget(automation.submit({ textOverride: options?.inputTextOverride, hasStagedAttachments }), {
+                    tag: 'NewSessionAttachmentsController.createAutomation',
+                });
+            });
+            return;
+        }
         if (params.textOnlyReason && (getDraftsSnapshot().length > 0 || hasReviewCommentDrafts)) {
             Modal.alert(t('common.error'), params.textOnlyReason);
             return;
@@ -627,6 +642,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         includedReviewCommentDrafts,
         params.composerDocument,
         params.handleCreateSession,
+        params.automationSubmit,
         params.selectedProfileId,
         params.promptStore,
         params.selectedMachineId,

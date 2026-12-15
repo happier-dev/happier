@@ -828,7 +828,7 @@ export function WorkflowRunComposer(
               controlId: 'sessionAccess',
               pending: true,
               placement: getWorkflowStartVisibilityChipPlacement(),
-              title: t('workflows.start.visibility.title'),
+              title: t('session.access.title'),
               testID: `${prefix}-visibility-chip`,
               revision: `${visibleTeamId ?? ''}:${locked}`,
               renderContent: (

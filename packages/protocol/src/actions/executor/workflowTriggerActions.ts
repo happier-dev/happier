@@ -2,7 +2,7 @@ import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from
 import { encodeBase64 } from '../../crypto/base64.js';
 import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import type {
-  AutomationArmingGrantV1, AutomationCloudDataViewTarget, AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
+  AutomationArmingGrantV1, AutomationCloudDataViewTarget, AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationExecutionDefinitionCreateRequestSchema, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
   AutomationDefinitionDetailsResponse, AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventDeclarationsResponse,
   AutomationDefinitionReconcileRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
 } from '../../automations/automationApiV3.js';
@@ -68,6 +68,7 @@ import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/se
 import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, validateWorkflowSessionContentPlacementV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import type { WorkflowDefinitionCreateRequestV1 } from '../../workflows/actionsV1.js';
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { collectWorkflowLeavesV1, resolveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
@@ -271,6 +272,10 @@ export interface WorkflowTriggerActions {
   }>>>;
   listSubjects: (raw: WorkflowSubjectsListRequestV1) => Promise<WorkflowSubjectsListResultV1>;
   list: (raw: WorkflowTriggerListRequestV1, caller?: Caller) => Promise<ReturnType<typeof WorkflowTriggerListResultV1Schema.parse>>;
+  /** Called by definition Create with the accepted Artifact data. */
+  saveWorkflowSchedule: (input: NonNullable<WorkflowDefinitionCreateRequestV1['schedule']> & Readonly<{
+    definitionId: string; definition: WorkflowDefinitionV1; metadata: WorkflowDefinitionCreateRequestV1['metadata'];
+  }>, caller?: Caller) => Promise<void>;
   add: (raw: WorkflowTriggerAddRequestV1, caller?: Caller) => Promise<WorkflowTriggerWriteResult>;
   update: (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller) => Promise<WorkflowTriggerWriteResult>;
   remove: (raw: WorkflowTriggerRemoveRequestV1, caller?: Caller) => Promise<ReturnType<typeof WorkflowTriggerRemoveResultV1Schema.parse>>;
@@ -615,7 +620,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   }>;
   const assertTargetAccess = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1,
     triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites: readonly TriggerWrite[] = [],
-    caller?: Caller, targetProject?: WorkflowProjectTargetV1, sessionContentPlacement?: 'unavailable') => {
+    caller?: Caller, targetProject?: WorkflowProjectTargetV1, sessionContentPlacement?: 'unavailable', acceptedDefinition?: WorkflowDefinitionV1) => {
     for (const { trigger, authoredFilterPath } of triggerWrites) {
       if (trigger.kind !== 'action' || 'consentFor' in trigger) continue;
       // Structural headers are host output. A caller cannot author admission facts.
@@ -658,7 +663,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       if (subject?.kind === 'plugin' && !declaredPluginSubject) refuse('target_unavailable');
     }
-    const resolved = await resolveTarget(target, true, triggerEvents);
+    const resolveWorkflow = deps.resolveWorkflow;
+    const resolved = await resolveTarget(target, true, triggerEvents, acceptedDefinition
+      ? async () => ({ definition: acceptedDefinition })
+      : resolveWorkflow);
     const source = target.kind === 'workflow' ? parseWorkflowDefinitionRefV1(target.ref) : null;
     if (sessionContentPlacement === 'unavailable') {
       const refusal = await validateWorkflowSessionContentPlacementV1({
@@ -676,8 +684,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (source?.kind === 'artifact') context.visibleTeamId = visibility.visibleTeamId;
     return resolved;
   };
-  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowProjectTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: 'unavailable') => {
-    const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement);
+  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowProjectTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: 'unavailable', acceptedDefinition?: WorkflowDefinitionV1) => {
+    const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement, acceptedDefinition);
     const managed = readManagedMachineTriggerAction(target);
     if (managed) {
       if (!targetProject) refuse('invalid_input');
@@ -777,6 +785,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   };
   const withoutTriggerApprovals = (context: WorkflowTriggerContextV1) => {
     delete context.actionApprovals;
+  };
+  const createTriggerSet = async (input: Omit<z.infer<typeof AutomationExecutionDefinitionCreateRequestSchema>, 'executionRecipe'>,
+    context: WorkflowTriggerContextV1, caller?: Caller, deploymentEnvironment?: Parameters<typeof deps.sealContext>[0]['deploymentEnvironment']) => {
+    const executionRecipe = await deps.sealContext({ automationId: input.automationId, templateVersion: 1, context, caller,
+      ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
+    return deps.automations.create({ ...input, executionRecipe }, undefined, caller?.signal);
   };
   const approvalInput = (input: Readonly<Record<string, unknown>>) => {
     return z.record(z.string(), StrictJsonValueSchema)
@@ -1543,6 +1557,21 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       });
       return { sets };
     },
+    saveWorkflowSchedule: async (
+      { definitionId, definition, metadata, project, triggers }: Parameters<WorkflowTriggerActions['saveWorkflowSchedule']>[0],
+      caller?: Caller,
+    ) => {
+      const target = { kind: 'workflow' as const, ref: definitionId };
+      const targetProject = resolveWorkflowProjectTargetMachineV1(project);
+      const context = triggerContext({ display: { name: metadata.title, description: metadata.description ?? null } },
+        target, targetProject, caller);
+      await assertWrite(target, context, targetProject, caller, undefined, false, false, undefined,
+        undefined, triggers, undefined, definition);
+      // Both owners already admit stable caller-supplied creation identities.
+      await createTriggerSet({ automationId: definitionId, workflowDefinitionId: definitionId, scopeSessionId: null,
+        name: metadata.title, description: metadata.description ?? null, enabled: true,
+        assignments: [{ machineId: targetProject.machineId, enabled: true }], triggers }, context, caller);
+    },
     add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller, scope?: AdmittedSessionWrite) => {
       const parsed = WorkflowTriggerAddRequestV1Schema.parse(raw);
       admitArming(WORKFLOW_TRIGGER_ADD_ACTION_ID, parsed, caller, scope);
@@ -1666,18 +1695,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const prepared = await prepareTriggerProjection({ target, context }, scope?.sessionId, admittedSource);
       const arming = await prepareArming(input, { automationId, templateVersion: 1 }, context, caller?.signal,
         { triggerId, trigger: input.trigger, definition: admittedSource.definition });
-      const executionRecipe = await deps.sealContext({ automationId, templateVersion: 1, context, caller,
-        ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
-      const row = await deps.automations.create({ automationId,
+      const row = await createTriggerSet({ automationId,
         name: context.display?.name ?? WORKFLOW_TRIGGER_SET_STORAGE_NAME,
         description: context.display?.description ?? null,
         enabled: true,
         workflowDefinitionId: target.kind === 'workflow' ? target.ref : null, scopeSessionId: scope?.sessionId ?? null,
-        executionRecipe, ...dispatchSettings(input), ...arming,
+        ...dispatchSettings(input), ...arming,
         ...(input.cloudGrowth ? { cloudGrowth: input.cloudGrowth } : {}),
         assignments: input.cloudGrowth ? [] : targetProject ? [{ machineId: targetProject.machineId, enabled: true }] : [], triggers: [{ triggerId, trigger: input.trigger,
           ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
-            ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, undefined, caller?.signal);
+            ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment);
       return writeResult(row, triggerId, false, prepared);
     },
     update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller, scope?: AdmittedSessionWrite) => {

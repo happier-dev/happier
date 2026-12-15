@@ -6481,7 +6481,7 @@ localTailscale: {
       removeGroupTitle: "削除",
     },
     authModal: {
-      nativeAuthTitle: "バックエンドのネイティブ認証",
+      nativeAuthTitle: "独自のサインイン",
       nativeAuthSubtitle: "このマシンですでに設定されているログインを使用",
             groupSubtitle: 'アカウントグループ',
       groupReadySubtitle: 'アクティブなメンバーを使用し、必要に応じてフォールバック',
@@ -9028,6 +9028,10 @@ localTailscale: {
   },
 
   newSession: {
+    composerAgentAndModel: "エージェントとモデル",
+    composerSessionType: "セッションの種類",
+    composerRunWorkflow: "ワークフローを実行",
+    composerExecutionRunControls: "レビューや実行を開始",
   cloudWhere: {
     checking: "クラウドの準備状況を確認中…",
     check: "クラウドの準備状況を確認",
@@ -12029,7 +12033,7 @@ localTailscale: {
       deepsec: 'DeepSec',
     },
     auggieIndexingChip: {
-      on: "インデックス有効",
+      on: "インデックス",
       off: "インデックス無効",
     },
     model: {

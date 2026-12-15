@@ -100,6 +100,8 @@ export const ComposerControlOverflowFallbackV1Schema = lazyZodSchema(() => z.str
 }));
 export type ComposerControlOverflowFallbackV1 = z.infer<typeof ComposerControlOverflowFallbackV1Schema>;
 
+export const COMPOSER_CONTROL_MENU_GROUPS_V1 = ['add', 'controls', 'listing', 'start'] as const;
+
 /** Static manifest facts for one independent composer control. */
 export const PluginComposerControlContributionV1Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
@@ -108,6 +110,9 @@ export const PluginComposerControlContributionV1Schema = lazyZodSchema(() => z.s
   scopes: z.optional(z.array(ComposerScopeKindV1Schema).check(z.minLength(1))),
   order: z.optional(z.number()),
   defaultPlacement: z.optional(PluginDefaultPlacementSchema),
+  placement: z.optional(z.strictObject({
+    menu: z.strictObject({ group: z.enum(COMPOSER_CONTROL_MENU_GROUPS_V1) }),
+  })),
   labelPolicy: z.optional(z.enum(['always', 'auto-hide'])),
   state: z.optional(ComposerControlStateBindingV1Schema),
   interaction: ComposerControlInteractionV1Schema,

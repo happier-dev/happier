@@ -1,7 +1,7 @@
 import type { AgentInputFolderChipState } from './definitions/AgentInputFolderChip';
 import * as React from 'react';
 import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
-import type { AgentInputControlMenuGroup, AgentInputResolvedControlLines } from './controls/agentInputControlTypes';
+import { AGENT_INPUT_CONTROL_MENU_GROUPS, type AgentInputControlMenuGroup, type AgentInputResolvedControlLines } from './controls/agentInputControlTypes';
 import { buildCoreCollapsedControlActions } from './controls/buildCoreCollapsedControlActions';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 
@@ -54,7 +54,7 @@ export function buildAgentInputActionMenuActions(opts: {
     const overflow = opts.resolvedControls.collapsed;
     const descriptorsById = new Map(opts.resolvedControls.controls.map((control) => [control.id, control]));
     const groupOf = (id: string): AgentInputControlMenuGroup => descriptorsById.get(id)?.menu?.group ?? 'controls';
-    const orderedIds = [...overflow.filter((id) => groupOf(id) === 'add'), ...overflow.filter((id) => groupOf(id) !== 'add')];
+    const orderedIds = AGENT_INPUT_CONTROL_MENU_GROUPS.flatMap(group => overflow.filter(id => groupOf(id) === group));
     return orderedIds.flatMap((id) => {
         const [rowAction, ...supplementaryActions] = controlActionsById[id] ?? [];
         // The control's own row opens its picker beside the menu when its handler does (not a removal row).
@@ -65,13 +65,15 @@ export function buildAgentInputActionMenuActions(opts: {
         const descriptor = descriptorsById.get(id);
         const section = groupOf(id);
         if (!descriptor || !controlAction) return actions.map(action => ({ ...action, section }));
-        const subtitle = [valueBesideName(controlAction.label, descriptor.title), controlAction.subtitle]
-            .filter((value, index, values) => value && values.indexOf(value) === index)
-            .join(' · ') || descriptor.menu?.description;
+        // Variant B (owner 2026-12-12): one line per row, its current value right-aligned and muted; no second line.
+        const { subtitle: authoredFact, ...row } = controlAction;
+        const value = controlAction.value ?? [valueBesideName(controlAction.label, descriptor.title), authoredFact]
+            .filter((fact, index, facts) => fact && facts.indexOf(fact) === index)
+            .join(' · ');
         return [{
-            ...controlAction,
+            ...row,
             label: descriptor.title,
-            ...(subtitle ? { subtitle } : {}),
+            ...(value ? { value } : {}),
             icon: controlAction.icon ?? (descriptor.icon ? <Icon name={descriptor.icon} size={16} color={opts.tint} /> : null),
             right: controlAction.right ?? (descriptor.menu?.disclosure && controlAction.onPress && !controlAction.disabled
                 ? <Icon name="caret-right" size={16} color={opts.tint} /> : null),
@@ -82,7 +84,7 @@ export function buildAgentInputActionMenuActions(opts: {
 const words = (text: string) => text.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /**
- * The row is named by its control; the chip's own label is shown beneath only when it adds a value.
+ * The row is named by its control; the chip's own label is shown as its value only when it adds one.
  * A label that merely restates the name ("To" under "Send to", "Link file" under "Linked files") is
  * dropped, and a label that starts with the name keeps only what follows it ("Runs through ChatGPT"
  * under "Runs through" reads "ChatGPT").

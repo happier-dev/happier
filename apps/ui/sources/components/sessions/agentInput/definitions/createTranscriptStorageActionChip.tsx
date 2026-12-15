@@ -41,7 +41,7 @@ export function buildTranscriptStorageRootStep(params: Readonly<{
     const options = buildTranscriptStorageOptions();
     return {
         id: 'transcript-storage-root',
-        title: t('settingsSession.defaultStorage.title'),
+        title: t('newSession.composerSessionType'),
         sections: [
             {
                 kind: 'static',
@@ -82,7 +82,7 @@ const TranscriptStorageChip = React.memo(function TranscriptStorageChip(props: T
                     onPress={() => setOpen((current) => !current)}
                     style={(pressed) => props.ctx.chipStyle(Boolean(pressed))}
                     accessibilityRole="button"
-                    accessibilityLabel={t('settingsSession.defaultStorage.title')}
+                    accessibilityLabel={t('newSession.composerSessionType')}
                 >
                     {normalizeNodeForView(
                         <Icon
@@ -132,10 +132,10 @@ export function createTranscriptStorageActionChip(params: Readonly<{
     return {
         key: 'new-session-storage',
         controlId: 'storage',
-        placement: { id: 'storage', title: t('settingsSession.defaultStorage.title'), icon: 'floppy-disk', defaultPlacement: 'overflow' },
+        placement: { id: 'storage', title: t('newSession.composerSessionType'), icon: 'floppy-disk', defaultPlacement: 'overflow' },
         collapsedOptionsPopover: {
             presentation: 'list',
-            title: t('settingsSession.defaultStorage.title'),
+            title: t('newSession.composerSessionType'),
             label: isDirect
                 ? t('sessionsList.storageDirectTab')
                 : t('sessionsList.storagePersistedTab'),

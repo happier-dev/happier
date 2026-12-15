@@ -5,7 +5,6 @@ import type { AgentInputPlacementDescriptor, AgentInputResolvedControlLines } fr
 import { buildAgentInputPlacementDescriptors } from './controls/buildAgentInputPlacementDescriptors';
 import { getAgentInputResetStartPlacement, getLinkedFilesActionChipPlacement } from './definitions/agentInputActionChipPlacements';
 import { createSessionAccessActionChip } from './definitions/createSessionAccessActionChip';
-import { createAutomationEditorActionChip } from './definitions/createAutomationEditorActionChip';
 import { createWorkflowRunActionChip } from './sessionActions/createWorkflowRunActionChip';
 import { buildCollapsedExtraControlActions } from './controls/buildCollapsedExtraControlActions';
 import type { AgentInputExtraActionChip } from './agentInputContracts';
@@ -67,11 +66,10 @@ describe('buildAgentInputActionMenuActions', () => {
         expect(files).toMatchObject({ icon: { props: { name: 'files' } } });
     });
 
-    it('fills missing menu glyphs, detail disclosure and description from admitted catalog metadata without replacing live values or switches', () => {
+    it('fills missing menu glyphs and detail disclosure from admitted catalog metadata, one line per row, without replacing live values or switches', () => {
         const resetPlacement = getAgentInputResetStartPlacement();
         const chips: AgentInputExtraActionChip[] = [
             createSessionAccessActionChip({ label: 'Private', accessibilityLabel: 'Session access', onOpen: () => {}, popoverContent: null }),
-            createAutomationEditorActionChip({ label: 'Automate', onPress: () => {} }),
             { key: 'reset', controlId: 'delivery', placement: resetPlacement, render: () => null,
                 collapsedContentPopover: { title: resetPlacement.title, renderContent: () => null } },
             { key: 'issue', controlId: 'plugin:fixture/issue', placement: { id: 'plugin:fixture/issue', title: 'Issue' }, render: () => null,
@@ -82,21 +80,24 @@ describe('buildAgentInputActionMenuActions', () => {
             ...base, resolvedControls: { ...resolved(chips.map(chip => chip.placement!.id)), controls },
             extraControlActions: buildCollapsedExtraControlActions({ chips, tint: base.tint, dismiss: base.dismiss, blurInput: base.blurInput, openCollapsedOptionsPopover: () => {} }),
         });
-        expect(menu[0]).toMatchObject({ label: 'session.access.title', subtitle: 'Private', icon: { props: { name: 'users' } }, right: { props: { name: 'caret-right' } } });
-        expect(menu[1]).toMatchObject({ label: 'Automate', icon: { props: { name: 'lightning' } }, right: null });
-        expect(menu[2]).toMatchObject({ subtitle: 'usage.board.plans.resetStartMeta', icon: { props: { name: 'clock' } } });
-        expect(menu[3]).toMatchObject({ subtitle: 'Link an issue · plugin', right: { props: { name: 'caret-right' } } });
+        expect(menu[0]).toMatchObject({ label: 'session.access.title', value: 'Private', icon: { props: { name: 'users' } }, right: { props: { name: 'caret-right' } } });
+        expect(menu[1]).toMatchObject({ icon: { props: { name: 'clock' } } });
+        expect(menu[2]).toMatchObject({ right: { props: { name: 'caret-right' } } });
+        // Variant B (owner 2026-12-12): every + menu row is one line; a catalog description never adds a second.
+        expect(menu.map((row) => row.subtitle)).toEqual([undefined, undefined, undefined]);
+        expect(menu[2]?.value).toBeUndefined();
         const switchRight = 'existing switch';
         const withAuthoredValue = buildAgentInputActionMenuActions({
             ...base, resolvedControls: { ...resolved([resetPlacement.id]), controls },
             extraControlActions: { [resetPlacement.id]: { id: 'reset', label: 'Tomorrow', subtitle: 'Waiting for allowance', right: switchRight, onPress: () => {} } },
         });
-        expect(withAuthoredValue[0]).toMatchObject({ subtitle: 'Tomorrow · Waiting for allowance', right: switchRight });
+        expect(withAuthoredValue[0]).toMatchObject({ value: 'Tomorrow · Waiting for allowance', right: switchRight });
+        expect(withAuthoredValue[0]?.subtitle).toBeUndefined();
         const coreMenu = buildAgentInputActionMenuActions({
             ...base, resolvedControls: { ...resolved(['permission', 'engine']), controls },
             permissionLabel: 'Ask', onPermissionClick: () => {}, engineLabel: 'Current model',
         });
-        expect(coreMenu[0]).toMatchObject({ subtitle: 'Ask', right: { props: { name: 'caret-right' } } });
+        expect(coreMenu[0]).toMatchObject({ value: 'Ask', right: { props: { name: 'caret-right' } } });
         expect(coreMenu[1]).toMatchObject({ disabled: true, right: null });
     });
 
@@ -109,6 +110,7 @@ describe('buildAgentInputActionMenuActions', () => {
         });
         expect(row).toMatchObject({ label: 'Run a pattern', right: { props: { name: 'caret-right' } } });
         expect(row?.subtitle).toBeUndefined();
+        expect(row?.value).toBeUndefined();
     });
 
     it('shows stable control names with current values and preserves supplementary operations and switch props', () => {
@@ -132,12 +134,12 @@ describe('buildAgentInputActionMenuActions', () => {
                 right: toggle, rightElementOutsidePressable: true,
             } },
         });
-        expect(menu.map(({ id, label, subtitle }) => ({ id, label, subtitle }))).toEqual([
-            { id: 'permission', label: 'Permissions', subtitle: 'Ask before edits' },
-            { id: 'agent', label: 'Model', subtitle: 'Current model' },
-            { id: 'path', label: 'Folder', subtitle: '/workspace/project' },
-            { id: 'path-remove', label: 'newSession.folder.removeFolder', subtitle: undefined },
-            { id: 'approval', label: 'Approval', subtitle: 'Enabled · Unavailable offline' },
+        expect(menu.map(({ id, label, value, subtitle }) => ({ id, label, value, subtitle }))).toEqual([
+            { id: 'permission', label: 'Permissions', value: 'Ask before edits', subtitle: undefined },
+            { id: 'agent', label: 'Model', value: 'Current model', subtitle: undefined },
+            { id: 'path', label: 'Folder', value: '/workspace/project', subtitle: undefined },
+            { id: 'path-remove', label: 'newSession.folder.removeFolder', value: undefined, subtitle: undefined },
+            { id: 'approval', label: 'Approval', value: 'Enabled · Unavailable offline', subtitle: undefined },
         ]);
         expect(menu[1].disabled).toBe(true);
         expect(menu[4]).toMatchObject({ disabled: true, right: toggle, rightElementOutsidePressable: true });
@@ -145,7 +147,7 @@ describe('buildAgentInputActionMenuActions', () => {
         expect(onPermissionClick).toHaveBeenCalledOnce();
     });
 
-    it('does not repeat an operation name as its own current value or replace its authored subtitle', () => {
+    it('does not repeat an operation name as its own current value and keeps an authored fact as its value', () => {
         const menu = buildAgentInputActionMenuActions({
             ...base,
             resolvedControls: { ...resolved(['attachments']), controls: [{
@@ -154,7 +156,8 @@ describe('buildAgentInputActionMenuActions', () => {
             }] },
             extraControlActions: { attachments: { id: 'attach', label: 'Attach files', subtitle: 'Files and images' } },
         });
-        expect(menu[0]).toMatchObject({ label: 'Attach files', subtitle: 'Files and images' });
+        expect(menu[0]).toMatchObject({ label: 'Attach files', value: 'Files and images' });
+        expect(menu[0]?.subtitle).toBeUndefined();
     });
 
     it('drops a chip label that only restates the row name and keeps just the value after a repeated name', () => {
@@ -173,10 +176,10 @@ describe('buildAgentInputActionMenuActions', () => {
                 goal: { id: 'goal', label: 'Ship the relay fix', onPress: () => {} },
             },
         });
-        expect(menu.map(({ label, subtitle }) => ({ label, subtitle }))).toEqual([
-            { label: 'Send to', subtitle: undefined },
-            { label: 'Runs through', subtitle: 'ChatGPT · Happier' },
-            { label: 'Goal', subtitle: 'Ship the relay fix' },
+        expect(menu.map(({ label, value }) => ({ label, value }))).toEqual([
+            { label: 'Send to', value: undefined },
+            { label: 'Runs through', value: 'ChatGPT · Happier' },
+            { label: 'Goal', value: 'Ship the relay fix' },
         ]);
     });
 

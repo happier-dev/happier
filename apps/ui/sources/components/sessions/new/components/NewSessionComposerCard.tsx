@@ -27,6 +27,7 @@ import { isNewSessionComposerEditable } from '@/components/sessions/new/hooks/sc
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart';
 import { NewSessionManagedRunSlot } from './NewSessionManagedRunSlot';
+import { NewSessionAutomationStatusLine } from './NewSessionAutomationStatusLine';
 import { useNewSessionEmbeddedHost, useNewSessionHostNavigation } from '../navigation/newSessionHost';
 import { router as appRouter, type Href } from 'expo-router';
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
@@ -85,6 +86,7 @@ export function NewSessionComposerCard(input: Readonly<{
         isCreating: props.isCreating,
         promptStore: props.promptStore,
         handleCreateSession: props.handleCreateSession,
+        automationSubmit: props.automationSubmit,
         selectedProfileId: props.selectedProfileId,
         targetServerId: props.targetServerId,
         selectedMachineId: props.selectedMachineId ?? null,
@@ -212,8 +214,15 @@ export function NewSessionComposerCard(input: Readonly<{
                         onReviewCredentialVisibility={props.onReviewCredentialVisibility} />
                     <PluginContextualResourceStoreProvider>
                         {props.composerDocument?.beforeComposer}
-                        {props.composerTopContent ? (
-                            <View ref={embeddedHost?.composerTopContentRef} collapsable={false}>{props.composerTopContent}</View>
+                        {props.composerTopContent || props.automationStatus ? (
+                            <View ref={embeddedHost?.composerTopContentRef} collapsable={false}>
+                                {props.composerTopContent}
+                                {props.automationStatus ? <NewSessionAutomationStatusLine
+                                    {...props.automationStatus}
+                                    onRetry={props.automationSubmit?.disabled === false
+                                        && !props.composerDocument?.composerInputLock ? () => handleSend() : undefined}
+                                /> : null}
+                            </View>
                         ) : null}
                         {/* Only a policy lock earns a line of its own; an inherited Team or Group default is named in the permission picker. */}
                         {props.permissionModeLock ? <Item
@@ -247,16 +256,17 @@ export function NewSessionComposerCard(input: Readonly<{
                         composerDecorations={props.composerDocument?.composerDecorations ?? EMPTY_COMPOSER_DECORATIONS}
                         composerInputLock={props.composerDocument?.composerInputLock ?? null}
                         onSend={handleSend}
-                        newSessionAfterSendMode={props.newSessionAfterSendMode}
+                        submitLabel={props.automationSubmit?.label}
+                        newSessionAfterSendMode={props.automationSubmit ? undefined : props.newSessionAfterSendMode}
                         inputPresentation={input.inputPresentation}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(input.controlPreset ? { controlPreset: input.controlPreset } : {})}
-                        isSendDisabled={!props.canCreate || (props.composerDocument?.composerInputLock ?? null) !== null}
+                        isSendDisabled={(props.automationSubmit?.disabled ?? !props.canCreate) || (props.composerDocument?.composerInputLock ?? null) !== null}
                         disabled={!isNewSessionComposerEditable({
-                            isSubmitting: props.isCreating,
+                            isSubmitting: props.isCreating || props.automationSubmit?.pending === true,
                             inputLock: props.composerDocument?.composerInputLock,
                         })}
-                        isSending={props.isCreating}
+                        isSending={props.isCreating || props.automationSubmit?.pending === true}
                         placeholder={props.inputPlaceholder ?? t('session.inputPlaceholder')}
                         autocompleteKinds={props.emptyAutocompleteKinds}
                         autocompleteSuggestions={props.emptyAutocompleteSuggestions}

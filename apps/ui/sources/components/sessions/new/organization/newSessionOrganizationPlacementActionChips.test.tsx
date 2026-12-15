@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createNewSessionOrganizationPlacementActionChips } from './newSessionOrganizationPlacementActionChips';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
 import { t } from '@/text';
+import { buildAgentInputPlacementDescriptors } from '@/components/sessions/agentInput/controls/buildAgentInputPlacementDescriptors';
+import { resolveAgentInputControlLines } from '@/components/sessions/agentInput/controls/resolveAgentInputControlLines';
 
 const launch: SessionSection = {
     address: { serverId: 'home-a', sectionId: 'section-a' },
@@ -39,6 +41,8 @@ describe('createNewSessionOrganizationPlacementActionChips', () => {
         });
 
         expect(chips.map((chip) => chip.key)).toEqual(['organization-folder', 'organization-tags']);
+        const lines = resolveAgentInputControlLines({ controls: buildAgentInputPlacementDescriptors({ coreControls: [], chips, newSession: true }) });
+        expect(lines.secondary).toEqual(['organization', 'tags']);
         expect(chips[0]?.collapsedOptionsPopover?.label).toBe('Launch 0.3');
         expect(chips[0]?.collapsedOptionsPopover?.selectedOptionId).toBe('section-a');
         // "No section" leads; the Account's sections follow in their own titled group.
@@ -69,9 +73,15 @@ describe('createNewSessionOrganizationPlacementActionChips', () => {
         expect(chips[0]?.collapsedOptionsPopover?.label).toBe(t('common.unavailable'));
     });
 
-    it('puts the section on the location rail and tags on the setup rail', () => {
+    it('keeps unset section and tags in the listing menu', () => {
         const chips = createNewSessionOrganizationPlacementActionChips({ ...base, sectionAddress: null, sections: [launch] });
-        expect(chips.map((chip) => chip.controlId)).toEqual(['organization', 'tags']);
+        const controls = buildAgentInputPlacementDescriptors({ coreControls: [], chips, newSession: true });
+        expect(resolveAgentInputControlLines({ controls }).collapsed).toEqual(['organization', 'tags']);
+        expect(controls.map(control => control.menu?.group)).toEqual(['listing', 'listing']);
+        // fPlus "Where it's listed": Tags · None while no tag is chosen.
+        const tags = chips.find(chip => chip.key === 'organization-tags');
+        expect(tags?.placement?.title).toBe(t('sessionTags.title'));
+        expect(tags?.collapsedOptionsPopover?.label).toBe(t('sessionTags.none'));
     });
 
     it('omits the section control while there is no section to choose, and keeps tags', () => {
@@ -117,7 +127,8 @@ describe('createNewSessionOrganizationPlacementActionChips', () => {
             expect(chip?.collapsedOptionsPopover?.label).toBe('Launch 0.3');
             expect(chip?.collapsedOptionsPopover?.selectedOptionId).toBe('launch');
             // A chosen space shows on the location rail so it can be seen and cleared.
-            expect(chip?.placement?.defaultPlacement).toBe('pinned');
+            const lines = resolveAgentInputControlLines({ controls: buildAgentInputPlacementDescriptors({ coreControls: [], chips, newSession: true }) });
+            expect(lines.secondary).toEqual([chip?.placement?.id]);
             const options = chip?.collapsedOptionsPopover?.rootStep?.sections[0];
             if (!options || options.kind !== 'static') throw new Error('Expected space choices');
             expect(options.options.map(option => option.label)).toEqual([t('sessionsList.spacesNone'), 'My work', 'Launch 0.3']);
@@ -127,11 +138,12 @@ describe('createNewSessionOrganizationPlacementActionChips', () => {
         });
 
         it('waits in the overflow when no space is chosen, and names a removed space unavailable', () => {
-            const none = createNewSessionOrganizationPlacementActionChips({ ...base, sectionAddress: null, sections: [],
-                space: { spaces, selectedSpaceId: null, onSelect: () => {} } })
-                .find(candidate => candidate.key === 'organization-space');
+            const chips = createNewSessionOrganizationPlacementActionChips({ ...base, sectionAddress: null, sections: [],
+                space: { spaces, selectedSpaceId: null, onSelect: () => {} } });
+            const none = chips.find(candidate => candidate.key === 'organization-space');
             expect(none?.collapsedOptionsPopover?.label).toBe(t('sessionsList.spacesNone'));
-            expect(none?.placement?.defaultPlacement).toBe('overflow');
+            const lines = resolveAgentInputControlLines({ controls: buildAgentInputPlacementDescriptors({ coreControls: [], chips, newSession: true }) });
+            expect(lines.collapsed).toContain(none?.placement?.id);
             const removed = createNewSessionOrganizationPlacementActionChips({ ...base, sectionAddress: null, sections: [],
                 space: { spaces, selectedSpaceId: 'deleted', onSelect: () => {} } })
                 .find(candidate => candidate.key === 'organization-space');

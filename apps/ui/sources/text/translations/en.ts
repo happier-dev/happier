@@ -9309,6 +9309,10 @@ const enNewSession = {
     use: ({ title }: { title: string }) => `Use ${title}`,
     edit: ({ title }: { title: string }) => `Edit ${title}`,
   },
+  composerAgentAndModel: 'Agent and model',
+  composerSessionType: 'Session type',
+  composerRunWorkflow: 'Run a workflow',
+  composerExecutionRunControls: 'Starting a review or a run',
   kiloCloud: {
     inCloud: "In Kilo Cloud",
     repository: "GitHub repository",
@@ -9886,10 +9890,10 @@ const enNewSession = {
     },
   },
   resume: {
-    title: 'Resume session',
+    title: 'Resume a session',
     optional: 'Resume: Optional',
     chipOptional: ({ agent }: { agent: string }) => `Resume ${agent} session`,
-    pickerTitle: 'Resume session',
+    pickerTitle: 'Resume a session',
     subtitle: ({ agent }: { agent: string }) =>
       `Paste a ${agent} session ID to resume`,
     placeholder: ({ agent }: { agent: string }) => `Paste ${agent} session ID…`,
@@ -12803,7 +12807,7 @@ const enAgentInput = {
     ohMyPi: 'oh-my-pi',
   },
   auggieIndexingChip: {
-    on: 'Indexing on',
+    on: 'Indexing',
     off: 'Indexing off',
   },
   model: {

@@ -5834,7 +5834,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         authModal: {
             groupSubtitle: 'Fes servir un grup de comptes connectats',
-            nativeAuthTitle: 'Autenticació nativa del backend',
+            nativeAuthTitle: "La seva pròpia sessió iniciada",
             nativeAuthSubtitle: 'Utilitza l\'inici de sessió ja disponible en aquesta màquina',
             groupReadySubtitle: 'Utilitza el membre actiu, amb alternativa disponible',
             groupExhaustedSubtitle: 'Tots els membres activats esperen quota',
@@ -8166,6 +8166,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     },
 
   newSession: {
+    composerAgentAndModel: "Agent i model",
+    composerSessionType: "Tipus de sessió",
+    composerRunWorkflow: "Executa un flux de treball",
+    composerExecutionRunControls: "Inicia una revisió o una execució",
   cloudWhere: {
     checking: "Comprovant la disponibilitat del núvol…",
     check: "Comprova la disponibilitat del núvol",
@@ -8692,7 +8696,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             },
         },
         resume: {
-            title: 'Reprendre sessió',
+            title: "Reprèn una sessió",
             optional: 'Reprendre: Opcional',
             chipOptional: ({ agent }: { agent: string }) => `Reprendre sessió de ${agent}`,
             pickerTitle: 'Reprendre sessió',
@@ -11029,7 +11033,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 
             ohMyPi: 'oh-my-pi',},
         auggieIndexingChip: {
-            on: 'Indexació activada',
+            on: 'Indexació',
             off: 'Indexació desactivada',
         },
           model: {

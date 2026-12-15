@@ -57,6 +57,11 @@ separate placement preferences. The optional Control field requires the
 matching development host and SDK; older strict manifest readers do not accept
 it.
 
+Set `placement: { menu: { group: 'add' } }` for a control that adds content
+to the prompt. The menu groups are `add` for prompt content, `controls` for how
+the session runs, `listing` for where it is listed, and `start` for other
+ways to start. Controls default to `controls` in the matching 0.3 host.
+
 ```ts
 import {
   defineComposerAttachment,

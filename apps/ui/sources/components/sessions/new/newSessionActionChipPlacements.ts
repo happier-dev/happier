@@ -4,24 +4,28 @@ import type { AgentInputControlPlacement } from '@/components/sessions/agentInpu
 export const NEW_SESSION_TRIGGERS_CHIP_KEY = 'new-session-triggers';
 
 export function getNewSessionCheckoutActionChipPlacement(): AgentInputControlPlacement {
-    return { id: 'checkout', title: t('newSession.sessionType.worktree'), icon: 'stack-simple' };
+    return { id: 'checkout', title: t('newSession.sessionType.worktree'), icon: 'git-branch' };
+}
+
+function listingPlacement(
+    id: string, title: string, icon: AgentInputControlPlacement['icon'], chosen: boolean,
+): AgentInputControlPlacement {
+    return { id, title, icon, line: 'secondary', menu: { group: 'listing' }, defaultPlacement: 'auto', hasContent: chosen };
 }
 
 export function getNewSessionOrganizationActionChipPlacement(id: 'organization' | 'tags', options?: Readonly<{ chosen?: boolean }>): AgentInputControlPlacement {
-    // A chosen section (New session here) shows on the rail by default; otherwise it waits in the overflow.
     return id === 'organization'
-        ? { id, title: t('sessionsList.sectionTitle'), icon: 'list', defaultPlacement: options?.chosen ? 'pinned' : 'overflow' }
-        : { id, title: t('settingsSession.sessionList.tagsTitle'), icon: 'tag', defaultPlacement: 'hidden' };
+        ? listingPlacement(id, t('sessionsList.sectionTitle'), 'list', options?.chosen === true)
+        : listingPlacement(id, t('sessionTags.title'), 'tag', options?.chosen === true);
 }
 
-/** The space a new session starts in, a second organization placement beside its section. */
+/** The space a new session starts in, beside its section and tags. */
 export const NEW_SESSION_SPACE_CHIP_KEY = 'new-session-space';
 export function getNewSessionSpaceActionChipPlacement(options?: Readonly<{ chosen?: boolean }>): AgentInputControlPlacement {
-    // Like a section: a captured space (New from a space) shows on the rail; otherwise it waits in the overflow.
-    return { id: `organization:${NEW_SESSION_SPACE_CHIP_KEY}`, title: t('sessionsList.spacesPickerTitle'), icon: 'squares-four',
-        defaultPlacement: options?.chosen ? 'pinned' : 'overflow' };
+    return listingPlacement(`organization:${NEW_SESSION_SPACE_CHIP_KEY}`, t('sessionsList.spacesPickerTitle'), 'squares-four', options?.chosen === true);
 }
 
-export function getNewSessionTriggersActionChipPlacement(): AgentInputControlPlacement {
-    return { id: `automation:${NEW_SESSION_TRIGGERS_CHIP_KEY}`, title: t('workflows.triggers.section.title'), icon: 'lightning', defaultPlacement: 'overflow' };
+export function getNewSessionTriggersActionChipPlacement(options?: Readonly<{ chosen?: boolean }>): AgentInputControlPlacement {
+    return { id: `automation:${NEW_SESSION_TRIGGERS_CHIP_KEY}`, title: t('workflows.triggers.section.title'), icon: 'lightning',
+        menu: { group: 'start' }, defaultPlacement: 'auto', hasContent: options?.chosen === true };
 }

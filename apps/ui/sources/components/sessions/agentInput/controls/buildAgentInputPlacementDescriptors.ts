@@ -14,7 +14,7 @@ import {
     getTemporaryComputerTeamAccessActionChipPlacement,
 } from '../definitions/agentInputActionChipPlacements';
 import { getCapabilitiesActionChipPlacement } from '@/components/sessions/capabilities/capabilitiesActionChipPlacement';
-import { getNewSessionSpaceActionChipPlacement, getNewSessionTriggersActionChipPlacement } from '@/components/sessions/new/newSessionActionChipPlacements';
+import { getNewSessionOrganizationActionChipPlacement, getNewSessionSpaceActionChipPlacement, getNewSessionTriggersActionChipPlacement } from '@/components/sessions/new/newSessionActionChipPlacements';
 import { getExecutionRunReportChipPlacement, getExecutionRunStartChipDefinitions } from '@/components/sessions/runs/launcher/executionRunStartChipPlacements';
 import { getWorkflowContextChipDefinitions, getWorkflowStartVisibilityChipPlacement, getWorkflowStartFolderChipPlacement, getWorkflowStartWhereChipPlacement } from '@/components/workflows/workflowComposerControlPlacements';
 
@@ -116,8 +116,11 @@ function orderDescriptors(descriptors: readonly AgentInputPlacementDescriptor[])
 }
 
 function getStaticFactoryDefinitions(context: AgentInputPlacementContext): readonly AdmittedDefinition[] {
+    if (context === 'executionRun') return [
+        ...getExecutionRunStartChipDefinitions(),
+        { controlId: 'delivery', placement: getExecutionRunReportChipPlacement() },
+    ];
     const definitions: readonly AdmittedDefinition[] = [
-        ...getExecutionRunStartChipDefinitions().map(definition => ({ ...definition, contexts: ['newSession'] as const })),
         ...getWorkflowContextChipDefinitions().map(definition => ({
             ...definition,
             contexts: definition.key === 'discussion-run-where' ? ['discussion'] as const : ['workflow'] as const,
@@ -129,7 +132,6 @@ function getStaticFactoryDefinitions(context: AgentInputPlacementContext): reado
         { controlId: 'recipient', placement: getRecipientActionChipPlacement(context === 'discussion' ? 'discussion' : 'session'), contexts: ['session', 'discussion'] },
         { controlId: 'delivery', placement: getAgentInputResetStartPlacement(), contexts: ['session'] },
         { controlId: 'delivery', placement: getExecutionRunRequestedActionChipPlacement(), contexts: ['session'] },
-        { controlId: 'delivery', placement: getExecutionRunReportChipPlacement(), contexts: ['newSession'] },
         { controlId: 'reviewComments', placement: getReviewCommentsActionChipPlacement(), contexts: ['session'] },
         { controlId: 'shortcuts', placement: getMentionActionChipPlacement(), contexts: ['discussion'] },
         { controlId: 'shortcuts', placement: getBrowserContextActionChipPlacement(), contexts: ['session', 'newSession'] },
@@ -137,6 +139,8 @@ function getStaticFactoryDefinitions(context: AgentInputPlacementContext): reado
         { controlId: 'sessionAccess', placement: getTemporaryComputerTeamAccessActionChipPlacement(), contexts: ['newSession'] },
         { controlId: 'sessionAccess', placement: getWorkflowStartVisibilityChipPlacement(), contexts: ['workflow'] },
         { controlId: 'organization', placement: getNewSessionSpaceActionChipPlacement(), contexts: ['newSession'] },
+        { controlId: 'organization', placement: getNewSessionOrganizationActionChipPlacement('organization'), contexts: ['newSession'] },
+        { controlId: 'tags', placement: getNewSessionOrganizationActionChipPlacement('tags'), contexts: ['newSession'] },
         { controlId: 'machine', placement: getWorkflowStartWhereChipPlacement(), contexts: ['workflow'] },
         { controlId: 'path', placement: getWorkflowStartFolderChipPlacement(), contexts: ['workflow'] },
         { controlId: 'automation', placement: getNewSessionTriggersActionChipPlacement(), contexts: ['newSession'] },
@@ -152,10 +156,9 @@ export function buildAgentInputPlacementDescriptors(params: ProjectionInput & Re
     for (const chip of params.chips ?? []) {
         if (chip.controlId && chip.placement) {
             const opensDetail = Boolean(chip.collapsedContentPopover || chip.collapsedOptionsPopover || chip.renderCollapsedPopover);
-            const description = chip.collapsedContentPopover?.header?.description;
             definitions.push({ controlId: chip.controlId, placement: {
                 ...chip.placement,
-                ...(opensDetail ? { menu: { disclosure: true, ...(description ? { description } : {}), ...chip.placement.menu } } : {}),
+                ...(opensDetail ? { menu: { disclosure: true, ...chip.placement.menu } } : {}),
             } });
         }
     }
@@ -181,6 +184,7 @@ const NEW_SESSION_CONTROL_IDS = new Set<AgentInputControlId>(['server', 'storage
 
 export function buildAgentInputPlacementCatalog(params: CatalogInput = {}): readonly AgentInputPlacementDescriptor[] {
     const context = params.context ?? (params.newSession ? 'newSession' : 'session');
+    if (context === 'executionRun') return projectDescriptors({ coreControls: [] }, getStaticFactoryDefinitions(context));
     const definitions = new Map(getStaticFactoryDefinitions(context).map(definition => [definition.placement.id, definition]));
     for (const definition of params.admittedDefinitions ?? []) {
         if (!definition.contexts || definition.contexts.includes(context)) definitions.set(definition.placement.id, definition);
@@ -200,7 +204,8 @@ export function buildAgentInputPlacementCatalog(params: CatalogInput = {}): read
         if (WORKFLOW_CONTROL_IDS.has(control.id)) return context === 'workflow';
         if (NEW_SESSION_CONTROL_IDS.has(control.id)) return context === 'newSession';
         if (control.id === 'connectedServices' || control.id === 'capabilities') return context === 'session';
-        if (control.id === 'goal' || control.id === 'resume' || control.id === 'files') return context === 'session';
+        if (control.id === 'resume') return context === 'session' || context === 'newSession';
+        if (control.id === 'goal' || control.id === 'files') return context === 'session';
         if (control.id === 'tags' || control.id === 'sessionAccess') return context === 'session' || context === 'newSession';
         return true;
     });
@@ -224,7 +229,7 @@ export function buildAgentInputPlacementCatalogGroups(params: CatalogInput = {})
     id: AgentInputPlacementContext;
     descriptors: readonly AgentInputPlacementDescriptor[];
 }>[] {
-    return (['session', 'newSession', 'workflow', 'discussion'] as const).map(context => ({
+    return (['session', 'newSession', 'workflow', 'discussion', 'executionRun'] as const).map(context => ({
         id: context,
         descriptors: buildAgentInputPlacementCatalog({
             ...params,

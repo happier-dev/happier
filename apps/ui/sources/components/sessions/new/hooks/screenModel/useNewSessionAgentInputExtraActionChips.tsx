@@ -9,7 +9,7 @@ import {
     getNewSessionAgentInputExtraActionChips,
 } from '@/agents/catalog/catalog';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
-import { createAutomationEditorActionChip } from '@/components/sessions/agentInput/definitions/createAutomationEditorActionChip';
+import type { NewSessionAutomationControls } from './useNewSessionAutomationCreation';
 import { createServerActionChip } from '@/components/sessions/agentInput/definitions/createServerActionChip';
 import { createTranscriptStorageActionChip } from '@/components/sessions/agentInput/definitions/createTranscriptStorageActionChip';
 import { createWindowsRemoteSessionLaunchModeActionChip } from '@/components/sessions/agentInput/definitions/createWindowsRemoteSessionLaunchModeActionChip';
@@ -43,13 +43,10 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
     selectedMachineId: string | null;
     connectedServicesAuthChip?: AgentInputExtraActionChip | null;
     multiProviderPoolChip?: AgentInputExtraActionChip | null;
-    showAutomationActionChips: boolean;
+    newSessionAutomation?: NewSessionAutomationControls;
     showInitialTriggers?: boolean;
     initialTriggers?: SessionInitialTriggerV1[];
     onInitialTriggersChange?: React.Dispatch<React.SetStateAction<SessionInitialTriggerV1[]>>;
-    automationLabel: string;
-    /** Opens the shared Automation editor with the composed draft. */
-    onOpenAutomationEditor: () => void;
     checkoutActionChip?: AgentInputExtraActionChip | null;
     organizationPlacementActionChips?: readonly AgentInputExtraActionChip[];
     showServerPickerChip: boolean;
@@ -90,18 +87,12 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
         });
     }, [params.showServerPickerChip, params.targetServerId, params.targetServerName]);
 
-    const automationActionChip = React.useMemo<AgentInputExtraActionChip>(() => (
-        createAutomationEditorActionChip({
-            label: params.automationLabel,
-            onPress: params.onOpenAutomationEditor,
-        })
-    ), [params.automationLabel, params.onOpenAutomationEditor]);
-
     const triggersActionChip = React.useMemo(() => params.showInitialTriggers && params.initialTriggers && params.onInitialTriggersChange
         ? createNewSessionTriggersActionChip({ initialTriggers: params.initialTriggers,
             onInitialTriggersChange: params.onInitialTriggersChange,
+            newSessionAutomation: params.newSessionAutomation,
             machineId: params.selectedMachineId, serverId: params.targetServerId }) : null,
-    [params.showInitialTriggers, params.initialTriggers, params.onInitialTriggersChange, params.selectedMachineId, params.targetServerId]);
+    [params.showInitialTriggers, params.initialTriggers, params.onInitialTriggersChange, params.newSessionAutomation, params.selectedMachineId, params.targetServerId]);
 
     const storageActionChip = React.useMemo<AgentInputExtraActionChip | null>(() => {
         if (!params.externalSessionsFeatureEnabled || !params.supportsDirectTranscriptStorage) return null;
@@ -136,9 +127,6 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
             chips.push(params.checkoutActionChip);
         }
         chips.push(...(params.organizationPlacementActionChips ?? []));
-        if (params.showAutomationActionChips) {
-            chips.push(automationActionChip);
-        }
         if (triggersActionChip) chips.push(triggersActionChip);
         if (serverPickerActionChip) {
             chips.push(serverPickerActionChip);
@@ -176,12 +164,10 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
         params.selectedMachineId,
         params.selectedMachineIsWindows,
         params.setAgentOptionState,
-        params.showAutomationActionChips,
         params.windowsRemoteSessionLaunchMode,
         params.windowsTerminalAvailable,
         params.onWindowsTerminalIntent,
         params.onWindowsRemoteSessionLaunchModeChange,
-        automationActionChip,
         triggersActionChip,
         serverPickerActionChip,
         storageActionChip,

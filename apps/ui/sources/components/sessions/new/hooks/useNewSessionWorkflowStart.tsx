@@ -129,10 +129,10 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         description: 'new-session.workflow.remove', invoke: remove }] : [], { contextKey: 'new-session.workflow' });
     const chip = React.useMemo<AgentInputExtraActionChip>(() => {
         const base = createWorkflowRunActionChip({
-            label: selection?.name ?? t('workflows.start.workflow'),
+            label: selection?.name ?? t('newSession.composerRunWorkflow'),
             pending: selection !== null,
             currentUiContextCommandScope: 'new-session.workflow',
-            title: t('workflows.start.workflow'), testID: 'new-session-workflow-chip',
+            title: t('newSession.composerRunWorkflow'), testID: 'new-session-workflow-chip',
             renderContent: ({ requestClose, maxHeight }) => <WorkflowStartPicker onSelect={select} onRequestClose={requestClose} maxHeight={maxHeight}
                 repositoryProject={repositoryProject}
                 currentUiContextCommandScope="new-session.workflow" />,

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { array } from 'zod/mini';
 
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
-import { renderScreen } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
 import { SessionInitialTriggerV1Schema, type SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { act } from 'react-test-renderer';
 
@@ -25,16 +25,22 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
 const { createNewSessionTriggersActionChip } = await import('../../components/NewSessionTriggersActionChip');
 
 describe('useNewSessionAgentInputExtraActionChips', () => {
-    it('shows a saved-workflow prerequisite when the session targets another Home while still allowing an inline trigger', async () => {
+    it('shows the saved-workflow prerequisite when editing a trigger for another Home while preserving its inline target', async () => {
+        const { buildTriggerTarget } = await import('@/components/workflows/triggers/sessionTriggerForm');
+        const initial = array(SessionInitialTriggerV1Schema).parse([{
+            trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } },
+            target: buildTriggerTarget({ kind: 'sendPrompt', prompt: 'Prepare workspace' }),
+        }]);
         let draft: SessionInitialTriggerV1[] = [];
         function Probe() {
-            const [initialTriggers, setInitialTriggers] = React.useState<SessionInitialTriggerV1[]>([]);
+            const [initialTriggers, setInitialTriggers] = React.useState(initial);
             draft = initialTriggers;
             const chip = createNewSessionTriggersActionChip({ initialTriggers, onInitialTriggersChange: setInitialTriggers,
                 machineId: 'machine-other', serverId: 'other-home' });
             return chip.renderCollapsedPopover?.({ anchorRef: React.createRef(), onRequestClose: vi.fn() }) ?? null;
         }
         const screen = await renderScreen(<Probe />);
+        await screen.pressByTestIdAsync('new-session-trigger-draft:0');
         expect(screen.findByTestId('new-session-triggers-library-unavailable')).not.toBeNull();
         await act(async () => screen.changeTextByTestId('new-session-trigger-popover-prompt', 'Prepare workspace'));
         await screen.pressByTestIdAsync('new-session-trigger-popover-submit');
@@ -71,8 +77,7 @@ describe('useNewSessionAgentInputExtraActionChips', () => {
         function Probe() {
             chips = useNewSessionAgentInputExtraActionChips({
                 agentId: 'claude', agentOptionState: null, setAgentOptionState: vi.fn(),
-                selectedMachineId: 'machine-a', showAutomationActionChips: false,
-                automationLabel: 'Automate', onOpenAutomationEditor: vi.fn(),
+                selectedMachineId: 'machine-a',
                 showInitialTriggers: true, initialTriggers: [], onInitialTriggersChange: vi.fn(),
                 showServerPickerChip: false, targetServerId: null, targetServerName: 'Server A',
                 externalSessionsFeatureEnabled: false, supportsDirectTranscriptStorage: false,
@@ -101,11 +106,9 @@ describe('useNewSessionAgentInputExtraActionChips', () => {
                 agentOptionState: null,
                 setAgentOptionState: vi.fn(),
                 selectedMachineId: 'machine-a',
-                showAutomationActionChips: true,
-                automationLabel: 'Automate',
-                onOpenAutomationEditor: vi.fn(),
                 checkoutActionChip: chip('checkout'),
                 organizationPlacementActionChips: [chip('organization-folder'), chip('organization-tags')],
+                showInitialTriggers: true, initialTriggers: [], onInitialTriggersChange: vi.fn(),
                 showServerPickerChip: false,
                 targetServerId: null,
                 targetServerName: 'Server A',
@@ -127,7 +130,7 @@ describe('useNewSessionAgentInputExtraActionChips', () => {
             'checkout',
             'organization-folder',
             'organization-tags',
-            'new-session-automate',
+            'new-session-triggers',
         ]);
     });
 
@@ -141,9 +144,6 @@ describe('useNewSessionAgentInputExtraActionChips', () => {
                 agentOptionState: null,
                 setAgentOptionState: vi.fn(),
                 selectedMachineId: 'machine-a',
-                showAutomationActionChips: false,
-                automationLabel: 'Automate',
-                onOpenAutomationEditor: vi.fn(),
                 showServerPickerChip: false,
                 targetServerId: null,
                 targetServerName: 'Server A',
@@ -168,50 +168,19 @@ describe('useNewSessionAgentInputExtraActionChips', () => {
         expect(chips.some((item) => item.controlId === 'recipient')).toBe(false);
     });
 
-    it('creates the automation chip as draft-preserving navigation instead of a second settings editor', async () => {
+    it('uses one Automations control for the Composer', async () => {
         const { useNewSessionAgentInputExtraActionChips } = await import('./useNewSessionAgentInputExtraActionChips');
-        const onOpenAutomationEditor = vi.fn();
-
-        let chips: ReadonlyArray<AgentInputExtraActionChip> = [];
-
-        function Probe() {
-            chips = useNewSessionAgentInputExtraActionChips({
-                agentId: 'claude',
-                agentOptionState: null,
-                setAgentOptionState: vi.fn(),
-                selectedMachineId: 'machine-a',
-                showAutomationActionChips: true,
-                automationLabel: 'Automate',
-                onOpenAutomationEditor,
-                showInitialTriggers: true, initialTriggers: [], onInitialTriggersChange: vi.fn(),
-                showServerPickerChip: false,
-                targetServerId: null,
-                targetServerName: 'Server A',
-                externalSessionsFeatureEnabled: false,
-                supportsDirectTranscriptStorage: false,
-                transcriptStorage: 'persisted',
-                onTranscriptStorageChange: vi.fn(),
-                selectedMachineIsWindows: false,
-                windowsRemoteSessionLaunchMode: null,
-                windowsTerminalAvailable: false,
-                onWindowsRemoteSessionLaunchModeChange: vi.fn(),
-                onActionShortcutPress: vi.fn(),
-            });
-            return null;
-        }
-
-        await renderScreen(<Probe />);
-
-        const automationChip = chips.find((chip) => chip.key === 'new-session-automate');
-        expect(automationChip?.controlId).toBe('automation');
-        // The chip hands the composed draft to the shared Automation editor; it
-        // no longer embeds a full trigger/settings popover of its own.
-        expect(automationChip?.collapsedContentPopover).toBeUndefined();
-        const menuAction = automationChip?.collapsedAction?.({ tint: '#000', dismiss: () => {}, blurInput: () => {}, openCollapsedPopover: () => {} });
-        if (menuAction && !Array.isArray(menuAction) && 'onPress' in menuAction) menuAction.onPress?.();
-        expect(onOpenAutomationEditor).toHaveBeenCalledOnce();
-        const triggersChip = chips.find((chip) => chip.key === 'new-session-triggers');
-        expect(triggersChip?.placement?.id).not.toBe(automationChip?.placement?.id);
+        const hook = await renderHook(() => useNewSessionAgentInputExtraActionChips({
+            agentId: 'claude', setAgentOptionState: vi.fn(), selectedMachineId: 'machine-a',
+            showInitialTriggers: true, initialTriggers: [], onInitialTriggersChange: vi.fn(),
+            showServerPickerChip: false, targetServerId: null, targetServerName: 'Server A',
+            externalSessionsFeatureEnabled: false, supportsDirectTranscriptStorage: false,
+            transcriptStorage: 'persisted', onTranscriptStorageChange: vi.fn(),
+            selectedMachineIsWindows: false, windowsRemoteSessionLaunchMode: null,
+            windowsTerminalAvailable: false, onWindowsRemoteSessionLaunchModeChange: vi.fn(), onActionShortcutPress: vi.fn(),
+        }));
+        expect(hook.getCurrent().filter((chip) => chip.controlId === 'automation').map((chip) => chip.key))
+            .toEqual(['new-session-triggers']);
     });
 
     it('publishes transcript storage as a shared options popover with synced and direct explanations', async () => {
@@ -226,9 +195,6 @@ describe('useNewSessionAgentInputExtraActionChips', () => {
                 agentOptionState: null,
                 setAgentOptionState: vi.fn(),
                 selectedMachineId: 'machine-a',
-                showAutomationActionChips: false,
-                automationLabel: 'Automate',
-                onOpenAutomationEditor: vi.fn(),
                 showServerPickerChip: false,
                 targetServerId: null,
                 targetServerName: 'Server A',
@@ -277,9 +243,6 @@ describe('useNewSessionAgentInputExtraActionChips', () => {
                 agentOptionState: null,
                 setAgentOptionState: vi.fn(),
                 selectedMachineId: 'machine-a',
-                showAutomationActionChips: false,
-                automationLabel: 'Automate',
-                onOpenAutomationEditor: vi.fn(),
                 showServerPickerChip: true,
                 targetServerId: 'server-a',
                 targetServerName: 'Server A',

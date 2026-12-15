@@ -5902,7 +5902,7 @@ export const zhHans: TranslationStructure = {
       removeGroupTitle: "移除",
     },
     authModal: {
-      nativeAuthTitle: "后端原生认证",
+      nativeAuthTitle: "自己的登录",
       nativeAuthSubtitle: "使用这台机器上已有的登录",
             groupSubtitle: '账户组',
       groupReadySubtitle: '账户组已就绪',
@@ -8431,6 +8431,10 @@ export const zhHans: TranslationStructure = {
   },
 
   newSession: {
+    composerAgentAndModel: "智能体和模型",
+    composerSessionType: "会话类型",
+    composerRunWorkflow: "运行工作流",
+    composerExecutionRunControls: "开始审查或运行",
   cloudWhere: {
     checking: "正在检查云端就绪状态…",
     check: "检查云端就绪状态",
@@ -8968,7 +8972,7 @@ export const zhHans: TranslationStructure = {
       },
     },
     resume: {
-      title: "恢复会话",
+      title: "继续会话",
       optional: "恢复：可选",
       chipOptional: ({ agent }: { agent: string }) => `恢复 ${agent} 会话`,
       pickerTitle: "恢复会话",
@@ -11376,7 +11380,7 @@ export const zhHans: TranslationStructure = {
 
       ohMyPi: "oh-my-pi",},
     auggieIndexingChip: {
-      on: "已开启索引",
+      on: "索引",
       off: "已关闭索引",
     },
     model: {

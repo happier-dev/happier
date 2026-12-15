@@ -444,6 +444,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     pluginVersion: workflow.pluginVersion, definition: workflow.definition })] : []);
         },
         removeWorkflowTriggers: (definitionId, caller) => triggers.removeForWorkflow(definitionId, caller),
+        saveWorkflowSchedule: (input, caller) => triggers.saveWorkflowSchedule(input, caller),
         assertDefinitionWriteAllowed: (_definition, _context, caller) => {
             // Other callers retain the canonical host authorization/materializer.
             if (caller?.authority !== 'present_user') {

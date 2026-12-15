@@ -220,12 +220,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
         runtimeDescriptorV1: null,
         acpSessionModeId: params.acpSessionModeId ?? null,
         sessionConfigOptionOverrides: params.sessionConfigOptionOverrides,
-        // Only a genuinely hydrated, enabled Automation draft reaches the
-        // retained one-shot writer. A route flag is not authored work, and
-        // treating it as one kept a second create-an-Automation surface alive
-        // inside New Session after every first-party entry had migrated to the
-        // shared wrapper.
-        automation: effectiveAutomationDraft.enabled ? effectiveAutomationDraft : null,
+        automation: effectiveAutomationDraft.enabled && effectiveAutomationDraft.creationMode !== 'composer'
+            ? effectiveAutomationDraft : null,
         });
     }, [
         agentEnvironment,
@@ -303,6 +299,9 @@ export function useNewSessionAuthoringState(params: Readonly<{
         // Rebuild from the live composer text rather than the last-rendered draft: the model
         // no longer re-renders per keystroke, so `currentAuthoringDraft` can lag the input.
         let draft = buildCurrentAuthoringDraft(agentEnvironment ? params.automationDraft : effectiveAutomationDraft);
+        if (params.automationDraft.creationMode === 'composer') {
+            draft = { ...draft, automation: params.automationDraft };
+        }
         if (agentEnvironment) {
             draft = {
                 ...draft,

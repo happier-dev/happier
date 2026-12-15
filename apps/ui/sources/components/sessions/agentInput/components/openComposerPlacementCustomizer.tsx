@@ -132,6 +132,7 @@ export function openComposerPlacementCustomizer(
           newSession: t('navigationPlacement.contextNewSession'),
           workflow: t('navigationPlacement.contextWorkflow'),
           discussion: t('navigationPlacement.contextDiscussion'),
+          executionRun: t('newSession.composerExecutionRunControls'),
         };
         // One item per id (one preference and reorder identity), listed under the first context, in the lab's order,
         // that offers it. The active context still owns the live/default/pending facts for shared ids.

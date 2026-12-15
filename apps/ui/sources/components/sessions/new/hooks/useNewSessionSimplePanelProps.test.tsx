@@ -51,6 +51,19 @@ function createPanelProps(
 }
 
 describe('useNewSessionSimplePanelProps', () => {
+    it('gives the docked composer a Create intent while Session launch is unavailable', async () => {
+        const panel = createPanelProps({ canCreate: false });
+        const automationSubmit = { label: 'Create automation', disabled: false, pending: false, submit: async () => {} };
+        const hook = await renderHook(useNewSessionSimplePanelProps, { initialProps: panel });
+
+        await hook.rerender({ ...panel, automationSubmit });
+        expect(hook.getCurrent().automationSubmit).toBe(automationSubmit);
+
+        await hook.rerender(panel);
+        expect(hook.getCurrent().automationSubmit).toBeUndefined();
+        await hook.unmount();
+    });
+
     it('preserves the Temporary Computer target across the memoized panel model', async () => {
         const hook = await renderHook((props: NewSessionSimplePanelProps) => useNewSessionSimplePanelProps(props), {
             initialProps: createPanelProps({ selectedMachineId: 'stale-machine', isTemporaryComputer: true }),

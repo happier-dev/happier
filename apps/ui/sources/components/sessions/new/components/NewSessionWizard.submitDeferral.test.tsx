@@ -113,11 +113,12 @@ vi.mock('@/sync/sync', () => ({
 }));
 
 describe('NewSessionWizard submit deferral', () => {
-    it('defers web submission by one animation frame before invoking handleCreateSession', async () => {
+    it.each(['session', 'automation', 'retry'] as const)('submits the selected %s intent after the web deferral', async (intent) => {
         const { renderScreen } = await import('@/dev/testkit');
         const { NewSessionWizard } = await import('./NewSessionWizard');
         const { Platform } = await import('react-native');
         const handleCreateSession = vi.fn();
+        const submitAutomation = vi.fn();
         const prevRaf = (globalThis as any).requestAnimationFrame;
         delete (globalThis as any).requestAnimationFrame;
         (Platform as any).OS = 'web';
@@ -192,6 +193,12 @@ describe('NewSessionWizard submit deferral', () => {
                         promptStore: createNewSessionPromptStore('hello'),
                         setSessionPrompt: () => {},
                         handleCreateSession,
+                        ...(intent !== 'session' ? {
+                            automationSubmit: { label: 'Create automation', disabled: false, pending: false, submit: submitAutomation },
+                        } : {}),
+                        ...(intent === 'retry' ? {
+                            automationStatus: { status: { kind: 'failed' as const, message: 'Save failed' } },
+                        } : {}),
                         canCreate: true,
                         isCreating: false,
                         emptyAutocompleteKinds: [],
@@ -200,13 +207,21 @@ describe('NewSessionWizard submit deferral', () => {
                     }}
                 />);
             vi.useFakeTimers();
-            act(() => screen?.pressByTestId('wizard-send'));
+            act(() => screen?.pressByTestId(intent === 'retry' ? 'new-session-automation-retry' : 'wizard-send'));
 
             expect(handleCreateSession).not.toHaveBeenCalled();
+            expect(submitAutomation).not.toHaveBeenCalled();
 
             await act(async () => { await vi.runOnlyPendingTimersAsync(); });
 
-            expect(handleCreateSession).toHaveBeenCalledTimes(1);
+            if (intent !== 'session') {
+                expect(submitAutomation).toHaveBeenCalledTimes(1);
+                expect(submitAutomation).toHaveBeenCalledWith({ textOverride: undefined, hasStagedAttachments: false });
+                expect(handleCreateSession).not.toHaveBeenCalled();
+            } else {
+                expect(handleCreateSession).toHaveBeenCalledTimes(1);
+                expect(submitAutomation).not.toHaveBeenCalled();
+            }
         } finally {
             vi.useRealTimers();
             (globalThis as any).requestAnimationFrame = prevRaf;

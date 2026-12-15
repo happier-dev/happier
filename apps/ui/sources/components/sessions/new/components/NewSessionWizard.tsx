@@ -52,6 +52,8 @@ import {
     toggleHomeAwareDirectoryFavorite,
 } from '@/utils/sessions/favoriteDirectoriesToggle';
 import type { HandleCreateSessionOptions } from '../hooks/useCreateNewSession';
+import type { NewSessionAutomationSubmit } from '../hooks/screenModel/useNewSessionAutomationCreation';
+import { NewSessionAutomationStatusLine, type NewSessionAutomationStatusLineProps } from './NewSessionAutomationStatusLine';
 import { buildNewSessionProfileSelectionPopover } from '@/components/sessions/new/components/buildNewSessionProfileSelectionPopover';
 import { NewSessionProfilesBrowserContent } from '@/components/sessions/new/components/NewSessionProfilesBrowserContent';
 import type {
@@ -254,6 +256,8 @@ export interface NewSessionWizardFooterProps {
     composerFileScope?: React.ComponentProps<typeof AgentInput>['composerFileScope'];
     setSessionPrompt: (v: string) => void;
     handleCreateSession: (opts?: HandleCreateSessionOptions) => void;
+    automationSubmit?: NewSessionAutomationSubmit;
+    automationStatus?: Omit<NewSessionAutomationStatusLineProps, 'onRetry'>;
     newSessionAfterSendMode?: React.ComponentProps<typeof AgentInput>['newSessionAfterSendMode'];
     /** Registers this footer's Send as the Temporary-computer replacement owner. */
     registerTemporaryComputerReplacementLaunch?: (send: () => void) => () => void;
@@ -418,6 +422,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         isCreating: props.footer.isCreating,
         promptStore: props.footer.promptStore,
         handleCreateSession: props.footer.handleCreateSession,
+        automationSubmit: props.footer.automationSubmit,
         selectedProfileId: props.profiles.selectedProfileId,
         targetServerId: props.machine.serverId,
         isTemporaryComputer: props.footer.isTemporaryComputer,
@@ -783,6 +788,11 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                     <PluginContextualResourceStoreProvider>
                                         {props.footer.composerDocument?.beforeComposer}
                                         {props.footer.composerTopContent}
+                                        {props.footer.automationStatus ? <NewSessionAutomationStatusLine
+                                            {...props.footer.automationStatus}
+                                            onRetry={props.footer.automationSubmit?.disabled === false
+                                                && !props.footer.composerDocument?.composerInputLock ? () => handleSend() : undefined}
+                                        /> : null}
                                         <NewSessionWizardComposerInput
                                         statusCard={props.footer.managedRun ? <NewSessionManagedRunSlot presentation={props.footer.managedRun} /> : undefined}
                                         composerReservedHeight={12 + newSessionBottomPadding}
@@ -803,13 +813,14 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         composerDecorations={props.footer.composerDocument?.composerDecorations ?? []}
                                         composerInputLock={props.footer.composerDocument?.composerInputLock ?? null}
                                         onSend={handleSend}
-                                        newSessionAfterSendMode={props.footer.newSessionAfterSendMode}
-                                        isSendDisabled={!canCreate || (props.footer.composerDocument?.composerInputLock ?? null) !== null}
+                                        submitLabel={props.footer.automationSubmit?.label}
+                                        newSessionAfterSendMode={props.footer.automationSubmit ? undefined : props.footer.newSessionAfterSendMode}
+                                        isSendDisabled={(props.footer.automationSubmit?.disabled ?? !canCreate) || (props.footer.composerDocument?.composerInputLock ?? null) !== null}
                                         disabled={!isNewSessionComposerEditable({
-                                            isSubmitting: isCreating,
+                                            isSubmitting: isCreating || props.footer.automationSubmit?.pending === true,
                                             inputLock: props.footer.composerDocument?.composerInputLock,
                                         })}
-                                        isSending={isCreating}
+                                        isSending={isCreating || props.footer.automationSubmit?.pending === true}
                                         submitAccessibilityLabel={props.footer.submitAccessibilityLabel}
                                         placeholder={t('session.inputPlaceholder')}
                                         autocompleteKinds={emptyAutocompleteKinds}

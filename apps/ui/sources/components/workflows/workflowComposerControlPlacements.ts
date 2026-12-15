@@ -14,7 +14,7 @@ export function getWorkflowStartFolderChipPlacement(): AgentInputControlPlacemen
 }
 
 export function getWorkflowStartVisibilityChipPlacement(): AgentInputControlPlacement {
-    return { id: 'sessionAccess:workflow-start-visibility', title: t('workflows.start.visibility.title'), icon: 'users', defaultPlacement: 'overflow' };
+    return { id: 'sessionAccess:workflow-start-visibility', title: t('session.access.title'), icon: 'users', defaultPlacement: 'overflow' };
 }
 
 export function getWorkflowStepTargetsChipPlacement(): AgentInputControlPlacement {

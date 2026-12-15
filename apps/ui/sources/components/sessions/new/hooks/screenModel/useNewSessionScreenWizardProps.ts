@@ -162,6 +162,8 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'composerFileScope'
         | 'setSessionPrompt'
         | 'handleCreateSession'
+        | 'automationSubmit'
+        | 'automationStatus'
         | 'newSessionAfterSendMode'
         | 'registerTemporaryComputerReplacementLaunch'
         | 'canCreate'

@@ -22,6 +22,7 @@ import { OPAQUE_CURSOR_SCHEMA } from '../automations/automationActionSpecsV1.js'
 import { AutomationV3RunMutationResponseSchema, isTerminalAutomationRunStateV3 } from '../automations/automationApiV3.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { AutomationTriggerIdSchema } from '../automations/automationTriggerIdentity.js';
+import { AutomationScheduleTriggerInputSchema } from '../automations/automationTriggerDefinition.js';
 import { AutomationTriggerDispositionEntryV1Schema, DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1 } from '../automations/automationTriggerDispositionV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import {
@@ -52,7 +53,7 @@ import {
   WorkflowAcceptedSnapshotV1Schema,
   WorkflowRunMockOutputsV1Schema,
 } from './workflowDefinitionV1.js';
-import { WorkflowAcceptedWorkspaceTargetV1Schema } from './workflowWorkspaceV1.js';
+import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowProjectTargetV1Schema } from './workflowWorkspaceV1.js';
 import {
   WorkflowDefinitionV1Schema,
   WorkflowIngressSchema,
@@ -871,6 +872,13 @@ export const WorkflowDefinitionGetActionResultV1Schema = lazyZodSchema(() => z.u
 // New definitions use the Artifact creation identity contract; readers retain the broader stored-id schema.
 export const WorkflowDefinitionCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: z.string().check(z.uuid()), definition: WorkflowIngressCarrierV1Schema, metadata: WorkflowDefinitionMetadataV1Schema,
   intendedTriggers: z.optional(z.array(WorkflowIntendedTriggerV1Schema)),
+  schedule: z.optional(z.strictObject({
+    project: WorkflowProjectTargetV1Schema,
+    triggers: z.array(z.strictObject({
+      triggerId: AutomationTriggerIdSchema,
+      trigger: z.strictObject({ ...AutomationScheduleTriggerInputSchema.shape, enabled: z.literal(true) }),
+    })).check(z.minLength(1)),
+  })),
 }));
 export const WorkflowDefinitionCreateResultV1Schema = WorkflowDefinitionGetResultV1Schema;
 export const WorkflowDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, expectedRevision: WorkflowArtifactRevisionV1Schema, definition: WorkflowIngressCarrierV1Schema, metadata: WorkflowDefinitionMetadataV1Schema,

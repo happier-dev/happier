@@ -4171,6 +4171,61 @@ describe('multi-Home Session creation composition', () => {
         expect(record.ownerMetadata.v.work?.authoringOriginV1).toBeUndefined();
     });
 
+    it('files an in-session composer automation in the single Session birth', async () => {
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        await arrangeHomeB();
+        await selectHomeView({ version: 1, activeTargetKind: 'server', activeTargetId: homeBScopeId, groups: [] });
+        const { NEW_SESSION_TRIGGERS_CHIP_KEY } = await import('../newSessionActionChipPlacements');
+        const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeBScopeId });
+        try {
+            const readProps = () => {
+                const model = hook.getCurrent();
+                return model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+            };
+            await act(async () => readProps().setSessionPrompt('Read the release notes.'));
+            await vi.waitFor(() => expect(readProps().agentInputExtraActionChips?.some(
+                chip => chip.key === NEW_SESSION_TRIGGERS_CHIP_KEY)).toBe(true));
+            const renderAutomation = readProps().agentInputExtraActionChips?.find(
+                chip => chip.key === NEW_SESSION_TRIGGERS_CHIP_KEY)?.renderCollapsedPopover;
+            if (!renderAutomation) throw new Error('Expected the mounted composer Automations chip');
+            const automation = await renderScreen(<>{renderAutomation({ anchorRef: React.createRef(), onRequestClose: () => {} })}</>);
+            try {
+                await automation.pressByTestIdAsync('new-session-automation-in');
+                await vi.waitFor(() => expect(automation.findHostByTestId('new-session-automation-in:here')).not.toBeNull());
+                await automation.pressByTestIdAsync('new-session-automation-in:here');
+                await vi.waitFor(() => expect(automation.findHostByTestId('new-session-automation-then')).not.toBeNull());
+                await act(async () => automation.changeTextByTestId('new-session-automation-then', 'Summarize what changed.'));
+                await automation.pressByTestIdAsync('new-session-automation-add');
+            } finally {
+                await automation.unmount();
+            }
+
+            expect(readProps().automationSubmit).toBeUndefined();
+            expect(sessionSpawnCalls()).toHaveLength(0);
+            socketBoundary.result = {
+                type: 'success', disposition: 'created', sessionId: 'created-with-automation',
+                executionTarget: { serverId: homeBScopeId, machineId: 'machine-b' },
+                organizationPlacement: { folderId: null, tagIds: [] },
+                initialInput: { status: 'accepted', localId: 'original-composer-input' },
+            };
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(SessionSpawnNewInputV2Schema.parse(sessionSpawnCalls()[0]?.input)).toMatchObject({
+                initialInput: { text: 'Read the release notes.' },
+                initialTriggers: [{
+                    trigger: { kind: 'sessionLifecycle', events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'] },
+                    target: { kind: 'inline', definition: { blocks: [{ document: { text: 'Summarize what changed.' } }] } },
+                }],
+            });
+            expect(socketBoundary.fetches.mock.calls.filter(([url, method]) => method === 'POST'
+                && /\/(?:automations|runs)(?:\/|$)/u.test(new URL(url).pathname))).toEqual([]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('preserves the creator after an accepted spawn when attachment follow-up fails', async () => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         await arrangeHomeB();

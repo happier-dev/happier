@@ -5996,7 +5996,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       removeGroupTitle: "Usuń",
     },
     authModal: {
-      nativeAuthTitle: "Natywne uwierzytelnianie backendu",
+      nativeAuthTitle: "Własne logowanie",
       nativeAuthSubtitle: "Użyj logowania już dostępnego na tym komputerze",
             groupSubtitle: 'Grupa kont',
       groupReadySubtitle: 'Użyj aktywnego członka z możliwością przełączenia na konto zapasowe',
@@ -8569,6 +8569,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
   },
 
   newSession: {
+    composerAgentAndModel: "Agent i model",
+    composerSessionType: "Typ sesji",
+    composerRunWorkflow: "Uruchom przepływ pracy",
+    composerExecutionRunControls: "Rozpoczynanie przeglądu lub wykonania",
   cloudWhere: {
     checking: "Sprawdzanie gotowości chmury…",
     check: "Sprawdź gotowość chmury",
@@ -11559,7 +11563,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
 
       ohMyPi: "oh-my-pi",},
     auggieIndexingChip: {
-      on: "Indeksowanie: włączone",
+      on: "Indeksowanie",
       off: "Indeksowanie: wyłączone",
     },
       model: {
