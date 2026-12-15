@@ -35,6 +35,7 @@ import { sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/librar
 import { resolveSecretReferenceOverlayEnvironment } from '@/settings/secrets/secretReferenceOverlay';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
@@ -193,7 +194,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   'historical-capsule', 'retained-owner-capsule', 'foreign-home-capsule',
   'malformed-capsule', 'different-bearer-capsule', 'foreign-account-capsule',
   'no-mcp-provider-admitted-agent', 'no-mcp-provider-e2ee', 'mcp-provider-overlay', 'no-mcp-provider-restricted',
-  'no-mcp-plugin-exec-refusal', 'voice-child-owner', 'voice-child-member-use', 'voice-child-member-manage'] as const).filter(kind => !kind.startsWith('member-native') || process.platform === 'linux'))(
+  'no-mcp-plugin-exec-refusal', 'voice-child-owner', 'voice-child-owner-renewable', 'voice-child-member-use', 'voice-child-member-manage'] as const).filter(kind => !kind.startsWith('member-native') || process.platform === 'linux'))(
   'qualifies an ordinary native Session from its authenticated physical custodian, not absent requester scope (%s)', async kind => {
   const nativeCase = kind.startsWith('member-native');
   const hostedNativeCase = kind.startsWith('member-native-path-');
@@ -269,11 +270,19 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   const token = `e30.${Buffer.from(JSON.stringify({ sub: kind.startsWith('member') || kind.includes('child-member') ? 'pi-member' : 'pi-owner', session: 'pi-terminal' })).toString('base64url')}.fixture`;
   const accountMachineKey = new Uint8Array(32).fill(7);
   const accountPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey;
-  await writeStoredCredentialsForServerId(profileId, { token, encryption: mode === 'e2ee'
-    ? { type: 'dataKey', machineKey: accountMachineKey, publicKey: accountPublicKey } : null });
+  const renewable = kind === 'voice-child-owner-renewable';
+  await writeStoredCredentialsForServerId(profileId, { token, ...(renewable ? { refreshCredential: 'fixture-refresh-credential' } : {}),
+    encryption: mode === 'e2ee' ? { type: 'dataKey', machineKey: accountMachineKey, publicKey: accountPublicKey } : null });
   const storedCredentials = await readStoredCredentialsForServerId(profileId);
   if (!storedCredentials) throw new Error('Stored owner fixture unavailable');
-  let credentials: StoredCredentials = kind === 'copied' ? { token: storedCredentials.token, encryption: null } : storedCredentials;
+  let credentials: StoredCredentials = kind === 'copied' ? { token: storedCredentials.token, encryption: null }
+    // The Session holds what the real launch projection hands it, not the stored sign-in itself.
+    : renewable ? buildPluginSessionBindingInput({ credentials: storedCredentials, directory: tmpdir() }).credentials
+      : storedCredentials;
+  if (renewable) {
+    expect(storedCredentials.refreshCredential).toBe('fixture-refresh-credential');
+    expect(credentials).not.toHaveProperty('refreshCredential');
+  }
   expect(credentials.requesterSessionCredentialScope).toBeUndefined();
   const installation = readOrCreateInstallationIdentitySync();
   let machineReads = 0;
@@ -650,13 +659,19 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       const started = await pending;
       boundaryPhase = 'child_started';
       expect(started).toMatchObject({ runId: expect.any(String) });
-      if (kind === 'voice-child-owner') {
+      if (kind === 'voice-child-owner' || renewable) {
         expect(bridge.getPublic(started.runId)).toMatchObject({ intent: 'voice_agent', status: 'running' });
         const opened: unknown[] = readFileSync(join(workingDirectory, 'native-opens.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
         expect(opened).toMatchObject([{ agentId: 'parent', modelId: 'snapshot-native-review' }]);
         expect(await live.parent.resolveAccountSettingsSnapshot?.readAgentExecutionContext?.()).toMatchObject({
           requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false,
         });
+        if (renewable) {
+          // Replacing the sign-in, even for the same Account, still withdraws the Session's execution.
+          await writeStoredCredentialsForServerId(profileId, { ...storedCredentials, token: `${token}.replaced` });
+          await expect(live.parent.resolveAccountSettingsSnapshot?.readAgentExecutionContext?.())
+            .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+        }
       } else {
         expect(bridge.getPublic(started.runId)).toMatchObject({
           intent: 'voice_agent', status: 'failed', error: { code: 'agent_isolation_unavailable' },

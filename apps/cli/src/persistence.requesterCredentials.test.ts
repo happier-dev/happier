@@ -14,8 +14,10 @@ import { encodeBase64 } from '@/api/encryption';
 import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { encryptSessionPayload, openSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { configuration } from '@/configuration';
-import { decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials, hasStoredSessionCredentialProvenance,
-  readStoredCredentials, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials,
+  hasStoredSessionCredentialProvenance, readStoredCredentials, readStoredCredentialsForServerId, sameSessionLaunchCredentials,
+  sameStoredCredentials, type AccountEncryptionCredentials, type StoredCredentials } from '@/persistence';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createRequesterSessionCredentialCustody, retireRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { resolveAbsentSessionControlEnvKeys, stripSessionControlEnvOverrides } from '@/session/runtime/control/sessionControlEnvironment';
 
@@ -184,5 +186,53 @@ describe('requester Session private credential custody', () => {
     expect(resolveAbsentSessionControlEnvKeys({})).toEqual(expect.arrayContaining([
       'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', 'HAPPIER_SESSION_REQUESTER_SESSION_ID',
     ]));
+  });
+});
+
+describe('a Session launch copy of the stored sign-in', () => {
+  const bytes = (value: number) => new Uint8Array(32).fill(value);
+  const store = (credentials: StoredCredentials): StoredCredentials => {
+    const stored = decodeStoredCredentials(encodeStoredCredentials(credentials));
+    if (!stored) throw new Error('Stored sign-in fixture is unreadable');
+    return stored;
+  };
+  const renewable = (encryption: AccountEncryptionCredentials | null, refreshCredential = 'refresh-1') =>
+    store({ token: 'owner-token', refreshCredential, encryption });
+  const launch = (stored: StoredCredentials) =>
+    buildPluginSessionBindingInput({ credentials: stored, directory: tmpdir() }).credentials;
+  const dataKey = { type: 'dataKey' as const, publicKey: bytes(1), machineKey: bytes(2), contentRoot: bytes(3) };
+  const legacy = { type: 'legacy' as const, secret: bytes(4), recoveryLocator: bytes(5), legacyContentKey: bytes(6) };
+  const rotated = { type: 'rotatedContent' as const, contentRoot: bytes(7), recoveryLocator: bytes(8) };
+
+  it.each([
+    { label: 'plain', encryption: null },
+    { label: 'content key', encryption: dataKey },
+    { label: 'recovery secret', encryption: legacy },
+    { label: 'rotated content', encryption: rotated },
+  ])('still names a renewable $label sign-in it was launched from', ({ encryption }) => {
+    const stored = renewable(encryption);
+    const launched = launch(stored);
+    expect(launched).not.toHaveProperty('refreshCredential');
+    expect(sameSessionLaunchCredentials(launched, stored)).toBe(true);
+    // The refresh owners keep comparing the whole stored credential.
+    expect(sameStoredCredentials(launched, stored)).toBe(false);
+    expect(sameStoredCredentials(stored, renewable(encryption, 'refresh-2'))).toBe(false);
+  });
+
+  it.each<{ label: string; from: AccountEncryptionCredentials | null; replaced: () => StoredCredentials | null }>([
+    { label: 'removed', from: dataKey, replaced: () => null },
+    { label: 'token', from: dataKey, replaced: () => ({ ...renewable(dataKey), token: 'replacement-token' }) },
+    { label: 'content key', from: dataKey, replaced: () => renewable({ ...dataKey, machineKey: bytes(9) }) },
+    { label: 'content root', from: dataKey, replaced: () => renewable({ ...dataKey, contentRoot: bytes(9) }) },
+    { label: 'recovery secret', from: legacy, replaced: () => renewable({ ...legacy, secret: bytes(9) }) },
+    { label: 'key type', from: legacy, replaced: () => renewable(dataKey) },
+    { label: 'keys dropped', from: dataKey, replaced: () => renewable(null) },
+    { label: 'keys added', from: null, replaced: () => renewable(dataKey) },
+    { label: 'key custody', from: dataKey, replaced: () => store({ ...renewable(dataKey), encryption: dataKey, accountE2eeCustody: 'historical' }) },
+    { label: 'provenance', from: null, replaced: () => ({ ...renewable(null), credentialProvenance: 'api_token' }) },
+    { label: 'Session scope', from: null, replaced: () => bindRequesterSessionCredentialScope(renewable(null),
+      { serverId: 'another-home', serverHttpBaseUrl: 'https://another-home.test' }) },
+  ])('refuses a replaced sign-in: $label', ({ from, replaced }) => {
+    expect(sameSessionLaunchCredentials(launch(renewable(from)), replaced())).toBe(false);
   });
 });

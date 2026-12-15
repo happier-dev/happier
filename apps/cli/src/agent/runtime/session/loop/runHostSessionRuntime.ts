@@ -21,7 +21,7 @@ import { joinCurrentWindowsSessionProcessCustody } from '@/subprocess/supervisio
 import { buildToolIdleTimeoutEnvironmentOverlay } from '@/processes/toolIdleTimeouts';
 import { readMachineResourcesPolicySnapshot } from '@/api/machine/machineResourcesPolicy';
 import { qualifyMcpExecutionSourceForHost, readMcpExecutionSource, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
-import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
+import { readStoredCredentialsForServerId, sameSessionLaunchCredentials, sameStoredCredentials } from '@/persistence';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 
@@ -3049,7 +3049,7 @@ async function runHostedSessionRuntime(
       // A private Session bearer legitimately differs from profile sign-in.
       // Only the ordinary Account branch is withdrawn by replacing that sign-in.
       if (!('requesterSessionCredentialScope' in source.credentials)
-        && !sameStoredCredentials(source.credentials,
+        && !sameSessionLaunchCredentials(source.credentials,
           await readStoredCredentialsForServerId(sessionOpenContext.home.serverId))) {
         return refuseMcpExecutionSource('requester_authority_unavailable');
       }
