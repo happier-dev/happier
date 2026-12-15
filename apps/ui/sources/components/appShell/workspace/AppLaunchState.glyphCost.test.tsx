@@ -114,6 +114,16 @@ it('decodes the grey mark from the first frame the renderer requests', async () 
     expect(sceneAt(42.2).some((layer) => layer.kind === 'front')).toBe(false);
 });
 
+it('withdraws a shell poster still in its grace, so a fast launch never shows it', async () => {
+    const shellPlanet = document.createElement('div');
+    shellPlanet.id = 'launch-planet';
+    document.body.appendChild(shellPlanet);
+    const screen = await renderHeldLaunch();
+
+    expect(screen.findHostByTestId('launch-curtain-live')).not.toBeNull();
+    expect(shellPlanet.isConnected).toBe(false);
+});
+
 it('carries the HTML shell\'s planet into its Still frame, so the planet fades with the curtain under its words', async () => {
     reducedMotion.value = true;
     const shellPlanet = document.createElement('div');

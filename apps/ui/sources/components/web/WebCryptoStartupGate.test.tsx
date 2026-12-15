@@ -79,7 +79,10 @@ describe('WebCryptoStartupGate', () => {
     it('renders an unsupported screen and hides the splash screen when SubtleCrypto is unavailable', async () => {
         // Use a minimal window-like shape; cast is intentional for test-only DOM fixtures.
         setGlobalWindow({ location: { origin: 'http://192.168.1.50:8081' } } as any);
-        setGlobalDocument({});
+        // The HTML shell's launch classes, which keep its poster on screen until the launch ends.
+        const shellClasses = new Set(['launch-shell', 'launch-planet']);
+        setGlobalDocument({ documentElement: { classList: {
+            contains: (name: string) => shellClasses.has(name), remove: (name: string) => shellClasses.delete(name) } } });
         setGlobalCrypto({});
 
         const screen = await renderScreen(
@@ -91,6 +94,8 @@ describe('WebCryptoStartupGate', () => {
         expect(screen.findByTestId('webcrypto-unsupported')).toBeTruthy();
         expect(screen.findByTestId('gate-ok')).toBeNull();
         expect(vi.mocked(SplashScreen.hideAsync)).toHaveBeenCalled();
+        // The screen replaces the app, so the launch ends: the shell's poster does not sit over it.
+        expect([...shellClasses]).toEqual(['launch-shell']);
     });
 
     it('renders children when SubtleCrypto is available', async () => {

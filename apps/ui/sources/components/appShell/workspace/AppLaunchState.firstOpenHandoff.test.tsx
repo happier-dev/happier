@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { PLANET_MOMENT_TIMINGS } from '@happier-dev/brand/planet';
 import { takeLaunchCurtainMark } from '@/boot/launchCurtain';
+import { launchMarkOrigin } from '@/boot/launchPoster';
 import type { GlyphSurfaceProps } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { AppLaunchState, LaunchCurtain } from './AppLaunchState';
@@ -61,15 +62,17 @@ it('draws its mark centred on the window\'s own grid and hands that very mark to
     await advance(16);
     await advance(16);
     expect(gpu.paint).toHaveBeenCalled();
-    // The surface is the window; the mark stands at its centre.
+    // The surface is the window; the mark stands where the shell's poster box does, on the window's grid.
     const [mark] = (liveScene.current as Exclude<GlyphSurfaceProps['scene'], readonly unknown[]>)(performance.now() / 1_000, 'ready');
     expect(liveScene.width).toBeGreaterThan(320);
-    expect(mark).toMatchObject({ kind: 'planet', geometry: { cx: liveScene.width / 2, cy: liveScene.height / 2 } });
+    const { cx, cy } = launchMarkOrigin(liveScene.width, liveScene.height);
+    expect(mark).toMatchObject({ kind: 'planet', geometry: { cx, cy } });
     // The opening takes it: where it stands and when it started decoding, on the performance clock.
     const taken = takeLaunchCurtainMark();
-    expect(taken?.origin).toEqual({ cx: liveScene.width / 2, cy: liveScene.height / 2, R: 77 });
-    expect(taken!.decodeStartMs).toBeLessThanOrEqual(performance.now());
-    expect(taken!.decodeStartMs).toBeGreaterThan(performance.now() - 200);
+    expect(taken?.origin).toEqual(launchMarkOrigin(liveScene.width, liveScene.height));
+    expect(taken?.decodesIn).toBe(true);
+    expect(taken!.startMs).toBeLessThanOrEqual(performance.now());
+    expect(taken!.startMs).toBeGreaterThan(performance.now() - 200);
     // Released, the curtain goes at once: the opening draws the same mark beneath it.
     await screen.update(<LaunchCurtain />);
     await advance(16);

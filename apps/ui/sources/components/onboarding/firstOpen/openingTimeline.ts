@@ -43,9 +43,10 @@ type LooseInk = typeof sunriseInk | typeof floatInk | typeof markGreyInk;
 type OpeningFrame = Readonly<{ width: number; height: number; windowRect?: GlyphRect }>;
 /**
  * A slow boot's launch curtain already shows the Loading mark: the opening carries that very mark on. `sinceS` is how
- * long the curtain's mark has been decoding (its scene clock) at the opening's 0 s, `origin` where it stands.
+ * long the curtain's mark has been on its clock at the opening's 0 s, `decodesIn` whether it decoded in from that clock's
+ * start (else it continued the HTML shell's poster, already whole), `origin` where it stands.
  */
-export type OpeningContinuation = Readonly<{ sinceS: number; origin: Readonly<{ cx: number; cy: number; R: number }> }>;
+export type OpeningContinuation = Readonly<{ sinceS: number; decodesIn: boolean; origin: Readonly<{ cx: number; cy: number; R: number }> }>;
 
 type OpeningGeometry = OpeningFrame & Readonly<{
     theme: 'dark' | 'light';
@@ -372,7 +373,7 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
             lookColour = markColour;
             lookWash = 1 - smooth(progress(seconds, turnStart, planetStartS));
             const pose = seconds >= turnStart ? { turn: sine(progress(seconds, turnStart, turnEnd)), cells: look } : undefined;
-            layers.push(...loadingMark(sinceAtZero + seconds, origin, gathering, 0, markTone, pose, sinceAtZero));
+            layers.push(...loadingMark(sinceAtZero + seconds, origin, gathering, continueFrom?.decodesIn === false ? undefined : 0, markTone, pose, sinceAtZero));
         }
         const planetLayer = planet ? planetAt(seconds) : null;
         if (planetLayer) layers.push(planetLayer);

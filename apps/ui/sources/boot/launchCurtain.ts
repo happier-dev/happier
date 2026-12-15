@@ -6,9 +6,9 @@ import * as React from 'react';
  * pane or Home still coming, the opening still preparing) holds it while it is mounted; the curtain leaves
  * once nothing holds it across a painted frame, and never comes back for this page.
  *
- * The HTML shell starts it: `public/index.html` marks the document with `launch-planet` and shows the Loading mark's
- * Still frame on `#launch-planet`, a poster no script draws. The curtain carries that same frame until it leaves, so a
- * cold start requests no animation frame for its mark while the app's code loads and its first destination renders.
+ * The HTML shell starts it: `public/index.html` marks the document with `launch-planet`, and shows the Loading mark's
+ * Still frame on `#launch-planet`, a poster no script draws, once the Loading moment's grace has passed without the
+ * app's code (`launchPoster.ts`). The curtain carries a poster already showing until it leaves.
  */
 export type LaunchCurtainState = 'up' | 'leaving' | 'gone';
 
@@ -128,10 +128,11 @@ export function useLaunchUsable(): boolean {
 }
 
 /**
- * The curtain's live Loading mark while it is on screen: when it started decoding in (on the performance clock) and
- * where it stands in the window. The first-open opening carries this very mark on instead of decoding a second one.
+ * The curtain's live Loading mark while it is on screen: when its clock started (on the performance clock), whether it
+ * decoded in from then (`decodesIn`) or continued the shell's poster, and where it stands in the window. The first-open
+ * opening carries this very mark on instead of decoding a second one.
  */
-export type LaunchCurtainMark = Readonly<{ decodeStartMs: number; origin: Readonly<{ cx: number; cy: number; R: number }> }>;
+export type LaunchCurtainMark = Readonly<{ startMs: number; decodesIn: boolean; origin: Readonly<{ cx: number; cy: number; R: number }> }>;
 let mark: LaunchCurtainMark | null = null;
 let handedOff = false;
 

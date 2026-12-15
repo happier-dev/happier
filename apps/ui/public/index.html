@@ -36,28 +36,33 @@
     </style>
     <style>
       html.launch-shell body { margin: 0; }
-      /* The page opens on the empty canvas; a launch still loading after the Loading moment's grace sees the live mark
-         appear in. Reduced motion keeps the Still frame instead: #launch-planet shows the poster, the first frame of
-         the brand's own Loading scene, before the app's code, and the launch curtain carries it until it leaves; its
-         own Still frame (.launch-planet-still) shows the poster only when there is no shell mark to carry. */
+      /* The page opens on the empty canvas. A launch whose code has not arrived by the Loading moment's grace sees the
+         Loading mark's Still frame, the poster, fade in by CSS alone, as a picture arrives; reduced motion shows it at
+         once. The launch curtain takes it on as it mounts (boot/launchPoster.ts): a poster already showing is carried
+         into the curtain and the live mark continues from its very frame; one still in its grace never shows. Its box
+         corner is rounded down onto the glyph grid, where the live mark draws the same cells. The grace, fade and
+         corner are checked against their owners by boot/launchShell.browser.real.integration.test.ts. */
       html.launch-planet { --launch-canvas: #f5f5f5; }
       html.launch-planet[data-launch-theme="dark"] { --launch-canvas: #141212; }
       html.launch-planet #root { background-color: var(--launch-canvas); }
       #launch-planet { display: none; }
+      html.launch-planet #launch-planet {
+        display: block;
+        position: fixed;
+        left: calc(50% - 160px);
+        top: calc(50% - 160px);
+        left: round(down, 50% - 160px, 8px);
+        top: round(down, 50% - 160px, 16px);
+        width: 320px;
+        height: 320px;
+        pointer-events: none;
+        background: url("/launch-planet-light.png") center / 320px no-repeat;
+        animation: launch-planet-in 500ms cubic-bezier(0.2, 0, 0, 1) 250ms both;
+      }
+      html.launch-planet[data-launch-theme="dark"] #launch-planet { background-image: url("/launch-planet-dark.png"); }
+      @keyframes launch-planet-in { from { opacity: 0; } to { opacity: 1; } }
       @media (prefers-reduced-motion: reduce) {
-        html.launch-planet #launch-planet {
-          display: block;
-          position: fixed;
-          left: 50%;
-          top: 50%;
-          width: 320px;
-          height: 320px;
-          margin: -160px 0 0 -160px;
-          pointer-events: none;
-          background: url("/launch-planet-light.png") center / 320px no-repeat;
-        }
-        html.launch-planet[data-launch-theme="dark"] #launch-planet { background-image: url("/launch-planet-dark.png"); }
-        .launch-planet-still:has(> #launch-planet) { background: none; }
+        html.launch-planet #launch-planet { animation: none; }
       }
       .launch-planet-still {
         position: absolute;
@@ -66,6 +71,7 @@
         background: url("/launch-planet-light.png") center / 320px no-repeat;
       }
       .launch-planet-still[data-theme="dark"] { background-image: url("/launch-planet-dark.png"); }
+      .launch-planet-still:has(> #launch-planet) { background: none; }
     </style>
     <script>
       // Embed previews and desktop auxiliary webviews own their canvas, including transparent presenters.

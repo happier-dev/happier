@@ -156,7 +156,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
             // The opening takes the launch curtain's mark: on a slow boot it carries that very mark on, and the curtain
             // leaves at once instead of fading over it.
             const curtain = takeLaunchCurtainMark();
-            const continueFrom = curtain ? { sinceS: Math.max(0, (epoch - curtain.decodeStartMs) / 1_000), origin: curtain.origin } : undefined;
+            const continueFrom = curtain ? { sinceS: Math.max(0, (epoch - curtain.startMs) / 1_000), origin: curtain.origin, decodesIn: curtain.decodesIn } : undefined;
             setPhase({ epoch, destinationPose, continueFrom });
             void scene.buildFirstOpenDestination(epoch, { interactive: true }).then(outcome => {
                 if (!activePlay.current) return;

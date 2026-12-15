@@ -21,6 +21,7 @@ import { sanitizeBugReportUrl } from '@happier-dev/protocol/bugs/reports/sanitiz
 import { captureCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import { requireReactNativeScreens } from '@/utils/web/reactNativeScreensCjs';
 import { useDesktopMainWindowContentReady } from '@/desktop/window/useDesktopMainWindowContentReady';
+import { finishLaunchCurtain } from '@/boot/launchCurtain';
 
 type AppCrashRecoveryBoundaryProps = Readonly<{
   children: React.ReactNode;
@@ -251,6 +252,8 @@ export class AppCrashRecoveryBoundary extends React.PureComponent<
   private snapshot: Promise<PreRestartBugReportSnapshotV1> | null = null;
 
   override componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    // The recovery screen replaces the app: the launch ends here, and the HTML shell's poster leaves with it.
+    finishLaunchCurtain();
     const captured = {
       v: 1 as const,
       createdAtMs: Date.now(),

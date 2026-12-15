@@ -53,7 +53,7 @@ describe('first-open scene timing', () => {
     it('carries the curtain\'s very mark on a slow boot by the same approach, and both boots then draw the same pass', () => {
         const curtain = { cx: 720, cy: 450, R: 77 };
         const sinceS = 2.4;
-        const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'dark', ink, planet: false, continueFrom: { sinceS, origin: curtain } });
+        const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'dark', ink, planet: false, continueFrom: { sinceS, origin: curtain, decodesIn: true } });
         const loader = createLoadingMarkScene(loadingMarkRhythm);
         // Its first frame is the curtain's own frame: same place, size, clock, grey and sweep, on the same window grid.
         expect(draw(markLayers(sample(0)), sinceS).sprites).toEqual(draw(loader(sinceS, curtain, 1, 0, { ink, colour: 0 }), sinceS).sprites);
@@ -70,6 +70,15 @@ describe('first-open scene timing', () => {
             expect(!!a, `${time.toFixed(2)} s`).toBe(!!b);
             if (a && b) { expect(a.centre).toBeCloseTo(b.centre, 9); expect(a.amp).toBe(b.amp); }
         }
+    });
+
+    it('carries on a curtain mark that continued the shell\'s poster whole: no decode front over it', () => {
+        const curtain = { cx: 720, cy: 448, R: 77 };
+        const sinceS = 0.3;
+        const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'dark', ink, planet: false, continueFrom: { sinceS, origin: curtain, decodesIn: false } });
+        const loader = createLoadingMarkScene(loadingMarkRhythm);
+        expect(draw(markLayers(sample(0)), sinceS).sprites).toEqual(draw(loader(sinceS, curtain, 1, undefined, { ink, colour: 0 }), sinceS).sprites);
+        for (const time of [0, 0.1, 0.3]) expect(sample(time).some(layer => layer.kind === 'front')).toBe(false);
     });
 
     it('lets the light cross the full-size mark exactly once, its crest\'s centre at the foot as the last flyer lands', () => {
