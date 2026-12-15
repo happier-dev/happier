@@ -2573,8 +2573,8 @@ esac
 
 const gibKiB = gib => Math.round(gib * 1024 * 1024);
 
-test('exact tests rank by the authored admission identity before transferring any tree', { skip: process.platform !== 'linux' }, async t => {
-  const { runExactTreeValidation } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+test('exact tests and rolling packages rank by the admitted identity before transferring any tree', { skip: process.platform !== 'linux' }, async t => {
+  const { runExactTreeValidation, workerTreeRows } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
   const idle = placementSample({ availableKiB: gibKiB(8), unreservedKiB: gibKiB(8), ceilingKiB: gibKiB(8) });
   const fixture = await placementFleet(t, {
     linux1: idle,
@@ -2600,6 +2600,7 @@ cd ${posixQuote(repoRoot)} && exec ${posixQuote(launcher)} "$@"
   const tree = git('rev-parse', 'HEAD^{tree}');
   for (const worker of fixture.config.commandExecution.targets) {
     await writeFile(join(state, `worker-${worker}-rolling-exact-tests.tip`), git('rev-parse', 'HEAD'));
+    await writeFile(join(state, `worker-${worker}-rolling.tip`), git('rev-parse', 'HEAD'));
   }
   // SSH supplies a learned floor for this suite and stops at repository initialization.
   const ssh = join(fixture.binDir, 'ssh');
@@ -2609,6 +2610,10 @@ case "$*" in
   *getconf*)
     printf '%s\\n' "$*" >> "$FIXTURE_TRACE"
     case "$*" in
+      *linux1-host*--class=compilation*--identity-cwd=.*--projects=.*--identity-arg=node*--identity-arg=scripts/workspaces/commitPackageTypecheck.mjs*)
+        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(20), identityFloorKiB: gibKiB(25) })}'; exit 0 ;;
+      *linux1-host*--class=compilation*)
+        printf '%s\\n' '${placementSample({ availableKiB: gibKiB(20), unreservedKiB: gibKiB(20), ceilingKiB: gibKiB(20) })}'; exit 0 ;;
       *linux1-host*--identity-cwd=apps/ui/sources*--projects=.*--identity-arg=vitest*)
         printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(8), identityFloorKiB: gibKiB(12) })}'; exit 0 ;;
     esac ;;
@@ -2631,6 +2636,14 @@ exec "${ssh}.fixture" "$@"
   const probes = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
   assert.doesNotMatch(probes, /private-file|another-file/);
   assert.equal(probes.match(/--heavyweight-memory-sample/g)?.length, 4, 'one observation per worker for each distinct identity');
+
+  // The generic compiler fits linux1 cold, but this package worker's measured peak exceeds its ceiling.
+  await writeFile(fixture.invocation.env.DISPATCHES, '');
+  const rolling = workerTreeRows({ repo, state, env: fixture.invocation.env, workers: ['linux1', 'nl3'] });
+  await rolling(tree, ['packages/leaf'], 'base');
+  const transfers = await readFile(fixture.invocation.env.DISPATCHES, 'utf8');
+  assert.match(transfers, /nl3-host/);
+  assert.doesNotMatch(transfers, /linux1-host/);
 });
 
 test('AUTO excludes only workers whose broker ceiling cannot hold the floor; low achievable memory queues', { skip: process.platform !== 'linux' }, async t => {

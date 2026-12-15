@@ -2143,7 +2143,7 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
   return connections;
 }
 
-function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact) {
+function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact, entry) {
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   // Rank the remote admission envelope. The direct coherence command owns a
   // private index on the primary checkout and has a different placement policy.
@@ -2154,7 +2154,10 @@ function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log
     : isAppScope(scope)
     ? [`--cwd=${scope}`, '--', ...APP_TYPECHECK_COMMAND]
     : ['--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${resourceClass}`,
-      '--', 'node', 'scripts/workspaces/commitPackageTypecheck.mjs', '--compiler-admitted'];
+      // Rolling package admission uses the runner at the repository root, not the launcher wrapper.
+      ...(scope === 'packages' && resourceClass === 'compilation'
+        ? ['--identity-cwd=.', '--projects=.', '--identity-arg=node', `--identity-arg=${entry}`] : []),
+      '--', 'node', entry, '--compiler-admitted'];
   const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
   const selected = spawnSync(launcher, ['--select-git-worker', ...argv], {
     cwd: primary, env: { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: blocked,
@@ -2425,7 +2428,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [] };
     }
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
-      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, resourceClass, lockScope, exact));
+      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, resourceClass, lockScope, exact, entry));
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();
