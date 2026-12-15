@@ -119,9 +119,18 @@ export async function inspectUrl(input: ReturnType<typeof gscInspectInput.parse>
         body: Buffer.from(JSON.stringify({ inspectionUrl: target.href, siteUrl: property })),
     }, { signal });
     checkSearchStatus(response.status);
-    const result = JSON.parse(GSC_UTF8_DECODER.decode(response.body));
-    if (!result?.inspectionResult || typeof result.inspectionResult !== 'object') throw new PluginError({ code: 'gsc_invalid_response' });
-    return { inspectionResult: result.inspectionResult };
+    let result: JsonValue;
+    try {
+        result = JSON.parse(GSC_UTF8_DECODER.decode(response.body));
+    } catch {
+        throw new PluginError({ code: 'gsc_invalid_response' });
+    }
+    const inspectionResult = result && typeof result === 'object' && !Array.isArray(result)
+        ? result.inspectionResult : undefined;
+    if (!inspectionResult || typeof inspectionResult !== 'object' || Array.isArray(inspectionResult)) {
+        throw new PluginError({ code: 'gsc_invalid_response' });
+    }
+    return { inspectionResult };
 }
 
 function checkSearchStatus(status: number) {

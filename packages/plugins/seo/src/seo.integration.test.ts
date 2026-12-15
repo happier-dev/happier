@@ -751,6 +751,33 @@ it('undoes only terms inserted by the selected AI addition against the latest ke
     }] });
 });
 
+it('reports malformed read-only URL Inspection and retries only on the next explicit read', async () => {
+    const inspectedPage = fixtureOrigin + '/article';
+    const inspectionResult = { indexStatusResult: { verdict: 'PASS', googleCanonical: inspectedPage } };
+    const vendorRequest = vi.fn<HttpService['request']>()
+        .mockImplementationOnce(async ({ url }) => webResponse(url, '<not-json>'))
+        .mockImplementationOnce(async ({ url }) => webResponse(url, JSON.stringify({ inspectionResult: [] })))
+        .mockImplementationOnce(async ({ url }) => webResponse(url, JSON.stringify({ inspectionResult })));
+    const { site, action, searchMaterializations } = await hostFixture(fixtureOrigin, { vendorRequest });
+    const input = { siteId: site.id, url: inspectedPage,
+        connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' } };
+    expect(vendorRequest).not.toHaveBeenCalled();
+    expect(searchMaterializations).toHaveLength(0);
+
+    for (const responseCount of [1, 2]) {
+        await expect(action(SEO_ACTION_IDS.gscInspect, input)).rejects.toMatchObject({ code: 'gsc_invalid_response' });
+        expect(vendorRequest).toHaveBeenCalledTimes(responseCount);
+        expect(searchMaterializations).toHaveLength(responseCount);
+    }
+    await expect(action(SEO_ACTION_IDS.gscInspect, input)).resolves.toEqual({ inspectionResult });
+    expect(vendorRequest).toHaveBeenCalledTimes(3);
+    expect(searchMaterializations).toHaveLength(3);
+    for (const [request] of vendorRequest.mock.calls) {
+        expect(request).toMatchObject({ url: 'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect', method: 'POST' });
+        expect(JSON.parse(new TextDecoder().decode(request.body))).toEqual({ inspectionUrl: inspectedPage, siteUrl: fixtureOrigin });
+    }
+});
+
 it('keeps Bing observation dates source-specific and inspects the exact URL including its query', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-02T18:00:00Z'));
     const inspectionUrl = fixtureOrigin + '/?page=2&sort=recent';
