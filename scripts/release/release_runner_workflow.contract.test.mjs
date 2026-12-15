@@ -37,6 +37,21 @@ test('F2 the release dispatch has an independent node lane for each graph placem
   }
 });
 
+test('hosted CLI, stack, and server binary placements have Bun before executing the release node', () => {
+  const { jobs } = workflow('release');
+  const builds = RELEASE_NODES.filter(({ id }) =>
+    id.startsWith('cli:build-') || id === 'stack:build' || id === 'server:build');
+  for (const placement of new Set(builds.map((node) => node.placement))) {
+    const inputs = { placement, nodes: JSON.stringify({ ids: builds.filter((node) => node.placement === placement).map(({ id }) => id) }) };
+    const job = Object.values(jobs).find((job) => job.if?.includes('inputs.placement') && evaluate(job.if, inputs, {}));
+    const execution = job.steps.findIndex(({ run }) => run?.startsWith('node scripts/pipeline/run.mjs release-node --request '));
+    assert.ok(execution > 0, placement);
+    assert.ok(job.steps.slice(0, execution).some((step) =>
+      step.uses?.startsWith('oven-sh/setup-bun@') && (!step.if || evaluate(step.if, inputs, {}))),
+    `${placement} executes binary build nodes without Bun`);
+  }
+});
+
 test('F2 the release trigger enters one coordinator and has no legacy channel scheduler', async () => {
   const { jobs, on } = parse(await readFile(new URL('release.yml', workflows), 'utf8'));
   assert.ok(on.schedule.length);
