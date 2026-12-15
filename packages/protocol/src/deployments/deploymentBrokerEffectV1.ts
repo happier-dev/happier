@@ -9,6 +9,7 @@ import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema 
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 
 export const DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 = '/v1/private/deployments/effect';
+export const DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 = '/v1/private/deployments/observe';
 
 const target = lazyZodSchema(() => z.strictObject({
     environmentId: DeploymentIdentifierV1Schema,
@@ -54,9 +55,13 @@ export const PrivateBrokerEffectResultV1Schema = lazyZodSchema(() => z.strictObj
     ok: z.literal(true), environmentId: DeploymentIdentifierV1Schema, result: DeploymentTargetRoleResultV1Schema,
 }));
 
-/** An acknowledged build releases the Home worker while the provider finishes it. */
-export function projectPrivateBrokerDeploymentReceiptStateV1(state: DeploymentTargetRoleResultV1['state']) {
-    return state === 'queued' || state === 'running' ? 'running_unverified' : state;
+export const PrivateBrokerObserveRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    effect: PrivateBrokerEffectRequestV1Schema,
+    providerDeploymentId: DeploymentIdentifierV1Schema,
+}));
+
+export function isPrivateBrokerEffectPendingV1(state: DeploymentTargetRoleResultV1['state']): state is 'queued' | 'running' {
+    return state === 'queued' || state === 'running';
 }
 
 export function createBrokerEffectSigningInputV1(request: PrivateBrokerEffectRequestV1): Uint8Array {

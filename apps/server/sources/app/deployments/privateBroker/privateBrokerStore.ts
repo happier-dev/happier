@@ -150,6 +150,17 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 ...(standing ? [standing.homeId, standing.accountId, standing.triggerId, standing.digest] : [])]);
             return rows[0];
         },
+        /** Read the same custody pin at the next provider access, scoped to a consumed effect. */
+        async readConsumedEffectCustody(request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string },
+            digest: string) {
+            const { rows } = await pool.query<{ result: unknown; withdrawn: boolean; envelope: PrivateBrokerCredentialEnvelopeV1 | null }>(`
+                SELECT o.result, b.withdrawn,
+                    CASE WHEN NOT b.withdrawn AND b.revision = o.credential_revision THEN b.envelope END AS envelope
+                FROM broker_operation o JOIN broker_credential_binding b USING (resource_id)
+                WHERE o.operation_id = $1 AND o.resource_id = $2 AND o.credential_revision = $3 AND o.digest = $4`,
+            [request.operationId, request.resourceId, request.resourceRevision, digest]);
+            return rows[0];
+        },
         async readOutcome(operationId: string) {
             const { rows } = await pool.query<{ digest: string; result: unknown; resource_id: string }>(
                 'SELECT digest, result, resource_id FROM broker_operation WHERE operation_id = $1', [operationId]);

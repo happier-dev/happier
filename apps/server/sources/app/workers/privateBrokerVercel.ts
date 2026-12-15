@@ -27,15 +27,19 @@ export function projectPrivateBrokerVercelInspection(input: PrivateBrokerInspect
     };
 }
 
-/** Execute an admitted native effect from broker-owned pins and the installed review. */
-export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffectRequestV1, io: PlatformEffectIo,
-    priorProviderDeploymentId?: string) {
-    const inspection = projectPrivateBrokerVercelInspection(input);
-    const common = bindPlatformDeploymentReceipt({
+function bindBrokerReceipt(input: PrivateBrokerEffectRequestV1, inspection = projectPrivateBrokerVercelInspection(input)) {
+    return bindPlatformDeploymentReceipt({
         v: 1 as const, serverId: input.homeId, environmentId: input.environmentId, expectedRevision: input.expectedTargetLinkRevision,
         targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.expectedTargetLinkRevision,
         credentialPrincipal: inspection.credentialPrincipal, providerEnvironment: input.providerEnvironment,
     }, { id: input.operationId, actionOperationId: input.operationId, revision: 1 });
+}
+
+/** Execute an admitted native effect from broker-owned pins and the installed review. */
+export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffectRequestV1, io: PlatformEffectIo,
+    priorProviderDeploymentId?: string) {
+    const inspection = projectPrivateBrokerVercelInspection(input);
+    const common = bindBrokerReceipt(input, inspection);
     try {
         let output: unknown;
         if (input.operation === 'vercel.deploy') {
@@ -61,15 +65,36 @@ export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffec
             }, priorDeployment: { environmentId: input.environmentId, deploymentId: input.priorDeploymentId,
                 expectedRevision: 1, providerDeploymentId: priorProviderDeploymentId } }, io);
         }
-        const result = readPlatformDeploymentProgress(output);
-        if (result.success) return PrivateBrokerEffectResultV1Schema.parse({ ok: true, environmentId: input.environmentId, result: result.data });
-        const refused = readPlatformDeploymentEffectFailure(output);
-        if (!refused.success) return failure('broker_operation_outcome_uncertain');
-        const code = refused.data.code === 'outcome_unknown' ? 'broker_operation_outcome_uncertain' : refused.data.code;
-        return { ...failure(code), failureCause: projectActionFailureCauseV1(output, 'deployment.vercel.broker') };
+        return projectBrokerResult(input, output);
     } catch (error) {
-        if (!isPluginError(error)) return failure('broker_operation_outcome_uncertain');
-        const code = error.code === 'outcome_unknown' ? 'broker_operation_outcome_uncertain' : error.code;
-        return { ...failure(code), failureCause: projectActionFailureCauseV1(error, 'deployment.vercel.broker') };
+        return projectBrokerError(error);
     }
+}
+
+export async function observePrivateBrokerDeploymentEffect(input: PrivateBrokerEffectRequestV1, providerDeploymentId: string, io: PlatformEffectIo) {
+    try {
+        return projectBrokerResult(input, await runPlatformTargetRole(key, 'observe', {
+            ...bindBrokerReceipt(input), providerDeploymentId,
+            operation: input.operation === 'vercel.rollback' ? 'rollback' : 'deploy',
+            providerIdentity: { providerAccountId: input.providerAccountId, providerResourceId: input.providerProjectId,
+                providerEnvironment: input.providerEnvironment.selection.kind },
+        }, io));
+    } catch (error) {
+        return projectBrokerError(error);
+    }
+}
+
+function projectBrokerResult(input: PrivateBrokerEffectRequestV1, output: unknown) {
+    const result = readPlatformDeploymentProgress(output);
+    if (result.success) return PrivateBrokerEffectResultV1Schema.parse({ ok: true, environmentId: input.environmentId, result: result.data });
+    const refused = readPlatformDeploymentEffectFailure(output);
+    if (!refused.success) return failure('broker_operation_outcome_uncertain');
+    const code = refused.data.code === 'outcome_unknown' ? 'broker_operation_outcome_uncertain' : refused.data.code;
+    return { ...failure(code), failureCause: projectActionFailureCauseV1(output, 'deployment.vercel.broker') };
+}
+
+function projectBrokerError(error: unknown) {
+    if (!isPluginError(error)) return failure('broker_operation_outcome_uncertain');
+    const code = error.code === 'outcome_unknown' ? 'broker_operation_outcome_uncertain' : error.code;
+    return { ...failure(code), failureCause: projectActionFailureCauseV1(error, 'deployment.vercel.broker') };
 }

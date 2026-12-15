@@ -41,7 +41,7 @@ import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService
 import { claimHostedDeploymentInTx } from '@/app/deployments/deploymentService';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
-import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, deleteProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -425,7 +425,8 @@ describe('hosted deployment admission', () => {
         },
     );
 
-    it('relays signed inspection, deploy and rollback through Home and keeps credential escrow paths unavailable', async () => {
+    it.each(['withdrawal', 'Project deletion'] as const)(
+        'relays signed inspection, deploy and rollback through Home and settles pending %s', async retirement => {
         await withHostedDeploymentFixture(async ({ source, account, other, agent, post, linkTarget }) => {
             const { createPrivateDeploymentBroker, registerPrivateBrokerCredential } = await import('./privateBroker/privateDeploymentBroker');
             const privateOrigin = 'https://private-broker.invalid';
@@ -448,6 +449,11 @@ describe('hosted deployment admission', () => {
             let nativeDeploys = 0;
             let nativeRollbacks = 0;
             let rollbackSourceReady = false;
+            const statusReads: string[] = [];
+            const failedObserveResponses: number[] = [];
+            let failNextCustodyRead = false;
+            let interruptNextProviderBody = false;
+            const nativeStatus = new Map<string, 'BUILDING' | 'READY' | 'ERROR'>();
             const provider = vi.fn<typeof fetch>(async (url, init) => {
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer isolated-provider-token');
                 const targetUrl = new URL(String(url));
@@ -459,7 +465,7 @@ describe('hosted deployment admission', () => {
                     });
                     if (mutationResponseLost) throw new TypeError('provider mutation response lost');
                     return Response.json({ id: `dpl_exact_${nativeDeploys}`, projectId: 'prj_exact', name: 'backend',
-                        target: 'production', readyState: nativeDeploys === 2 ? 'QUEUED' : 'READY', aliasAssigned: nativeDeploys !== 2,
+                        target: 'production', readyState: nativeDeploys === 1 ? 'READY' : 'QUEUED', aliasAssigned: nativeDeploys === 1,
                         alias: ['backend.vercel.app'] });
                 }
                 if (targetUrl.pathname === '/v1/projects/prj_exact/rollback/dpl_exact_2') {
@@ -468,6 +474,19 @@ describe('hosted deployment admission', () => {
                     return rollbackSourceReady ? new Response(null, { status: 201 }) : new Response(null, { status: 409 });
                 }
                 expect(init?.method).toBe('GET');
+                if (targetUrl.pathname.startsWith('/v13/deployments/')) {
+                    const id = targetUrl.pathname.split('/').at(-1)!;
+                    statusReads.push(id);
+                    if (interruptNextProviderBody) {
+                        interruptNextProviderBody = false;
+                        return new Response(new ReadableStream({
+                            start(stream) { stream.error(new TypeError('provider observation body interrupted')); },
+                        }));
+                    }
+                    const readyState = nativeStatus.get(id) ?? 'BUILDING';
+                    return Response.json({ id, projectId: 'prj_exact', name: 'backend', target: 'production',
+                        readyState, aliasAssigned: readyState === 'READY', alias: ['backend.vercel.app'] });
+                }
                 if (responseLost) throw new TypeError('provider response lost');
                 if (targetUrl.pathname === '/v9/projects/prj_exact') return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
                     ...(nativeRollbacks && rollbackSourceReady ? { lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact_2', jobStatus: 'succeeded' } } : {}),
@@ -489,14 +508,26 @@ describe('hosted deployment admission', () => {
                         const destination = new URL(String(url));
                         expect(destination.origin).toBe(privateOrigin);
                         expect([DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
-                            DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1])
+                            DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, '/v1/private/deployments/observe'])
                             .toContain(destination.pathname);
                         const payload = String(init?.body);
                         expect(payload).not.toContain('isolated-provider-token');
                         const headers = new Headers(init?.headers);
                         expect(headers.get('authorization')).toBe(`Bearer ${submissionToken}`);
-                        const response = await broker.app.inject({ method: 'POST', url: destination.pathname,
+                        const send = () => broker.app.inject({ method: 'POST', url: destination.pathname,
                             headers: Object.fromEntries(headers), payload });
+                        const isObservation = destination.pathname === '/v1/private/deployments/observe';
+                        let response;
+                        if (isObservation && failNextCustodyRead) {
+                            failNextCustodyRead = false;
+                            await storage.database.exec('ALTER TABLE broker_operation RENAME COLUMN result TO unavailable_result');
+                            response = await send().finally(async () => {
+                                await storage.database.exec('ALTER TABLE broker_operation RENAME COLUMN unavailable_result TO result');
+                            });
+                        } else {
+                            response = await send();
+                        }
+                        if (isObservation && response.statusCode >= 500) failedObserveResponses.push(response.statusCode);
                         workerStatus = response.statusCode;
                         if (dropWorkerResponse) throw new TypeError('Worker response lost after processing the request');
                         return new Response(response.body, { status: response.statusCode });
@@ -567,12 +598,15 @@ describe('hosted deployment admission', () => {
                         .toMatchObject({ ok: false, error: 'deployment_conflict' });
                     expect((await post(`${path}/deploy`, deploy, agent, 'account_automation')).json())
                         .toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                    const foreignDeploy = await post(`${path}/deploy`, deploy, other);
+                    expect(foreignDeploy.statusCode, foreignDeploy.body).toBe(404);
+                    expect(foreignDeploy.json()).toEqual({ ok: false, error: 'deployment_unavailable' });
                     expect(nativeDeploys).toBe(0);
                     const first = await post(`${path}/deploy`, deploy);
                     expect(first.statusCode, first.body).toBe(200);
                     const firstId = deployProof.request.operationId;
                     expect(first.json()).toMatchObject({ deploymentId: firstId });
-                    const worker = startDeploymentWorker();
+                    let worker = startDeploymentWorker();
                     try {
                         await worker.settled();
                         const firstReceipt = await db.deployment.findUniqueOrThrow({ where: { id: firstId } });
@@ -598,8 +632,38 @@ describe('hosted deployment admission', () => {
                         expect(second.statusCode, second.body).toBe(200);
                         await worker.settled();
                         const secondId = secondProof.request.operationId;
-                        await expect(db.deployment.findUniqueOrThrow({ where: { id: secondId } }))
-                            .resolves.toMatchObject({ state: 'running_unverified' });
+                        const readReceipt = (id: string) => db.deployment.findUniqueOrThrow({ where: { id } });
+                        const pending = await readReceipt(secondId);
+                        expect(pending).toMatchObject({ state: 'running', settledAt: null, acceptedControllerMachineId: null,
+                            acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'dpl_exact_2' } } });
+                        expect(await db.machine.count()).toBe(0);
+                        expect(await db.session.count()).toBe(0);
+                        expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
+                            .toMatchObject({ activeDeploymentId: firstId });
+
+                        // Restart the actual Home worker with the acknowledged row still on disk.
+                        await worker.stop();
+                        const wrongDeployment = await broker.app.inject({
+                            method: 'POST', url: '/v1/private/deployments/observe',
+                            headers: { authorization: `Bearer ${submissionToken}` },
+                            payload: { effect: secondProof.request, providerDeploymentId: 'dpl_wrong' },
+                        });
+                        expect(wrongDeployment.statusCode).toBe(403);
+                        expect(statusReads).toEqual([]);
+                        nativeStatus.set('dpl_exact_2', 'READY');
+                        worker = startDeploymentWorker();
+                        const peer = startDeploymentWorker();
+                        try {
+                            await vi.waitFor(async () => expect(await readReceipt(secondId)).toMatchObject({
+                                state: 'succeeded', requestedByAccountId: account.id, revision: pending.revision + 1,
+                            }), { timeout: 5000 });
+                            await Promise.all([worker.settled(), peer.settled()]);
+                        } finally {
+                            await peer.stop();
+                        }
+                        expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
+                            .toMatchObject({ activeDeploymentId: secondId, revision: secondProof.request.expectedTargetLinkRevision + 1 });
+                        expect(statusReads).toEqual(['dpl_exact_2']);
                         expect((await privateSubmit(secondProof)).json()).toMatchObject({ ok: true,
                             result: { state: 'queued', providerDeploymentId: 'dpl_exact_2' } });
                         expect(nativeDeploys).toBe(2);
@@ -629,6 +693,17 @@ describe('hosted deployment admission', () => {
                             result: { state: 'succeeded', providerDeploymentId: 'dpl_exact_2' } });
                         expect(nativeRollbacks).toBe(2);
 
+                        const failedProof = await signEffect({ ...deployProof.request, operationId: randomUUID(),
+                            expectedTargetLinkRevision: await currentTargetLinkRevision() });
+                        nativeStatus.set('dpl_exact_3', 'ERROR');
+                        const failed = await post(`${path}/deploy`, { ...deploy, brokerEffect: failedProof });
+                        expect(failed.statusCode, failed.body).toBe(200);
+                        await vi.waitFor(async () => expect(await readReceipt(failedProof.request.operationId))
+                            .toMatchObject({ state: 'failed' }), { timeout: 5000 });
+                        expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
+                            .toMatchObject({ activeDeploymentId: rollbackProof.request.operationId });
+                        expect(statusReads).toEqual(['dpl_exact_2', 'dpl_exact_3']);
+
                         mutationResponseLost = true;
                         const lostProof = await signEffect({ ...deployProof.request, operationId: randomUUID(),
                             expectedTargetLinkRevision: await currentTargetLinkRevision() });
@@ -650,7 +725,96 @@ describe('hosted deployment admission', () => {
                         expect((await post(`${path}/deploy`, lostDeploy)).json())
                             .toMatchObject({ deploymentId: lostProof.request.operationId, state: 'outcome_unknown' });
                         expect((await privateSubmit(lostProof)).json()).toMatchObject({ ok: false, errorCode: 'broker_operation_outcome_uncertain' });
-                        expect(nativeDeploys).toBe(3);
+                        expect(nativeDeploys).toBe(4);
+                        expect(statusReads).toEqual(['dpl_exact_2', 'dpl_exact_3']);
+
+                        mutationResponseLost = false;
+                        const retriedProof = await signEffect({ ...deployProof.request, operationId: randomUUID(),
+                            expectedTargetLinkRevision: await currentTargetLinkRevision() });
+                        nativeStatus.set('dpl_exact_5', 'READY');
+                        failNextCustodyRead = true;
+                        interruptNextProviderBody = true;
+                        const retried = await post(`${path}/deploy`, { ...deploy, brokerEffect: retriedProof });
+                        expect(retried.statusCode, retried.body).toBe(200);
+                        // Three scheduled observations cross the Broker database and
+                        // provider boundaries. Keep their results visible in a failed assertion.
+                        await vi.waitFor(async () => {
+                            const receipt = await readReceipt(retriedProof.request.operationId);
+                            expect({ state: receipt.state, failedObserveResponses, statusReads, nativeDeploys }).toEqual({
+                                state: 'succeeded', failedObserveResponses: [503, 503],
+                                statusReads: ['dpl_exact_2', 'dpl_exact_3', 'dpl_exact_5', 'dpl_exact_5'], nativeDeploys: 5,
+                            });
+                        }, { timeout: 15000 });
+                        failNextCustodyRead = false;
+                        interruptNextProviderBody = false;
+                        await worker.stop();
+
+                        const neighbor = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared: inspection.provider });
+                        expect(neighbor.linked.statusCode, neighbor.linked.body).toBe(200);
+                        const { targetLinkId: neighborTargetId, targetLinkRevision: neighborTargetRevision } =
+                            neighbor.linked.json<{ targetLinkId: string; targetLinkRevision: number }>();
+                        const [staleId, neighborId] = [randomUUID(), randomUUID()].sort();
+                        const staleProof = await signEffect({ ...deployProof.request, operationId: staleId,
+                            expectedTargetLinkRevision: await currentTargetLinkRevision() });
+                        const neighborProof = await signEffect({ ...deployProof.request, operationId: neighborId,
+                            environmentId: neighbor.env.environmentId, targetLinkId: neighborTargetId,
+                            expectedTargetLinkRevision: neighborTargetRevision });
+                        const stale = await post(`${path}/deploy`, { ...deploy, brokerEffect: staleProof });
+                        const neighboring = await post(`${neighbor.path}/deploy`, { ...deploy,
+                            environmentId: neighbor.env.environmentId, targetLinkId: neighborTargetId, brokerEffect: neighborProof });
+                        expect(stale.statusCode, stale.body).toBe(200);
+                        expect(neighboring.statusCode, neighboring.body).toBe(200);
+                        worker = startDeploymentWorker();
+                        await worker.settled();
+                        await worker.stop();
+                        expect(await readReceipt(staleId)).toMatchObject({
+                            state: 'running', acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'dpl_exact_6' } } });
+                        expect(await readReceipt(neighborId)).toMatchObject({
+                            state: 'running', acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'dpl_exact_7' } } });
+                        const currentEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
+                        const currentLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
+                        const contentReference = ({ contentArtifactId, contentHeaderVersion, contentBodyVersion }: typeof currentLink) =>
+                            ({ contentArtifactId, contentHeaderVersion, contentBodyVersion });
+                        const saved = await post(`${path}/bindings`, {
+                            serverId, environmentId: currentEnvironment.id, expectedRevision: currentEnvironment.revision,
+                            contentArtifactId: currentEnvironment.contentArtifactId,
+                            contentHeaderVersion: currentEnvironment.contentHeaderVersion,
+                            contentBodyVersion: currentEnvironment.contentBodyVersion,
+                            referencedSavedSecretRevisions: [], grants: [],
+                            targetLinkContent: { targetLinkId, expectedTargetLinkRevision: currentLink.revision, ...contentReference(currentLink) },
+                        });
+                        expect(saved.statusCode, saved.body).toBe(200);
+                        expect(await currentTargetLinkRevision()).toBe(currentLink.revision + 1);
+                        nativeStatus.set('dpl_exact_6', 'READY');
+                        nativeStatus.set('dpl_exact_7', 'READY');
+                        worker = startDeploymentWorker();
+                        await vi.waitFor(async () => expect(await readReceipt(neighborId)).toMatchObject({ state: 'succeeded' }),
+                            { timeout: 5000 });
+                        const live = await readReceipt(staleId);
+                        expect(live).toMatchObject({ state: 'running_unverified', settledAt: expect.any(Date),
+                            acceptedHostedOperation: { outcome: { result: { state: 'succeeded', providerDeploymentId: 'dpl_exact_6' } } } });
+                        if (!live.contentArtifactId) throw new Error('Expected the live Home receipt Artifact');
+                        const liveArtifact = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id,
+                            artifactId: live.contentArtifactId! }));
+                        if (!liveArtifact.ok) throw new Error(liveArtifact.error);
+                        const liveBody = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(liveArtifact.artifact.body));
+                        if (typeof liveBody.body !== 'string') throw new Error('Expected live receipt content');
+                        const liveContent = DeploymentContentV1Schema.parse(JSON.parse(liveBody.body));
+                        expect(liveContent.platform?.observation).toMatchObject({
+                            state: 'running_unverified', providerDeploymentId: 'dpl_exact_6',
+                        });
+                        expect(projectDeploymentReceiptUrlFactsV1(liveContent).urls).toEqual(['https://backend.vercel.app']);
+                        expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } }))
+                            .toMatchObject({ activeDeploymentId: currentLink.activeDeploymentId, revision: currentLink.revision + 1 });
+
+                        const withdrawnProof = await signEffect({ ...deployProof.request, operationId: randomUUID(),
+                            expectedTargetLinkRevision: await currentTargetLinkRevision() });
+                        const waiting = await post(`${path}/deploy`, { ...deploy, brokerEffect: withdrawnProof });
+                        expect(waiting.statusCode, waiting.body).toBe(200);
+                        await worker.settled();
+                        expect(await readReceipt(withdrawnProof.request.operationId)).toMatchObject({
+                            state: 'running', acceptedHostedOperation: { pendingAtProvider: { providerDeploymentId: 'dpl_exact_8' } },
+                        });
                     } finally { await worker.stop(); }
 
                     const rotatedBinding = { ...binding, resourceRevision: 2 };
@@ -675,6 +839,34 @@ describe('hosted deployment admission', () => {
                     expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, withdrawal, other)).statusCode).toBe(403);
                     expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, withdrawal)).json())
                         .toEqual({ ok: true, resourceRevision: 3 });
+                    const readsBeforeRetirement = statusReads.slice();
+                    if (retirement === 'Project deletion') {
+                        expect(await inTx(tx => deleteProjectSourceInTx(tx, account.id, {
+                            serverId, sourceId: source.source.id, expectedRevision: target.sourceRevision + 1,
+                        }))).toMatchObject({ ok: true });
+                    }
+                    const resumed = startDeploymentWorker();
+                    try {
+                        await vi.waitFor(async () => expect(await db.deployment.findFirst({
+                            where: { environmentId: env.environmentId, state: 'failed' },
+                            orderBy: { requestedAt: 'desc' },
+                        })).toMatchObject({
+                            acceptedHostedOperation: { outcome: {
+                                error: retirement === 'withdrawal' ? 'broker_credential_withdrawn' : 'source_unavailable',
+                            } },
+                        }), { timeout: 5000 });
+                        await resumed.settled();
+                        expect(statusReads).toEqual(readsBeforeRetirement);
+                        expect(nativeDeploys).toBe(8);
+                    } finally {
+                        await resumed.stop();
+                    }
+                    const idle = startDeploymentWorker();
+                    try {
+                        await idle.settled();
+                        expect(statusReads).toEqual(readsBeforeRetirement);
+                    } finally { await idle.stop(); }
+
                     expect.soft(lookupFailure.statusCode, lookupFailure.body).toBe(409);
                     expect(lookupFailure.json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
                     expect(await db.savedSecretResource.findUnique({ where: { id: binding.resourceId } })).toBeNull();

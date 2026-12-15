@@ -19,7 +19,8 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { admitHostedIngressEventInTx } from '@/app/plans/accountPlanEntitlement';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
-import { getActivePrismaRuntime } from '@/storage/prisma';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
@@ -593,6 +594,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     const { acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, hosted } = authority;
     const removeEnvironment = row.operation === 'teardown' && DeploymentTeardownDispositionV1Schema.safeParse(row.teardownProof).success;
     const removedReplay = removeEnvironment && row.state === 'succeeded' && input.state === 'succeeded';
+    const retiredProviderEffect = input.state === 'failed' && hosted?.outcome && 'error' in hosted.outcome
+        && hosted.outcome.error === hostedProviderRetirementCause(row);
     const link = row.targetLink.environmentId === input.environmentId ? row.targetLink : null;
     if (!link) return deploymentFailure('deployment_conflict');
     // The signed captured role owns this admitted receipt write. Grant withdrawal
@@ -600,7 +603,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.server', causeKind: 'server_mismatch' });
     }
-    if (row.environment.deletedAt && row.operation !== 'teardown') {
+    if (row.environment.deletedAt && row.operation !== 'teardown' && !retiredProviderEffect) {
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.load', causeKind: 'already_deleted' });
     }
     const parsedSource = sourceFromRow(row.environment.projectSource);
@@ -609,8 +612,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     }
     const loaded = { ok: true as const, row: row.environment, source: parsedSource.data, owner: sourceOwner(parsedSource.data) };
     if ((link.deletedAt || link.detachedAt) && !isRetainedTeardownTarget(row.operation, loaded.row, link)
-        && !removedReplay) return deploymentFailure('deployment_conflict');
-    if (row.operation !== 'teardown' && loaded.row.runtimeTargetLinkId !== link.id) return deploymentFailure('deployment_conflict');
+        && !removedReplay && !retiredProviderEffect) return deploymentFailure('deployment_conflict');
+    if (row.operation !== 'teardown' && loaded.row.runtimeTargetLinkId !== link.id && !retiredProviderEffect) return deploymentFailure('deployment_conflict');
     const native = executionBinding?.deploymentNativeAdmission;
     if (executionBinding?.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
         && native && 'kind' in native && native.kind === 'restore' && native.mode !== 'prepare') {
@@ -655,7 +658,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     }
     let nextContent = transitionContentReference(row, input);
     if (!nextContent) return deploymentFailure('deployment_conflict');
-    if (!input.contentUpdate && row.state === input.state) return receiptResult(row, loaded.row.revision);
+    if (!input.contentUpdate && !hosted && row.state === input.state) return receiptResult(row, loaded.row.revision);
     const observing = executionBinding?.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1;
     const stopping = executionBinding?.actionId === 'deployments.cancel'
         && executionBinding.deploymentStopReceipt?.deploymentId === row.id && row.cancelRequestedAt !== null;
@@ -897,10 +900,15 @@ export async function claimHostedDeploymentInTx(tx: Tx, input: Readonly<{ deploy
         expectedRevision: row.revision, actionOperationId: row.actionOperationId,
     }, { acceptedExecution: null, isController: true });
     if (!result.ok) return null;
+    return authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, result.deploymentRevision, receipt);
+}
+
+function authorizeHostedExecution(row: Pick<DeploymentTransitionRow, 'id' | 'environmentId' | 'actionOperationId'>
+    & { requestedByAccountId: string }, revision: number, receipt: HostedDeploymentReceipt): HostedDeploymentExecution {
     const execution = Object.freeze({
         [hostedExecutionAdmission]: true, environmentId: row.environmentId, deploymentId: row.id,
         requesterAccountId: row.requestedByAccountId, actionOperationId: row.actionOperationId,
-        revision: result.deploymentRevision, receipt,
+        revision, receipt,
     } satisfies HostedDeploymentExecution);
     hostedExecutions.add(execution);
     return execution;
@@ -915,6 +923,72 @@ export async function isHostedDeploymentExecutionActiveInTx(tx: Tx, execution: H
     }, select: { id: true } }));
 }
 
+type PendingAtProvider = NonNullable<HostedDeploymentReceipt['pendingAtProvider']>;
+
+export async function acknowledgeHostedProviderInTx(tx: Tx, execution: HostedDeploymentExecution, pendingAtProvider: PendingAtProvider) {
+    await lockDeploymentEnvironmentInTx(tx, execution.environmentId);
+    const row = await readDeploymentTransitionRowInTx(tx, execution);
+    if (!hostedExecutions.has(execution) || !execution.receipt.brokerEffect || !row || row.state !== 'running'
+        || row.cancelRequestedAt || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
+        || row.actionOperationId !== execution.actionOperationId) return;
+    const committed = await transitionAdmittedDeploymentInTx(tx, execution.requesterAccountId, row, {
+        kind: 'stage', state: 'running', deploymentId: row.id, environmentId: row.environmentId,
+        serverId: execution.receipt.operation.operands.serverId, expectedRevision: row.revision, actionOperationId: row.actionOperationId,
+    }, { acceptedExecution: null, isController: true, hosted: { ...execution.receipt, pendingAtProvider } });
+    if (!committed.ok) throw new Error('Hosted deployment acknowledgement refused');
+}
+
+export async function readHostedProviderPendingPage(afterId: string, take: number) {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    type Row = { id: string; environmentId: string; due: number | bigint | string };
+    if (dialect === 'postgres') return db.$queryRaw<Row[]>`
+        SELECT "id", "environmentId", "acceptedHostedOperation" #>> '{pendingAtProvider,nextObservationAtMs}' AS due
+        FROM "Deployment" WHERE "acceptedControllerMachineId" IS NULL AND "state" = 'running' AND "cancelRequestedAt" IS NULL
+          AND "acceptedHostedOperation" #>> '{pendingAtProvider,nextObservationAtMs}' IS NOT NULL AND "id" > ${afterId}
+        ORDER BY "id" LIMIT ${take}`;
+    if (dialect === 'mysql') return db.$queryRaw<Row[]>`
+        SELECT id, environmentId, JSON_UNQUOTE(JSON_EXTRACT(acceptedHostedOperation, '$.pendingAtProvider.nextObservationAtMs')) AS due
+        FROM Deployment WHERE acceptedControllerMachineId IS NULL AND state = 'running' AND cancelRequestedAt IS NULL
+          AND JSON_EXTRACT(acceptedHostedOperation, '$.pendingAtProvider.nextObservationAtMs') IS NOT NULL AND id > ${afterId}
+        ORDER BY id LIMIT ${take}`;
+    return db.$queryRaw<Row[]>`
+        SELECT "id", "environmentId", json_extract("acceptedHostedOperation", '$.pendingAtProvider.nextObservationAtMs') AS due
+        FROM "Deployment" WHERE "acceptedControllerMachineId" IS NULL AND "state" = 'running' AND "cancelRequestedAt" IS NULL
+          AND json_extract("acceptedHostedOperation", '$.pendingAtProvider.nextObservationAtMs') IS NOT NULL AND "id" > ${afterId}
+        ORDER BY "id" LIMIT ${take}`;
+}
+
+function hostedProviderRetirementCause(row: DeploymentTransitionRow) {
+    if (row.environment.projectSource.deletedAt) return 'source_unavailable';
+    if (row.environment.deletedAt) return 'deployment_unavailable';
+    if (row.targetLink.detachedAt || row.targetLink.deletedAt || row.environment.runtimeTargetLinkId !== row.targetLinkId) {
+        return 'deployment_conflict';
+    }
+    return undefined;
+}
+
+export async function claimHostedProviderObservationInTx(tx: Tx, input: Readonly<{ deploymentId: string; environmentId: string;
+    dueAtOrBefore: number; nextObservationAtMs: number }>) {
+    await lockDeploymentEnvironmentInTx(tx, input.environmentId);
+    const row = await readDeploymentTransitionRowInTx(tx, input);
+    if (!row || row.environmentId !== input.environmentId || !row.requestedByAccountId || row.state !== 'running'
+        || row.cancelRequestedAt || row.acceptedControllerMachineId) return null;
+    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+    if (!receipt?.brokerEffect || !receipt.pendingAtProvider || receipt.pendingAtProvider.nextObservationAtMs > input.dueAtOrBefore) return null;
+    const retired = hostedProviderRetirementCause(row);
+    if (retired) {
+        await settleAdmittedHostedDeploymentInTx(tx, row.requestedByAccountId, row, receipt, { error: retired }, 'failed');
+        return null;
+    }
+    const pendingAtProvider = { ...receipt.pendingAtProvider, nextObservationAtMs: input.nextObservationAtMs };
+    // Two Home workers defer the same due read before either contacts the Broker.
+    // The receipt revision is reserved for the visible P40 transitions.
+    await tx.deployment.update({ where: { id: row.id }, data: { acceptedHostedOperation: { ...receipt, pendingAtProvider } },
+        select: { id: true } });
+    return { execution: authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, row.revision, receipt),
+        proof: receipt.brokerEffect, providerDeploymentId: pendingAtProvider.providerDeploymentId };
+}
+
 type HostedDeploymentSettlementState = 'succeeded' | 'failed' | 'cancelled' | 'running_unverified' | 'outcome_unknown';
 
 export async function settleHostedDeploymentInTx(tx: Tx, execution: HostedDeploymentExecution, outcome: HostedDeploymentOutcome,
@@ -925,6 +999,18 @@ export async function settleHostedDeploymentInTx(tx: Tx, execution: HostedDeploy
     if (!hostedExecutions.has(execution) || !row || row.state !== 'running' || row.cancelRequestedAt
         || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
         || row.actionOperationId !== execution.actionOperationId) return;
+    if (execution.receipt.pendingAtProvider) {
+        const retired = hostedProviderRetirementCause(row);
+        if (retired) {
+            return await settleAdmittedHostedDeploymentInTx(tx, execution.requesterAccountId, row, execution.receipt,
+                { error: retired }, 'failed');
+        }
+        // Keep the provider's serving evidence without activating the newer Link revision.
+        if (state === 'succeeded' && row.targetLink.revision !== execution.receipt.operation.operands.expectedTargetLinkRevision) {
+            return await settleAdmittedHostedDeploymentInTx(tx, execution.requesterAccountId, row, execution.receipt,
+                outcome, 'running_unverified');
+        }
+    }
     return await settleAdmittedHostedDeploymentInTx(tx, execution.requesterAccountId, row, execution.receipt, outcome, state);
 }
 
@@ -936,7 +1022,7 @@ export async function recoverStaleHostedDeploymentInTx(tx: Tx,
     if (!row || row.state !== 'running' || row.acceptedControllerMachineId !== null
         || !row.startedAt || row.startedAt > input.startedAtOrBefore || !row.requestedByAccountId) return;
     const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
-    if (!receipt || receipt.outcome) return;
+    if (!receipt || receipt.outcome || receipt.pendingAtProvider) return;
     // A provider write may already have taken effect. Restore the Environment's
     // ability to admit a new operation without resubmitting this one.
     await settleAdmittedHostedDeploymentInTx(tx, row.requestedByAccountId, row, receipt,
@@ -946,6 +1032,7 @@ export async function recoverStaleHostedDeploymentInTx(tx: Tx,
 async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: string, row: DeploymentTransitionRow,
     receipt: HostedDeploymentReceipt, outcome: HostedDeploymentOutcome, state: HostedDeploymentSettlementState,
 ) {
+    const { pendingAtProvider: _pendingAtProvider, ...settled } = receipt;
     const operands = receipt.operation.operands;
     // A provider can acknowledge without confirming traffic. Only durable provider
     // confirmation activates the native target link.
@@ -954,7 +1041,7 @@ async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: st
         deploymentId: row.id, actionOperationId: row.actionOperationId,
         expectedRevision: row.revision,
         ...(state === 'succeeded' ? { expectedTargetLinkRevision: operands.expectedTargetLinkRevision } : {}),
-    }, { acceptedExecution: null, isController: true, hosted: { ...receipt, outcome } });
+    }, { acceptedExecution: null, isController: true, hosted: { ...settled, outcome } });
     if (!committed.ok) throw new Error('Hosted deployment receipt transition refused');
     return committed.environmentRemoved === true;
 }

@@ -459,7 +459,7 @@ async function mapWithConcurrency<TInput, TOutput>(
                 if (source.targetLinkId && source.credentialPrincipal && source.environmentId !== undefined && event === DEPLOYMENT_FAILED_EVENT) {
                     await mapWithConcurrency(receipts.map((receipt, index) => ({ receipt, index })), 4, async ({ receipt, index }) => {
                         if (receipt.environmentId !== source.environmentId || receipt.targetLinkId !== source.targetLinkId
-                            || receipt.operation === 'teardown' || !inProgressStates.has(receipt.state)) {
+                            || !receipt.acceptedExecution || receipt.operation === 'teardown' || !inProgressStates.has(receipt.state)) {
                             state.observing.delete(receipt.id);
                             state.failures.delete(receipt.id);
                             return;

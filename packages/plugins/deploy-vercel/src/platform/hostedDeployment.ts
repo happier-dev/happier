@@ -1,6 +1,7 @@
 import { PluginError, validateHostedDeploymentRoleInput, type JsonValue } from '@happier-dev/plugin-sdk';
 
 export { readVercelHostedTargetOptions } from './options.js';
+export { vercelDeploymentStatusIntervalMs } from '../identity.js';
 
 import { projectPrepareAction } from './prepare.js';
 import { lifecycleActions } from './actions.js';

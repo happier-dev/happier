@@ -1,15 +1,16 @@
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PrivateBrokerEffectResultV1Schema, projectPrivateBrokerDeploymentReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import {
+    DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
+} from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
-    type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
+    acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, readHostedProviderPendingPage, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
-import { submitPrivateBrokerOperation } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { submitPrivateBrokerOperation, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { warn } from '@/utils/logging/log';
-
 
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
@@ -19,6 +20,10 @@ const defaultStaleRunningAfterMs = 5 * 60_000;
 const defaultExecutionTimeoutMs = 4 * 60_000;
 /** Bounded stale-recovery page size so recovery wakes never scan every live running deployment. */
 export const HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE = 100;
+
+async function readProviderCadence() {
+    return (await import('@happier-dev/plugins-deploy-vercel/hosted')).vercelDeploymentStatusIntervalMs;
+}
 
 function hostedOperationScope() {
     return { acceptedControllerMachineId: null, acceptedHostedOperation: { not: getActivePrismaRuntime().DbNull } } as const;
@@ -36,14 +41,33 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
     } else {
         const run = await submitPrivateBrokerOperation(proof, PrivateBrokerEffectResultV1Schema, AbortSignal.any([signal, deadline]));
         if (run.ok) {
-            outcome = { result: run.result };
-            state = projectPrivateBrokerDeploymentReceiptStateV1(run.result.state);
+            if (isPrivateBrokerEffectPendingV1(run.result.state)) {
+                if (run.result.providerDeploymentId) {
+                    const pending = { providerDeploymentId: run.result.providerDeploymentId,
+                        nextObservationAtMs: Date.now() + await readProviderCadence() };
+                    await inTx(tx => acknowledgeHostedProviderInTx(tx, job, pending), {
+                        ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
+                    });
+                    return;
+                }
+                outcome = { error: 'broker_operation_outcome_uncertain' };
+                state = 'outcome_unknown';
+            } else {
+                outcome = { result: run.result };
+                state = run.result.state;
+            }
         } else {
             const code = run.errorCode ?? run.error;
             outcome = { error: code, ...(run.failureCause === undefined ? {} : { failureCause: run.failureCause }) };
             state = code === 'broker_operation_outcome_uncertain' || isActionOutcomeUnknownErrorCodeV1(code) ? 'outcome_unknown' : 'failed';
         }
     }
+    await settleHostedDeployment(job, outcome, state);
+}
+
+async function settleHostedDeployment(job: HostedDeploymentExecution, outcome: Parameters<typeof settleHostedDeploymentInTx>[2],
+    state: Parameters<typeof settleHostedDeploymentInTx>[3],
+) {
     const environmentRemoved = await inTx(tx => settleHostedDeploymentInTx(tx, job, outcome, state), {
         ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
     });
@@ -73,6 +97,7 @@ export function startDeploymentWorker(options: Readonly<{
     let timer: ReturnType<typeof setTimeout> | undefined;
     let consecutiveFailures = 0;
     let executing: Readonly<{ job: HostedDeploymentExecution; controller: AbortController }> | null = null;
+    const observationStop = new AbortController();
 
     async function consume() {
         let afterId: string | undefined;
@@ -97,6 +122,60 @@ export function startDeploymentWorker(options: Readonly<{
                 executing = null;
             }
         }
+    }
+
+    async function observePendingProvider(): Promise<number> {
+        let nextDeadline = Infinity;
+        let afterId = '';
+        while (!stopped) {
+            const rows = await readHostedProviderPendingPage(afterId, HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE);
+            for (const row of rows) {
+                if (stopped) return Infinity;
+                afterId = row.id;
+                const now = Date.now();
+                const due = Number(row.due);
+                if (due > now) {
+                    nextDeadline = Math.min(nextDeadline, due);
+                    continue;
+                }
+                const next = now + await readProviderCadence();
+                try {
+                    const claimed = await inTx(tx => claimHostedProviderObservationInTx(tx, {
+                        deploymentId: row.id, environmentId: row.environmentId, dueAtOrBefore: now, nextObservationAtMs: next,
+                    }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
+                    if (!claimed) {
+                        nextDeadline = Math.min(nextDeadline, next);
+                        continue;
+                    }
+                    const observed = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+                        { effect: claimed.proof.request, providerDeploymentId: claimed.providerDeploymentId },
+                        PrivateBrokerEffectResultV1Schema,
+                        AbortSignal.any([observationStop.signal, AbortSignal.timeout(executionTimeoutMs)]));
+                    if (stopped) return Infinity;
+                    if (observed.ok) {
+                        if (isPrivateBrokerEffectPendingV1(observed.result.state)) {
+                            nextDeadline = Math.min(nextDeadline, next);
+                            continue;
+                        }
+                        await settleHostedDeployment(claimed.execution, { result: observed.result }, observed.result.state);
+                    } else {
+                        const code = observed.errorCode ?? observed.error;
+                        if (code === 'broker_operation_outcome_uncertain' || code === 'provider_request_failed') {
+                            nextDeadline = Math.min(nextDeadline, next);
+                            continue;
+                        }
+                        await settleHostedDeployment(claimed.execution, { error: code,
+                            ...(observed.failureCause ? { failureCause: observed.failureCause } : {}) }, 'failed');
+                    }
+                } catch {
+                    if (stopped) return Infinity;
+                    warn({ module: 'deployment_worker', deploymentId: row.id }, 'Could not continue hosted provider deployment');
+                    nextDeadline = Math.min(nextDeadline, next);
+                }
+            }
+            if (rows.length < HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE) break;
+        }
+        return nextDeadline;
     }
 
     async function recoverRunning() {
@@ -174,7 +253,7 @@ export function startDeploymentWorker(options: Readonly<{
             while (dirty && !stopped) {
                 dirty = false;
                 await consume();
-                if (!stopped) nextDeadline = await recoverRunning();
+                if (!stopped) nextDeadline = Math.min(await observePendingProvider(), await recoverRunning());
             }
             consecutiveFailures = 0;
             if (Number.isFinite(nextDeadline)) scheduleWake(Math.max(0, nextDeadline - Date.now()));
@@ -199,6 +278,7 @@ export function startDeploymentWorker(options: Readonly<{
             clearTimeout(timer);
             unsubscribe();
             executing?.controller.abort();
+            observationStop.abort();
             await active;
         },
     };

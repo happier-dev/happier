@@ -7,6 +7,7 @@ import {
 import { DeploymentHostedCredentialPinV1Schema,
     type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { SignedPrivateBrokerEffectV1Schema, type SignedPrivateBrokerEffectV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -31,11 +32,15 @@ const hostedReceipt = z.strictObject({
     credential: DeploymentHostedCredentialPinV1Schema,
     brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
     authoredIntentDigest: z.optional(z.string()),
+    pendingAtProvider: z.optional(z.strictObject({
+        providerDeploymentId: DeploymentIdentifierV1Schema,
+        nextObservationAtMs: DeploymentTimestampV1Schema,
+    })),
     outcome: z.optional(z.union([
         z.strictObject({ result: DeploymentTargetRoleResultV1Schema }),
         z.strictObject({ error: z.string().check(z.minLength(1)), failureCause: z.optional(ActionFailureCauseV1Schema) }),
     ])),
-});
+}).check(z.refine(receipt => !receipt.pendingAtProvider || Boolean(receipt.brokerEffect && !receipt.outcome)));
 export type HostedDeploymentReceipt = z.infer<typeof hostedReceipt>;
 export type HostedDeploymentOutcome = NonNullable<HostedDeploymentReceipt['outcome']>;
 

@@ -44,7 +44,9 @@ export const lifecycleActions = {
       if (selection.operation === 'teardown') return observeVercelTeardown(selection, context(ctx));
       return selection.operation === 'promote' || selection.operation === 'rollback'
         ? observeVercelTraffic(selection, selection.operation, context(ctx))
-        : result(await observeVercelDeployment(selection, context(ctx)));
+        : result(await observeVercelDeployment(selection, context(ctx),
+          selection.credentialPrincipal.kind === 'account' && selection.credentialPrincipal.target.kind === 'hosted'
+            ? { hosted: true } : undefined));
     } },
   promote: { ...common, title: 'Promote the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Send production traffic to this Vercel deployment?' }, inputSchema: vercelRoleSchema(inputs.promote.jsonSchema),

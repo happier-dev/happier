@@ -1,7 +1,7 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { projectPrepareResultSchema } from './platform/prepare.js';
 import { accountActions } from './platform/accountActions.js';
-import { pluginIdentity, runtimeTargetId } from './identity.js';
+import { pluginIdentity, runtimeTargetId, vercelDeploymentStatusIntervalMs } from './identity.js';
 import { uploadAction } from './platform/upload.js';
 import { targetInputTypes, targetOptionsResources } from './platform/options.js';
 import { vercelGitIntegrations } from './platform/operations.js';
@@ -40,8 +40,7 @@ export const plugin = definePlugin({
       { kind: 'asset' as const, path: `assets/i18n/${locale}.json`, contentType: 'application/json' }])),
   },
   inputTypes: targetInputTypes,
-  // Vercel client getPollingDelay starts at one second; only demanded pending receipts use this cadence.
-  deploymentTargets: { [runtimeTargetId]: { statusIntervalMs: 1000, role: 'runtime', title: 'Vercel', targetKind: 'vercel', icon: 'server-outline',
+  deploymentTargets: { [runtimeTargetId]: { statusIntervalMs: vercelDeploymentStatusIntervalMs, role: 'runtime', title: 'Vercel', targetKind: 'vercel', icon: 'server-outline',
     createResourceField: projectCreateResourceField,
     description: 'Hosting from the makers of Next.js',
     plans: [

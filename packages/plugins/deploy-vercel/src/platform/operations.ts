@@ -321,7 +321,7 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
 }
 
 function observation(response: HttpResponse, context: VercelPlatformContext, phase: Phase,
-  expected: Readonly<{ id?: string; project?: string; environment: string; promotion?: boolean }>): Outcome {
+  expected: Readonly<{ id?: string; project?: string; environment: string; promotion?: boolean; hosted?: boolean }>): Outcome {
   const denied = rejected(response, phase);
   if (denied) return denied;
   const value = body(response);
@@ -341,7 +341,8 @@ function observation(response: HttpResponse, context: VercelPlatformContext, pha
       } else if (production && value.aliasError != null) {
         // The build is ready, but Vercel failed to assign its serving aliases.
         state = 'failed';
-      } else if (production && value.aliasAssigned === false) {
+      } else if (production && (value.aliasAssigned === false
+        || expected.hosted && value.aliasAssigned !== true && typeof value.aliasAssigned !== 'number')) {
         state = 'running';
       } else if (expected.promotion && (value.projectId !== expected.project
         || (value.aliasAssigned !== true && typeof value.aliasAssigned !== 'number'))) {
@@ -358,7 +359,7 @@ function observation(response: HttpResponse, context: VercelPlatformContext, pha
 
 /** One finite exact-id read; the host operation/demand owner decides when to observe. */
 export async function observeVercelDeployment(input: ObservationInput, context: VercelPlatformContext,
-  options?: Readonly<{ promotion: true }>): Promise<Outcome> {
+  options?: Readonly<{ promotion?: true; hosted?: true }>): Promise<Outcome> {
   context.signal.throwIfAborted();
   if (!input.providerDeploymentId) return failure('outcome_unknown', 'observe');
   try {

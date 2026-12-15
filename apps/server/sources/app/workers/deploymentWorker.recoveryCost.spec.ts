@@ -22,6 +22,7 @@ vi.mock("@/app/deployments/deploymentService", () => ({
     claimHostedDeploymentInTx: vi.fn().mockResolvedValue(null),
     isHostedDeploymentExecutionActiveInTx: vi.fn().mockResolvedValue(true),
     recoverStaleHostedDeploymentInTx,
+    readHostedProviderPendingPage: vi.fn().mockResolvedValue([]),
     settleHostedDeploymentInTx: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@/app/deployments/deploymentEnvironmentService", () => ({

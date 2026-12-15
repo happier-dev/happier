@@ -18,8 +18,9 @@ import {
 import { DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { PrivateBrokerDataViewPinV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import {
-    DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema,
-    SignedPrivateBrokerEffectV1Schema, createBrokerEffectSigningInputV1, projectPrivateBrokerDeploymentReceiptStateV1,
+    DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+    PrivateBrokerEffectResultV1Schema, PrivateBrokerObserveRequestV1Schema,
+    SignedPrivateBrokerEffectV1Schema, createBrokerEffectSigningInputV1, isPrivateBrokerEffectPendingV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -32,7 +33,7 @@ import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStor
 import { installPrivateRepairBrokerFamily } from './privateRepairBrokerFamily';
 import { brokerFailure as failure, brokerUnavailable as unavailable, brokerUncertain as uncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
 import { readPlatformDeploymentTarget } from '@/app/workers/platformTargetRole';
-import { projectPrivateBrokerVercelInspection, runPrivateBrokerDeploymentEffect } from '@/app/workers/privateBrokerVercel';
+import { observePrivateBrokerDeploymentEffect, projectPrivateBrokerVercelInspection, runPrivateBrokerDeploymentEffect } from '@/app/workers/privateBrokerVercel';
 
 const vercel = `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel` as const;
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest();
@@ -230,7 +231,10 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                         const receipt = PrivateBrokerEffectResultV1Schema.safeParse(prior?.result);
                         if (!receipt.success || prior?.resource_id !== input.resourceId
                             || receipt.data.environmentId !== input.environmentId
-                            || !isDeploymentRollbackSourceEligibleV1(projectPrivateBrokerDeploymentReceiptStateV1(receipt.data.result.state))
+                            // A consumed acknowledgement is immutable. Home admits rollback only from retained
+                            // serving history, including a deployment that settled after this acknowledgement.
+                            || !(isPrivateBrokerEffectPendingV1(receipt.data.result.state)
+                                || isDeploymentRollbackSourceEligibleV1(receipt.data.result.state))
                             || !receipt.data.result.providerDeploymentId) return failure('deployment_conflict');
                         priorProviderDeploymentId = receipt.data.result.providerDeploymentId;
                     }
@@ -242,6 +246,49 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                         priorProviderDeploymentId);
                 },
             });
+            return 'errorCode' in result ? reply.code(409).send(result) : result;
+        } finally {
+            reply.raw.off('close', abort);
+        }
+    });
+    app.post(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, async (request, reply) => {
+        const parsed = PrivateBrokerObserveRequestV1Schema.safeParse(request.body);
+        if (!parsed.success) return reply.code(400).send(unavailable());
+        const { effect: input, providerDeploymentId } = parsed.data;
+        if (input.brokerId !== settings.brokerId || input.homeId !== authenticatedHome(request)) {
+            return reply.code(403).send(unavailable());
+        }
+        // The signed intent was verified when consumed. The original effect digest and
+        // authenticated Home address the retained acknowledgement even after proof expiry.
+        const digest = hash(createBrokerEffectSigningInputV1(input)).toString('base64url');
+        let retained: Awaited<ReturnType<typeof store.readConsumedEffectCustody>>;
+        try {
+            retained = await store.readConsumedEffectCustody(input, digest);
+        } catch {
+            return reply.code(503).send(uncertain());
+        }
+        const acknowledgement = PrivateBrokerEffectResultV1Schema.safeParse(retained?.result);
+        if (!retained || !acknowledgement.success || acknowledgement.data.environmentId !== input.environmentId
+            || !isPrivateBrokerEffectPendingV1(acknowledgement.data.result.state)
+            || acknowledgement.data.result.providerDeploymentId !== providerDeploymentId) {
+            return reply.code(403).send(unavailable());
+        }
+        if (retained.withdrawn) return reply.code(409).send(failure('broker_credential_withdrawn'));
+        if (!retained.envelope) return reply.code(409).send(failure('broker_credential_changed'));
+        const credential = await openPrivateBrokerCredentialV1(settings.key, input, retained.envelope);
+        if (!credential) return reply.code(409).send(unavailable());
+
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        reply.raw.once('close', abort);
+        if (reply.raw.destroyed) controller.abort();
+        try {
+            let responseLost = false;
+            const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(vercel), credential,
+                settings.fetchProvider ?? globalThis.fetch, () => { responseLost = true; });
+            const result = await observePrivateBrokerDeploymentEffect(input, acknowledgement.data.result.providerDeploymentId,
+                { http, signal: controller.signal, now: Date.now });
+            if (responseLost) return reply.code(503).send(uncertain());
             return 'errorCode' in result ? reply.code(409).send(result) : result;
         } finally {
             reply.raw.off('close', abort);

@@ -37,7 +37,8 @@ const receipt = { v: 1, id: 'receipt-a', environmentId: config.environmentId, ta
 
 function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = false, targetKind = 'vercel', omitFailureSummary = false,
     investigationSource?: 'repository' | 'stored', previewChildren = false) {
-    let current: Omit<typeof receipt, 'id' | 'state' | 'revision' | 'operation' | 'targetLinkId' | 'environmentId'> & {
+    let current: Omit<typeof receipt, 'id' | 'state' | 'revision' | 'operation' | 'targetLinkId' | 'environmentId' | 'acceptedExecution'> & {
+        acceptedExecution?: typeof receipt.acceptedExecution;
         id: string;
         state: 'running' | 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown'; revision: number; settledAtMs?: number;
         operation: 'deploy' | 'rollback' | 'promote' | 'teardown'; targetLinkId: string; environmentId: string } = { ...receipt };
@@ -147,8 +148,8 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
         setDomain(revision: number, state = domain.state) { domain = { ...domain, revision, state }; },
         setHasReceipt(value: boolean) { hasReceipt = value; },
         setReceipt(overrides: Partial<typeof current>) { current = { ...current, ...overrides }; },
-        receiptChanged(environmentId = config.environmentId, deploymentId = current.id) {
-            return emit('@happier/deployment/receipt-invalidated', { serverId: config.serverId, environmentId, deploymentId });
+        receiptChanged(environmentId = config.environmentId, deploymentId = current.id, completion?: Record<string, unknown>) {
+            return emit('@happier/deployment/receipt-invalidated', { serverId: config.serverId, environmentId, deploymentId, completion });
         },
         async previewReceiptChanged(environmentId = config.environmentId, deploymentId = current.id) {
             await emit('@happier/account/entities-invalidated', { serverId: config.serverId,
@@ -235,6 +236,24 @@ it('shares one exact receipt read without a failure summary before native comple
         h.controller.abort();
         await running;
     }
+});
+
+it('publishes a hosted receipt wake without trying to observe it on the enrollment Machine', async () => {
+    const h = fixture(1000);
+    h.setReceipt({ acceptedExecution: undefined });
+    const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
+    const running = runCheckpointedPluginEventObserverV1({ context: h.context, source: adapter, now: () => 1200 });
+    try {
+        await vi.waitFor(() => expect(h.reads).toContain(receipt.id));
+        expect(h.admissions).toEqual([]);
+
+        h.settle();
+        h.setReceipt({ revision: 3 });
+        await h.receiptChanged(config.environmentId, receipt.id, { state: 'failed', revision: 3, occurredAt: 1100 });
+        await vi.waitFor(() => expect(h.admissions).toMatchObject([{ occurredAt: 1100,
+            payload: { deploymentId: receipt.id, receiptRevision: 3, state: 'failed' } }]));
+        expect(h.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe')).toHaveLength(0);
+    } finally { h.controller.abort(); await running; }
 });
 
 it('publishes a failed Event when the receipt has no failure summary', async () => {
