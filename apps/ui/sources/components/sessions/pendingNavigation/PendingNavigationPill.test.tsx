@@ -11,6 +11,7 @@ import { t } from '@/text';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from '@/hooks/inbox/useInboxSummary';
+import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 
 // Native viewport APIs are the boundary; responsive classification stays real.
 const device = vi.hoisted(() => ({ width: 1440, height: 900 }));
@@ -69,8 +70,15 @@ describe('PendingNavigationPill', () => {
         const screen = await renderScreen(<InboxSummaryProvider><Summary /><PendingNavigationPill address={address} presentation="header" />
             <PendingNavigationPill address={address} presentation="composer" /></InboxSummaryProvider>);
         expect(summary).toMatchObject({ needsYouCount: artifactsLoaded ? 2 : null });
-        await act(async () => { markSessionAttentionSettled(address); });
-        expect(screen.findByTestId('pending-navigation-composer')).not.toBeNull();
+        // Settle in the open Session raises the capsule there and leaves the page alone.
+        const navigate = vi.fn(async () => ({ status: 'opened' as const }));
+        unregister = registerPendingNavigationRuntime(navigate);
+        setFocusedSessionId(address.sessionId, address.serverId);
+        try {
+            await act(async () => { markSessionAttentionSettled(address); });
+            expect(screen.findByTestId('pending-navigation-composer')).not.toBeNull();
+            expect(navigate).not.toHaveBeenCalled();
+        } finally { setFocusedSessionId(null); }
     });
 
     it('counts the same session in another Home and invokes Next with the exact current address', async () => {
@@ -231,8 +239,8 @@ describe('PendingNavigationPill', () => {
         const screen = await renderScreen(<PendingNavigationPill address={address} presentation="composer" />);
         await act(async () => markSessionPendingAnswer(address, 'question'));
         expect(screen.getTextContent()).toContain('Confidential next target');
-        // The successful answer already advanced; changing privacy must not navigate again.
-        navigate.mockClear();
+        // An answer only offers Next; neither it nor a privacy change navigates.
+        expect(navigate).not.toHaveBeenCalled();
         if (phase !== 'offered') {
             vi.useFakeTimers();
             if (phase === 'dismissed') await screen.pressByTestIdAsync('pending-navigation-composer-dismiss');

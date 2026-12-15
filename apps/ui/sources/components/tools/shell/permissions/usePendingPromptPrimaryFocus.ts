@@ -41,9 +41,9 @@ export function usePendingPromptPrimaryFocus(requestId: string | null, enabled: 
     return ref;
 }
 
-/** Successful responses advance through the one app-shell Next owner, including answers outside Next. */
+/** Successful responses reach the one app-shell Next owner with the surface they were given on. */
 export function markTranscriptPromptAnswered(source: SessionTranscriptSource, requestId: string): void {
     const address = normalizeSessionAddress(source.serverId, source.sessionId);
     if (!address) return;
-    markSessionPendingAnswer(address, requestId);
+    markSessionPendingAnswer(address, requestId, source.answerSurface);
 }

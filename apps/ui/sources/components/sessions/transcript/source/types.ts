@@ -10,6 +10,7 @@ import type { SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions
 import type { SessionPermissionRespondRpcParamsV1, SessionUserActionResponseRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRuntime';
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { sync } from '@/sync/sync';
@@ -48,6 +49,8 @@ export type SessionTranscriptSource = Readonly<{
     kind: 'app' | 'readOnly';
     sessionId: string;
     serverId: string | null;
+    /** Absent for a Session's own surfaces, where an answer offers Next instead of moving on. */
+    answerSurface?: PendingAnswerSurface;
     useInteraction(): TranscriptInteraction;
     useMessageIdsOldestFirst(): readonly string[];
     /** Structure consumers leave streaming text to the rendered row subscriptions. */

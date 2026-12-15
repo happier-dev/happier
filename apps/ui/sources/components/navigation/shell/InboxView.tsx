@@ -282,7 +282,7 @@ const InboxListDetail = React.memo(function InboxListDetail(props: Readonly<{
             )}
             detail={props.focusedItem ? (
                 <React.Suspense fallback={<PaneLoadingFallback />}>
-                    <InboxItemDetail focus={props.focusedItem} onClose={props.close} />
+                    <InboxItemDetail focus={props.focusedItem} onClose={props.close} needsYou={props.keyboard.view === 'needs_you'} />
                 </React.Suspense>
             ) : null}
         />

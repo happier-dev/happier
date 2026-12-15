@@ -160,7 +160,8 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     }, [openSession, ownerMetadata, props.serverId, session]);
 
     return (
-        <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={props.serverId} interaction={transcriptInteraction}>
+        // Its requests are answered in Inbox → Needs you, which then moves on to the next item.
+        <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={props.serverId} interaction={transcriptInteraction} answerSurface="needs_you">
         <View testID={`inbox.session_attention.${session.id}`}>
             <InboxSessionAttentionHeader
                 session={session}

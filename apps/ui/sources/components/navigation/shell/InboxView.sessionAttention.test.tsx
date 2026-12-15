@@ -11,6 +11,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import type { StorageState } from '@/sync/store/types';
 import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
+import { markSessionAttentionSettled, markSessionPendingAnswer, registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 
 
@@ -205,16 +206,20 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/track/tracking', () => ({ tracking: null }));
-// The sync runtime is the network boundary: a visible Session row demands its content through it.
+// The sync runtime is the network boundary: a visible Session row demands its content through it, and the
+// Session open beside the list hydrates through it (left pending here).
 vi.mock('@/sync/sync', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/sync')>(),
-    sync: { hydrateSessionListRows: vi.fn(async () => undefined) },
+    sync: { hydrateSessionListRows: vi.fn(async () => undefined), ensureSessionVisibleForMessageRoute: vi.fn(() => new Promise(() => {})) },
 }));
+// `SessionView` is the one Session renderer, with its own tests; the detail beside the list only has to hold it.
+vi.mock('@/components/sessions/shell/SessionView', () => ({ SessionView: () => React.createElement('SessionView') }));
 
 // Load the source dependency closure outside the interaction tests' timeout budget. The list body is a
 // lazy chunk of the view, so its closure loads here too instead of inside the first rendered case.
 await import('./InboxView');
 await import('@/components/inbox/InboxContent');
+await import('@/components/inbox/detail/InboxItemDetail');
 
 describe('InboxView session attention', () => {
     beforeEach(() => {
@@ -321,6 +326,21 @@ describe('InboxView session attention', () => {
         await screen.update(<AppPaneProvider><InboxView focusedItem={focusedItem} /></AppPaneProvider>);
         await renderer.act(async () => screen.findHostByTestId('inbox.layout')!.props.onLayout({ nativeEvent: { layout: { width: 1384, height: 800 } } }));
         expect(screen.findHostByTestId(header)?.props['aria-current']).toBe('page');
+        // Needs you moves on after an answer in the item open beside its list (whose transcript names no
+        // surface: the marker every answer calls) and after its Settle.
+        await renderer.act(async () => { await vi.dynamicImportSettled(); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('inbox.detail')).not.toBeNull());
+        const next = vi.fn(async () => ({ status: 'opened' as const }));
+        const unregister = registerPendingNavigationRuntime(next);
+        try {
+            const paneSession = { serverId: 'server-a', sessionId: 'session-1' };
+            await renderer.act(async () => { markSessionPendingAnswer(paneSession, 'pane-request'); });
+            expect(next).toHaveBeenCalledTimes(1);
+            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession });
+            await renderer.act(async () => { markSessionAttentionSettled(paneSession); });
+            expect(next).toHaveBeenCalledTimes(2);
+            expect(next).toHaveBeenLastCalledWith({ excluding: paneSession });
+        } finally { unregister(); }
     });
 
     describe('moving through the list with the arrow keys', () => {

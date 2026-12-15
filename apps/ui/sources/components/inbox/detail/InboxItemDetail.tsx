@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
+import { useNeedsYouPaneSession } from '@/activity/source/pendingNavigationRuntime';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -72,6 +73,8 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     onClose: () => void;
     /** False when the item is not Inbox work here (a Board's ordinary card): nothing was answered to report. */
     resolvedReceipt?: boolean;
+    /** True in Inbox → Needs you, which moves on to its next item after an answer or Settle here. */
+    needsYou?: boolean;
   }>,
 ) {
   const router = useRouter();
@@ -121,7 +124,10 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   useStackHeaderActionsPublisher(scopeKey, renderControls);
   const controlsInHeader = useStackHeaderActionsClaimed(scopeKey);
   const focusKey = `${focus.kind}:${focus.serverId}:${focus.id}:${focus.kind === 'workflow_run' ? focus.invocationId ?? '' : focus.kind === 'discussion' ? focus.messageId : ''}`;
-  const primaryFocusRef = usePrimaryFocusReturn(focusKey, useLayoutPresentationActive());
+  const presented = useLayoutPresentationActive();
+  const primaryFocusRef = usePrimaryFocusReturn(focusKey, presented);
+  useNeedsYouPaneSession(props.needsYou === true && presented && focus.kind === 'session'
+    ? { serverId: focus.serverId, sessionId: focus.id } : null);
 
   return (
     <View testID="inbox.detail" style={styles.root}>

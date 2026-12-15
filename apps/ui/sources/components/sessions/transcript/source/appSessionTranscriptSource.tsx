@@ -40,6 +40,7 @@ import { deriveReadOnlyTranscriptInteraction } from '../forkContext/deriveReadOn
 import { SessionTranscriptSourceProvider, TranscriptVisualContextProvider, useSessionTranscriptSource } from './SessionTranscriptSourceContext';
 export { useTranscriptVisualContext } from './SessionTranscriptSourceContext';
 import type { SessionTranscriptSource, TranscriptHistoryState } from './types';
+import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRuntime';
 import type { SessionMessagesWindowState } from '@/sync/runtime/sessionMessagesWindowState';
 import { createAppSessionTranscriptActions } from './appSessionTranscriptActions';
 import { TranscriptNicknameReferences } from '../references/TranscriptNicknameReferences';
@@ -469,11 +470,12 @@ type AppSourceProviderProps = Readonly<{
     navigation?: 'app' | 'none';
     /** A Run's transcript: nobody restarts the Session it runs in, whatever that Session is. */
     sessionRestart?: 'unavailable';
+    answerSurface?: PendingAnswerSurface;
     children: React.ReactNode;
 }>;
 
 export function AppSessionTranscriptSourceProvider(props: AppSourceProviderProps) {
-    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}`} {...props} />;
+    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}`} {...props} />;
 }
 
 /** Fork ancestry changes the dataset authority, while read-only snapshots retain their own source. */
@@ -553,6 +555,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
             kind: 'app', sessionId, serverId,
             ...createAppSessionTranscriptReads(sessionId, serverId),
             ...(props.sessionRestart ? { useSessionRestart: () => props.sessionRestart } : {}),
+            ...(props.answerSurface ? { answerSurface: props.answerSurface } : {}),
             useInteraction: () => {
                 const supplied = React.useSyncExternalStore(subscribe, () => interaction, () => interaction);
                 const current = useSessionInteractionSource(sessionId, serverId);

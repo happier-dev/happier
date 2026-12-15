@@ -273,9 +273,14 @@ describe('Next focus across workspace navigation updates', () => {
             expect(screen.findHostByTestId('ask-user-question.submit')?.props.disabled).toBe(false);
             await screen.pressByTestIdAsync('ask-user-question.submit');
             expect(responses).toHaveLength(1);
-            // Successful answers use the same Inbox queue without requiring a second Next press.
+            // The answer keeps the page where it was given and offers Next beside the composer.
             await screen.update(tree());
+            await waitForHomeGovernance(() => expect(screen.findByTestId('pending-navigation-composer')).not.toBeNull());
+            await React.act(async () => { await vi.dynamicImportSettled(); });
+            expect(routes).toEqual([`/session/first?serverId=${encodeURIComponent(serverId)}`]);
+            await screen.pressByTestIdAsync('pending-navigation-composer');
             await waitForHomeGovernance(() => expect(routes.at(-1)).toBe(`/session/second?serverId=${encodeURIComponent(serverId)}`));
+            expect(routes).toHaveLength(2);
             currentId = 'second';
             focusedControl = 'app-rail:search';
             await screen.update(tree());

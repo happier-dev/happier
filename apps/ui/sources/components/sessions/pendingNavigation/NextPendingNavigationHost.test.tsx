@@ -59,7 +59,7 @@ afterEach(async () => {
 });
 
 describe('mounted app-shell Next navigation', () => {
-    it('advances an answered request to the failed operation dialog, whose seen row then leaves the Inbox empty', async () => {
+    it('opens the failed operation dialog from Next after an answer, whose seen row then leaves the Inbox empty', async () => {
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
         const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
         const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
@@ -77,7 +77,11 @@ describe('mounted app-shell Next navigation', () => {
             await renderScreen(<ModalProvider><Observe /><KeyboardShortcutProvider handlers={{}}>
                 <NextPendingNavigationHost />
             </KeyboardShortcutProvider></ModalProvider>);
-            await act(async () => { markSessionPendingAnswer({ serverId, sessionId: 'answered' }, 'write'); });
+            const answered = { serverId, sessionId: 'answered' };
+            await act(async () => { markSessionPendingAnswer(answered, 'write'); });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(modals.some(modal => modal.visible)).toBe(false);
+            await act(async () => { void invokeNextPendingRequest({ excluding: answered }); });
             await waitForHomeGovernance(() => expect(modals.some(modal => modal.visible)).toBe(true));
             await act(async () => { await vi.dynamicImportSettled(); });
             expect(modals).toMatchObject([{ type: 'custom', props: { serverId, operationId: 'failed-create' } }]);

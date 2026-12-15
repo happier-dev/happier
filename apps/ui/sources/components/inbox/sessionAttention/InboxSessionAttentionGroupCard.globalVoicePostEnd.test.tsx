@@ -25,6 +25,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
+import { registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
 import { InboxSessionAttentionGroupCard } from './InboxSessionAttentionGroupCard';
 import { CollectionSessionRequestPeekBody } from '@/components/ui/lists/collection/CollectionSessionRequestPeekBody';
 import { Text } from '@/components/ui/text/Text';
@@ -598,7 +599,13 @@ describe('global Voice post-End permission custody', () => {
                 `/session/${SESSION_ID}?serverId=${serverIdA}`,
             );
 
-            await screen.pressByTestIdAsync(actionTestId);
+            // Inbox → Needs you moves on to its next item after the answer.
+            const next = vi.fn(async () => ({ status: 'opened' as const }));
+            const unregister = registerPendingNavigationRuntime(next);
+            try {
+                await screen.pressByTestIdAsync(actionTestId);
+                await vi.waitFor(() => expect(next).toHaveBeenCalledWith({ excluding: { serverId: serverIdA, sessionId: SESSION_ID } }));
+            } finally { unregister(); }
 
             expect(screen.findByTestId('permission-footer.action-error')).toBeNull();
             expect(permissionRpc).toHaveBeenCalledTimes(1);

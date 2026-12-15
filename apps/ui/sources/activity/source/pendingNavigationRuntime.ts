@@ -2,7 +2,6 @@ import * as React from 'react';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionPendingNextOutput } from '@happier-dev/protocol/actions/actionSpecs';
-import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
 
 export type PendingNavigationResult = SessionPendingNextOutput;
 export type PendingNavigationUnavailableReason = NonNullable<Extract<PendingNavigationResult, { status: 'unavailable' }>['reason']>;
@@ -25,6 +24,7 @@ let landing: PendingNavigationLanding | null = null;
 let answered: Readonly<{ address: SessionAddress; requestId?: string; token: number }> | null = null;
 let nextToken = 1;
 let inboxEmptyFocusRequest = 0;
+let needsYouPane: SessionAddress | null = null;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -78,22 +78,43 @@ export function markPendingNavigationTranscriptReady(expected: PendingNavigation
     emit();
 }
 
-export function markSessionPendingAnswer(address: SessionAddress, requestId: string): void {
+/** Inbox → Needs you, the one surface whose answers move on to its next item. */
+export type PendingAnswerSurface = 'needs_you';
+
+/** The Session open in the presented Needs you detail pane; its answers and Settle move on like the list's. */
+export function useNeedsYouPaneSession(address: SessionAddress | null): void {
+    const serverId = address?.serverId;
+    const sessionId = address?.sessionId;
+    React.useEffect(() => {
+        if (serverId === undefined || sessionId === undefined) return;
+        const pane = { serverId, sessionId };
+        needsYouPane = pane;
+        return () => { if (needsYouPane === pane) needsYouPane = null; };
+    }, [serverId, sessionId]);
+}
+
+/**
+ * Inbox → Needs you moves on to its next item after an answer or Settle there. Anywhere else the
+ * person stays where they were and the Next capsule is offered above the composer.
+ */
+function movesOnFrom(address: SessionAddress, surface: PendingAnswerSurface | undefined): boolean {
+    return surface === 'needs_you' || (needsYouPane !== null && areSessionAddressesEqual(address, needsYouPane));
+}
+
+export function markSessionPendingAnswer(address: SessionAddress, requestId: string, surface?: PendingAnswerSurface): void {
     if (landing !== null && landing.requestId === requestId && areSessionAddressesEqual(address, landing.address)) {
         landing = null;
     }
     answered = { address, requestId, token: nextToken++ };
     emit();
-    void invokeNextPendingRequest({ excluding: address });
+    if (movesOnFrom(address, surface)) void invokeNextPendingRequest({ excluding: address });
 }
 
-/** A successful explicit Settle advances the focused Session through the same Inbox queue. */
 export function markSessionAttentionSettled(address: SessionAddress): void {
     if (landing && areSessionAddressesEqual(address, landing.address)) landing = null;
     answered = { address, token: nextToken++ };
     emit();
-    const focused = getFocusedSessionAddress();
-    if (focused && areSessionAddressesEqual(focused, address)) void invokeNextPendingRequest({ excluding: address });
+    if (movesOnFrom(address, undefined)) void invokeNextPendingRequest({ excluding: address });
 }
 
 export function clearPendingNavigationState(serverId?: string): void {
