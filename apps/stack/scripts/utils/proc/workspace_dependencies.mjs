@@ -19,3 +19,25 @@ export function collectInternalWorkspaceDependencyNames(
   }
   return Array.from(names);
 }
+
+/** @param {string} text */
+export function extractLocalImportSpecifiersFromJs(text) {
+  const source = String(text ?? '');
+  const out = new Set();
+  const bareImport = /^\s*import\s+["'](\.\/[^"']+|\.\.\/[^"']+)["']/gm;
+  for (;;) {
+    const match = bareImport.exec(source);
+    if (!match) break;
+    const specifier = String(match[1] ?? '').trim();
+    if (specifier) out.add(specifier);
+  }
+
+  const fromImport = /^\s*(?:import|export)\b[\s\w{},*]*?\bfrom\s+["'](\.\/[^"']+|\.\.\/[^"']+)["']/gm;
+  for (;;) {
+    const match = fromImport.exec(source);
+    if (!match) break;
+    const specifier = String(match[1] ?? '').trim();
+    if (specifier) out.add(specifier);
+  }
+  return [...out];
+}

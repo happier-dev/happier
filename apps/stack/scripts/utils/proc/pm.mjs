@@ -17,6 +17,7 @@ import {
 import { resolveInstalledPath, resolveInstalledCliRoot } from '../paths/runtime.mjs';
 import { expandHome } from '../paths/canonical_home.mjs';
 import { withCliDistBuildLock } from './cliDistBuildLock.mjs';
+import { extractLocalImportSpecifiersFromJs } from './workspace_dependencies.mjs';
 import { withDependencyRefresh } from './dependency_refresh.mjs';
 import { probeCliDistRuntimeImport, readCliDistIntegrity } from '../cli/cliDistIntegrity.mjs';
 import { resolveHappyCliRuntimeInputPaths } from './cli_runtime_inputs.mjs';
@@ -50,34 +51,6 @@ function applyStackInfraProcessKind(env) {
   return (effectiveEnv.HAPPIER_STACK_ENV_FILE ?? '').toString().trim()
     ? { ...effectiveEnv, HAPPIER_STACK_PROCESS_KIND: 'infra' }
     : effectiveEnv;
-}
-
-function extractLocalImportSpecifiersFromJs(text) {
-  const src = String(text ?? '');
-  const out = new Set();
-
-  // import './x.mjs'
-  const reBareImport = /^\s*import\s+["'](\.\/[^"']+|\.\.\/[^"']+)["']/gm;
-  for (;;) {
-    const match = reBareImport.exec(src);
-    if (!match) break;
-    const spec = String(match[1] ?? '').trim();
-    if (!spec) continue;
-    out.add(spec);
-  }
-
-  // import x from './x.mjs'
-  // export * from './x.mjs'
-  const reFromImport = /^\s*(?:import|export)\b[\s\w{},*]*?\bfrom\s+["'](\.\/[^"']+|\.\.\/[^"']+)["']/gm;
-  for (;;) {
-    const match = reFromImport.exec(src);
-    if (!match) break;
-    const spec = String(match[1] ?? '').trim();
-    if (!spec) continue;
-    out.add(spec);
-  }
-
-  return Array.from(out);
 }
 
 async function assertNoMissingLocalImports({ distDir, entryPath, label = 'dist build' }) {

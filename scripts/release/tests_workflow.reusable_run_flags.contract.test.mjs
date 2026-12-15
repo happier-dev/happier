@@ -474,24 +474,47 @@ test('ordinary protected pushes cover complete source while hotfixes always prov
   }
 });
 
-test('hotfix production smoke runs only builds whose inputs changed', async () => {
+test('hotfix production smoke runs only builds whose inputs changed', async (t) => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
   const { ci_plan: planner, 'build-smoke': job } = workflow.jobs;
   const filters = YAML.parse(planner.steps.find((step) => step.id === 'changes').with.filters);
   const github = { event_name: 'push', ref_name: 'hotfix/example' };
   const builds = ['hstack-build', 'ui-web-build', 'website-build', 'docs-build'];
   const scratch = mkdtempSync(join(tmpdir(), 'ci-build-smoke-selection-'));
+  const runStep = (step, env, inputs, event, steps) => {
+    const outputFile = join(scratch, 'github-output');
+    writeFileSync(outputFile, '');
+    const result = spawnSync('bash', ['-e', '-c', step.run], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        ...Object.fromEntries(Object.entries(step.env).map(([key, value]) => [
+          key, String(evaluate(value, inputs, {}, event, steps)),
+        ])),
+        ...env,
+        GITHUB_OUTPUT: outputFile,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return { outputs: Object.fromEntries(readFileSync(outputFile, 'utf8').trim().split('\n').map((line) => line.split('='))) };
+  };
   try {
     for (const [path, expected, options = {}] of [
       ['apps/cli/src/index.ts', []],
       ['apps/website/src/page.tsx', ['website-build']],
       ['apps/docs/content/docs/start.mdx', ['docs-build']],
       ['apps/ui/app.config.js', ['ui-web-build']],
+      ['apps/ui/sources/keyboard/commands.ts', ['ui-web-build', 'docs-build']],
+      ['apps/ui/sources/sync/domains/settings/registry/account/accountKeyboardShortcutSettingDefinitions.ts', ['ui-web-build', 'docs-build']],
+      ['apps/stack/scripts/utils/proc/pm.mjs', ['hstack-build', 'ui-web-build'], { native: true }],
+      ['apps/stack/scripts/utils/proc/dependency_refresh.mjs', ['hstack-build', 'ui-web-build'], { native: true }],
+      ['apps/ui/src-tauri/tauri.conf.json', ['ui-web-build'], { native: false }],
       ['apps/stack/scripts/self_host.mjs', ['hstack-build']],
       ['apps/website/src/data/downloads.json', ['website-build', 'docs-build']],
-      ['packages/transfers/src/index.ts', ['hstack-build', 'ui-web-build'], { ui: true, stack: true }],
+      ['packages/transfers/src/index.ts', ['ui-web-build'], { native: true }],
       ['yarn.lock', builds],
-      ['new-build-tool.js', builds, { all: true }],
+      ['new-build-tool.js', builds, { native: true }],
       ['apps/cli/src/index.ts', builds, { normalPush: true }],
       ['apps/cli/src/index.ts', builds, { pullRequest: true }],
       ['apps/cli/src/index.ts', builds, { explicit: true }],
@@ -502,20 +525,15 @@ test('hotfix production smoke runs only builds whose inputs changed', async () =
       const outputs = Object.fromEntries(Object.entries(filters).map(([name, globs]) => [
         name, String(globs.some((glob) => matchesGlob(path, glob))),
       ]));
-      const steps = { changes: { outputs }, unmatched: { outputs: {
-        all: String(Boolean(options.all)), stack: String(Boolean(options.stack)), ui: String(Boolean(options.ui)),
-      } } };
-      for (const step of planner.steps.filter((step) => step.id === 'build_smoke')) {
-        const outputFile = join(scratch, 'github-output');
-        writeFileSync(outputFile, '');
-        const env = Object.fromEntries(Object.entries(step.env).map(([key, value]) => [
-          key, String(evaluate(value, inputs, {}, event, steps)),
-        ]));
-        const selection = spawnSync('bash', ['-e', '-c', step.run], {
-          env: { ...process.env, ...env, GITHUB_OUTPUT: outputFile }, encoding: 'utf8',
-        });
-        assert.equal(selection.status, 0, selection.stderr);
-        steps[step.id] = { outputs: Object.fromEntries(readFileSync(outputFile, 'utf8').trim().split('\n').map((line) => line.split('='))) };
+      for (const [name, matches] of Object.entries(outputs)) {
+        outputs[`${name}_files`] = JSON.stringify(matches === 'true' ? [path] : []);
+      }
+      const steps = { changes: { outputs }, unmatched: { outputs: {} } };
+      for (const id of ['unmatched', 'build_smoke', 'pre_release']) {
+        const step = planner.steps.find((step) => step.id === id);
+        if (!step.if || evaluate(step.if, inputs, {}, event, steps)) {
+          steps[id] = runStep(step, { EVENT_NAME: event.event_name }, inputs, event, steps);
+        }
       }
       const needs = { ci_plan: { outputs: Object.fromEntries(Object.entries(planner.outputs)
         .filter(([name]) => name === 'run_build_smoke' || name.startsWith('build_smoke_'))
@@ -523,7 +541,12 @@ test('hotfix production smoke runs only builds whose inputs changed', async () =
       const selected = evaluate(job.if, inputs, needs, event)
         ? job.steps.filter((step) => builds.includes(step.id) && (!step.if || evaluate(step.if, inputs, needs, event))).map((step) => step.id)
         : [];
-      assert.deepEqual(selected, expected, path);
+      await t.test(path, () => {
+        assert.deepEqual(
+          [selected, options.native === undefined ? undefined : steps.pre_release.outputs.run_mobile_native],
+          [expected, options.native === undefined ? undefined : String(options.native)],
+        );
+      });
       if (!selected.length) continue;
       const verdict = job.steps.at(-1);
       const outcomes = Object.fromEntries(builds.map((id) => [id, { outcome: selected.includes(id) ? 'success' : 'skipped' }]));

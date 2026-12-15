@@ -3,11 +3,12 @@
 
 import { appendFile, readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
-import { collectInternalWorkspaceDependencyNames } from '../../apps/stack/scripts/utils/proc/workspace_dependencies.mjs';
+import { KEYBOARD_REFERENCE_INPUTS } from '../../apps/docs/scripts/generateKeyboardReference.mjs';
+import { collectInternalWorkspaceDependencyNames, extractLocalImportSpecifiersFromJs } from '../../apps/stack/scripts/utils/proc/workspace_dependencies.mjs';
 import { buildReleaseNotesBundle } from '../pipeline/release/release-notes/project-release-notes.mjs';
 import { DEFAULT_RELEASE_CI_LANES, verifyCanonicalCiEvidence } from '../pipeline/release/verify-existing-ci.mjs';
 
@@ -241,6 +242,20 @@ async function loadWorkspaceManifests(repoRoot) {
   }));
 }
 
+/** @param {string} repoRoot */
+async function loadUiWorkspaceBuildInputs(repoRoot) {
+  // The UI builder's lazily loaded workspace implementation is already
+  // covered by the workflow's shared scripts/workspaces filter.
+  const pending = new Set([resolve(repoRoot, 'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs')]);
+  for (const file of pending) {
+    const source = await readFile(file, 'utf8');
+    for (const specifier of extractLocalImportSpecifiersFromJs(source)) {
+      pending.add(resolve(dirname(file), specifier));
+    }
+  }
+  return new Set([...pending].map((file) => relative(repoRoot, file).split(sep).join('/')));
+}
+
 /** @param {string | undefined} raw @param {string} label */
 function parsePathList(raw, label) {
   if (!raw) return [];
@@ -269,11 +284,21 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const classifiedPaths = Object.entries(env)
     .filter(([key]) => key.startsWith('CLASSIFIED_PATHS_'))
     .flatMap(([key, raw]) => parsePathList(raw, key));
-  const unmatchedPaths = findUnmatchedSourcePaths({ changedPaths, classifiedPaths, documentationPaths });
-  const workspaceImpacts = resolveWorkspaceSourceImpacts({
+  const repoRoot = process.cwd();
+  const [manifests, uiWorkspaceBuildInputs] = await Promise.all([
+    loadWorkspaceManifests(repoRoot), loadUiWorkspaceBuildInputs(repoRoot),
+  ]);
+  const keyboardReferenceInputs = new Set(
+    Object.values(KEYBOARD_REFERENCE_INPUTS).map((file) => relative(repoRoot, file).split(sep).join('/')),
+  );
+  const changedUiWorkspaceBuildInputs = changedPaths.filter((path) => uiWorkspaceBuildInputs.has(path));
+  const changedKeyboardReferenceInputs = changedPaths.filter((path) => keyboardReferenceInputs.has(path));
+  const unmatchedPaths = findUnmatchedSourcePaths({
     changedPaths,
-    manifests: await loadWorkspaceManifests(process.cwd()),
+    classifiedPaths: [...classifiedPaths, ...changedUiWorkspaceBuildInputs, ...changedKeyboardReferenceInputs],
+    documentationPaths,
   });
+  const workspaceImpacts = resolveWorkspaceSourceImpacts({ changedPaths, manifests });
   const failClosedPaths = [...new Set([
     ...unmatchedPaths,
     ...workspaceImpacts.unknownWorkspacePaths,
@@ -281,6 +306,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const output = [
     `all=${failClosedPaths.length > 0}`,
     `ui=${workspaceImpacts.ui}`,
+    `ui_workspace_build=${changedUiWorkspaceBuildInputs.length > 0}`,
+    `docs_keyboard_reference=${changedKeyboardReferenceInputs.length > 0}`,
     `server=${workspaceImpacts.server}`,
     `cli=${workspaceImpacts.cli}`,
     `stack=${workspaceImpacts.stack}`,

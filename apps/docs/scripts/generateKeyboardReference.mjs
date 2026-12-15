@@ -19,11 +19,13 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..');
-const COMMANDS = join(REPO, 'apps', 'ui', 'sources', 'keyboard', 'commands.ts');
-const SETTINGS = join(
-  REPO, 'apps', 'ui', 'sources', 'sync', 'domains', 'settings', 'registry', 'account',
-  'accountKeyboardShortcutSettingDefinitions.ts',
-);
+export const KEYBOARD_REFERENCE_INPUTS = Object.freeze({
+  commandsPath: join(REPO, 'apps', 'ui', 'sources', 'keyboard', 'commands.ts'),
+  settingsPath: join(
+    REPO, 'apps', 'ui', 'sources', 'sync', 'domains', 'settings', 'registry', 'account',
+    'accountKeyboardShortcutSettingDefinitions.ts',
+  ),
+});
 export const OUTPUT_PATH = join(HERE, '..', 'content', 'docs', 'apps', 'keyboard-shortcuts.mdx');
 
 /**
@@ -133,8 +135,8 @@ function formatBindings(bindings) {
 }
 
 export async function renderKeyboardReferenceMarkdown({
-  commandsPath = COMMANDS,
-  settingsPath = SETTINGS,
+  commandsPath = KEYBOARD_REFERENCE_INPUTS.commandsPath,
+  settingsPath = KEYBOARD_REFERENCE_INPUTS.settingsPath,
 } = {}) {
   const commands = parseKeyboardCommands(readFileSync(commandsPath, 'utf8'));
   const settings = readFileSync(settingsPath, 'utf8');

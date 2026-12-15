@@ -367,7 +367,6 @@ jobs:
               - 'apps/server/sources/app/api/utils/apiRateLimitCatalog.ts'
               - 'apps/server/sources/app/features/catalog/featureEnvSchema.ts'
               - 'apps/ui/sources/agents/providers/**'
-              - 'apps/ui/sources/keyboard/commands.ts'
               - 'apps/ui/sources/sync/domains/features/registry/uiFeatureRegistry.ts'
               - 'apps/ui/sources/text/translations/en.ts'
               - 'packages/agents/**'
@@ -475,9 +474,9 @@ jobs:
         env:
           ALL_BUILDS: ${{ (inputs.select_jobs_explicitly && inputs.run_build_smoke) || (!inputs.select_jobs_explicitly && (steps.unmatched.outputs.all == 'true' || (github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || ((github.event_name != 'push' || !startsWith(github.ref_name, 'hotfix/')) && steps.changes.outputs.changed == 'true') || steps.changes.outputs.all == 'true' || steps.changes.outputs.build_smoke_shared == 'true')) }}
           HSTACK: ${{ steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' || steps.changes.outputs.build_smoke_hstack == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
-          UI_WEB: ${{ steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
+          UI_WEB: ${{ steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' || steps.unmatched.outputs.ui_workspace_build == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
           WEBSITE: ${{ steps.changes.outputs.build_smoke_website == 'true' }}
-          DOCS: ${{ steps.changes.outputs.build_smoke_docs == 'true' }}
+          DOCS: ${{ steps.changes.outputs.build_smoke_docs == 'true' || steps.unmatched.outputs.docs_keyboard_reference == 'true' }}
         run: |
           if [ "$ALL_BUILDS" = true ]; then
             HSTACK=true UI_WEB=true WEBSITE=true DOCS=true
@@ -509,7 +508,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
           WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}
-          SHARED_OR_UNKNOWN_INPUTS_CHANGED: ${{ steps.changes.outputs.all == 'true' || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.build_smoke_shared == 'true' }}
+          SHARED_OR_UNKNOWN_INPUTS_CHANGED: ${{ steps.changes.outputs.all == 'true' || steps.unmatched.outputs.all == 'true' || steps.unmatched.outputs.ui_workspace_build == 'true' || steps.changes.outputs.build_smoke_shared == 'true' }}
         run: node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
 
   process-identity-windows:

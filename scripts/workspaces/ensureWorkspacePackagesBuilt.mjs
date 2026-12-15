@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import { buildIntoTempThenReplace } from '../../apps/stack/scripts/utils/fs/atomic_dir_swap.mjs';
 import { withCliDistBuildLock } from '../../apps/stack/scripts/utils/proc/cliDistBuildLock.mjs';
-import { collectInternalWorkspaceDependencyNames } from '../../apps/stack/scripts/utils/proc/workspace_dependencies.mjs';
+import { collectInternalWorkspaceDependencyNames, extractLocalImportSpecifiersFromJs } from '../../apps/stack/scripts/utils/proc/workspace_dependencies.mjs';
 import { collectWorkspacePackageJsonPaths } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { coerceHappyMonorepoRootFromPath } from '../../apps/stack/scripts/utils/paths/paths.mjs';
 import { resolveYarnCommandInvocation } from './execYarnCommand.mjs';
@@ -63,27 +63,6 @@ function collectExpectedPackageFilesFromPackageJson(pkgJson) {
     const normalized = path.startsWith('./') ? path.slice(2) : path;
     return normalized === 'dist' || normalized.startsWith('dist/');
   });
-}
-
-function extractLocalImportSpecifiersFromJs(text) {
-  const source = String(text ?? '');
-  const out = new Set();
-  const bareImport = /^\s*import\s+["'](\.\/[^"']+|\.\.\/[^"']+)["']/gm;
-  for (;;) {
-    const match = bareImport.exec(source);
-    if (!match) break;
-    const specifier = String(match[1] ?? '').trim();
-    if (specifier) out.add(specifier);
-  }
-
-  const fromImport = /^\s*(?:import|export)\b[\s\w{},*]*?\bfrom\s+["'](\.\/[^"']+|\.\.\/[^"']+)["']/gm;
-  for (;;) {
-    const match = fromImport.exec(source);
-    if (!match) break;
-    const specifier = String(match[1] ?? '').trim();
-    if (specifier) out.add(specifier);
-  }
-  return [...out];
 }
 
 async function assertNoMissingLocalImports({ distDir, entryPath, label = 'dist build' }) {
