@@ -511,7 +511,10 @@ async function finalizeAdmittedCommit({
           if (staleProducts.length) return { gate: refusal('runtime generated outputs',
             staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
           const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
-          runtime = { entries, bundled, bundledInputs, inline, dto: projections.dto,
+          // Only the renderer's own changes can authorize an exact checkout
+          // update. Packet-supplied paths retain ordinary deletion protection.
+          for (const path of packetPaths) changed.delete(path);
+          runtime = { entries, bundled, bundledInputs, inline, dto: projections.dto, renderedPaths: changed,
             inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
           if (entries.length) reportCommitPublicationSegment('runtime-generated', {
@@ -617,7 +620,9 @@ async function finalizeAdmittedCommit({
         throw error;
       }
     }
-    return { commit, head, tree, ...(importFindings?.length ? { importFindings: [...new Set(importFindings)] } : {}) };
+    return { commit, head, tree,
+      ...(prepared.runtime?.renderedPaths.size ? { renderedPaths: prepared.runtime.renderedPaths } : {}),
+      ...(importFindings?.length ? { importFindings: [...new Set(importFindings)] } : {}) };
   };
 
   let result;

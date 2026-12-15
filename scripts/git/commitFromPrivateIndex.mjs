@@ -116,7 +116,7 @@ function duplicatesNewInsertion(dirty, update, readParent) {
   return false;
 }
 
-function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths } = {}) {
+function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, renderedPaths } = {}) {
   const git = gitAt(cwd, env);
   const sharedEnv = { ...env };
   delete sharedEnv.GIT_INDEX_FILE;
@@ -200,6 +200,13 @@ function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths } = {}) {
       hasMissingAddition = /^new file mode /m.test(landed) || missingHunks.some(hunk => hunk.newCount > 0);
       const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit =>
         oldStart(edit) <= hunk.newLine && hunk.newLine <= oldStart(edit) + edit.oldCount));
+      // Only a gate-rendered replacement can remove rows from an untouched
+      // projection. Never infer ownership from a generated-looking filename.
+      if (remainingDeletions.length && renderedPaths?.has(name) && !nonTextChange.test(landed)
+        && !diff(parent, before, name) && !staged()) {
+        applyProvenUpdate(patch(parent, commit, name), commit);
+        continue;
+      }
       // A reversal can remove text another lane still owns even if a previous
       // commit inadvertently made those bytes identical to the Git pre-image.
       if (/^deleted file mode /m.test(landed) || remainingDeletions.length) {
@@ -463,10 +470,11 @@ export async function commitFromPrivateIndex({
     if (partial) tooling.reportCommitGateCandidate(result, dry);
     if (dry) return commit;
     console.error(`Committed ${commit}`);
-    await reconcilePublishedCheckout(cwd, env, commit, partial
-      ? { exactTree: process.env.P03_CP_EXACT_PREIMAGE === '1' }
-      : { patchPaths: patchFile ? new Set(committed) : undefined }
-    ).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
+    await reconcilePublishedCheckout(cwd, env, commit, {
+      exactTree: partial && process.env.P03_CP_EXACT_PREIMAGE === '1',
+      patchPaths: patchFile ? new Set(committed) : undefined,
+      renderedPaths: result.renderedPaths,
+    }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
     try {
       if (partial && process.env.P03_COMMIT_KICK?.trim()) {

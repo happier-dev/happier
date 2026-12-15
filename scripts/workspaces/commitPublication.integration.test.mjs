@@ -177,7 +177,7 @@ const actionFamiliesOutputs = [
   'packages/protocol/src/actions/actionRpcRegistrations.generated.ts',
 ];
 
-for (const outcome of ['passes', 'authored syntax fails', 'generated syntax fails', 'generator fails', 'publishing is interrupted', 'unrelated parent change', 'renderer input change']) {
+for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fails', 'generated syntax fails', 'generator fails', 'publishing is interrupted', 'unrelated parent change', 'renderer input change']) {
   test('local runtime projections when ' + outcome, async t => {
     allowFixtureCapture(t);
     const policy = 'packages/protocol/src/actions/actionSpecs.ts';
@@ -189,12 +189,15 @@ for (const outcome of ['passes', 'authored syntax fails', 'generated syntax fail
     const toolchainInput = 'packages/protocol/src/plugins/publicToolchainFactsV1.ts';
     const catalogWriter = 'packages/plugin-sdk/scripts/projectCatalogMetadata.mjs';
     const browserWriter = 'packages/plugin-sdk/scripts/apiSurfaceCli.mjs';
+    const removing = outcome === 'renderer removes a row';
+    const current = 'export const actionId = "fixture.added";\n';
+    const previous = removing ? current + 'export const retired = true;\n' : 'export const actionId = "fixture.old";\n';
     const { repo, git, base, commit } = fixture(t, {
       [policy]: 'export const safety = "safe";\n',
       [approval]: 'export const autoApprovedNames = ["fixture"];\n',
       [authored]: 'export const originalName = 1;\n',
       [browser]: "export { originalName } from './machineSetup.js';\n",
-      ...Object.fromEntries(actionFamiliesOutputs.map(path => [path, 'export const actionId = "fixture.old";\n'])),
+      ...Object.fromEntries(actionFamiliesOutputs.map(path => [path, previous])),
       [actionFamiliesWriter]: `
         import { readFileSync } from 'node:fs';
         import { fileURLToPath } from 'node:url';
@@ -243,6 +246,30 @@ for (const outcome of ['passes', 'authored syntax fails', 'generated syntax fail
       'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     });
     const ref = 'refs/heads/v0.3';
+    if (removing) {
+      const [clean, dirty, supplied] = actionFamiliesOutputs;
+      git('branch', '-m', 'v0.3');
+      commit(policy, 'export const safety = "require_approval";\n');
+      commit(supplied, current);
+      const patchFile = join(repo, '.git', 'source.patch');
+      const messageFile = join(repo, '.git', 'message');
+      writeFileSync(patchFile, git('diff', '--cached', base) + '\n');
+      writeFileSync(messageFile, 'fix: remove retired Action\n\nLane: FIXTURE\n');
+      git('read-tree', base);
+      writeFileSync(join(repo, supplied), previous);
+      const draft = previous + 'export const draft = true;\n';
+      writeFileSync(join(repo, dirty), draft);
+      const { commitFromPrivateIndex } = await import('../git/commitFromPrivateIndex.mjs');
+      const landed = await commitFromPrivateIndex({ cwd: repo, patchFile, messageFile, laneBase: base });
+      for (const path of actionFamiliesOutputs) {
+        assert.equal(git('show', landed + ':' + path), current.trim());
+        assert.equal(git('show', ':' + path), current.trim());
+      }
+      assert.equal(readFileSync(join(repo, dirty), 'utf8'), draft);
+      assert.equal(readFileSync(join(repo, supplied), 'utf8'), previous);
+      assert.equal(readFileSync(join(repo, clean), 'utf8'), current);
+      return;
+    }
     git('update-ref', ref, base);
     const safety = outcome === 'generator fails' || outcome === 'authored syntax fails' ? 'unrenderable'
       : outcome === 'generated syntax fails' ? 'malformed' : 'require_approval';
