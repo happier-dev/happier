@@ -4,7 +4,7 @@ import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js
 import { isRuntimeActionExecutorReal } from './surfaces.js';
 import { createActionExecutor } from './actionExecutor.js';
 import type { ActionExecutorDeps } from './executor/types.js';
-import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import type { ApprovalRequest, StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { createApprovalRequestArtifact } from '../approvals/creation.js';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '../approvals/approvalArtifactHeaderV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
@@ -178,6 +178,41 @@ describe('confidential secret-fill approval continuation', () => {
         { path: 'input.password', choice: { kind: 'once', value: 'chosen-password' } },
       ] }, { surface: 'ui', authority: 'present_user', serverId: 'home' }))
       .toEqual({ ok: true, result: { connected: true } });
+    expect(effects).toBe(1);
+  });
+
+  it('answers a settled private request with its recorded outcome and never runs it again', async () => {
+    let effects = 0;
+    const { executor, records } = harness({
+      listContributedActionDefinitions: () => [credentialDefinition],
+      // Private material acquisition and contributed code are genuine host boundaries.
+      confidentialActionInputs: async ({ continuation, execute }) =>
+        execute({ ...continuation.request, input: { label: 'Reviewed account', token: 'private-token' } }),
+      invokeContributedAction: async () => { effects++; return { ok: true, result: { connected: true } }; },
+    });
+    const input = { action: { pluginId: 'com.acme.credentials', localId: 'connect' }, input: { label: 'Reviewed account' } };
+    expect(await executor.execute('action.invoke', input, context)).toMatchObject({ ok: true,
+      result: { kind: 'approval_request_created' } });
+    const answer = (request: typeof input = input) => executor.continueConfidentialApprovalRequest({ v: 1, kind: 'action_inputs',
+      artifactId: 'approval', requestId: 'request', actionId: 'action.invoke', request, serverId: 'home', machineId: 'machine',
+      accountEncryptionMode: 'plain', choices: [{ path: 'input.token', choice: { kind: 'once', value: 'private-token' } }],
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home' });
+    expect(await answer()).toEqual({ ok: true, result: { connected: true } });
+    const settled = records.get('approval');
+    expect(settled).toMatchObject({ status: 'executed' });
+    expect(JSON.stringify(settled)).not.toContain('Reviewed account');
+    // The person's confirmation was lost, so the same answer arrives again.
+    expect(await answer()).toEqual({ ok: true, result: { connected: true } });
+    expect(await answer({ ...input, input: { label: 'Other account' } }))
+      .toEqual({ ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
+
+    // History settled before its input digest was kept.
+    const { requestInputDigest: _digest, ...undigested } = settled as StoredApprovalRequestV2;
+    records.set('approval', undigested);
+    expect(await answer()).toEqual({ ok: true, result: { connected: true } });
+    const { execution: _execution, decision: _decision, ...unrecorded } = undigested;
+    records.set('approval', { ...unrecorded, status: 'canceled' });
+    expect(await answer()).toEqual({ ok: false, errorCode: 'approval_not_open', error: 'approval_not_open' });
     expect(effects).toBe(1);
   });
 

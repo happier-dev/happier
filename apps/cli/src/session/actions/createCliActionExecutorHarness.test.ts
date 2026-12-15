@@ -367,8 +367,8 @@ it.each(['answer', 'target_exit', 'withdrawal_failure', 'withdrawal_conflict', '
       sessionId, machineId, caller: { kind: 'workflowRun', runId: 'detached-secret-run' },
     } });
     const { requestId } = reviewed.executionOriginV1;
-    const answer = () => harness.executor.continueConfidentialApprovalRequest({ v: 1, kind: 'action_inputs',
-      actionId: SECRET_REQUEST_ACTION_ID_V1, accountEncryptionMode: 'plain', artifactId, requestId, request: input,
+    const answer = (request = input) => harness.executor.continueConfidentialApprovalRequest({ v: 1, kind: 'action_inputs',
+      actionId: SECRET_REQUEST_ACTION_ID_V1, accountEncryptionMode: 'plain', artifactId, requestId, request,
       machineId, serverId: 'home', choices: [{ path: 'value', choice: { kind: 'once', value: 'workflow-secret-canary' } }],
     }, { surface: 'rpc', authority: 'present_user', serverId: 'home', serverIdentityId, runtimeAccountId: 'account' });
     if (mode === 'withdrawal_conflict') {
@@ -391,6 +391,14 @@ it.each(['answer', 'target_exit', 'withdrawal_failure', 'withdrawal_conflict', '
       await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
       expect(await readdir(root)).toHaveLength(1);
       expect(transcriptRegistrations).toBe(1);
+      // The confirmation can be lost after delivery; the same answer reads the recorded outcome and delivers nothing.
+      const writes = approvalWrites;
+      await expect(answer()).resolves.toMatchObject({ ok: true, result: { kind: 'delivered', variable: 'API_TOKEN' } });
+      await expect(answer({ ...input, purpose: 'Read another value' })).resolves
+        .toEqual({ ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
+      expect(await readdir(root)).toHaveLength(1);
+      expect(transcriptRegistrations).toBe(1);
+      expect(approvalWrites).toBe(writes);
       const completedReads = approvalReads;
       await expect(retire()).resolves.toBe(true);
       expect(await readdir(root)).toEqual([]);

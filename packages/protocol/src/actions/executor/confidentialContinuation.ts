@@ -1,7 +1,7 @@
 import { StoredApprovalRequestSchema, type ApprovalRequest, type StoredApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema, PrivateConfidentialContinuationV1Schema, type PrivateConfidentialContinuationV1, type PrivateSecretContinuationV1, type PrivateActionInputContinuationV1 } from '../../approvals/privateSecretContinuationV1.js';
 import { SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actionIds.js';
-import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { matchesApprovalRequestInput } from '../../approvals/approvalRequestTransition.js';
 import { isApiTokenGrantTargetMemberV1 } from '../../auth/apiTokenGrant.js';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from './approvalResults.js';
@@ -63,7 +63,7 @@ export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutor
       if (request.actionId !== continuation.actionId || origin.requestId !== continuation.requestId
         || (ctx.serverId && !isBoundHome(ctx.serverId))
         || (ctx.serverIdentityId && origin.serverIdentityId && ctx.serverIdentityId !== origin.serverIdentityId)
-        || !sameStrictJsonValue(request.actionArgs, continuation.request)
+        || !matchesApprovalRequestInput(request, continuation.request)
         || (!('kind' in continuation) && continuation.submit && !continuation.request.submit)) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
       }

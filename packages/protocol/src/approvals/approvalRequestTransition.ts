@@ -5,7 +5,7 @@ const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
-import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, settleApprovalExecutionOriginReplayInputsV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
@@ -91,6 +91,17 @@ export function settleApprovalRequestActionArgs(request: ApprovalRequest): unkno
     return spec.approvalPresentation.inputSchema ? spec.approvalPresentation.inputSchema.parse(review) : review;
   }
   return spec.projectObservationInput?.(request.actionArgs) ?? null;
+}
+
+/**
+ * Whether `input` is the one this request was admitted with. Settlement can drop the operands and keep
+ * their digest. Settled history from before that digest cannot be compared; it can no longer run either.
+ */
+export function matchesApprovalRequestInput(request: ApprovalRequest, input: unknown): boolean {
+  if (sameStrictJsonValue(request.actionArgs, input)) return true;
+  if (request.v !== 2 || isHistoricalPublishApprovalRequestV2(request) || !isSettled(request.status)) return false;
+  return request.requestInputDigest === undefined
+    || request.requestInputDigest === computeActionInputApprovalDigestV1(request.actionId, input);
 }
 
 /** The decision choice shares the existing terminal secret-projection contract. */
