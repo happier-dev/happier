@@ -111,13 +111,13 @@ async function main() {
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
       boardPositions.delete(board);
-      return { content: '', parser: {} };
+      return { headings: [] };
     }
     try {
       const stat = await file.stat();
       const last = boardPositions.get(board);
       if (!change?.rescan && !change?.replaced && last?.dev === stat.dev && last.ino === stat.ino
-        && stat.size === last.offset && stat.mtimeMs === last.mtimeMs && stat.ctimeMs === last.ctimeMs) return { content: '', parser: last.parser };
+        && stat.size === last.offset && stat.mtimeMs === last.mtimeMs && stat.ctimeMs === last.ctimeMs) return { headings: [] };
       const append = !change?.rescan && !change?.replaced && last?.dev === stat.dev && last.ino === stat.ino
         && last.endedLine && stat.size > last.offset;
       // Canonical posts and rotations replace the board. A growing, retained
@@ -137,9 +137,26 @@ async function main() {
       } else {
         bytes = await file.readFile();
       }
-      boardPositions.set(board, { dev: stat.dev, ino: stat.ino, offset: offset + bytes.length, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs,
-        endedLine: bytes.at(-1) === 10, parser });
-      return { content: bytes.toString('utf8'), parser };
+      // Only a complete, heading-first board is a reusable suffix: the heading
+      // also bounds the preceding post's affects tags. Appends drop this copy.
+      const position = { dev: stat.dev, ino: stat.ino, offset: offset + bytes.length, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs,
+        endedLine: bytes.at(-1) === 10, parser,
+        history: !append && bytes.subarray(0, 4).equals(Buffer.from('### ')) ? bytes : undefined };
+      boardPositions.set(board, position);
+      if (!append && last?.history && bytes.length > last.offset) {
+        const prefix = bytes.length - last.offset;
+        if (bytes[prefix - 1] === 10 && bytes.subarray(prefix).equals(last.history)) {
+          const content = bytes.toString('utf8', 0, prefix);
+          const state = {};
+          const headings = readBoardHeadings(content, state);
+          if (!state.fence && !state.comment) {
+            position.parser = last.parser;
+            return { content, headings };
+          }
+        }
+      }
+      const content = bytes.toString('utf8');
+      return { content, headings: readBoardHeadings(content, parser) };
     } finally { await file.close(); }
   }
   async function scan(initial, changed) {
@@ -193,8 +210,8 @@ async function main() {
     }
     for (const board of boards) {
       if (!initial && !changed.has(board)) continue;
-      const { content, parser } = await readBoard(board, changed?.get(board));
-      for (const { heading, sender, entries, kind } of readBoardHeadings(content, parser)) {
+      const { content, headings } = await readBoard(board, changed?.get(board));
+      for (const { heading, sender, entries, kind } of headings) {
         // Exact names only: a post that merely mentions a lane never reaches it.
         const addressed = (entry) => entry !== undefined && [...entry.names].some((name) => names.has(name));
         const broadcast = entries.some((entry) => entry.raw.toLowerCase() === 'all leads') && ['URGENT', 'RULING', 'HOLD'].includes(kind);

@@ -34,8 +34,8 @@ function start(t, fixture, extra = [], heartbeat = 10000, wakeOnBacklog = true, 
     child.once('error', reject);
     child.once('close', (code) => code === 0 ? resolve(stdout.trim().split('\n').filter(Boolean)) : reject(new Error(`exit ${code}: ${stderr}`)));
   });
-  return { done, line: () => new Promise((resolve, reject) => {
-    const notify = () => { if (stdout.includes('\n')) { listeners.delete(notify); resolve(); } };
+  return { done, line: (expected = '\n') => new Promise((resolve, reject) => {
+    const notify = () => { if (stdout.includes(expected)) { listeners.delete(notify); resolve(); } };
     listeners.add(notify); notify(); done.catch(reject);
   }) };
 }
@@ -312,7 +312,7 @@ test('a tagged broadcast wakes only watchers whose --affects matches; untagged b
   assert.deepEqual(await start(t, f).done, [other]);
 });
 
-test('a board event rereads only the changed board and skips unchanged lane reports', { timeout: 15000 }, async (t) => {
+test('atomic prepends decode only new posts, skip unchanged sources and preserve the tail fence for appends', { timeout: 15000 }, async (t) => {
   const f = await fixture(t);
   const report = path.join(f.root, 'lanes', 'lane.md');
   const trace = path.join(f.root, 'reads.jsonl');
@@ -327,26 +327,59 @@ test('a board event rereads only the changed board and skips unchanged lane repo
       return readFile.call(this, file, ...args);
     };
     const open = fs.open;
-    fs.open = function (file, ...args) {
+    fs.open = async function (file, ...args) {
       appendFileSync(${JSON.stringify(trace)}, JSON.stringify(file) + '\\n');
-      return open.call(this, file, ...args);
+      const handle = await open.call(this, file, ...args);
+      const read = handle.readFile;
+      handle.readFile = async function (...args) {
+        const bytes = await read.call(this, ...args);
+        bytes.toString = function (encoding, start = 0, end = this.length) {
+          appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ file, decoded: end - start }) + '\\n');
+          return Buffer.prototype.toString.call(this, encoding, start, end);
+        };
+        return bytes;
+      };
+      return handle;
     };
   `);
   const ready = heading('Other, Programme', 'CLAIM', 'watching');
-  const work = heading('Programme', 'ASK', 'new board work');
-  await fs.writeFile(f.board, ready + '\n');
+  const baseline = ready + '\n' + 'lasté 🚀\n'.repeat(5000) + '~~~\n';
+  await fs.writeFile(f.board, baseline);
   const run = start(t, f);
   await run.line();
   const next = f.board + '.tmp';
-  await fs.writeFile(next, work + '\n' + ready + '\n');
-  await fs.rename(next, f.board);
-  assert.deepEqual(await run.done, [ready, work]);
+  const posts = ['first', 'second'].map(subject => heading('Other, Programme', 'CLAIM', subject));
+  let board = baseline;
+  for (const post of posts) {
+    board = post + '\n' + board;
+    await fs.writeFile(next, board);
+    await fs.rename(next, f.board);
+    await run.line(post);
+  }
+  const work = heading('Programme', 'ASK', 'new board work');
+  await fs.appendFile(f.board, heading('Programme', 'ASK', 'inside the existing fence') + '\n~~~\n' + work + '\n');
+  assert.deepEqual(await run.done, [ready, ...posts, work]);
 
   const reads = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.equal(reads.filter((file) => file === report).length, 1, 'unchanged report reads');
   assert.equal(reads.filter((file) => file === f.second).length, 1, 'unchanged board reads');
-  assert.equal(reads.filter((file) => file === f.board).length, 2, 'changed board reads');
+  assert.equal(reads.filter(row => row.file === f.board).reduce((sum, row) => sum + row.decoded, 0), Buffer.byteLength(board));
 });
+
+for (const opener of ['~~~', '<!--']) {
+  test(`an atomic prefix opening ${opener} reparses history when it reveals a previously fenced post`, async t => {
+    const f = await fixture(t);
+    const ready = heading('Other, Programme', 'CLAIM', 'watching');
+    const work = heading('Programme', 'ASK', 'revealed');
+    const baseline = ready + '\n~~~\n-->\n' + work + '\n';
+    await fs.writeFile(f.board, baseline);
+    const run = start(t, f);
+    await run.line();
+    await fs.writeFile(f.board + '.tmp', opener + '\n' + baseline);
+    await fs.rename(f.board + '.tmp', f.board);
+    assert.deepEqual(await run.done, [ready, work]);
+  });
+}
 
 test('append traffic reads only new board bytes and the changed report', async (t) => {
   const f = await fixture(t);
