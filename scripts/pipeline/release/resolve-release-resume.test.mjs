@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
+  downloadReleaseResumeArtifact,
   inspectReleaseResumeOrigin,
   readHostedReleaseOperationStatus,
   readHostedReleaseResume,
@@ -318,25 +319,25 @@ test('combined release resume reuses only exact-source, channel-scoped successfu
   }
 });
 
-test('resume artifact download preserves binary bytes and fails on digest mismatch or failed GitHub download', (t) => {
+test('resume artifact download preserves binary bytes and fails on digest mismatch or failed GitHub download', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-download-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const bytes = Buffer.from([0x50, 0x4b, 0, 0xff, 0x80, 1]);
   const archivePath = path.join(root, 'artifact.zip');
   // GitHub's process boundary is faked; the downloader and digest policy remain real.
   fs.writeFileSync(path.join(root, 'gh'), `#!/usr/bin/env node\nprocess.stdout.write(Buffer.from(${JSON.stringify([...bytes])}));process.exitCode=Number(process.env.FAKE_GH_EXIT || 0);\n`, { mode: 0o755 });
-  const download = (digest, exit = '0') => spawnSync(process.execPath, [
-    new URL('./resolve-release-resume.mjs', import.meta.url).pathname, '--mode', 'download',
-    '--expected-repository', REPOSITORY, '--artifact-id', '1234', '--artifact-digest', digest, '--archive-path', archivePath,
-  ], { env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}`, FAKE_GH_EXIT: exit }, encoding: 'utf8' });
+  const download = (digest, exit = '0') => downloadReleaseResumeArtifact({
+    repository: REPOSITORY, artifactId: 1234, digest, archivePath,
+    capture(command, args, options) {
+      assert.equal(command, 'gh');
+      return execFileSync(path.join(root, 'gh'), args, { ...options, env: { ...process.env, FAKE_GH_EXIT: exit } });
+    },
+  });
   const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-  const downloaded = download(digest);
-  assert.equal(downloaded.status, 0, downloaded.stderr);
+  await download(digest);
   assert.deepEqual(fs.readFileSync(archivePath), bytes);
-  const corrupt = download(DIGEST);
-  assert.notEqual(corrupt.status, 0);
-  assert.match(corrupt.stderr, /digest.*match/);
-  assert.notEqual(download(digest, '1').status, 0);
+  await assert.rejects(download(DIGEST), /digest.*match/);
+  await assert.rejects(download(digest, '1'));
   fs.writeFileSync(path.join(root, 'gh'), `#!/usr/bin/env node
 const fs = require('node:fs');
 const marker = ${JSON.stringify(path.join(root, 'retried'))};
@@ -349,13 +350,11 @@ if (!fs.existsSync(marker)) {
   process.stdout.write(Buffer.from(${JSON.stringify([...bytes])}));
 }
 `, { mode: 0o755 });
-  const retried = download(digest);
-  assert.equal(retried.status, 0, retried.stderr);
-  assert.match(retried.stderr, /retrying/);
+  await download(digest);
   assert.deepEqual(fs.readFileSync(archivePath), bytes, 'retry replaces all partial archive bytes');
 });
 
-test('resume without built candidates starts fresh for the same prepared operation', (t) => {
+test('resume without built candidates starts fresh for the same prepared operation', () => {
   const operationId = 'rel_fresh_resume37';
   const input = {
     originRun: originRun({ path: '.github/workflows/release.yml' }),
@@ -368,30 +367,13 @@ test('resume without built candidates starts fresh for the same prepared operati
   };
   assert.equal(resolveReleaseResume(input).versions.cli, previewCliCandidate().identity.version);
   input.status.surfaces[0] = { id: 'cli-immutable-candidate', requested: true, state: 'failed', result: 'failed' };
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-fresh-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const args = ['--mode', 'resolve'];
-  for (const [option, value] of Object.entries({ 'origin-run-json': input.originRun,
-    'artifacts-json': input.artifacts, 'status-json': input.status })) {
-    const file = path.join(root, `${option}.json`);
-    fs.writeFileSync(file, JSON.stringify(value));
-    args.push(`--${option}`, file);
-  }
-  const output = path.join(root, 'outputs');
-  args.push('--downloaded-digest', DIGEST, '--expected-repository', REPOSITORY,
-    '--expected-workflow', input.expected.workflowPath, '--expected-channel', 'preview',
-    '--expected-source-sha', SOURCE_SHA, '--expected-operation-id', operationId, '--github-output', output);
-  const child = spawnSync(process.execPath, [new URL('./resolve-release-resume.mjs', import.meta.url).pathname, ...args], { encoding: 'utf8' });
-  assert.equal(child.status, 0, child.stderr);
-  const outputs = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
-  assert.equal(outputs.source_sha, SOURCE_SHA);
-  for (const key of ['cli_version', 'stack_version', 'server_version', 'ui_web_version']) assert.equal(outputs[key], '');
-  assert.equal(outputs.deploy_ui_requested, 'true');
-  assert.equal(outputs.deploy_ui_web_requested, 'true');
-  assert.equal(outputs.deploy_ui_complete, 'false');
-  assert.equal(outputs.npm_complete, 'false');
-  assert.equal(child.stderr.trim().split('\n').length, 1);
-  assert.match(child.stderr, /no.*candidates.*fresh run/i);
+  const resumed = resolveReleaseResume(input);
+  assert.equal(resumed.sourceSha, SOURCE_SHA);
+  assert.deepEqual(resumed.versions, { cli: '', stack: '', server: '', 'ui-web': '' });
+  assert.equal(resumed.requested.deployUi, true);
+  assert.equal(resumed.resumeInputs.deployUi.deployWeb, true);
+  assert.equal(resumed.completed.deployUi, false);
+  assert.equal(resumed.completed.npm, false);
 });
 
 test('resume inspection binds one unexpired status artifact to the exact origin run and source', () => {

@@ -204,12 +204,13 @@ test('F4 selected-node resume reattaches to npm and preserves the pending termin
   assert.equal(status.surfaces.find(({ id }) => id === 'cli:promote').result, 'success');
 });
 
-test('hosted CLI targets use one build batch after native inputs arrive', async (t) => {
+test('hosted CLI builds and Darwin signing start as soon as their own inputs are ready', async (t) => {
   const operationDir = await mkdtemp(join(tmpdir(), 'release-hosted-build-batch-'));
   t.after(() => rm(operationDir, { recursive: true, force: true }));
   const { runRelease } = await import('./release-runner.mjs');
   const pendingNative = Promise.withResolvers();
   const batches = [];
+  const signing = Promise.withResolvers();
   const result = runRelease({
     mode: 'hosted', operationDir,
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
@@ -218,15 +219,17 @@ test('hosted CLI targets use one build batch after native inputs arrive', async 
     dispatch: async (group) => {
       if (['windows', 'linux-arm64'].includes(group[0].placement)) await pendingNative.promise;
       if (group.some((node) => node.target)) batches.push(group.map(({ target }) => target).sort());
+      if (group.some(({ id }) => id === 'cli:sign-darwin')) signing.resolve(true);
       return Object.fromEntries(group.map(({ id }) => [id, {}]));
     },
   });
-  await new Promise(setImmediate);
-  const early = batches.length;
+  const signedEarly = await Promise.race([signing.promise, new Promise((resolve) => setImmediate(() => resolve(false)))]);
+  const early = batches.flat();
   pendingNative.resolve();
   await result;
-  assert.equal(early, 0);
-  assert.deepEqual(batches, [['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'windows-x64']]);
+  assert.equal(signedEarly, true);
+  assert.deepEqual(early.sort(), ['darwin-arm64', 'darwin-x64', 'linux-x64']);
+  assert.deepEqual(batches.flat().sort(), ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'windows-x64']);
 });
 
 test('CLI candidate validation gates both rolling and npm, and npm starts during rolling promotion', async (t) => {

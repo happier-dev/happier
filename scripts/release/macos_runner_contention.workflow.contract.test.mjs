@@ -138,9 +138,8 @@ test('release control binds the trusted repository, release workflow ref and app
 });
 
 test('credential-bearing signing tooling uses the repository frozen dependency lock', () => {
-  const action=readFileSync(`${root}/.github/actions/install-signing-dependencies/action.yml`,'utf8');
   const installerPath=`${root}/scripts/pipeline/release/install-signing-dependencies.mjs`;
-  const source=action+(existsSync(installerPath)?readFileSync(installerPath,'utf8'):'');
+  const source=readFileSync(installerPath,'utf8');
   assert.match(source,/--frozen-lockfile/);
   assert.doesNotMatch(source,/execFileSync\('npm'/);
 });

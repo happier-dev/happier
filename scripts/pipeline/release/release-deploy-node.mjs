@@ -15,8 +15,7 @@ export async function dispatchReleaseDeploy(node, { admitted, out, onRun }, tran
       hosted_images: JSON.stringify(out(`docker:hosted-${component}`).images),
     }, { ...options, repository, ref: `deploy/${environment}/${component}` })
     : await dispatchAndAwaitRun(node.workflow, {
-      environment, source_ref: sourceSha, run_build: 'true', allow_cross_promote: 'true',
-      force_deploy: String(admitted.dispatch?.forceDeploy ?? (admitted.bumpPlan?.force_deploy === 'true')),
+      environment, source_ref: sourceSha, allow_cross_promote: 'true',
       ...(component === 'website' && { bump: 'none' }),
     }, { ...options, repository, ref: admitted.workflowRef ?? 'dev' });
   return { [node.id]: { sourceSha, hostedRun } };
@@ -52,8 +51,9 @@ export async function executeDeployRef(component, { admitted, run, credentials }
   const { sourceSha, environment } = admitted;
   const { env } = credentials;
   if (component === 'server') {
-    // The trusted node checkout supplies full history for the rollout guard.
-    execFileSync('git', ['fetch', '--no-tags', 'origin', sourceSha], { env, stdio: 'pipe' });
+    // The rollout guard compares ancestors of the exact server candidate.
+    const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'], { env, encoding: 'utf8' }).trim() === 'true';
+    execFileSync('git', ['fetch', '--no-tags', ...(shallow ? ['--unshallow'] : []), 'origin', sourceSha], { env, stdio: 'pipe' });
     await run('github/enforce-server-runtime-activity-rollout', [
       '--rollout-stage', env.RUNTIME_ACTIVITY_ROLLOUT_STAGE ?? '', '--candidate-sha', sourceSha,
       '--minimum-fence-sha', env.RUNTIME_ACTIVITY_MINIMUM_FENCE_SHA ?? '', '--r2-drained-sha', env.RUNTIME_ACTIVITY_R2_DRAINED_SHA ?? '',

@@ -10,16 +10,6 @@ on:
         options:
           - preview
           - production
-      force_deploy:
-        description: "Deploy — Force deploy webhook trigger even if deploy branch is already up to date"
-        required: true
-        default: false
-        type: boolean
-      run_build:
-        description: "Checks — Run docs build before promoting"
-        required: true
-        default: true
-        type: boolean
       source_ref:
         description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main."
         required: true
@@ -205,9 +195,7 @@ jobs:
         with:
           args: --frozen-lockfile --ignore-engines
 
-      # The build is unconditional now: deploy_cloudflare publishes exactly these
-      # bytes, so skipping it would leave nothing to publish. `run_build` is
-      # retained as an input for compatibility with callers that still pass it.
+      # Cloudflare publishes the exact output produced here.
       - name: Build docs
         env:
           # This is a public browser write key, not a secret. The static Next

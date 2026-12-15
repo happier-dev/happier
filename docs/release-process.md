@@ -404,6 +404,8 @@ enabled. Hotfix leaves that step out.
 
 ### Release status and recovery
 
+Resume an operation on the host that started it, either the release Mac or GitHub Actions.
+
 Local operations write `~/.happier/release-operations/<operation-id>/release-status.json`.
 GitHub uploads the same checkpoint as `cli-release-operation-<channel>` and
 lists the linked placement runs in the coordinator summary. The checkpoint
@@ -762,27 +764,16 @@ from binary submission.
 
 #### Retry publication of an uploaded binary
 
-Use `build-ui-mobile-local.yml` with `action=retry_store_publication`,
-`environment=production`, and `platform=ios` or `android`. Set `source_ref` to the
-binary's exact 40-character source SHA and `release_notes_id` to its approved
-release id. Set the matching production profile (`profile=auto` selects it).
+For iOS, resume the original release operation at `mobile:publish-app-store`.
+It uses the uploaded binary's recorded identity and the approved release notes.
+For an Android binary already in Google Play, run
+`scripts/pipeline/expo/store-publish.mjs` from the exact candidate checkout with
+`--platform android`, the uploaded `--android-version-code`, and the bound
+`--release-notes-json`, `--release-id`, `--source-sha`, and `--app-version`.
+To retry a failed upload, resume the original `mobile:submit-ios` or
+`mobile:submit-android` node with its retained build artifact.
 
-For iOS, pass `retry_testflight_eas_build_id` for the exact EAS build, or pass
-both `retry_testflight_build_number` and `retry_testflight_app_version` for a
-local IPA. An EAS submission id is not an EAS build id. For Android, pass
-`retry_store_version_code` and `retry_testflight_app_version` for the exact
-uploaded AAB. The workflow reads the canonical notes from the candidate source
-and calls `scripts/pipeline/expo/store-publish.mjs`; it performs no native build
-or binary resubmission.
-
-Keep `retry_android_store_submit` for its existing purpose: resubmitting a
-retained AAB when the binary upload itself needs recovery. Once the exact
-binary is uploaded, use `retry_store_publication` for notes, review, or rollout
-recovery. Do not use native rebuilds or binary resubmission to repair a
-publication-only failure.
-
-The retry writes `store-publication-status.json` and adds the observation to the
-workflow summary. iOS reports `uploaded`, `processing`, `waiting_for_review`,
+The publication node records the observed store state. iOS reports `uploaded`, `processing`, `waiting_for_review`,
 `in_review`, `pending_release`, `published`, `rejected`, or `action_required`,
 together with the observed App Store state and exact build/version identities
 when available. `waiting_for_review` proves review submission, not public
@@ -805,19 +796,16 @@ availability.
 ### Best-effort TestFlight distribution
 
 The native iOS build/submission and App Store processing/group attachment are
-separate phases. After the signed build is submitted, the mobile workflow writes
-its exact EAS build id or local IPA build identity and dispatches reconciliation
-from the current trusted control checkout. Preview/dev use
-`retry_testflight_distribution`; the production follow-up uses
-`retry_store_publication` with the approved release-note identity, even when no
-external TestFlight groups are configured. Release promotion therefore does not
-hold a runner or the whole release open while Apple processes a build.
+separate phases. The release graph records the submitted build identity and
+dispatches `mobile:testflight` separately. Production also dispatches
+`mobile:publish-app-store` with the approved release-note identity, even when no
+external TestFlight groups are configured. Resume the failed reconciliation node
+from the original operation to retry processing or group attachment.
 
-The reconciliation run validates the source ref, environment, profile, app id,
-and build identity before querying App Store Connect. A skipped fingerprint build
-is an explicit no-op. A failed reconciliation remains visible and can be retried
-with the same recovery action; it must not trigger another native build or cause
-already verified product candidates to be rebuilt.
+For a historical TestFlight build outside the graph, use
+`build-ui-mobile-local.yml` with `action=retry_testflight_distribution`. Supply
+the exact EAS build ID and source ref, or both the existing App Store Connect
+build number and app version. An EAS submission ID identifies a submission.
 
 A successful dispatch proves only that reconciliation was requested, not that
 Apple processed or distributed the build. Attachment errors remain failures in
@@ -1008,9 +996,8 @@ the webapp image builds current source and exercises dependency acquisition.
 Weekly builds do not restore the GHA Docker layer cache. `--dry-run` remains a
 command preview and is not build validation.
 
-Desktop reuses `build-tauri.yml` with `preparation_only: true` and
-`publish_release: false`; it stops before signing and publication. The workflow
-passes no secrets. CLI archives and runtime smoke use the same native build
+Desktop runs the unsigned candidate builds in `build-tauri.yml` using read-only
+permissions and no secrets. CLI archives and runtime smoke use the same native build
 recipe as source CI, covering Linux x64/arm64, macOS Intel/Apple Silicon and
 Windows x64. Desktop retains its existing hosted runner matrix. The mobile workflow uses
 the self-hosted `xcode-27` label for iOS; this weekly workflow does not reserve

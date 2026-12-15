@@ -26,10 +26,23 @@ test('F2 the release dispatch has an independent node lane for each graph placem
   assert.notEqual(group('server:build'), group('ui-web:build'));
   assert.equal(group('server:build'), group('server:build'));
   for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow).map((node) => node.placement))) {
-    const jobs = Object.values(release.jobs).filter((job) => job.if?.includes(`inputs.placement == '${placement}'`)
-      || (job.if?.includes('inputs.placement') && job.if.includes(JSON.stringify(placement))));
+    const jobs = Object.entries(release.jobs)
+      .filter(([id, job]) => id.startsWith('release_node_') && (
+        job.if?.includes(`inputs.placement == '${placement}'`) || job.if?.includes(JSON.stringify(placement))
+      ))
+      .map(([, job]) => job);
     assert.equal(jobs.length, 1, placement);
-    assert.deepEqual(jobs[0].needs, ['admit_release_node']);
+    const [job] = jobs;
+    const separate = evaluate(release.jobs.admit_release_node.if,
+      { nodes: '{"ids":"fixture"}', placement }, {}, { event_name: 'workflow_dispatch' });
+    assert.equal(Boolean(separate), Boolean(job.needs), placement);
+    if (job.needs) assert.deepEqual(job.needs, ['admit_release_node']);
+    else {
+      const admit = job.steps.findIndex(step => step.id === 'admit');
+      const actor = job.steps.findIndex(step => step.uses === './.github/actions/release-actor-guard');
+      const run = job.steps.findIndex(step => step.run?.includes('--request'));
+      assert.ok(actor >= 0 && actor < admit && admit < run, placement);
+    }
   }
   assert.ok(release.jobs.admit_release_node.steps.some((step) => step.uses?.endsWith('/release-actor-guard')));
   for (const [, output] of JSON.stringify(release.jobs).matchAll(/needs\.admit_release_node\.outputs\.(\w+)/gu)) {
@@ -62,7 +75,6 @@ test('F2 the release trigger enters one coordinator and has no legacy channel sc
   assert.ok(jobs.coordinator.steps.some(({ run }) => run?.startsWith('node scripts/pipeline/run.mjs release --run hosted ')));
   for (const [id, job] of Object.entries(jobs)) {
     assert.ok(!JSON.stringify(job).includes('release-channel'), id);
-    if (id.startsWith('release_node_')) assert.deepEqual([job.needs].flat(), ['admit_release_node'], id);
     if (job.uses) assert.equal(job.uses, './.github/workflows/release-npm.yml', id);
   }
   const publicStatus = jobs.coordinator.steps.find(({ with: inputs }) => inputs?.path?.endsWith('/public/release-status.json'));
@@ -166,7 +178,7 @@ test('stable terminal issue writes use the hosted issue-label identity after npm
   const writer = jobs.find((job) => job.if?.includes(`inputs.placement == '${identity.placement}'`));
   assert.equal(writer.permissions.issues, 'write');
   assert.equal(writer.permissions.contents, 'read');
-  assert.equal(writer.environment, undefined);
+  assert.equal(writer.environment, 'release-shared');
 });
 
 test('the release-shared placement requests workflows write for branch and deploy refs without exposing the App key', () => {
@@ -174,15 +186,15 @@ test('the release-shared placement requests workflows write for branch and deplo
   const token = steps.find(({ id }) => id === 'app_token');
   const runner = steps.find((step) => step.env?.GH_TOKEN === '${{ steps.app_token.outputs.token }}');
   assert.equal(token.with.repositories, '${{ github.event.repository.name }}');
-  for (const [ids, branchWriter, permission] of [
+  for (const [ids, workflowWriter, permission] of [
     ['terminal:main', true, 'write'], ['terminal:sync-dev', true, 'write'],
-    ['deploy:ref-server', false, 'write'], ['server:publish', false, ''],
+    ['deploy:ref-server', true, 'write'], ['server:publish', false, ''],
   ]) {
     const inputs = { placement: 'linux-release-shared', nodes: JSON.stringify({ ids }) };
-    const needs = { admit_release_node: { outputs: { branch_writer: String(branchWriter) } } };
-    assert.equal(evaluate(token.with['permission-workflows'], inputs, needs), permission, ids);
+    const steps = { admit: { outputs: { workflow_writer: String(workflowWriter), cross_repo_app: 'false' } } };
+    assert.equal(evaluate(token.with['permission-workflows'], inputs, {}, {}, steps), permission, ids);
     const secrets = { RELEASE_BOT_PRIVATE_KEY: 'secret-fixture' };
-    assert.equal(evaluate(runner.env.RELEASE_BOT_PRIVATE_KEY, inputs, needs, {}, {}, {}, {}, secrets), '', ids);
+    assert.equal(evaluate(runner.env.RELEASE_BOT_PRIVATE_KEY, inputs, {}, {}, steps, {}, {}, secrets), '', ids);
   }
 });
 

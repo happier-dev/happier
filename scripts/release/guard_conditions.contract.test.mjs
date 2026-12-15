@@ -97,24 +97,19 @@ test('remaining scheduled caller chains retain child admission and publishing', 
     if (event === 'schedule') assert.ok(workflows[root].on.schedule, `${root} is scheduled`);
     for (const file of descendants(root)) {
       const workflow = workflows[file];
-      if (!workflow?.jobs.release_actor_guard && file !== 'publish-github-release.yml') continue;
+      if (!workflow?.jobs.release_actor_guard && file !== 'publish-docker.yml') continue;
       if (file === root) continue;
       const context = github(root, releaseRefs[0], event);
-      const guard = workflow.jobs.release_actor_guard;
-      const fixtures = contexts(workflow).map(fixture => ({ ...fixture, inputs: { ...fixture.inputs, build_only: false } }));
-      const { inputs, needs } = fixtures[0];
       if (root === 'release-build-dry-run.yml' && file === 'publish-docker.yml') {
         const call = Object.values(workflows[root].jobs).find(job => job.uses === `./.github/workflows/${file}`);
         assert.equal(call.with.build_only, true, 'weekly call requests the non-publishing path');
-        const buildInputs = { ...inputs, ...call.with };
-        for (const result of ['skipped', 'success', 'failure']) {
-          needs.release_actor_guard.result = result;
-          needs.trusted_ref_guard.result = result;
-          assert.equal(Boolean(evaluate(workflow.jobs.build_only.if, buildInputs, needs, context)), true, 'weekly build stays independent of publication guards');
-        }
+        assert.equal(Boolean(evaluate(workflow.jobs.build_only.if, call.with, {}, context)), true);
         evaluated++;
         continue;
       }
+      const guard = workflow.jobs.release_actor_guard;
+      const fixtures = contexts(workflow).map(fixture => ({ ...fixture, inputs: { ...fixture.inputs, build_only: false } }));
+      const { inputs, needs } = fixtures[0];
       const inherited = root === 'release.yml' && Boolean(evaluate(inheritedCallerAdmission(file, workflows), inputs, needs, context));
       const refGuard = workflow.jobs.trusted_ref_guard;
       assert.ok(refGuard, `${root} -> ${file} retains control-ref admission`);
@@ -135,10 +130,6 @@ test('remaining scheduled caller chains retain child admission and publishing', 
           assert.equal(Boolean(evaluate(job.if, fixture.inputs, fixture.needs, context)), result === 'success' || (inherited && result === 'skipped'), `${root} -> ${file}/${id}: actor ${result}`);
         }
         evaluated++;
-      }
-      if (file === 'publish-github-release.yml') {
-        needs.release_actor_guard.result = 'success';
-        assert.equal(Boolean(evaluate(workflow.jobs.publish.if, inputs, needs, context)), true, `${root} publishes GitHub release`);
       }
     }
   }

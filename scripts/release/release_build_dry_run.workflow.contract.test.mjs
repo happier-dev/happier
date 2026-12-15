@@ -13,8 +13,12 @@ test('weekly dev builds cannot publish or receive signing secrets', () => {
   assert.equal(w.jobs.docker.uses, './.github/workflows/publish-docker.yml');
   assert.equal(w.jobs.docker.with.build_only, true);
   assert.equal(w.jobs.desktop.uses, './.github/workflows/build-tauri.yml');
-  assert.equal(w.jobs.desktop.with.preparation_only, true);
-  assert.equal(w.jobs.desktop.with.publish_release, false);
+  assert.deepEqual(w.jobs.desktop.with, { source_ref: '${{ needs.source.outputs.sha }}' });
+  const desktop = workflow('build-tauri');
+  assert.deepEqual(Object.keys(desktop.jobs), ['plan', 'build']);
+  assert.deepEqual(desktop.permissions, { contents: 'read' });
+  assert.doesNotMatch(JSON.stringify(desktop), /secrets\.|secrets:\s*inherit|id-token|setup-apple-codesigning/);
+  assert.match(desktop.jobs.build.steps.find(step => step.name === 'Build desktop candidate binary').run, /--no-bundle/);
   for (const job of Object.values(w.jobs)) {
     assert.equal(job.secrets, undefined);
     assert.equal(job.environment, undefined);

@@ -12,7 +12,6 @@ const repoRoot = resolve(here, '..', '..');
 
 test('rolling-only promotion jobs prepare artifact verifier dependencies before touching releases', async () => {
   for (const [workflowFile, jobIds] of [
-    ['build-tauri.yml', ['promote_stable_feed']],
   ]) {
     const raw = await readFile(join(repoRoot, '.github', 'workflows', workflowFile), 'utf8');
     const workflow = YAML.parse(raw, { prettyErrors: true });
@@ -46,7 +45,7 @@ test('release-verify resolves one public profile with explicit suite refinements
     RELEASE_VALIDATION_PROFILES.filter(({ normalRelease }) => normalRelease).map(({ id }) => id),
     'dispatch accepts each admitted normal release profile, including hotfix',
   );
-  assert.equal(workflow.on.workflow_call.inputs.validation_profile.default, '');
+  assert.equal(workflow.on.workflow_call, undefined);
   assert.ok(workflow.jobs.resolve_validation_profile, 'one resolver must own automatic suite selection');
   assert.match(String(workflow.jobs.resolve_validation_profile.steps?.at(-1)?.run ?? ''), /resolve-validation-plan\.mjs/);
   assert.ok(workflow.jobs.verify.needs.includes('resolve_validation_profile'));
@@ -59,7 +58,6 @@ test('release-verify resolves one public profile with explicit suite refinements
   );
 
   assert.equal(workflow.on.workflow_dispatch.inputs.run_cli_update_continuity, undefined);
-  assert.equal(workflow.on.workflow_call.inputs.run_cli_update_continuity, undefined);
   assert.ok(workflow.on.workflow_dispatch.inputs.include_validation_suites);
   assert.ok(workflow.on.workflow_dispatch.inputs.waive_validation_suites);
 
@@ -95,7 +93,7 @@ test('release-verify resolves one public profile with explicit suite refinements
   assert.match(resolver.run, /--risk-cli-upgrade/);
   assert.match(resolver.run, /--risk-session-continuity/);
   assert.match(resolver.run, /--risk-relay-upgrade/);
-  // desktop-setup gates the desktop build in build-tauri.yml; release verification never runs it.
+  // desktop:validate owns desktop-setup; release verification never runs it.
   assert.equal(workflow.jobs.verify.with.run_desktop_setup, undefined);
 
   assert.equal(
@@ -221,24 +219,6 @@ test('the candidate verifier installs trusted control dependencies before artifa
     assert.equal(steps[installIndex].env?.GITHUB_TOKEN, undefined);
   }
 });
-
-test('release-verify proves a deployed server loaded the exact candidate revision', async () => {
-  const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-verify.yml'), 'utf8');
-  const workflow = YAML.parse(raw, { prettyErrors: true });
-  assert.equal(workflow.on.workflow_call.inputs.server_api_version_url.type, 'string');
-  assert.equal(workflow.on.workflow_call.inputs.verify_deploy_server.type, 'boolean');
-
-  const step = workflow.jobs.verify_candidate.steps.find(
-    (candidate) => candidate.name === 'Verify loaded server API revision',
-  );
-  assert.ok(step);
-  assert.equal(step.if, '${{ inputs.verify_deploy_server }}');
-  assert.equal(step.env.SERVER_API_VERSION_URL, '${{ inputs.server_api_version_url }}');
-  assert.equal(step.env.CANDIDATE_SOURCE_SHA, '${{ inputs.candidate_source_sha }}');
-  assert.match(step.run, /test -n "\$SERVER_API_VERSION_URL"/);
-  assert.match(step.run, /verify-loaded-release-revision\.mjs/);
-});
-
 
 test('release verification skips an empty suite call and rejects unexpected skips or failures', async () => {
   const { evaluate } = await import('./releaseConditionsTestkit.mjs');

@@ -10,16 +10,6 @@ on:
         options:
           - preview
           - production
-      force_deploy:
-        description: "Deploy — Vestigial; Cloudflare is republished on every promotion, so there is nothing to force"
-        required: true
-        default: false
-        type: boolean
-      run_build:
-        description: "Checks — Retained for compatibility; the build always runs because deploy_cloudflare publishes its output"
-        required: true
-        default: true
-        type: boolean
       source_ref:
         description: "Promotion — Source ref to promote (branch, tag, or SHA). Use 'auto' to default preview→preview, production→main."
         required: true
@@ -283,11 +273,8 @@ jobs:
         uses: ./.github/actions/install-yarn-dependencies
         with:
           args: --frozen-lockfile --ignore-engines
-      # The build is unconditional: deploy_cloudflare publishes exactly these
-      # bytes, so `run_build: false` must not be able to produce a promotion
-      # with nothing to upload. The build itself is the gate — it runs
-      # tsc --noEmit, prerender, assert:crawlable, assert:locale-links and
-      # assert:perf before anything leaves this secret-free job.
+      # Cloudflare publishes the exact output produced here. The build runs
+      # crawlability, locale-link and performance checks before upload.
       - name: Build website
         env:
           # PostHog project keys are public by design — posthog-js ships this

@@ -80,6 +80,10 @@ test('authorized branch candidates require remote ancestry, including from a sha
   git(work, ['push', 'origin', 'HEAD:refs/heads/preview']);
   const shallow = join(root, 'shallow');
   git(root, ['clone', '--depth=1', '--branch=preview', `file://${remote}`, shallow]);
+  assert.equal((await resolveAuthorizedReleaseSource({
+    repoRoot: shallow, remoteUrl: remote, sourceRef: 'refs/heads/preview', authorizedSha: tip, allowSourceAncestor: true,
+  })).sha, tip);
+  assert.equal(git(shallow, ['rev-parse', '--is-shallow-repository']), 'true', 'the matching branch tip requires no ancestry');
   assert.equal((await resolveAuthorizedReleaseSource({ repoRoot: shallow, remoteUrl: remote, sourceRef: 'refs/heads/preview', authorizedSha: sha, allowSourceAncestor: true })).sha, sha);
   const unrelated = execFileSync('git', ['commit-tree', 'HEAD^{tree}', '-m', 'unrelated'], { cwd: work, encoding: 'utf8' }).trim();
   git(work, ['push', 'origin', `${unrelated}:refs/heads/other`]);

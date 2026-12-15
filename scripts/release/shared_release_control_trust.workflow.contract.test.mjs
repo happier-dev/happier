@@ -36,18 +36,15 @@ function assertTrustedControl(job, localStepName) {
 test('secret-bearing local release control is pinned to the called workflow repository and SHA', () => {
   const promote = workflow('promote-branch.yml').jobs;
   const deploy = workflow('deploy.yml').jobs;
-  const publish = workflow('publish-github-release.yml').jobs;
 
   assertTrustedControl(promote.release_actor_guard, 'Authorize release actor');
   assertTrustedControl(promote.promote, 'Promote branch (pipeline)');
   assertTrustedControl(deploy.release_actor_guard, 'Authorize release actor');
   assertTrustedControl(deploy.deploy, 'Trigger deploy webhook(s)');
-  assertTrustedControl(publish.release_actor_guard, 'Authorize release actor');
-  assertTrustedControl(publish.publish, 'Publish GitHub release (pipeline)');
 });
 
 test('release shell steps receive GitHub inputs and outputs only through environment variables', () => {
-  for (const name of ['promote-branch.yml', 'deploy.yml', 'publish-github-release.yml']) {
+  for (const name of ['promote-branch.yml', 'deploy.yml']) {
     const parsed = workflow(name);
     for (const [jobName, job] of Object.entries(parsed.jobs ?? {})) {
       for (const candidate of job?.steps ?? []) {
@@ -60,19 +57,6 @@ test('release shell steps receive GitHub inputs and outputs only through environ
       }
     }
   }
-});
-
-test('publish artifact data cannot overwrite trusted release control', () => {
-  const publishJob = workflow('publish-github-release.yml').jobs.publish;
-  const validate = step(publishJob, 'Validate publish inputs');
-  const download = step(publishJob, 'Download release assets artifact');
-  const publisher = step(publishJob, 'Publish GitHub release (pipeline)');
-
-  assert.ok(publishJob.steps.indexOf(validate) < publishJob.steps.indexOf(download));
-  assert.ok(publishJob.steps.indexOf(download) < publishJob.steps.indexOf(publisher));
-  assert.equal(validate.env?.INPUT_ASSETS_ARTIFACT_PATH, '${{ inputs.assets_artifact_path }}');
-  assert.match(validate.run, /dist\/\*/);
-  assert.match(validate.run, /git check-ref-format/);
 });
 
 function renderExpressions(run, replacements) {
@@ -131,7 +115,7 @@ function runValidation(run, env) {
   }
 }
 
-test('workflow boundaries reject malicious refs, release metadata, and deploy targets', () => {
+test('workflow boundaries reject malicious refs and deploy targets', () => {
   const injection = 'safe"; printf injected > "$INJECTION_MARKER"; #';
 
   const promoteValidation = step(workflow('promote-branch.yml').jobs.promote, 'Validate inputs').run;
@@ -156,34 +140,6 @@ test('workflow boundaries reject malicious refs, release metadata, and deploy ta
   });
   assert.notEqual(promoteResult.status, 0, 'malicious source ref must be rejected');
 
-  const publishValidation = step(workflow('publish-github-release.yml').jobs.publish, 'Validate publish inputs').run;
-  const publishBaseEnv = {
-    INPUT_TAG: 'ui-desktop-preview',
-    INPUT_TITLE: 'Release title',
-    INPUT_TARGET_SHA: '0123456789abcdef0123456789abcdef01234567',
-    INPUT_PRERELEASE: 'true',
-    INPUT_ROLLING_TAG: 'true',
-    INPUT_GENERATE_NOTES: 'false',
-    INPUT_CLOBBER: 'true',
-    INPUT_PRUNE_ASSETS: 'true',
-    INPUT_ASSETS: '',
-    INPUT_ASSETS_DIR: 'dist/release-assets',
-    INPUT_ASSETS_ARTIFACT: 'release-assets',
-    INPUT_ASSETS_ARTIFACT_PATH: 'dist/release-assets',
-  };
-  const validPublishResult = runValidation(publishValidation, publishBaseEnv);
-  assert.equal(validPublishResult.status, 0, validPublishResult.stderr);
-  const maliciousTagResult = runValidation(publishValidation, {
-    ...publishBaseEnv,
-    INPUT_TAG: injection,
-  });
-  assert.notEqual(maliciousTagResult.status, 0, 'malicious release tag must be rejected');
-  const traversalResult = runValidation(publishValidation, {
-    ...publishBaseEnv,
-    INPUT_ASSETS_ARTIFACT_PATH: 'dist/../scripts',
-  });
-  assert.notEqual(traversalResult.status, 0, 'artifact traversal into trusted control must be rejected');
-
   const deployValidation = step(workflow('deploy.yml').jobs.deploy, 'Resolve target (env + component)').run;
   const validDeployResult = runValidation(deployValidation, {
     EVENT_NAME: 'workflow_call',
@@ -203,7 +159,7 @@ test('workflow boundaries reject malicious refs, release metadata, and deploy ta
   assert.notEqual(deployResult.status, 0, 'malicious deploy component must be rejected');
 });
 
-test('malicious branch and release inputs remain opaque publisher arguments', () => {
+test('malicious branch inputs remain opaque publisher arguments', () => {
   const injection = 'safe"; printf injected > "$INJECTION_MARKER"; #';
   const promoteRun = step(workflow('promote-branch.yml').jobs.promote, 'Promote branch (pipeline)').run;
   assertMaliciousInputRemainsData({
@@ -229,32 +185,5 @@ test('malicious branch and release inputs remain opaque publisher arguments', ()
     },
   });
 
-  const publishRun = step(workflow('publish-github-release.yml').jobs.publish, 'Publish GitHub release (pipeline)').run;
-  assertMaliciousInputRemainsData({
-    run: publishRun,
-    replacements: {
-      'inputs.tag': injection,
-      'inputs.title': 'Release title',
-      'inputs.target_sha': '0123456789abcdef0123456789abcdef01234567',
-      'inputs.prerelease': 'true',
-      'inputs.rolling_tag': 'true',
-      'inputs.generate_notes': 'false',
-      'inputs.clobber': 'true',
-      'inputs.prune_assets': 'true',
-    },
-    env: {
-      INPUT_TAG: injection,
-      INPUT_TITLE: 'Release title',
-      INPUT_TARGET_SHA: '0123456789abcdef0123456789abcdef01234567',
-      INPUT_PRERELEASE: 'true',
-      INPUT_ROLLING_TAG: 'true',
-      INPUT_GENERATE_NOTES: 'false',
-      INPUT_CLOBBER: 'true',
-      INPUT_PRUNE_ASSETS: 'true',
-      NOTES: 'notes',
-      ASSETS: '',
-      assets_dir: '',
-      release_message: '',
-    },
-  });
+
 });

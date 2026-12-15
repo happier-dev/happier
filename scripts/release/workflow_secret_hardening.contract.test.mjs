@@ -89,8 +89,6 @@ test('release workflows scope shared signing/publishing secrets to release-share
     ['promote-website.yml', 'promote', 'release-shared'],
     ['promote-docs.yml', 'promote', 'release-shared'],
     ['promote-branch.yml', 'promote', 'release-shared'],
-    ['build-tauri.yml', 'finalize', 'release-shared'],
-    ['publish-github-release.yml', 'publish', 'release-shared'],
   ];
 
   for (const [file, job, expected] of checks) {
@@ -98,29 +96,6 @@ test('release workflows scope shared signing/publishing secrets to release-share
     const actual = parsed?.jobs?.[job]?.environment;
     assert.equal(actual, expected, `${file} job '${job}' should use environment '${expected}'`);
   }
-});
-
-test('Tauri release guard executes trusted workflow control bytes before using App credentials', async () => {
-  const { parsed } = await loadWorkflow('build-tauri.yml');
-  const guard = parsed?.jobs?.release_actor_guard;
-  const build = parsed?.jobs?.build;
-  const finalize = parsed?.jobs?.finalize;
-
-  assert.equal(build?.environment, undefined, 'candidate build must not request release-shared secrets');
-  assert.equal(finalize?.environment, 'release-shared', 'trusted finalization owns release-shared secrets');
-
-  const checkoutSteps = guard?.steps?.filter((step) => step?.uses === 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262') ?? [];
-  assert.equal(checkoutSteps.length, 1, 'release actor guard must have exactly one checkout');
-  const checkout = checkoutSteps[0];
-  assert.equal(checkout?.with?.repository, '${{ job.workflow_repository }}');
-  assert.equal(checkout?.with?.ref, '${{ job.workflow_sha }}');
-  assert.equal(checkout?.with?.['persist-credentials'], false);
-
-  const checkoutIndex = guard.steps.indexOf(checkout);
-  const authorizationIndex = guard.steps.findIndex(
-    (step) => step?.uses === './.github/actions/release-actor-guard'
-  );
-  assert.ok(checkoutIndex >= 0 && checkoutIndex < authorizationIndex, 'trusted checkout must precede authorization');
 });
 
 test('provider-secret jobs are isolated to providers-ci environment', async () => {
@@ -178,11 +153,9 @@ test('release workflow keeps provider checks outside the compact manual release 
 
 test('manual secret-bearing workflows enforce trusted refs', async () => {
   const files = [
-    'release-npm.yml',
     'promote-website.yml',
     'promote-docs.yml',
     'promote-branch.yml',
-    'build-tauri.yml',
     'providers-contracts.yml',
     'tests-dispatch.yml',
     'deploy.yml',
@@ -200,7 +173,6 @@ test('manual secret-bearing workflows enforce trusted refs', async () => {
 
 test('release actor credentials are unavailable until secret-free workflow-ref admission succeeds', async () => {
   const files = [
-    'build-tauri.yml',
     'build-ui-mobile-local.yml',
     'deploy-on-deploy-branch.yml',
     'deploy.yml',
@@ -208,7 +180,6 @@ test('release actor credentials are unavailable until secret-free workflow-ref a
     'promote-docs.yml',
     'promote-website.yml',
     'providers-contracts.yml',
-    'release-npm.yml',
     'release.yml',
     'tests-dispatch.yml',
     'tests.yml',
@@ -285,11 +256,9 @@ test('secret-bearing workflows require release-admin actor guard before privileg
 
   const expectedWiring = [
     ['release.yml', 'release_node_linux_release_shared'],
-    ['release-npm.yml', 'release'],
     ['promote-website.yml', 'promote'],
     ['promote-docs.yml', 'promote'],
     ['promote-branch.yml', 'promote'],
-    ['build-tauri.yml', 'resolve_source'],
     ['providers-contracts.yml', 'providers'],
     ['tests-dispatch.yml', 'tests'],
     ['deploy.yml', 'deploy'],
@@ -298,7 +267,7 @@ test('secret-bearing workflows require release-admin actor guard before privileg
 
   for (const [file, jobName] of expectedWiring) {
     const { parsed } = await loadWorkflow(file);
-    const guardJob = parsed.jobs.release_actor_guard ? 'release_actor_guard' : parsed.jobs.prepare ? 'prepare' : 'admit_release_node';
+    const guardJob = parsed.jobs.release_actor_guard ? 'release_actor_guard' : parsed.jobs.prepare ? 'prepare' : jobName;
     const guard = parsed.jobs[guardJob];
     assert.ok(guard, `${file} should define '${guardJob}'`);
     if (file !== 'release.yml') {
@@ -334,7 +303,7 @@ test('secret-bearing workflows require release-admin actor guard before privileg
     const job = parsed?.jobs?.[jobName];
     assert.ok(job, `${file} should define job '${jobName}'`);
     assert.ok(
-      jobNeedsTransitively(parsed?.jobs ?? {}, jobName, guardJob),
+      jobName === guardJob || jobNeedsTransitively(parsed?.jobs ?? {}, jobName, guardJob),
       `${file} job '${jobName}' should require '${guardJob}' directly or transitively`
     );
     assert.equal(

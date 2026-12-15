@@ -65,81 +65,6 @@ on:
         required: false
         default: ""
         type: string
-  workflow_call:
-    outputs:
-      cli_verified:
-        value: ${{ jobs.product_results.outputs.cli_verified }}
-      stack_verified:
-        value: ${{ jobs.product_results.outputs.stack_verified }}
-      server_verified:
-        value: ${{ jobs.product_results.outputs.server_verified }}
-      ui_web_verified:
-        value: ${{ jobs.product_results.outputs.ui_web_verified }}
-    inputs:
-      source_binary_smoke_validated:
-        required: false
-        default: false
-        type: boolean
-      channel:
-        required: true
-        type: string
-      validation_profile:
-        required: false
-        default: ''
-        type: string
-      risk_cli_upgrade:
-        required: false
-        default: false
-        type: boolean
-      risk_session_continuity:
-        required: false
-        default: false
-        type: boolean
-      risk_relay_upgrade:
-        required: false
-        default: false
-        type: boolean
-      include_validation_suites:
-        required: false
-        default: ''
-        type: string
-      waive_validation_suites:
-        required: false
-        default: ''
-        type: string
-      candidate_source_sha:
-        required: false
-        default: ''
-        type: string
-      candidate_cli_version:
-        required: false
-        default: ''
-        type: string
-      candidate_stack_version:
-        required: false
-        default: ''
-        type: string
-      candidate_server_version:
-        required: false
-        default: ''
-        type: string
-      candidate_ui_web_version:
-        required: false
-        default: ''
-        type: string
-      server_api_version_url:
-        required: false
-        default: ''
-        type: string
-      verify_deploy_server:
-        required: false
-        default: false
-        type: boolean
-      verify_stack_release:
-        required: false
-        default: false
-        type: boolean
-
 permissions:
   contents: read
   actions: read
@@ -181,11 +106,6 @@ jobs:
       - name: Install minisign from trusted control bytes
         uses: ./.release-control/.github/actions/bootstrap-minisign
 
-      - name: Require requested HStack verification identity
-        if: ${{ inputs.verify_stack_release && inputs.candidate_stack_version == '' }}
-        run: |
-          echo 'Stack release verification requires candidate_stack_version.' >&2
-          exit 1
       - name: Verify CLI candidate
         id: verify_cli
         if: ${{ always() && inputs.candidate_cli_version != '' }}
@@ -226,18 +146,6 @@ jobs:
           candidate_source_sha: ${{ inputs.candidate_source_sha }}
           product: ui-web
           version: ${{ inputs.candidate_ui_web_version }}
-
-      - name: Verify loaded server API revision
-        if: ${{ inputs.verify_deploy_server }}
-        env:
-          SERVER_API_VERSION_URL: ${{ inputs.server_api_version_url }}
-          CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
-        run: |
-          set -euo pipefail
-          test -n "$SERVER_API_VERSION_URL"
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-loaded-release-revision.mjs" \
-            --url "$SERVER_API_VERSION_URL" \
-            --expected-source-sha "$CANDIDATE_SOURCE_SHA"
 
   resolve_validation_profile:
     name: Resolve bounded validation profile

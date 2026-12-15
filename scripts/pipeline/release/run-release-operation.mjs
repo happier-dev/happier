@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
+import { hasAdditionalReleaseValidationSuites, resolveReleaseValidationPlan } from '../release-validation/resolve-validation-plan.mjs';
 import { defaultDistTagForChannel } from '../npm/dist-tag.mjs';
 import { allowlistReleaseBuildEnv, loadSecrets } from '../secrets/load-secrets.mjs';
 import { projectPublicReleaseStatus, renderHostedReleaseSummary, summarizeReleaseStatus } from './summarize-release-status.mjs';
@@ -294,7 +295,7 @@ export async function runReleaseOperation(input, {
 }) {
   let hostedStatus = null;
   let legacy;
-  let devRollingSources;
+  let devPlanningRefs;
   if (mode === 'hosted') {
     const { repository, environment: channel } = input;
     const rerun = { id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT) };
@@ -308,7 +309,7 @@ export async function runReleaseOperation(input, {
     }
   }
   if (mode === 'hosted' && input.inputs) {
-    ({ devRollingSources, ...input } = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy }));
+    ({ devPlanningRefs, ...input } = await prepareHostedRelease(input, { repoRoot, graph: hostedStatus, legacy }));
     if (input.skip) {
       console.log(input.skip);
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, input.skip + '\n');
@@ -345,7 +346,7 @@ export async function runReleaseOperation(input, {
     () => mode === 'local' ? localSecrets(input.environment).env : process.env, mode);
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
-  const validateSource = mode === 'hosted' ? async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
+  const validateSource = async ({ sourceSha, sourceBranch, profile, needs, reuse }) => {
     const run = await dispatchAndAwaitRun('release-source-validation.yml', {
       source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,
       run_contracts: String(needs.contracts), run_mysql: String(Boolean(needs.mysql)),
@@ -357,7 +358,7 @@ export async function runReleaseOperation(input, {
       gates: { mysql: needs.mysql ? 'success' : reuse.mysql_result,
         platform: needs.platform ? 'success' : reuse.platform_result,
         trustRoots: needs.trustRoots ? 'success' : reuse.trust_roots_result } };
-  } : undefined;
+  };
   const secrets = async () => {
     const bundle = localSecrets(admitted.environment);
     const ghToken = await token();
@@ -415,7 +416,7 @@ export async function runReleaseOperation(input, {
         ciRunId: input.ciRunId || resume?.ciRunId,
         sourceSha: input.sourceSha || resume?.sourceSha,
         controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
-      }, { validateSource, devRollingSources });
+      }, { validateSource, devPlanningRefs });
       if (mode === 'hosted') {
         const identity = hostedRunIdentity(input, process.env);
         // Manual and nightly checkpoints use a synthetic operation ID, which
@@ -455,6 +456,25 @@ export async function runReleaseOperation(input, {
       if (group[0].workflow === 'release-verify.yml') {
         const { overrides } = request.dispatch ?? {};
         const risks = request.verificationRisks ?? request.risks;
+        const include = request.includeValidationSuites ?? overrides?.includeValidationSuiteIds.join(',') ?? '';
+        const waive = request.waiveValidationSuites ?? overrides?.waiveValidationSuiteIds.join(',') ?? '';
+        const products = group.map(({ id }) => id.split(':')[0]);
+        const csv = (suites) => suites.split(',').map((id) => id.trim()).filter(Boolean);
+        const plan = resolveReleaseValidationPlan({
+          profileId: request.profile,
+          hasCliCandidate: products.includes('cli'), hasServerCandidate: products.includes('server'),
+          hasPublishedRelayPredecessor: request.environment === 'production',
+          sourceBinarySmokeValidated: request.sourceBinarySmokeValidated,
+          risks: { cliUpgrade: Boolean(risks?.cliUpgrade), sessionContinuity: Boolean(risks?.sessionContinuity),
+            relayUpgrade: Boolean(risks?.relayUpgrade) },
+          includeSuiteIds: csv(include), waiveSuiteIds: csv(waive),
+        });
+        if (!hasAdditionalReleaseValidationSuites(plan)) {
+          return Object.fromEntries(group.map(({ id }, index) => {
+            const { version, sourceSha } = out(`${products[index]}:verify`);
+            return [id, { version, sourceSha, verified: true }];
+          }));
+        }
         const run = await dispatchAndAwaitRun(group[0].workflow, {
           channel: request.environment,
           validation_profile: request.profile,
@@ -467,8 +487,8 @@ export async function runReleaseOperation(input, {
           risk_cli_upgrade: String(Boolean(risks?.cliUpgrade)),
           risk_session_continuity: String(Boolean(risks?.sessionContinuity)),
           risk_relay_upgrade: String(Boolean(risks?.relayUpgrade)),
-          include_validation_suites: request.includeValidationSuites ?? overrides?.includeValidationSuiteIds.join(',') ?? '',
-          waive_validation_suites: request.waiveValidationSuites ?? overrides?.waiveValidationSuiteIds.join(',') ?? '',
+          include_validation_suites: include,
+          waive_validation_suites: waive,
         }, { repository: request.repository, ref: input.workflowRef ?? 'dev', resolveCommand, onRun, detach: true });
         return awaitValidation(run, group, context);
       }
@@ -558,21 +578,26 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, `- Exact-SHA CI evidence: **WAIVED**\n- Reason: ${admitted.ciWaiver.reason}\n`);
   }
   if (process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, `control_sha=${controlSha}\n`);
-    if (selected.some(({ id }) => id.startsWith('desktop:finalize-')) && placement === 'darwin') {
-      await appendFile(process.env.GITHUB_OUTPUT, 'desktop_darwin=true\n');
-    }
-    if (placement === 'linux-release-shared') {
-      const allowSigningSecrets = !selected.some((node) => node.withholdSharedSigningSecrets);
-      const branchWriter = selected.some(({ id }) => id === 'terminal:main' || id === 'terminal:sync-dev');
-      await appendFile(process.env.GITHUB_OUTPUT, `shared_signing_secrets_allowed=${allowSigningSecrets}\nbranch_writer=${branchWriter}\n`);
-    }
+    await appendFile(process.env.GITHUB_OUTPUT, `control_sha=${controlSha}\nauthorized_sha=${admitted.sourceSha}\n`);
+    const has = (id) => selected.some((node) => node.id === id);
+    const placementCredentials = {
+      desktop_darwin: placement === 'darwin' && selected.some(({ id }) => id.startsWith('desktop:finalize-')),
+      docker_hub: publishesDocker || has('docker:hosted-ui'),
+      shared_signing_secrets_allowed: placement === 'linux-release-shared' && !selected.some((node) => node.withholdSharedSigningSecrets),
+      workflow_writer: selected.some(({ id }) => id.startsWith('deploy:ref-')) || has('terminal:main') || has('terminal:sync-dev'),
+      expo: selected.some(({ id }) => id.startsWith('mobile:')),
+      google_play: admitted.environment === 'production' && (has('mobile:submit-android') || resolved.storeSubmit.includes('mobile:build-android')),
+      apple_store: has('mobile:submit-ios') || placement === 'mobile-reconcile',
+      cross_repo_app: placement === 'dev-ios' || has('homebrew:publish') || has('release-notes:publish'),
+    };
+    await appendFile(process.env.GITHUB_OUTPUT, Object.entries(placementCredentials)
+      .map(([name, allowed]) => `${name}=${allowed}\n`).join(''));
     const runner = selected.find((node) => node.runner)?.runner;
     if (runner) await appendFile(process.env.GITHUB_OUTPUT, `runner=${runner}\n`);
     if (placement === 'npm-oidc') await appendFile(process.env.GITHUB_OUTPUT,
       `version=${resolved.versions.cli ?? ''}\nstack_version=${resolved.versions.stack ?? ''}\nserver_version=${resolved.versions.server ?? ''}\n`
       + npmProducts.map((product) => `publish_${product}=true\n`).join('')
-      + `tag=${defaultDistTagForChannel(admitted.environment)}\npromotion_source_ref=${resolved.promotionSourceRef}\nlauncher_run=${upstream['shared:windows-launcher'] ?? ''}\n`);
+      + `tag=${defaultDistTagForChannel(admitted.environment)}\nlauncher_run=${upstream['shared:windows-launcher'] ?? ''}\n`);
   }
 }
 

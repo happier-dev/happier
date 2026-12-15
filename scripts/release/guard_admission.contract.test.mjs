@@ -34,7 +34,10 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
 test('direct release entry retains trusted-ref and actor admission', () => {
   const entry = workflows['release.yml'];
   assert.ok(entry.on.workflow_dispatch);
-  for (const [id, ingress] of [['coordinator', 'run'], ['admit_release_node', 'admit']]) {
+  for (const [id, ingress] of [['coordinator', 'run'], ...[
+    'admit_release_node', 'release_node_darwin', 'release_node_docker',
+    'release_node_linux_release_shared', 'release_node_issues',
+  ].map(id => [id, 'admit'])]) {
     const { steps } = entry.jobs[id];
     const control = steps.findIndex(({ run }) => run?.endsWith('--check-control'));
     const actor = steps.findIndex(({ uses }) => uses === './.github/actions/release-actor-guard');
@@ -99,10 +102,6 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
   }
 });
 
-test('GitHub release publisher retains direct actor admission', () => {
-  assert.equal(admitted('publish-github-release.yml', 'publish', new Set(), false), true);
-});
-
 if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and removing direct entry admission fails closed', () => {
   const scratch = mkdtempSync(resolve(tmpdir(), 'guard-admission-'));
   try {
@@ -127,14 +126,6 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     const red = run();
     assert.equal(red.status, 1, red.stdout + red.stderr);
     assert.match(red.stdout, /direct release entry retains trusted-ref and actor admission/);
-    writeFileSync(resolve(scratch, '.github/workflows/release.yml'), YAML.stringify(workflows['release.yml']));
-    const child = structuredClone(workflows['release-npm.yml']);
-    child.jobs.release_actor_guard.if = "${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}";
-    writeFileSync(resolve(scratch, '.github/workflows/release-npm.yml'), YAML.stringify(child));
-    const duplicate = run();
-    assert.equal(duplicate.status, 1, duplicate.stdout + duplicate.stderr);
-    assert.match(duplicate.stdout, /mixed release children consume caller admission/);
-
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
 

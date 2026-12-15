@@ -112,7 +112,10 @@ test('a long wait reads the accepted run with current credentials at each poll',
   result.catch(() => {});
   await new Promise(setImmediate);
   assert.deepEqual(keys, [1]);
-  t.mock.timers.tick(30_000);
+  t.mock.timers.tick(9_999);
+  await new Promise(setImmediate);
+  assert.deepEqual(keys, [1]);
+  t.mock.timers.tick(1);
   assert.equal((await result).conclusion, 'success');
   assert.deepEqual(keys, [1, 2]);
 });

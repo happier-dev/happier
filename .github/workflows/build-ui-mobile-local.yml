@@ -1,10 +1,10 @@
-name: BUILD — UI Mobile
+name: RELEASE — Reconcile historical TestFlight build
 
 on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Git ref (branch, tag, or SHA) to build"
+        description: "Git ref for an existing EAS build lookup"
         required: false
         default: ""
         type: string
@@ -19,15 +19,6 @@ on:
           - dev
           - preview
           - production
-      platform:
-        description: "Native platform to build"
-        required: true
-        type: choice
-        default: all
-        options:
-          - ios
-          - android
-          - all
       profile:
         description: "EAS build profile (auto: environment→matching profile)"
         required: true
@@ -51,23 +42,7 @@ on:
         type: choice
         default: retry_testflight_distribution
         options:
-          - retry_android_store_submit
           - retry_testflight_distribution
-          - retry_store_publication
-      publish_apk_release:
-        description: "Compatibility input for historical reconciliation calls"
-        required: false
-        default: "false"
-        type: choice
-        options:
-          - auto
-          - "true"
-          - "false"
-      retry_version:
-        description: "Production version — Reproject an existing immutable APK release without rebuilding"
-        required: false
-        default: ""
-        type: string
       retry_testflight_eas_build_id:
         description: "TestFlight retry — Exact EAS build ID (cloud builds, no rebuild)"
         required: false
@@ -83,36 +58,16 @@ on:
         required: false
         default: ""
         type: string
-      retry_store_run_id:
-        description: "Android submit retry — Origin GitHub Actions run containing the preserved AAB"
-        required: false
-        default: ""
-        type: string
-      retry_store_source_sha:
-        description: "Android submit retry — Exact source SHA bound to the preserved AAB"
-        required: false
-        default: ""
-        type: string
-      retry_store_version_code:
-        description: "Store-only retry — Exact already uploaded Android version code"
-        required: false
-        default: ""
-        type: string
       ios_best_effort:
         description: "Keep optional development TestFlight failures non-blocking"
         required: false
         default: false
         type: boolean
-      release_notes_id:
-        description: "Release notes — Exact approved project release ID for immutable retry projection"
-        required: false
-        default: ""
-        type: string
 permissions:
   contents: read
 
 concurrency:
-  group: build-ui-mobile-local-${{ github.repository }}-${{ inputs.source_ref }}-${{ inputs.environment }}-${{ inputs.platform }}-${{ inputs.profile }}-${{ inputs.action }}
+  group: build-ui-mobile-local-${{ github.repository }}-${{ inputs.source_ref }}-${{ inputs.environment }}-${{ inputs.profile }}-${{ inputs.action }}
   cancel-in-progress: false
 
 env:
@@ -162,241 +117,6 @@ jobs:
           team_slug: release-admins
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
-  retry_android_store_submit:
-    name: Resume Android store submission (preserved AAB)
-    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.action == 'retry_android_store_submit') }}
-    needs:
-      - release_actor_guard
-      - trusted_ref_guard
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      actions: read
-      contents: read
-    environment: release-shared
-    steps:
-      - name: Validate EXPO_TOKEN
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "EXPO_TOKEN is required for BUILD — UI Mobile." >&2
-            exit 1
-          fi
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Checkout production submit candidate for bound notes
-        if: ${{ inputs.environment == 'production' }}
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ inputs.retry_store_source_sha }}
-          path: candidate
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Bind origin run and source identity
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RETRY_STORE_RUN_ID: ${{ inputs.retry_store_run_id }}
-          RETRY_STORE_SOURCE_SHA: ${{ inputs.retry_store_source_sha }}
-          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
-          RELEASE_PROFILE: ${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}
-        run: |
-          set -euo pipefail
-          [[ "$RETRY_STORE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "retry_store_run_id must be a positive integer." >&2; exit 1; }
-          [[ "$RETRY_STORE_SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "retry_store_source_sha must be an exact lowercase commit SHA." >&2; exit 1; }
-          origin_status="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RETRY_STORE_RUN_ID}" --jq .status)"
-          origin_head_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RETRY_STORE_RUN_ID}" --jq .head_sha)"
-          [ "$origin_status" = completed ] || { echo "Origin run $RETRY_STORE_RUN_ID is not completed." >&2; exit 1; }
-          printf 'ORIGIN_HEAD_SHA=%s\n' "$origin_head_sha" >> "$GITHUB_ENV"
-          export ORIGIN_HEAD_SHA="$origin_head_sha"
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${RETRY_STORE_RUN_ID}/artifacts" > "$RUNNER_TEMP/mobile-retry-artifacts.json"
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            import { inspectReleaseResumeArtifact } from "./scripts/pipeline/release/resolve-release-resume.mjs";
-            const pages = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/mobile-retry-artifacts.json`, "utf8"));
-            const artifacts = pages.flatMap((page) => page.artifacts);
-            const legacyName = `ui-mobile-${process.env.RELEASE_ENVIRONMENT}-android`;
-            const scoped = artifacts.filter((artifact) => artifact.name === `${legacyName}-${process.env.RELEASE_PROFILE}`);
-            if (scoped.length > 1) throw new Error("Duplicate profile-scoped Android artifacts.");
-            // The combined predecessor run saved an AAB and an APK under the same legacy name.
-            // Keep their archives separate; the submission step admits exactly one AAB.
-            const selected = scoped.length ? scoped : artifacts.filter((artifact) => artifact.name === legacyName);
-            if (!selected.length) throw new Error("No preserved Android artifact matches the requested environment and profile.");
-            const admitted = selected.map((artifact) => {
-              if (artifact.expired !== false) throw new Error("Preserved Android artifact is expired.");
-              return inspectReleaseResumeArtifact(artifact, Number(process.env.RETRY_STORE_RUN_ID), process.env.ORIGIN_HEAD_SHA);
-            });
-            writeFileSync(`${process.env.RUNNER_TEMP}/mobile-retry-selected.json`, JSON.stringify(admitted));
-          '
-      - name: Download preserved Android build artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            import { downloadReleaseResumeArtifact } from "./scripts/pipeline/release/resolve-release-resume.mjs";
-            const selected = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/mobile-retry-selected.json`, "utf8"));
-            for (const artifact of selected) {
-              await downloadReleaseResumeArtifact({ repository: process.env.GITHUB_REPOSITORY, artifactId: artifact.id,
-                digest: artifact.digest, archivePath: `${process.env.RUNNER_TEMP}/mobile-retry-${artifact.id}.zip` });
-            }
-          '
-          mapfile -t artifact_ids < <(node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            for (const artifact of JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/mobile-retry-selected.json`, "utf8"))) console.log(artifact.id);
-          ')
-          for artifact_id in "${artifact_ids[@]}"; do
-            mkdir -p "retry-artifact/$artifact_id"
-            unzip -q "$RUNNER_TEMP/mobile-retry-$artifact_id.zip" -d "retry-artifact/$artifact_id"
-          done
-      - name: Verify candidate identity and resubmit exact AAB
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          EAS_CLI_VERSION: 18.0.1
-          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
-          RELEASE_PROFILE: ${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}
-          RETRY_STORE_SOURCE_SHA: ${{ inputs.retry_store_source_sha }}
-          RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
-        run: |
-          set -euo pipefail
-          mapfile -t aabs < <(find retry-artifact -type f -name '*.aab' -print)
-          if [ "${#aabs[@]}" -ne 1 ]; then
-            echo "Expected exactly one preserved Android AAB; found ${#aabs[@]}." >&2
-            exit 1
-          fi
-          artifact_dir="$(dirname "${aabs[0]}")"
-          export CANDIDATE_IDENTITY_PATH="$artifact_dir/candidate-identity.json"
-          if [ -f "$CANDIDATE_IDENTITY_PATH" ]; then
-            node --input-type=module -e '
-              import { readFileSync } from "node:fs";
-              const identity = JSON.parse(readFileSync(process.env.CANDIDATE_IDENTITY_PATH, "utf8"));
-              if (identity.schemaVersion !== 1 || identity.candidateSha !== process.env.RETRY_STORE_SOURCE_SHA || identity.environment !== process.env.RELEASE_ENVIRONMENT || identity.platform !== "android" || (identity.profile !== undefined && identity.profile !== process.env.RELEASE_PROFILE)) {
-                throw new Error("Preserved Android artifact identity does not match the authorized retry inputs.");
-              }
-            '
-          elif [ "$ORIGIN_HEAD_SHA" != "$RETRY_STORE_SOURCE_SHA" ]; then
-            echo "Legacy artifact has no candidate identity and its origin run SHA does not match retry_store_source_sha." >&2
-            exit 1
-          fi
-          aab="${aabs[0]}"
-          aab="$(realpath "$aab")"
-          submit_workspace="$RUNNER_TEMP/happier-android-submit"
-          node scripts/pipeline/expo/prepare-static-submit-workspace.mjs \
-            --environment "$RELEASE_ENVIRONMENT" \
-            --profile "$RELEASE_PROFILE" \
-            --out-dir "$submit_workspace"
-          store_args=()
-          if [ "$RELEASE_ENVIRONMENT" = production ]; then
-            test "$(git -C candidate rev-parse HEAD)" = "$RETRY_STORE_SOURCE_SHA"
-            app_version="$(node -p "require('./candidate/apps/ui/package.json').version")"
-            node scripts/pipeline/release/release-notes/project-release-notes.mjs \
-              --release-id "$RELEASE_NOTES_ID" --source-sha "$RETRY_STORE_SOURCE_SHA" \
-              --component-version "ui=$app_version" --changelog "$GITHUB_WORKSPACE/candidate/apps/ui/CHANGELOG.md" \
-              --out "$RUNNER_TEMP/store-release-notes.json"
-            store_args=(--release-notes-json "$RUNNER_TEMP/store-release-notes.json" --source-sha "$RETRY_STORE_SOURCE_SHA" --release-id "$RELEASE_NOTES_ID" --app-version "$app_version")
-          fi
-          node scripts/pipeline/expo/submit.mjs \
-            --environment "$RELEASE_ENVIRONMENT" \
-            --platform android \
-            --profile "$RELEASE_PROFILE" \
-            --project-dir "$submit_workspace" \
-            --path "$aab" \
-            --wait true \
-            ${store_args[@]+"${store_args[@]}"}
-
-  retry_store_publication:
-    name: Resume production store publication (existing binary)
-    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.action == 'retry_store_publication') }}
-    needs:
-      - release_actor_guard
-      - trusted_ref_guard
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    permissions:
-      contents: read
-    environment: release-shared
-    steps:
-      - name: Validate APPLE_API_PRIVATE_KEY
-        if: ${{ inputs.platform == 'ios' }}
-        env:
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$APPLE_API_PRIVATE_KEY" ]; then
-            echo "APPLE_API_PRIVATE_KEY is required for iOS submit in non-interactive mode." >&2
-            exit 1
-          fi
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Checkout exact publication candidate
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ inputs.source_ref }}
-          path: candidate
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Publish exact uploaded store binary with bound release notes
-        env:
-          SOURCE_SHA: ${{ inputs.source_ref }}
-          RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
-          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
-          RELEASE_PROFILE: ${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}
-          STORE_PLATFORM: ${{ inputs.platform }}
-          EAS_BUILD_ID: ${{ inputs.retry_testflight_eas_build_id }}
-          BUILD_NUMBER: ${{ inputs.retry_testflight_build_number }}
-          APP_VERSION: ${{ inputs.retry_testflight_app_version }}
-          VERSION_CODE: ${{ inputs.retry_store_version_code }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS: ${{ vars.APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS }}
-        run: |
-          set -euo pipefail
-          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "source_ref must be an exact source SHA for store-only retry." >&2; exit 1; }
-          [ "$RELEASE_ENVIRONMENT" = production ] && [ "$RELEASE_PROFILE" = production ]
-          case "$STORE_PLATFORM" in ios|android) ;; *) echo "Store-only retry requires one platform." >&2; exit 1 ;; esac
-          test "$(git -C candidate rev-parse HEAD)" = "$SOURCE_SHA"
-          candidate_version="$(node -p "require('./candidate/apps/ui/package.json').version")"
-          if [ -n "$APP_VERSION" ]; then test "$APP_VERSION" = "$candidate_version"; fi
-          node scripts/pipeline/release/release-notes/project-release-notes.mjs \
-            --release-id "$RELEASE_NOTES_ID" --source-sha "$SOURCE_SHA" --component-version "ui=$candidate_version" \
-            --changelog "$GITHUB_WORKSPACE/candidate/apps/ui/CHANGELOG.md" --out "$RUNNER_TEMP/store-release-notes.json"
-          cd candidate
-          node "$GITHUB_WORKSPACE/scripts/pipeline/expo/store-publish.mjs" \
-            --environment production --profile production --platform "$STORE_PLATFORM" \
-            --release-notes-json "$RUNNER_TEMP/store-release-notes.json" --source-sha "$SOURCE_SHA" \
-            --release-id "$RELEASE_NOTES_ID" --app-version "$candidate_version" \
-            --eas-build-id "$EAS_BUILD_ID" --build-number "$BUILD_NUMBER" --android-version-code "$VERSION_CODE" \
-            --out-json "$RUNNER_TEMP/store-publication-status.json"
-      - name: Record observed store publication status
-        if: ${{ always() }}
-        run: |
-          if [ -f "$RUNNER_TEMP/store-publication-status.json" ]; then
-            printf 'Store publication observation (upload or review submission is not public availability):\n' >> "$GITHUB_STEP_SUMMARY"
-            cat "$RUNNER_TEMP/store-publication-status.json" >> "$GITHUB_STEP_SUMMARY"
-          fi
 
   retry_testflight_distribution:
     name: Resume TestFlight distribution (existing build)
@@ -515,101 +235,3 @@ jobs:
             --wait-processing "$wait_processing" \
             --processing-timeout-seconds "$processing_timeout" \
             --eas-cli-version "$EAS_CLI_VERSION"
-
-  promote_existing_apk:
-    name: Recover rolling APK projection
-    if: ${{ !cancelled() && needs.release_actor_guard.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.retry_version != '') }}
-    needs:
-      - release_actor_guard
-      - trusted_ref_guard
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    environment: release-shared
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Enable Corepack (Yarn)
-        uses: ./.github/actions/enable-corepack-yarn
-      - name: Install release verifier dependencies
-        env:
-          HAPPIER_INSTALL_SCOPE: release-runtime
-        uses: ./.github/actions/install-yarn-dependencies
-      - name: Bind exact immutable APK tag SHA
-        id: source
-        env:
-          RETRY_VERSION: ${{ inputs.retry_version }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/github/resolve-authorized-release-source.mjs \
-            --source-ref "refs/tags/ui-mobile-v$RETRY_VERSION" \
-            --remote origin \
-            --github-output "$GITHUB_OUTPUT"
-      - name: Checkout exact immutable APK candidate source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ github.repository }}
-          ref: ${{ steps.source.outputs.authorized_sha }}
-          path: candidate
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Project approved release notes from exact immutable candidate
-        env:
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
-          AUTHORIZED_SHA: ${{ steps.source.outputs.authorized_sha }}
-        run: |
-          set -euo pipefail
-          if [ -z "$RELEASE_NOTES_ID" ]; then
-            echo "release_notes_id is required when retry_version reprojects an immutable APK release." >&2
-            exit 1
-          fi
-          node scripts/pipeline/release/release-notes/project-release-notes.mjs \
-            --release-id "$RELEASE_NOTES_ID" \
-            --source-sha "$AUTHORIZED_SHA" \
-            --component-version "ui=$RETRY_VERSION" \
-            --changelog "$GITHUB_WORKSPACE/candidate/apps/ui/CHANGELOG.md" | \
-            node --input-type=module -e '
-              import { writeFileSync } from "node:fs";
-              let raw = "";
-              for await (const chunk of process.stdin) raw += chunk;
-              const bundle = JSON.parse(raw);
-              if (bundle.kind !== "happier.release-notes.projection.v2" || bundle.schemaVersion !== 2 || bundle.release?.id !== process.env.RELEASE_NOTES_ID || bundle.release?.sourceSha !== process.env.AUTHORIZED_SHA || JSON.stringify(bundle.release?.components) !== JSON.stringify({ ui: process.env.RETRY_VERSION })) {
-                throw new Error("Invalid exact-candidate release-notes projection");
-              }
-              const value = bundle.projections?.github?.markdown;
-              if (typeof value !== "string") throw new Error("Missing github_markdown projection");
-              writeFileSync(`${process.env.RUNNER_TEMP}/release-notes.md`, value, { mode: 0o600 });
-            '
-      - name: Create scoped release token
-        id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-      - name: Recover rolling APK projection from immutable bytes
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          AUTHORIZED_SHA: ${{ steps.source.outputs.authorized_sha }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/expo/publish-apk-release.mjs \
-            --environment production \
-            --retry-version "$RETRY_VERSION" \
-            --target-sha "$AUTHORIZED_SHA" \
-            --release-message-file "$RUNNER_TEMP/release-notes.md"

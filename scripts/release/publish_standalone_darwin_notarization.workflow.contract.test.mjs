@@ -35,7 +35,7 @@ test('one protected macOS node signs both CLI Darwin leaves before publication',
   assert.equal(darwin['runs-on'], 'macos-15');
   assert.equal(darwin.environment, 'release-shared');
   assert.equal(darwin.strategy, undefined);
-  assert.deepEqual(darwin.needs, ['admit_release_node']);
+  assert.ok(darwin.steps.findIndex(step => step.id === 'admit') < darwin.steps.findIndex(step => step.id === 'apple_id'));
   assert.ok(darwin.steps.some((step) => step.uses === './.github/actions/setup-apple-codesigning'));
 });
 
@@ -58,7 +58,7 @@ test('Apple certificate import and identity resolution have one reusable workflo
     'certificate cleanup path must be published before certificate import can fail',
   );
   for (const [workflowName, actionPath] of [
-    ['build-tauri.yml', './.github/actions/setup-apple-codesigning'],
+    ['release.yml', './.github/actions/setup-apple-codesigning'],
     ['release.yml', './.github/actions/setup-apple-codesigning'],
   ]) {
     const workflow = await readFile(

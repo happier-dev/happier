@@ -105,7 +105,7 @@ test('normal release profiles only name executable canonical suites automaticall
 test('desktop-setup gates the desktop build, not release verification, exactly when a production desktop and CLI candidate exist', () => {
   const suite = resolveReleaseValidationSuite('desktop-setup');
   assert.equal(suite?.executorId, 'desktop-setup');
-  // It runs once per release, in build-tauri.yml before the desktop is published: no release
+  // It runs once per release, at desktop:validate before the desktop is published: no release
   // verification profile selects it, so it cannot also run there.
   for (const profile of RELEASE_VALIDATION_PROFILES) {
     assert.ok(!profile.automaticSuiteIds.includes('desktop-setup'), `${profile.id} must not also select desktop-setup`);

@@ -218,12 +218,15 @@ export function admitHostedReleaseDispatch(env, { repositoryRoot, hotfixAnalysis
     baseSha: resolveRemoteReleasePlanningRefs({ repoRoot: repositoryRoot, branchNames: [result.baseRef], tagPrefixes: [] }).branches[result.baseRef],
   };
   if (!hotfixAnalysis) throw new Error('[release] missing isolated hotfix analysis');
-  const analysis = JSON.parse(hotfixAnalysis);
+  return admitPreparedHotfix(result, JSON.parse(hotfixAnalysis), Boolean(text(env.HMAINT_OPERATION_ID)));
+}
+
+export function admitPreparedHotfix(result, analysis, prepared = true) {
   if (analysis?.head !== result.sourceRef || analysis.baseRef !== result.baseRef || !SHA.test(analysis.base)) {
     throw new Error('[release] isolated hotfix analysis does not match the authorized source SHA and base ref');
   }
   return { ...result, baseSha: analysis.base, ...resolveHotfixReleasePlan(analysis, result.deployTargets, {
     uiExpoAction: result.uiExpoAction, desktopMode: result.desktopMode,
-    prepared: Boolean(text(env.HMAINT_OPERATION_ID)), publishUiWeb: result.publishUiWeb,
+    prepared, publishUiWeb: result.publishUiWeb,
   }) };
 }

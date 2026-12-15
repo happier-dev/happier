@@ -17,7 +17,6 @@ const binaryPublishers = ['hstack-binaries', 'server-runtime', ...(pnpm ? ['runn
 const publishers = [...binaryPublishers, 'ui-web'];
 const remainingStandalone = binaryPublishers.filter(name => name === 'runner-binaries');
 const promotionJobs = remainingStandalone.map(name => [`publish-${name}.yml`, 'promote_existing']);
-if (pnpm) promotionJobs.push(['build-tauri.yml', 'promote_stable_feed']);
 
 function evaluate(expression, inputs = {}, needs = {}) {
   const github = { repository: 'happier-dev/happier', ref: 'refs/heads/main', event_name: 'workflow_dispatch', actor: 'maintainer', triggering_actor: 'maintainer', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/main' };
@@ -39,17 +38,6 @@ test('npm channels serialize their own tag writers across control refs', () => {
   const render = (channel, ref) => group.replace(/\$\{\{\s*([^}]+)\s*\}\}/g, (_, expression) => Function('inputs', 'github', `return (${expression});`)({ channel }, { repository: 'happier-dev/happier', ref }));
   assert.equal(render('production', 'refs/heads/main'), render('production', 'refs/heads/dev'));
   assert.notEqual(render('production', 'refs/heads/main'), render('dev', 'refs/heads/main'));
-});
-
-test('npm runners retain Ubuntu 22 only for the existing Sapling job path', () => {
-  for (const [id, job] of Object.entries(workflow('release-npm.yml').jobs)) {
-    if (job['runs-on'] === 'windows-2022') continue;
-    for (const publish_cli of [false, true]) for (const run_tests of [false, true]) {
-      const needsSapling = job.steps?.some(step => String(step.run).includes('install_sapling_ubuntu22.sh')) && publish_cli && run_tests;
-      const runner = String(job['runs-on']).startsWith('${{') ? evaluate(job['runs-on'], { publish_cli, run_tests }) : job['runs-on'];
-      assert.equal(runner, needsSapling ? 'ubuntu-22.04' : 'ubuntu-24.04', `${id}: cli=${publish_cli} tests=${run_tests}`);
-    }
-  }
 });
 
 test('inert publisher candidates need only their exact tree', () => {

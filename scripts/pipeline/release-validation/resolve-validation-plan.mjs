@@ -29,6 +29,11 @@ const OUTPUT_KEYS = Object.freeze([
   'run_self_host_daemon',
 ]);
 
+// Candidate identity and signatures are verified before these additional suites.
+export function hasAdditionalReleaseValidationSuites(plan) {
+  return OUTPUT_KEYS.some((key) => key !== 'run_artifact_verify' && plan[key] === 'true');
+}
+
 const SUITE_OUTPUT_KEYS = Object.freeze({
   'installers-smoke': 'run_installers_smoke',
   'artifact-verify': 'run_artifact_verify',
@@ -44,7 +49,7 @@ function validateSuiteIds(values, label) {
   const ids = [...new Set(values ?? [])];
   for (const id of ids) {
     if (!RELEASE_VALIDATION_SUITE_IDS.includes(id)) throw new Error(`Unknown release validation suite in ${label}: ${id}`);
-    // A registered suite without a tests.yml lane (desktop-setup gates build-tauri.yml) cannot be
+    // A registered suite without a tests.yml lane (desktop:validate owns desktop-setup) cannot be
     // included or waived here: honouring the request would report coverage nothing runs.
     if (!Object.hasOwn(SUITE_OUTPUT_KEYS, id)) throw new Error(`Release validation suite ${id} is not run by release verification (${label})`);
   }
@@ -202,7 +207,7 @@ export async function main(argv = process.argv.slice(2)) {
     return gate;
   }
   if (bool(values['has-desktop-candidate'], '--has-desktop-candidate') || String(values['candidate-channel'] ?? '').trim() || String(values['candidate-cli-version'] ?? '').trim()) {
-    throw new Error('--has-desktop-candidate, --candidate-channel and --candidate-cli-version apply only to --suite (desktop-setup gates build-tauri.yml)');
+    throw new Error('--has-desktop-candidate, --candidate-channel and --candidate-cli-version apply only to --suite (desktop:validate owns desktop-setup)');
   }
   const csv = (value) => String(value ?? '').split(',').map((item) => item.trim()).filter(Boolean);
   const result = resolveReleaseValidationPlan({
@@ -220,7 +225,7 @@ export async function main(argv = process.argv.slice(2)) {
     waiveSuiteIds: csv(values['waive-suites']),
   });
   // Artifact verification already runs in verify_candidate; only tests.yml suites need a call.
-  const anySuiteSelected = OUTPUT_KEYS.some((key) => key !== 'run_artifact_verify' && result[key] === 'true');
+  const anySuiteSelected = hasAdditionalReleaseValidationSuites(result);
   const lines = [
     `any_suite_selected=${anySuiteSelected}`,
     ...OUTPUT_KEYS.map((key) => `${key}=${result[key]}`),

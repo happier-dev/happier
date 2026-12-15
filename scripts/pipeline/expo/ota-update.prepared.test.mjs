@@ -17,7 +17,7 @@ test('hosted OTA prepares without credentials and publishes from the admitted co
   assert.equal(prepare.environment, undefined);
   assert.doesNotMatch(JSON.stringify(prepare), /EXPO_TOKEN|secrets\./);
   assert.equal(publish.environment, 'release-shared');
-  assert.match(JSON.stringify(publish), /needs\.admit_release_node\.outputs\.control_sha/);
+  assert.match(JSON.stringify(publish), /steps\.admit\.outputs\.control_sha/);
   assert.match(JSON.stringify(publish), /EXPO_TOKEN/);
   assert.equal(prepare.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['include-hidden-files'], true);
 });

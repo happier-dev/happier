@@ -48,7 +48,7 @@ export async function resolveAuthorizedReleaseSource(params) {
     if (fetched !== exactSha) throw new Error('Fetched release source SHA did not match the authorized input');
     if (authorizedSha && sourceRef && sourceRef !== authorizedSha) {
       const resolvedRef = await resolveAuthorizedReleaseSource({ repoRoot, remoteUrl, sourceRef });
-      if (resolvedRef.kind === 'branch' && params.allowSourceAncestor === true) {
+      if (resolvedRef.sha !== exactSha && resolvedRef.kind === 'branch' && params.allowSourceAncestor === true) {
         // Fetch the observed tip's history, not the moving branch name. Workflow
         // control checkouts are shallow; ancestry needs the complete graph.
         const shallow = git(repoRoot, ['rev-parse', '--is-shallow-repository']) === 'true';

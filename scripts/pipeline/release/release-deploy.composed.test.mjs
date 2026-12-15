@@ -53,7 +53,7 @@ test('a Cloudflare release dispatches only the requested publisher even when bot
             assert.deepEqual(JSON.parse(body), {
               ref: 'dev', return_run_details: true, inputs: {
                 environment: 'production', source_ref: sourceSha,
-                force_deploy: 'false', allow_cross_promote: 'true', run_build: 'true',
+                allow_cross_promote: 'true',
                 ...(target === 'website' && { bump: 'none' }),
               },
             });

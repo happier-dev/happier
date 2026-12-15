@@ -33,7 +33,7 @@ test('reusable release validations isolate artifacts while retaining canonical s
   const verification = await read('release-verify');
   const namespace = verification.jobs.verify.with.artifact_namespace;
   assert.match(namespace, /inputs\.channel/);
-  for (const key of Object.keys(verification.on.workflow_call.inputs).filter((key) => /^candidate_.*_version$/.test(key))) {
+  for (const key of Object.keys(verification.on.workflow_dispatch.inputs).filter((key) => /^candidate_.*_version$/.test(key))) {
     assert.ok(namespace.includes(`inputs.${key}`), `${key} must distinguish sibling product verifications`);
   }
   const source = await read('release-source-validation');
@@ -57,7 +57,7 @@ test('reusable release validations isolate artifacts while retaining canonical s
       return values[Number(index)];
     });
   });
-  const versionInputs = Object.keys(verification.on.workflow_call.inputs).filter((key) => /^candidate_.*_version$/.test(key));
+  const versionInputs = Object.keys(verification.on.workflow_dispatch.inputs).filter((key) => /^candidate_.*_version$/.test(key));
   const namespaces = ['', source.jobs.platform.with.artifact_namespace];
   for (const channel of ['preview', 'production']) {
     for (const product of versionInputs) {

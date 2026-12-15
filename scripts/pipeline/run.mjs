@@ -4739,7 +4739,7 @@ async function runReleaseWrappedScript({
 
           if (!dryRun) {
             if (deployEnvironment === 'dev') {
-              fail('Privileged dev publication is hosted by release.yml; the local release command does not publish dev directly.');
+              fail('Use release.yml for hosted dev publication or pass --run local from the release Mac.');
             }
             if (!authorizedPromotionSourceSha) {
               fail('--source-sha is required for a hosted release dispatch.');
@@ -4757,7 +4757,7 @@ async function runReleaseWrappedScript({
               stdio: ['ignore', 'pipe', 'pipe'],
               timeout: 30_000,
             });
-            console.log(`[pipeline] dispatched hosted release workflow for ${deployEnvironment} (release profile=${releaseProfile.id}); privileged release writes run only in GitHub Actions.`);
+            console.log(`[pipeline] dispatched hosted release workflow for ${deployEnvironment} (release profile=${releaseProfile.id}).`);
             return;
           }
 

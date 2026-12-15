@@ -200,9 +200,7 @@ export async function runRelease({
           ready.add(node.id);
         }
       }
-      // A Linux build batch has one CLI dist owner and acquires all its target inputs first.
-      const blockedBuild = [...waiting].some((node) => node.target);
-      group.nodes = group.nodes.filter((node) => !waiting.has(node) && !(blockedBuild && node.target));
+      group.nodes = group.nodes.filter((node) => !waiting.has(node));
     }
     for (const { nodes: group, run } of groups.values()) {
       if (group.length) schedule(group, run);

@@ -5,7 +5,6 @@ import { execFileSync } from 'node:child_process';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { admitHostedReleaseDispatch, RELEASE_CONTROL_BRANCHES, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs } from './validate-release-dispatch.mjs';
 import { resolveNormalReleaseProfile } from '../release-validation/resolve-profile.mjs';
-import { computeChangedComponents } from './compute-changed-components.mjs';
 import { analyzeHotfixRelease } from './analyze-release-change.mjs';
 import { resolveDevReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 
@@ -69,13 +68,12 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
   }
 
   const gh = (...args) => JSON.parse(execFileSync('gh', ['api', ...args], { encoding: 'utf8', env }));
-  const git = (...args) => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8' }).trim();
   if (scheduled && gh('--paginate', '--slurp',
     `repos/${repository}/actions/workflows/release.yml/runs?status=in_progress&event=workflow_dispatch&per_page=100`)
     .some((page) => page.workflow_runs.some(({ display_title }) => display_title.startsWith('RELEASE — Publish')))) {
     return { skip: 'Nightly skipped because a release is in progress.' };
   }
-  const { head, rollingSources } = resolveDevReleasePlanningRefs(repoRoot);
+  let devPlanningRefs = scheduled ? resolveDevReleasePlanningRefs(repoRoot) : undefined;
   const resumeSource = graph?.sourceSha ?? legacy?.sourceSha;
   if (request.sourceSha && resumeSource && request.sourceSha !== resumeSource) {
     throw new Error('[release] resume source does not match the requested dev source');
@@ -90,32 +88,22 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
       .sort((a, b) => b.id - a.id);
     if (!ci) {
       if (!scheduled) throw new Error('[release] no completed canonical dev CI exists for the requested source');
-      return { ...request, sourceSha: head, decision: 'blocked_ci', skip: 'Nightly is waiting for completed canonical dev CI.' };
+      return { ...request, sourceSha: devPlanningRefs.head, decision: 'blocked_ci', skip: 'Nightly is waiting for completed canonical dev CI.' };
     }
     sourceSha = ci.head_sha;
     ciRunId = String(ci.id);
   } else if (!sourceSha) {
-    sourceSha = head;
+    devPlanningRefs ??= resolveDevReleasePlanningRefs(repoRoot);
+    sourceSha = devPlanningRefs.head;
   }
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('[release] missing exact dev source');
-  if (scheduled && !graph && rollingSources.every((sha) => sha === sourceSha)) {
+  if (scheduled && !graph && devPlanningRefs.rollingSources.every((sha) => sha === sourceSha)) {
     return { ...request, sourceSha,
-      decision: sourceSha === head ? 'already_current' : 'blocked_ci',
-      skip: sourceSha === head ? `Nightly ${head} is already promoted.`
-      : `Nightly is waiting for dev HEAD ${head} to finish CI.` };
+      decision: sourceSha === devPlanningRefs.head ? 'already_current' : 'blocked_ci',
+      skip: sourceSha === devPlanningRefs.head ? `Nightly ${devPlanningRefs.head} is already promoted.`
+      : `Nightly is waiting for dev HEAD ${devPlanningRefs.head} to finish CI.` };
   }
-  // Diff against the last promoted web source as in the previous dev planner.
-  const baseline = rollingSources.at(-1);
-  await resolveAuthorizedReleaseSource({ repoRoot, sourceRef: 'refs/heads/dev', remoteUrl: 'origin',
-    authorizedSha: sourceSha, allowSourceAncestor: true });
-  const risks = legacy?.verificationRisks ?? computeChangedComponents({ repoRoot, head: sourceSha,
-    baseRefs: [baseline ?? git('rev-list', '--max-parents=0', sourceSha).split('\n').at(-1)],
-  }).risks;
-  return { ...request, sourceSha, ciRunId, devHeadSha: head, devRollingSources: rollingSources,
-    ciSourceProfile: 'stable', sourceProofPolicy: 'production',
-    risks: { ...risks, mysqlContract: false, platformServices: false },
-    releaseMessage: 'Automated nightly dev release.', expoReleaseMessage: 'Automated nightly dev release.',
-  };
+  return { ...request, sourceSha, ciRunId, devPlanningRefs };
 }
 
 

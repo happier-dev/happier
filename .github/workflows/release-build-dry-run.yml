@@ -35,15 +35,10 @@ jobs:
     needs:
       - source
     permissions:
-      contents: write
-      actions: read
+      contents: read
     uses: ./.github/workflows/build-tauri.yml
     with:
-      environment: dev
       source_ref: ${{ needs.source.outputs.sha }}
-      preparation_only: true
-      publish_release: false
-      release_message: Weekly unsigned build validation; no release publication.
   cli:
     name: Packaged CLI build and runtime smoke (${{ matrix.target }})
     needs:

@@ -57,7 +57,7 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
     }
     // A long-running gh watch process cannot swap an installation token in its environment.
     if (resolveCommand) {
-      await timers.setTimeout(watchIntervalSeconds * 1_000);
+      await timers.setTimeout(10_000);
       continue;
     }
     const watchArgs = ['run', 'watch', String(run.id), '--repo', repository, '--interval', String(watchIntervalSeconds)];

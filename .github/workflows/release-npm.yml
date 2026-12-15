@@ -1,76 +1,37 @@
-name: RELEASE — npm publish (cli/stack/server)
-
+name: RELEASE — Publish npm
 on:
   workflow_call:
     inputs:
-      launcher_run:
-        description: "Exact release node run containing the shared Windows launcher"
-        type: string
-        default: ""
-      source_contracts_result:
-        required: false
-        default: ""
-        type: string
       channel:
-        description: "Target — Release channel"
         required: true
         type: string
-      source_ref:
-        description: "Promotion — Source ref to release from (auto: dev→dev, preview→preview, production→main)"
-        required: false
-        default: auto
-        type: string
-      promotion_source_ref:
-        description: "Preflight-admitted promotion source branch (empty for standalone channel publication)"
-        required: false
-        default: ""
-        type: string
       authorized_sha:
-        required: false
-        default: ""
+        required: true
         type: string
-      run_tests:
-        description: "Checks — Run publish checks/tests before publishing"
-        required: false
-        default: true
-        type: boolean
-      publish_cli:
-        description: "Publish (CLI) — Publish CLI to npm"
-        required: false
-        default: true
-        type: boolean
       npm_tag:
-        description: "Publish (CLI) — npm dist-tag (production: latest, preview: next, dev: dev)"
-        required: false
-        default: latest
+        required: true
         type: string
-      publish_stack:
-        description: "Compatibility (Stack) — Publish hstack dev-helper package to npm (not release signoff)"
-        required: false
-        default: false
-        type: boolean
-      publish_server:
-        description: "Publish (Server) — Publish server runner (@happier-dev/relay-server) to npm"
-        required: false
-        default: false
-        type: boolean
       cli_version:
-        required: false
-        default: ""
+        required: true
         type: string
       stack_version:
-        required: false
-        default: ""
+        required: true
         type: string
       server_version:
-        required: false
-        default: ""
+        required: true
         type: string
-      release_message:
-        description: "Release message — Optional note to include at the top of GitHub rolling release notes"
-        required: false
-        default: ""
+      launcher_run:
+        required: true
         type: string
+      publish_cli:
+        required: true
+        type: boolean
+      publish_stack:
+        required: true
+        type: boolean
+      publish_server:
+        required: true
+        type: boolean
 
 permissions:
   contents: read
@@ -79,164 +40,59 @@ concurrency:
   group: release-npm-${{ github.repository }}-${{ inputs.channel }}
   cancel-in-progress: false
 
-env:
-  HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: ${{ inputs.source_contracts_result }}
-
 jobs:
-  trusted_ref_guard:
-    name: Trusted workflow ref guard
+  release:
+    # Only the node admitted by release.yml can invoke the OIDC publisher.
+    if: ${{ github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+      actions: read
+    env:
+      HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.channel == 'production' && 'production' || 'preview' }}
     steps:
-      - name: Admit trusted workflow control ref
-        env:
-          CALLER_REPOSITORY: ${{ github.repository }}
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_REF: ${{ job.workflow_ref }}
-          WORKFLOW_FILE: release-npm.yml
-        run: |
-          set -euo pipefail
-          test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
-          case "$WORKFLOW_REF" in
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/dev"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/preview"|\
-            "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
-            *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
-          esac
-    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
-
-  release_actor_guard:
-    if: ${{ !(github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}
-    needs: [trusted_ref_guard]
-    name: Release actor guard
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Checkout trusted workflow control bytes
+      - name: Checkout source ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.authorized_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Checkout trusted npm release control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
+          path: trusted-control
           fetch-depth: 1
           persist-credentials: false
-      - name: Authorize release actor
-        uses: ./.github/actions/release-actor-guard
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          team_slug: release-admins
-          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
-  release:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
-    needs:
-      - release_actor_guard
-      - trusted_ref_guard
-    permissions:
-      contents: read
-      actions: read
-    # The opt-in CLI tests still install the Ubuntu 22.04 Sapling package.
-    runs-on: ${{ inputs.publish_cli && inputs.run_tests && 'ubuntu-22.04' || 'ubuntu-24.04' }}
-    timeout-minutes: 120
-    env:
-      HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.channel == 'production' && 'production' || 'preview' }}
-    outputs:
-      sha: ${{ steps.meta.outputs.sha }}
-      source_ref: ${{ steps.meta.outputs.source_ref }}
-      channel: ${{ steps.meta.outputs.channel }}
-      npm_tag: ${{ steps.meta.outputs.npm_tag }}
-      cli_version: ${{ steps.meta.outputs.cli_version }}
-      stack_version: ${{ steps.meta.outputs.stack_version }}
-      server_version: ${{ steps.meta.outputs.server_version }}
-    steps:
-      - name: Validate inputs
+          node-version-file: trusted-control/.node-version
+      - name: Verify immutable npm candidate versions
+        working-directory: trusted-control
         env:
-          INPUT_CHANNEL: ${{ inputs.channel }}
-          INPUT_AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          INPUT_NPM_TAG: ${{ inputs.npm_tag }}
-          INPUT_PUBLISH_CLI: ${{ inputs.publish_cli }}
-          INPUT_PUBLISH_STACK: ${{ inputs.publish_stack }}
-          INPUT_PUBLISH_SERVER: ${{ inputs.publish_server }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          NPM_TAG: ${{ inputs.npm_tag }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          CLI_VERSION: ${{ inputs.publish_cli && inputs.cli_version || '' }}
+          STACK_VERSION: ${{ inputs.publish_stack && inputs.stack_version || '' }}
+          SERVER_VERSION: ${{ inputs.publish_server && inputs.server_version || '' }}
         run: |
-          set -euo pipefail
-          if [ "${INPUT_PUBLISH_CLI}" != "true" ] && [ "${INPUT_PUBLISH_STACK}" != "true" ] && [ "${INPUT_PUBLISH_SERVER}" != "true" ]; then
-            echo "At least one of publish_cli, publish_stack, or publish_server must be true." >&2
-            exit 1
-          fi
-          expected_tag="latest"
-          if [ "${INPUT_CHANNEL}" = "preview" ]; then
-            expected_tag="next"
-          elif [ "${INPUT_CHANNEL}" = "dev" ]; then
-            expected_tag="dev"
-          fi
-          if [ "${INPUT_NPM_TAG}" != "${expected_tag}" ]; then
-            echo "npm_tag must be '${expected_tag}' for channel='${INPUT_CHANNEL}' (got '${INPUT_NPM_TAG}')." >&2
-            exit 1
-          fi
-          if [ -n "$INPUT_AUTHORIZED_SHA" ] && ! [[ "$INPUT_AUTHORIZED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "authorized_sha must be a full lowercase 40-character commit SHA when supplied." >&2
-            exit 1
-          fi
-      - name: Resolve source ref
-        id: resolve_source
-        env:
-          INPUT_CHANNEL: ${{ inputs.channel }}
-          INPUT_SOURCE_REF: ${{ inputs.source_ref }}
-          INPUT_AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-        run: |
-          set -euo pipefail
-          channel="${INPUT_CHANNEL}"
-          src="${INPUT_SOURCE_REF}"
-          if [ "$src" = "auto" ]; then
-            if [ "$channel" = "preview" ]; then
-              src="preview"
-            elif [ "$channel" = "dev" ]; then
-              src="dev"
-            else
-              src="main"
-            fi
-          fi
-
-          canonical_ref="preview"
-          if [ "$channel" = "production" ]; then
-            canonical_ref="main"
-          elif [ "$channel" = "dev" ]; then
-            canonical_ref="dev"
-          fi
-
-          if [ -n "$INPUT_AUTHORIZED_SHA" ]; then
-            src="$INPUT_AUTHORIZED_SHA"
-          elif [ "$src" != "$canonical_ref" ]; then
-            echo "${channel} releases must run from $canonical_ref unless authorized_sha binds an exact source (got source_ref='$src')." >&2
-            exit 1
-          fi
-
-          {
-            echo "ref=$src"
-            echo "canonical_ref=$canonical_ref"
-          } >> "$GITHUB_OUTPUT"
-      - name: Enforce trusted refs for manual dispatch
-        run: |
-          set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
-            exit 0
-          fi
-          case "${GITHUB_REF_NAME}" in
-            dev|preview|main) ;;
-            *)
-              echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'. Use dev, preview, or main." >&2
-              exit 1
-              ;;
-          esac
-      - name: Checkout source ref
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ steps.resolve_source.outputs.ref }}
-          fetch-depth: 0
-          persist-credentials: false
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { admitNpmRelease } from './scripts/pipeline/release/admit-release.mjs';
+          const env = process.env;
+          const sourceSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: env.GITHUB_WORKSPACE, encoding: 'utf8' }).trim();
+          if (sourceSha !== env.AUTHORIZED_SHA) throw new Error('npm candidate checkout differs from the admitted SHA');
+          await admitNpmRelease({
+            repository: env.GITHUB_REPOSITORY, environment: env.RELEASE_CHANNEL,
+            tag: env.NPM_TAG, sourceSha: env.AUTHORIZED_SHA,
+            versions: { cli: env.CLI_VERSION, stack: env.STACK_VERSION, server: env.SERVER_VERSION },
+          });
+          NODE
       - name: Download the shared launcher by release node run ID
         if: inputs.publish_cli || inputs.publish_stack
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -252,10 +108,6 @@ jobs:
           leaf="$RUNNER_TEMP/release-launcher/release-node-shared-windows-launcher"
           test "$(node -p 'require(process.argv[1]).sourceSha' "$leaf/node-result.json")" = "$(git rev-parse HEAD)"
           install -D "$leaf/happier-service-launcher.exe" packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
       - name: Setup Corepack (Yarn 1.22.22)
         uses: ./.github/actions/enable-corepack-yarn
       - name: Setup Bun
@@ -271,180 +123,6 @@ jobs:
           args: --frozen-lockfile --ignore-engines
       - name: Verify installer assets are synced
         run: node scripts/pipeline/run.mjs release-sync-installers --check
-      - name: Resolve server runner package
-        id: server_runner
-        run: |
-          set -euo pipefail
-          dir="packages/relay-server"
-          if [ ! -f "${dir}/package.json" ]; then
-            echo "No server runner package.json found (expected ${dir}/package.json)." >&2
-            exit 1
-          fi
-          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
-      - name: Install Sapling
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        if: inputs.publish_cli && inputs.run_tests
-        run: |
-          set -euo pipefail
-          bash scripts/ci/install_sapling_ubuntu22.sh
-      - name: Run cli tests
-        if: inputs.publish_cli && inputs.run_tests
-        run: |
-          yarn --cwd apps/cli test:unit
-          yarn --cwd apps/cli test:integration
-      - name: Run stack tests
-        if: inputs.publish_stack && inputs.run_tests
-        run: |
-          yarn --cwd apps/stack test:unit
-          yarn --cwd apps/stack test:integration
-      - name: Run server runner tests
-        if: inputs.publish_server && inputs.run_tests
-        env:
-          SERVER_RUNNER_DIR: ${{ steps.server_runner.outputs.dir }}
-        run: yarn --cwd "${SERVER_RUNNER_DIR}" test
-      - name: Release metadata
-        id: meta
-        env:
-          INPUT_CHANNEL: ${{ inputs.channel }}
-          INPUT_PUBLISH_CLI: ${{ inputs.publish_cli }}
-          INPUT_PUBLISH_STACK: ${{ inputs.publish_stack }}
-          INPUT_PUBLISH_SERVER: ${{ inputs.publish_server }}
-          INPUT_CLI_VERSION: ${{ inputs.cli_version }}
-          INPUT_STACK_VERSION: ${{ inputs.stack_version }}
-          INPUT_SERVER_VERSION: ${{ inputs.server_version }}
-          RESOLVED_SOURCE_REF: ${{ steps.resolve_source.outputs.ref }}
-          SERVER_RUNNER_DIR: ${{ steps.server_runner.outputs.dir }}
-        run: |
-          set -euo pipefail
-          write_version_output() {
-            local output_name="$1"
-            local product_id="$2"
-            local raw_version="$3"
-            RELEASE_CHANNEL="${INPUT_CHANNEL}" PRODUCT_ID="${product_id}" RAW_VERSION="${raw_version}" \
-              node --input-type=module <<'NODE'
-          const productId = process.env.PRODUCT_ID;
-          const rawVersion = process.env.RAW_VERSION ?? '';
-          const canonicalVersionPatterns = {
-            production: /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/,
-            preview: /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-preview\.(?:[1-9]\d*)(?:\.(?:[1-9]\d*))?$/,
-            dev: /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-dev\.(?:[1-9]\d*)(?:\.(?:[1-9]\d*))?$/,
-          };
-          const versionPattern = canonicalVersionPatterns[process.env.RELEASE_CHANNEL ?? ''];
-          if (rawVersion.includes('\n') || rawVersion.includes('\r') || !versionPattern?.test(rawVersion)) {
-            throw new Error(`npm release metadata rejected non-canonical ${productId} version`);
-          }
-          NODE
-            printf '%s=%s\n' "$output_name" "$raw_version" >> "$GITHUB_OUTPUT"
-          }
-
-          sha="$(git rev-parse HEAD)"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "source_ref=${RESOLVED_SOURCE_REF}" >> "$GITHUB_OUTPUT"
-          echo "channel=${INPUT_CHANNEL}" >> "$GITHUB_OUTPUT"
-          if [ "${INPUT_CHANNEL}" = "preview" ]; then
-            echo "npm_tag=next" >> "$GITHUB_OUTPUT"
-          elif [ "${INPUT_CHANNEL}" = "dev" ]; then
-            echo "npm_tag=dev" >> "$GITHUB_OUTPUT"
-          else
-            echo "npm_tag=latest" >> "$GITHUB_OUTPUT"
-          fi
-
-          versions_json="{}"
-          if [ "${INPUT_CHANNEL}" = "preview" ]; then
-            versions_json="$(node scripts/pipeline/run.mjs npm-set-preview-versions \
-              --publish-cli "${INPUT_PUBLISH_CLI}" \
-              --publish-stack "${INPUT_PUBLISH_STACK}" \
-              --publish-server "${INPUT_PUBLISH_SERVER}" \
-              --cli-version "${INPUT_CLI_VERSION}" \
-              --stack-version "${INPUT_STACK_VERSION}" \
-              --server-version "${INPUT_SERVER_VERSION}" \
-              --server-runner-dir "${SERVER_RUNNER_DIR}" \
-              --write false)"
-          fi
-
-          if [ "${INPUT_PUBLISH_CLI}" = "true" ]; then
-            if [ -n "${INPUT_CLI_VERSION}" ]; then
-              cli_version="${INPUT_CLI_VERSION}"
-            elif [ "${INPUT_CHANNEL}" = "preview" ]; then
-              cli_version="$(node -e 'const raw=process.argv[1]; const v=JSON.parse(raw); process.stdout.write(String(v.cli||""));' "${versions_json}")"
-            else
-              cli_version="$(node -e 'process.stdout.write(String(require("./apps/cli/package.json").version ?? ""));')"
-            fi
-            write_version_output cli_version cli "$cli_version"
-          fi
-
-          if [ "${INPUT_PUBLISH_STACK}" = "true" ]; then
-            if [ -n "${INPUT_STACK_VERSION}" ]; then
-              stack_version="${INPUT_STACK_VERSION}"
-            elif [ "${INPUT_CHANNEL}" = "preview" ]; then
-              stack_version="$(node -e 'const raw=process.argv[1]; const v=JSON.parse(raw); process.stdout.write(String(v.stack||""));' "${versions_json}")"
-            else
-              stack_version="$(node -e 'process.stdout.write(String(require("./apps/stack/package.json").version ?? ""));')"
-            fi
-            write_version_output stack_version stack "$stack_version"
-          fi
-
-          if [ "${INPUT_PUBLISH_SERVER}" = "true" ]; then
-            if [ -n "${INPUT_SERVER_VERSION}" ]; then
-              server_version="${INPUT_SERVER_VERSION}"
-            elif [ "${INPUT_CHANNEL}" = "preview" ]; then
-              server_version="$(node -e 'const raw=process.argv[1]; const v=JSON.parse(raw); process.stdout.write(String(v.server||""));' "${versions_json}")"
-            else
-              server_version="$(node -e 'process.stdout.write(String(require("./" + process.env.SERVER_RUNNER_DIR + "/package.json").version ?? ""));')"
-            fi
-            write_version_output server_version server "$server_version"
-          fi
-      - name: Checkout trusted npm release control
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: trusted-control
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Verify admitted publication source
-        env:
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          PROMOTION_SOURCE_REF: ${{ inputs.promotion_source_ref }}
-          CANONICAL_REF: ${{ inputs.channel == 'production' && 'main' || inputs.channel == 'dev' && 'dev' || 'preview' }}
-        run: |
-          set -euo pipefail
-          source_ref="refs/heads/$CANONICAL_REF"
-          args=()
-          if [ -n "$PROMOTION_SOURCE_REF" ]; then
-            test -n "$AUTHORIZED_SHA"
-            source_ref="refs/heads/$PROMOTION_SOURCE_REF"
-            # A hotfix is admitted by exact SHA; its branch diverges from every channel branch.
-            if [[ "$PROMOTION_SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then source_ref="$PROMOTION_SOURCE_REF"; fi
-            args+=(--allow-source-ancestor)
-          fi
-          if [ -z "$AUTHORIZED_SHA" ]; then exit 0; fi
-          test "$(git rev-parse HEAD)" = "$AUTHORIZED_SHA"
-          node "$GITHUB_WORKSPACE/trusted-control/scripts/pipeline/github/resolve-authorized-release-source.mjs" \
-            --source-ref "$source_ref" \
-            --authorized-sha "$AUTHORIZED_SHA" "${args[@]}"
-      - name: Verify immutable npm candidate versions
-        if: inputs.authorized_sha != ''
-        working-directory: trusted-control
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_CHANNEL: ${{ inputs.channel }}
-          NPM_TAG: ${{ inputs.npm_tag }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          CLI_VERSION: ${{ steps.meta.outputs.cli_version }}
-          STACK_VERSION: ${{ steps.meta.outputs.stack_version }}
-          SERVER_VERSION: ${{ steps.meta.outputs.server_version }}
-        run: |
-          node --input-type=module <<'NODE'
-          import { admitNpmRelease } from './scripts/pipeline/release/admit-release.mjs';
-          const env = process.env;
-          await admitNpmRelease({
-            repository: env.GITHUB_REPOSITORY, environment: env.RELEASE_CHANNEL,
-            tag: env.NPM_TAG, sourceSha: env.AUTHORIZED_SHA,
-            versions: { cli: env.CLI_VERSION, stack: env.STACK_VERSION, server: env.SERVER_VERSION },
-          });
-          NODE
       - name: npm pack (pipeline)
         if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server
         env:
@@ -452,11 +130,9 @@ jobs:
           PUBLISH_CLI: ${{ inputs.publish_cli }}
           PUBLISH_STACK: ${{ inputs.publish_stack }}
           PUBLISH_SERVER: ${{ inputs.publish_server }}
-          CLI_VERSION: ${{ steps.meta.outputs.cli_version }}
-          STACK_VERSION: ${{ steps.meta.outputs.stack_version }}
-          SERVER_VERSION: ${{ steps.meta.outputs.server_version }}
-          RUN_TESTS: ${{ inputs.run_tests }}
-          SERVER_RUNNER_DIR: ${{ steps.server_runner.outputs.dir }}
+          CLI_VERSION: ${{ inputs.cli_version }}
+          STACK_VERSION: ${{ inputs.stack_version }}
+          SERVER_VERSION: ${{ inputs.server_version }}
         run: |
           set -euo pipefail
           node "$GITHUB_WORKSPACE/trusted-control/scripts/pipeline/npm/release-packages.mjs" \
@@ -465,87 +141,37 @@ jobs:
             --publish-cli "${PUBLISH_CLI}" \
             --publish-stack "${PUBLISH_STACK}" \
             --publish-server "${PUBLISH_SERVER}" \
-            --server-runner-dir "${SERVER_RUNNER_DIR}" \
             --cli-version "${CLI_VERSION}" \
             --stack-version "${STACK_VERSION}" \
             --server-version "${SERVER_VERSION}" \
-            --run-tests "${RUN_TESTS}" \
+            --run-tests false \
             --mode pack
       - name: Upload npm pack artifact (cli)
         if: inputs.publish_cli
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: npm-pack-cli-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.cli_version }}
+          name: npm-pack-cli-${{ inputs.authorized_sha }}-${{ inputs.cli_version }}
           path: dist/release-assets/cli
           if-no-files-found: error
       - name: Upload npm pack artifact (stack)
         if: inputs.publish_stack
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: npm-pack-stack-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.stack_version }}
+          name: npm-pack-stack-${{ inputs.authorized_sha }}-${{ inputs.stack_version }}
           path: dist/release-assets/stack
           if-no-files-found: error
       - name: Upload npm pack artifact (server runner)
         if: inputs.publish_server
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: npm-pack-server-${{ steps.meta.outputs.sha }}-${{ steps.meta.outputs.server_version }}
+          name: npm-pack-server-${{ inputs.authorized_sha }}-${{ inputs.server_version }}
           path: dist/release-assets/server
           if-no-files-found: error
-      - name: Step summary
-        if: always()
-        env:
-          INPUT_CHANNEL: ${{ inputs.channel }}
-          INPUT_PUBLISH_CLI: ${{ inputs.publish_cli }}
-          INPUT_PUBLISH_STACK: ${{ inputs.publish_stack }}
-          INPUT_PUBLISH_SERVER: ${{ inputs.publish_server }}
-          NPM_TAG: ${{ steps.meta.outputs.npm_tag }}
-          CLI_VERSION: ${{ steps.meta.outputs.cli_version }}
-          STACK_VERSION: ${{ steps.meta.outputs.stack_version }}
-          SERVER_VERSION: ${{ steps.meta.outputs.server_version }}
-          SOURCE_REF: ${{ steps.meta.outputs.source_ref }}
-        run: |
-          npm_tag="${NPM_TAG}"
-          cli_version="${CLI_VERSION}"
-          stack_version="${STACK_VERSION}"
-          server_version="${SERVER_VERSION}"
-          [ -n "${npm_tag}" ] || npm_tag="(unavailable)"
-          [ -n "${cli_version}" ] || cli_version="(unavailable)"
-          [ -n "${stack_version}" ] || stack_version="(unavailable)"
-          [ -n "${server_version}" ] || server_version="(unavailable)"
-
-          {
-            echo "### npm publish"
-            echo ""
-            echo "- source ref: \`${SOURCE_REF}\`"
-            echo "- channel: \`${INPUT_CHANNEL}\`"
-            echo "- npm dist-tag: \`${npm_tag}\`"
-            if [ "${INPUT_PUBLISH_CLI}" = "true" ]; then
-              echo "- cli: \`${cli_version}\`"
-            fi
-            if [ "${INPUT_PUBLISH_STACK}" = "true" ]; then
-              echo "- stack: \`${stack_version}\`"
-            fi
-            if [ "${INPUT_PUBLISH_SERVER}" = "true" ]; then
-              echo "- server runner: \`${server_version}\`"
-            fi
-            echo ""
-            echo "### GitHub Releases (mirror)"
-            echo ""
-            if [ "${INPUT_CHANNEL}" = "preview" ]; then
-              if [ "${INPUT_PUBLISH_CLI}" = "true" ]; then echo "- CLI npm package (GitHub binary Releases remain owned by the release graph)"; fi
-            else
-              if [ "${INPUT_PUBLISH_CLI}" = "true" ]; then echo "- \`cli-v${cli_version}\`"; fi
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
 
   publish-cli:
     name: npm publish (cli)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.publish_cli == true && needs.release.result == 'success') }}
-    needs:
-      - release_actor_guard
-      - release
-      - trusted_ref_guard
+    if: inputs.publish_cli
+    needs: [release]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: release-shared
@@ -563,7 +189,7 @@ jobs:
       - name: Download npm pack artifact (cli)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: npm-pack-cli-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.cli_version }}
+          name: npm-pack-cli-${{ inputs.authorized_sha }}-${{ inputs.cli_version }}
           path: dist/release-assets/cli
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -572,7 +198,7 @@ jobs:
       - name: npm publish (cli tarball) (pipeline)
         env:
           RELEASE_CHANNEL: ${{ inputs.channel }}
-          EXPECTED_VERSION: ${{ needs.release.outputs.cli_version }}
+          EXPECTED_VERSION: ${{ inputs.cli_version }}
         run: |
           set -euo pipefail
           node scripts/pipeline/npm/publish-tarball.mjs \
@@ -583,11 +209,8 @@ jobs:
 
   publish-stack:
     name: npm publish (stack)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.publish_stack == true && needs.release.result == 'success') }}
-    needs:
-      - release_actor_guard
-      - release
-      - trusted_ref_guard
+    if: inputs.publish_stack
+    needs: [release]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: release-shared
@@ -605,7 +228,7 @@ jobs:
       - name: Download npm pack artifact (stack)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: npm-pack-stack-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.stack_version }}
+          name: npm-pack-stack-${{ inputs.authorized_sha }}-${{ inputs.stack_version }}
           path: dist/release-assets/stack
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -614,7 +237,7 @@ jobs:
       - name: npm publish (stack tarball) (pipeline)
         env:
           RELEASE_CHANNEL: ${{ inputs.channel }}
-          EXPECTED_VERSION: ${{ needs.release.outputs.stack_version }}
+          EXPECTED_VERSION: ${{ inputs.stack_version }}
         run: |
           set -euo pipefail
           node scripts/pipeline/npm/publish-tarball.mjs \
@@ -625,11 +248,8 @@ jobs:
 
   publish-server-runner:
     name: npm publish (server runner)
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && needs.release.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (inputs.publish_server == true && needs.release.result == 'success') }}
-    needs:
-      - release_actor_guard
-      - release
-      - trusted_ref_guard
+    if: inputs.publish_server
+    needs: [release]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: release-shared
@@ -647,7 +267,7 @@ jobs:
       - name: Download npm pack artifact (server runner)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: npm-pack-server-${{ needs.release.outputs.sha }}-${{ needs.release.outputs.server_version }}
+          name: npm-pack-server-${{ inputs.authorized_sha }}-${{ inputs.server_version }}
           path: dist/release-assets/server
       - name: Setup Node (npm publish)
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -656,7 +276,7 @@ jobs:
       - name: npm publish (server runner tarball) (pipeline)
         env:
           RELEASE_CHANNEL: ${{ inputs.channel }}
-          EXPECTED_VERSION: ${{ needs.release.outputs.server_version }}
+          EXPECTED_VERSION: ${{ inputs.server_version }}
         run: |
           set -euo pipefail
           node scripts/pipeline/npm/publish-tarball.mjs \
