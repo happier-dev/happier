@@ -115,15 +115,21 @@ describe('Home family CLI adapter', () => {
   });
 
   it.each([
-    { payload: { error: 'credential_scope_denied' }, denied: true },
-    { payload: { error: 'credential_scope_denied', details: {} }, denied: false },
-    { payload: { error: 'unknown_denial' }, denied: false },
-  ])('keeps the strict scope refusal at the Home Action boundary ($denied)', async ({ payload, denied }) => {
+    { name: 'scope refusal', payload: { error: 'credential_scope_denied' },
+      expected: { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } },
+    // Protocol's closed scope refusal carries Action failure details (e1847f913a4).
+    { name: 'scope refusal with details', payload: { error: 'credential_scope_denied', details: {} },
+      expected: { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: {} } },
+    // A key outside that closed shape is not a scope refusal; the typed 403 keeps its code (1ccab2ad626).
+    { name: 'unknown key', payload: { error: 'credential_scope_denied', reason: 'private' }, rejected: 'credential_scope_denied' },
+    { name: 'other typed refusal', payload: { error: 'unknown_denial' }, rejected: 'unknown_denial' },
+    { name: 'untyped refusal', payload: { message: 'forbidden' }, rejected: 'not_authenticated' },
+  ])('keeps the strict scope refusal at the Home Action boundary ($name)', async ({ payload, expected, rejected }) => {
     app.delete('/v1/sessions/:id', async (_request, reply) => reply.code(403).send(payload));
     const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
     const result = deps.homeDomainAction!({ actionId: 'session.delete', input: { sessionId: 'same' }, context: {} });
-    if (denied) await expect(result).resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
-    else await expect(result).rejects.toMatchObject({ code: 'not_authenticated', response: { status: 403 } });
+    if (expected) await expect(result).resolves.toEqual(expected);
+    else await expect(result).rejects.toMatchObject({ code: rejected, response: { status: 403 } });
   });
 
   it('keeps an unavailable Folder transport status instead of calling it unsupported', async () => {
