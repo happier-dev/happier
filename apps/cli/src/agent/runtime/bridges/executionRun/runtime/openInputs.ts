@@ -334,71 +334,56 @@ export function buildExecutionRunConfiguration(input: Readonly<{
         providerConnectionId: null,
         modelId,
     });
-    const sessionConfiguration = input.configuration ?? projectAgentSessionConfigurationFromMetadataSnapshot({
-        ...(input.sessionMetadata ? { metadata: input.sessionMetadata } : {}),
-        ...(configurationModelSelection
-            ? { modelSelection: configurationModelSelection }
-            : input.modelSelectionSource === 'explicit'
-                ? { modelSelection: null }
-            : {}),
-        ...(input.providerModelOptions !== undefined ? { providerModelOptions: input.providerModelOptions } : {}),
-        includeMetadataConfigurationOptions: false,
-        ...(input.sessionConfigOptionOverrides
-            ? { configurationOptions: input.sessionConfigOptionOverrides }
-            : {}),
-        mode: {
-            value: input.acpSessionModeId ?? null,
-            updatedAtMs: input.acpSessionModeId === undefined ? 0 : input.updatedAtMs,
-        },
-        model: {
-            value: selectedModelId,
-            updatedAtMs: selectedModelId === null ? 0 : input.updatedAtMs,
-            selectionSource: input.modelSelectionSource ?? 'inherited',
-        },
-        permissionIntent: {
-            value: permissionMode(input.permissionMode),
-            updatedAtMs: input.updatedAtMs,
-        },
-        ...(input.workspaceWrites !== undefined ? { workspaceWrites: input.workspaceWrites } : {}),
-    });
+    const sessionConfiguration = input.configuration;
     const noTools = input.permissionMode.trim() === 'no_tools';
     const resolvedModelSelectionSource = input.modelSelectionSource ?? 'inherited';
     const hasResolvedRunModel = modelSelection !== undefined || modelId !== undefined;
-    const configurationModel = hasResolvedRunModel
-        && (sessionConfiguration.model.value !== selectedModelId
-            || sessionConfiguration.model.selectionSource !== resolvedModelSelectionSource)
-        ? {
-            value: selectedModelId,
-            updatedAtMs: input.updatedAtMs,
-            selectionSource: resolvedModelSelectionSource,
-        }
-        : sessionConfiguration.model;
     const resolvedPermissionIntent = permissionMode(input.permissionMode);
-    const configurationPermissionIntent = sessionConfiguration.permissionIntent.value === resolvedPermissionIntent
-        ? sessionConfiguration.permissionIntent
-        : {
-            value: resolvedPermissionIntent,
-            updatedAtMs: input.updatedAtMs,
-        };
-    const workspaceWrites = input.workspaceWrites === 'deny' || sessionConfiguration.workspaceWrites === 'deny'
+    const workspaceWrites = input.workspaceWrites === 'deny' || sessionConfiguration?.workspaceWrites === 'deny'
         ? 'deny'
-        : input.workspaceWrites ?? sessionConfiguration.workspaceWrites;
-    const unlistedTools = noTools
+        : input.workspaceWrites ?? sessionConfiguration?.workspaceWrites;
+    const unlistedTools = noTools || input.unlistedTools === 'deny' || sessionConfiguration?.unlistedTools === 'deny'
         ? 'deny'
-        : input.unlistedTools === 'deny' || sessionConfiguration.unlistedTools === 'deny'
-            ? 'deny'
-            : input.unlistedTools ?? sessionConfiguration.unlistedTools;
-    const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
-        ...sessionConfiguration,
+        : input.unlistedTools ?? sessionConfiguration?.unlistedTools;
+    const allowedTools = noTools ? [] : input.allowedTools ?? sessionConfiguration?.allowedTools;
+    const controls = {
         ...(input.nativeSandbox !== undefined ? { nativeSandbox: input.nativeSandbox } : {}),
         ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
-        ...(noTools || input.allowedTools !== undefined || sessionConfiguration.allowedTools !== undefined
-            ? { allowedTools: noTools ? [] : input.allowedTools ?? sessionConfiguration.allowedTools }
-            : {}),
+        ...(allowedTools !== undefined ? { allowedTools } : {}),
         ...(unlistedTools !== undefined ? { unlistedTools } : {}),
-        model: configurationModel,
-        permissionIntent: configurationPermissionIntent,
-    });
+    };
+    const configuration = sessionConfiguration
+        ? AgentSessionConfigurationSnapshotV1Schema.parse({
+            ...sessionConfiguration,
+            ...controls,
+            model: hasResolvedRunModel && (sessionConfiguration.model.value !== selectedModelId
+                || sessionConfiguration.model.selectionSource !== resolvedModelSelectionSource)
+                ? { value: selectedModelId, updatedAtMs: input.updatedAtMs, selectionSource: resolvedModelSelectionSource }
+                : sessionConfiguration.model,
+            permissionIntent: sessionConfiguration.permissionIntent.value === resolvedPermissionIntent
+                ? sessionConfiguration.permissionIntent
+                : { value: resolvedPermissionIntent, updatedAtMs: input.updatedAtMs },
+        })
+        : projectAgentSessionConfigurationFromMetadataSnapshot({
+            ...(input.sessionMetadata ? { metadata: input.sessionMetadata } : {}),
+            ...(configurationModelSelection
+                ? { modelSelection: configurationModelSelection }
+                : resolvedModelSelectionSource === 'explicit' ? { modelSelection: null } : {}),
+            ...(input.providerModelOptions !== undefined ? { providerModelOptions: input.providerModelOptions } : {}),
+            includeMetadataConfigurationOptions: false,
+            ...(input.sessionConfigOptionOverrides ? { configurationOptions: input.sessionConfigOptionOverrides } : {}),
+            mode: {
+                value: input.acpSessionModeId ?? null,
+                updatedAtMs: input.acpSessionModeId === undefined ? 0 : input.updatedAtMs,
+            },
+            model: {
+                value: selectedModelId,
+                updatedAtMs: selectedModelId === null ? 0 : input.updatedAtMs,
+                selectionSource: resolvedModelSelectionSource,
+            },
+            permissionIntent: { value: resolvedPermissionIntent, updatedAtMs: input.updatedAtMs },
+            ...controls,
+        });
     return Object.freeze({
         ...(modelSelection ? { modelSelection } : {}),
         configuration,

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { ProviderBoundModelRefSchema, buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol';
 
 import { buildExecutionRunConfiguration, resolveExecutionRunChildSelection } from './openInputs';
@@ -370,11 +371,21 @@ describe('resolveExecutionRunChildSelection', () => {
 });
 
 describe('buildExecutionRunConfiguration', () => {
-    it('retains the Run recipe exclusive tool policy in native configuration', () => {
-        expect(buildExecutionRunConfiguration({
-            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read-only',
-            allowedTools: ['mcp__wilson-brief__*'], unlistedTools: 'deny', updatedAtMs: 1,
-        }).configuration).toMatchObject({ allowedTools: ['mcp__wilson-brief__*'], unlistedTools: 'deny' });
+    it('parses the native opening configuration once with the complete Run restrictions', () => {
+        const parse = vi.spyOn(AgentSessionConfigurationSnapshotV1Schema, 'parse');
+        try {
+            expect(buildExecutionRunConfiguration({
+                backendTarget: claudeTarget, permissionMode: 'read-only',
+                allowedTools: ['mcp__wilson-brief__*'], unlistedTools: 'deny',
+                workspaceWrites: 'deny', nativeSandbox: 'off', updatedAtMs: 1,
+            }).configuration).toMatchObject({
+                allowedTools: ['mcp__wilson-brief__*'], unlistedTools: 'deny',
+                workspaceWrites: 'deny', nativeSandbox: 'off', permissionIntent: { value: 'read-only' },
+            });
+            expect(parse).toHaveBeenCalledTimes(1);
+        } finally {
+            parse.mockRestore();
+        }
     });
 
     it('keeps hands-off independent of the delegation permission ceiling', () => {
