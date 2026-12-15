@@ -57,7 +57,8 @@ describe('widget setup fields share the typed-field owners', () => {
         const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
             new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
         ));
-        const fields = manifest.contributes.ui?.views?.find(view => view.id === ANALYTICS_VIEW_WIDGET_ID)?.inputs?.fields;
+        const view = manifest.contributes.ui?.views?.find(candidate => candidate.id === ANALYTICS_VIEW_WIDGET_ID);
+        const fields = view && 'inputs' in view ? view.inputs?.fields : undefined;
         const range = fields?.find(field => field.path === 'range');
         const parameters = fields?.find(field => field.path === 'parameters');
         if (!range || !parameters) throw new Error('The bundled Board View requires both override fields');
@@ -68,9 +69,9 @@ describe('widget setup fields share the typed-field owners', () => {
         const changeRange = vi.fn();
         const changeParameters = vi.fn();
         const screen = await renderScreen(<>
-            <WidgetSetupFieldRow entry={{ field: range }} row={{ kind: 'pinned', value: interval, label: 'Period' }}
+            <WidgetSetupFieldRow entry={{ field: range }} row={{ kind: 'pinned', value: null, label: 'Period' }}
                 plainValue={interval} options={[]} optionsStatus="ready" phone={false} onChange={changeRange} testID="board.range" />
-            <WidgetSetupFieldRow entry={{ field: parameters }} row={{ kind: 'pinned', value: bindings, label: 'Query parameters' }}
+            <WidgetSetupFieldRow entry={{ field: parameters }} row={{ kind: 'pinned', value: null, label: 'Query parameters' }}
                 plainValue={bindings} options={[]} optionsStatus="ready" phone={false} onChange={changeParameters} testID="board.parameters" />
         </>);
         try {
