@@ -719,11 +719,26 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       return current;
     }
     if (!promotesAdvisory && previous && previous.revision === descriptor.revision) {
-      if (!isDeepStrictEqual(previous, descriptor)) {
+      // Public observations omit private Iroh addresses without advancing the
+      // revision. Fill only omitted addresses; every other field must agree.
+      const withKnownAddresses = (value: HomeConnectionDescriptorV1, known: HomeConnectionDescriptorV1): HomeConnectionDescriptorV1 => ({
+        ...value,
+        endpoints: value.endpoints.map((endpoint, index) => {
+          const other = known.endpoints[index];
+          return endpoint.kind === 'iroh' && other?.kind === 'iroh'
+            && endpoint.directAddresses === undefined && other.directAddresses !== undefined
+            ? { ...endpoint, directAddresses: other.directAddresses } : endpoint;
+        }),
+      });
+      const enrichedPrevious = withKnownAddresses(previous, descriptor);
+      descriptor = withKnownAddresses(descriptor, previous);
+      if (!isDeepStrictEqual(enrichedPrevious, descriptor)) {
         throw new ServerProfileDescriptorRevisionError('home_descriptor_conflict', previous.revision, descriptor.revision);
       }
-      adoptedProfile = requireProfileProjection(rawExisting, resolvedId);
-      return current;
+      if (isDeepStrictEqual(previous, descriptor)) {
+        adoptedProfile = requireProfileProjection(rawExisting, resolvedId);
+        return current;
+      }
     }
 
     const now = Date.now();

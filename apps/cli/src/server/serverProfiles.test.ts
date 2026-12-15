@@ -352,6 +352,42 @@ describe('server profiles', () => {
     });
   });
 
+  it('enriches same-revision exact public Home routes and preserves private addresses without accepting conflicts', async () => {
+    await withTempDir('happier-cli-home-direct-addresses-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      vi.resetModules();
+      const { adoptServerProfileHomeConnectionDescriptor, getServerProfile } = await import('./serverProfiles');
+      const endpoint = { kind: 'iroh' as const, endpointId: 'b'.repeat(64), relayUrls: ['https://relay.example.test/'] };
+      const publicDescriptor = { v: 1 as const, homeServerIdentityId: 'srv_direct_addresses',
+        canonicalServerUrl: 'https://home.example.test', revision: 7, endpoints: [endpoint] };
+      const authenticated = { ...publicDescriptor,
+        endpoints: [{ ...endpoint, directAddresses: ['192.0.2.1:42000'] }] };
+      const initial = await adoptServerProfileHomeConnectionDescriptor({ descriptor: publicDescriptor, observation: 'exact' });
+      const adopt = (descriptor: typeof publicDescriptor) => adoptServerProfileHomeConnectionDescriptor({
+        descriptor, expectedProfileId: initial.profile.id, observation: 'exact',
+      });
+
+      expect(await adopt(authenticated)).toMatchObject({ outcome: 'updated',
+        profile: { homeConnectionDescriptor: authenticated } });
+      expect((await getServerProfile(initial.profile.id)).homeConnectionDescriptor).toEqual(authenticated);
+      expect(await adopt(publicDescriptor)).toMatchObject({ outcome: 'unchanged',
+        profile: { homeConnectionDescriptor: authenticated } });
+      expect((await getServerProfile(initial.profile.id)).homeConnectionDescriptor).toEqual(authenticated);
+
+      for (const conflict of [
+        { ...authenticated, canonicalServerUrl: 'https://other.example.test' },
+        { ...authenticated, endpoints: [{ ...authenticated.endpoints[0], endpointId: 'c'.repeat(64) }] },
+        { ...authenticated, endpoints: [{ ...authenticated.endpoints[0], directAddresses: ['192.0.2.2:42000'] }] },
+        { ...publicDescriptor, endpoints: [{ ...endpoint, relayUrls: ['https://other-relay.example.test/'] }] },
+        { ...publicDescriptor, endpoints: [endpoint, endpoint] },
+      ]) {
+        await expect(adopt(conflict)).rejects.toMatchObject({ code: 'home_descriptor_conflict' });
+        expect((await getServerProfile(initial.profile.id)).homeConnectionDescriptor).toEqual(authenticated);
+      }
+    });
+  });
+
   it('adopts the complete exact route generation without retaining omitted private fields or moving credentials', async () => {
     await withTempDir('happier-cli-home-identity-route-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
