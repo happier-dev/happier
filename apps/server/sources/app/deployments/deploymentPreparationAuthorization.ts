@@ -54,6 +54,7 @@ import { createDeploymentCandidatePublicationV1, createDeploymentLinkContentArti
     type DeploymentTelemetryNativeAdmissionV1,
     computeDeploymentEnvironmentUpdateInputDigestV1, computeDeploymentEnvironmentUpdateMetadataDigestV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import {
     DeploymentEnvironmentUpdateStorageInputV1Schema,
@@ -93,6 +94,13 @@ function readBodyRecord(value: unknown): Record<string, unknown> | null {
 function readDeclaredPreparationScope(binding: ExternalActionExecutionAuthorizationBindingV1, child?: ReviewedActionChildHttpProofV1, effectActionId?: string) {
     const action = ActionIdSchema.safeParse(binding.actionId);
     return action.success ? getActionSpec(action.data).deploymentPreparationScope?.(binding, child, effectActionId) : undefined;
+}
+
+/** Only the binding root's own `environmentScopedReads` admits an Environment-scoped dependent read. */
+export function declaresEnvironmentScopedRead(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string | undefined): boolean {
+    if (binding.environmentId === undefined || effectActionId === undefined) return false;
+    const action = ActionIdSchema.safeParse(binding.actionId);
+    return action.success && getActionSpec(action.data).environmentScopedReads?.some(actionId => actionId === effectActionId) === true;
 }
 
 type TemplateAdmission = Extract<DeploymentPreparationAdmissionV1, { operation: 'template' }>;
@@ -391,6 +399,18 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
                     && target.targetLinkId === capture.placement.targetLinkId)) continue;
                 artifactIds.add(capture.content.contentArtifactId);
             }
+        }
+    }
+    // A declaring root's Artifact read may open a receipt's content in these Environments; look up only the demanded ids.
+    if (readActionId === ARTIFACT_GET_ACTION_ID_V1 && declaresEnvironmentScopedRead(binding, readActionId) && !backup && environments.length > 0) {
+        const demanded = new Set<string>();
+        collectDeploymentOperands(operands, (kind, id) => { if (kind === 'artifact' && !artifactIds.has(id)) demanded.add(id); });
+        const scopedEnvironmentIds = environments.map(environment => environment.id);
+        for (const chunk of demanded.size === 0 ? [] : portableQueryChunks({ values: [...demanded], bindingsPerValue: 1,
+            fixedBindings: scopedEnvironmentIds.length })) {
+            const receipts = await tx.deployment.findMany({ where: { environmentId: { in: scopedEnvironmentIds },
+                contentArtifactId: { in: [...chunk] } }, select: { contentArtifactId: true } });
+            for (const receipt of receipts) if (receipt.contentArtifactId !== null) artifactIds.add(receipt.contentArtifactId);
         }
     }
     // Teardown consumes captured workload content, not repository Source preparation.

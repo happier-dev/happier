@@ -10,6 +10,7 @@ import { homeDomainActionRow, type HomeDomainActionRow } from './homeDomainRow.j
 import { summarizeDeploymentRestoreReviewV1 } from '../../deployments/deploymentBackupRestoreV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { deploymentTeardownOperationReentryV1 } from '../operations/v1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from './definition.js';
 import { createDeploymentDeployActionCompletionV1 } from '../actionCompletion.js';
@@ -639,7 +640,11 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
       { path: 'input.serverId', title: 'Home identity', widget: 'text', required: true },
       { path: 'input.environmentId', title: 'Environment id', widget: 'text', required: true },
     ] },
-  }), bindings: { mcpToolName: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1.replaceAll('.', '_') } },
+  }), bindings: { mcpToolName: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1.replaceAll('.', '_') },
+  // Release comparison reads the queried Environment, its receipts and each receipt's content.
+  environmentScopedReads: [deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+    deploymentActionIds.DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+    ARTIFACT_GET_ACTION_ID_V1] },
   homeDomainActionRow({
     id: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
     title: 'Export Hosted Analytics events',

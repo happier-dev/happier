@@ -30,6 +30,8 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 describe('Home-signed Environment metadata reads', () => {
     const serverId = `srv_${'d'.repeat(32)}`;
@@ -246,6 +248,96 @@ describe('Home-signed Environment metadata reads', () => {
                 expect(wrongEffect.json()).toMatchObject({ authorizationRefusal: 'effect_family' });
             }, { authentication: 'real' });
         });
+    describe('hosted Analytics release comparison', () => {
+        const analytics = DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1;
+        const query = (environmentId: string) => getActionSpec(analytics).inputSchema.parse({ operation: 'trend',
+            input: { serverId, environmentId, since: 1, until: 2, bucketMs: 1 } });
+
+        it.each([1, 2] as const)('binds a V%s Analytics root to the Environment its query names', async version => {
+            const own = await fixture();
+            const { envelope, authorization } = await admittedRead(own, analytics, query(own.environment.id), version);
+            expect(authorization.binding.environmentId).toBe(own.environment.id);
+            if (envelope.v === 2) expect(envelope.deploymentMetadataEnvironmentId).toBe(own.environment.id);
+        });
+
+        it('serves an Agent Session root its own Environment, receipts and receipt content, and nothing else', async () => {
+            const own = await fixture(), sibling = await fixture(own.account.id), foreign = await fixture();
+            const unrelated = await createArtifact({ actorUserId: own.account.id, artifactId: crypto.randomUUID(), kind: 'v1:other:note',
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'note', title: 'Unrelated' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!unrelated.ok) throw new Error(unrelated.error);
+            const session = await db.session.create({ data: { accountId: own.account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+            await db.accessKey.create({ data: { accountId: own.account.id, machineId: own.machine.id, sessionId: session.id, data: 'source' } });
+            const resolveCurrentSessionMachine = async () => own.machine.id;
+            const target = { kind: 'machine' as const, machineId: own.machine.id };
+            const mint = (environmentId: string) => {
+                const requestId = crypto.randomUUID();
+                return auth.mintExternalActionExecutionAuthorization({ accountId: own.account.id, serverIdentityId: serverId,
+                    authentication: { kind: 'account', tokenEpoch: own.account.tokenEpoch }, actionId: analytics,
+                    machineId: own.machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+                    sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                        sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+                    sessionActionSource: { machineId: own.machine.id, installationId: own.machine.installationId! },
+                }, { input: query(environmentId), resolveCurrentSessionMachine });
+            };
+            const root = await mint(own.environment.id);
+            expect.soft(root.binding.environmentId).toBe(own.environment.id);
+            const signature = (method: string, path: string, effectActionId: string, body?: unknown) => signExternalActionMachineRequestV1({
+                authorizationToken: root.token, effectActionId, target, installationId: own.machine.installationId!,
+                requestId: root.binding.requestId, method, path, ...(body === undefined ? {} : { body }), privateKey: own.keys.secretKey });
+            // The query itself keeps its existing purpose under the bound Environment.
+            const querySpec = getActionSpec(analytics);
+            const post = bindHomeDomainHttpRequestV1({ transport: querySpec.serverTransport!, inputSchema: querySpec.inputSchema,
+                input: query(own.environment.id) });
+            expect.soft(await verifyExternalActionDomainExecutionRequest({ authorizationToken: root.token, effectActionId: analytics,
+                encodedTarget: encodeExternalActionResolvedTargetV1(target), method: 'POST', path: post.path, body: post.body,
+                routeInput: post.body, resolveCurrentSessionMachine,
+                machineSignature: signature('POST', post.path, analytics, post.body) })).not.toBeNull();
+            const read = (actionId: 'deployments.environments.get' | 'deployments.receipts.list' | 'deployments.receipts.get',
+                resource: typeof own) => {
+                const spec = getActionSpec(actionId);
+                return bindHomeDomainHttpRequestV1({ transport: spec.serverTransport!, inputSchema: spec.inputSchema,
+                    input: spec.inputSchema.parse({ serverId, environmentId: resource.environment.id,
+                        ...(actionId === 'deployments.receipts.get' ? { deploymentId: resource.receipt.id } : {}) }) }).path;
+            };
+            await withAuthenticatedTestApp(app => {
+                app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+                registerDeploymentRoutes(app);
+                artifactsRoutes(app);
+            }, async app => {
+                const get = (path: string, effectActionId: string) => app.inject({ method: 'GET', url: path, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signature('GET', path, effectActionId),
+                } });
+                const environment = await get(read('deployments.environments.get', own), 'deployments.environments.get');
+                expect(environment.statusCode, environment.body).toBe(200);
+                expect(environment.json()).toMatchObject({ ok: true, environment: { id: own.environment.id } });
+                const receipts = await get(read('deployments.receipts.list', own), 'deployments.receipts.list');
+                expect(receipts.statusCode, receipts.body).toBe(200);
+                expect(receipts.json()).toMatchObject({ ok: true, items: [{ id: own.receipt.id }] });
+                const receipt = await get(read('deployments.receipts.get', own), 'deployments.receipts.get');
+                expect(receipt.statusCode, receipt.body).toBe(200);
+                expect(receipt.json()).toMatchObject({ ok: true, deployment: { id: own.receipt.id } });
+                const content = await get(`/v1/artifacts/${own.receipt.contentArtifactId}`, 'artifact.get');
+                expect(content.statusCode, content.body).toBe(200);
+                // Another Environment the same person can read stays outside this root.
+                for (const actionId of ['deployments.environments.get', 'deployments.receipts.list', 'deployments.receipts.get'] as const) {
+                    const refused = await get(read(actionId, sibling), actionId);
+                    expect.soft(refused.statusCode, `${actionId}: ${refused.body}`).toBe(401);
+                    expect.soft(refused.json(), actionId).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+                }
+                for (const artifactId of [unrelated.artifact.id, sibling.receipt.contentArtifactId]) {
+                    const refused = await get(`/v1/artifacts/${artifactId}`, 'artifact.get');
+                    expect.soft(refused.statusCode, refused.body).toBe(401);
+                }
+            }, { authentication: 'real' });
+            // Another person's Environment is refused at mint, so no token exists to open anything.
+            await expect(mint(foreign.environment.id)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        });
+    });
     it.each((['deployments.environments.delete', 'deployments.targets.unlink'] as const)
         .flatMap(actionId => ([1, 2] as const).map(version => ({ actionId, version }))))(
         'confines $actionId V$version approval preparation to its admitted Environment', async ({ actionId, version }) => {
@@ -261,7 +353,7 @@ describe('Home-signed Environment metadata reads', () => {
                     effectActionId: 'deployments.environments.get', target, installationId: own.machine.installationId!,
                     requestId: envelope.requestId, method: 'GET', path, privateKey: own.keys.secretKey }),
             });
-            await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); artifactsRoutes(app); }, async app => {
                 const environmentSpec = getActionSpec('deployments.environments.get');
                 if (!environmentSpec.serverTransport) throw new Error('Expected canonical Environment transport');
                 const read = (environmentId: string) => bindHomeDomainHttpRequestV1({ transport: environmentSpec.serverTransport!,
@@ -269,6 +361,16 @@ describe('Home-signed Environment metadata reads', () => {
                 const ownRead = read(own.environment.id);
                 const admitted = await app.inject({ method: 'GET', url: ownRead.path, headers: headers(ownRead.path) });
                 expect(admitted.statusCode, admitted.body).toBe(200);
+                // A root that declares no Environment-scoped Artifact read cannot open its own Environment's receipt content.
+                const contentPath = `/v1/artifacts/${own.receipt.contentArtifactId}`;
+                const content = await app.inject({ method: 'GET', url: contentPath, headers: {
+                    ...headers(contentPath), [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'artifact.get',
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: 'artifact.get', target, installationId: own.machine.installationId!,
+                        requestId: envelope.requestId, method: 'GET', path: contentPath, privateKey: own.keys.secretKey }),
+                } });
+                expect(content.statusCode, content.body).toBe(401);
+                expect(content.json(), content.body).toHaveProperty('authorizationRefusal');
                 const resolver = createDeploymentApprovalScopeResolverV1(async (readActionId, readInput) => {
                     const spec = getActionSpec(readActionId);
                     if (!spec.serverTransport) throw new Error('Expected canonical approval read transport');

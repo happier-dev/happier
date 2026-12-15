@@ -1097,9 +1097,12 @@ class AuthModule {
         if (metadataEnvironmentId !== undefined && nativeAdmission && metadataEnvironmentId !== nativeAdmission.environmentId) {
             throw refuse('metadata_environment_mismatch');
         }
-        // Observation reads are admitted only for a requester who can read the Environment.
-        const observationRoot = isDeploymentReceiptObservationActionIdV1(input.actionId);
-        if (approvalMetadataRoot && !nativeAdmission || moveDefinitionRoot || observationRoot) {
+        // Observation reads, and a root declaring Environment reads, are admitted only
+        // for a requester who can read the Environment.
+        const { findActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const readableEnvironmentRoot = isDeploymentReceiptObservationActionIdV1(input.actionId)
+            || findActionSpec(input.actionId)?.environmentScopedReads !== undefined;
+        if (approvalMetadataRoot && !nativeAdmission || moveDefinitionRoot || readableEnvironmentRoot) {
             if (!metadataEnvironmentId) throw refuse('metadata_environment_missing');
             const { loadDeploymentEnvironmentInTx } = await import('../deployments/deploymentEnvironmentService');
             const { canDeployDeploymentEnvironment } = await import('../deployments/deploymentAdmission');
@@ -1107,7 +1110,7 @@ class AuthModule {
                 authenticationAuthority: 'account_automation', authenticationEvidence: 'authentication' in input
                     ? input.authentication.evidence : mintApiTokenPrincipal?.authenticationEvidence,
             });
-            if (!environment.ok || !observationRoot && !(isDeploymentControllerSetActionIdV1(input.actionId) || moveDefinitionRoot
+            if (!environment.ok || !readableEnvironmentRoot && !(isDeploymentControllerSetActionIdV1(input.actionId) || moveDefinitionRoot
                 ? environment.admission.canManage && !environment.row.deletedAt
                 : canDeployDeploymentEnvironment(environment.admission, environment.row))) {
                 throw refuse('metadata_environment_admission');

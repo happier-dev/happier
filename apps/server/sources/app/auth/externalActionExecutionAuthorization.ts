@@ -56,7 +56,8 @@ import { readTeamCredentialActionHttpPurposeV1 } from '@happier-dev/protocol/tea
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerQuotaOpenRequestV4Schema, type ProviderBrokerQuotaOpenRequestV4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialRouteParamsV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from '@happier-dev/protocol/actions/sessionFolders';
-import { ExternalActionManagedControlAdmissionV1Schema, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionManagedControlAdmissionV1Schema, isExternalActionRequestVersionAllowedForAccountModeV1,
+    projectExternalActionDeploymentMetadataPublicInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -106,7 +107,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     isDeploymentCandidatePublicationEffect,
     isSetupDeploymentPreparationReadEffect, readDeploymentPrivateCandidatePublicationHttpPurpose,
     readDeploymentRolloutRecoveryScope, readFailedDeploymentRolloutForRecoveryInTx,
-    type DeploymentRolloutRecoveryScope } from '@/app/deployments/deploymentPreparationAuthorization';
+    type DeploymentRolloutRecoveryScope, declaresEnvironmentScopedRead } from '@/app/deployments/deploymentPreparationAuthorization';
 import { isScmRefineInputRpcPurposeV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectCheckoutRemovalActionIdV1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, isProjectSetupSetChildActionIdV1, isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -137,7 +138,7 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
 import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentCancelTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -453,7 +454,9 @@ export function projectExternalActionMintInput(input: Readonly<{
     if (deploymentMetadataReceiptId !== undefined) {
         return { deploymentId: deploymentMetadataReceiptId, environmentId: deploymentMetadataEnvironmentId };
     }
-    if (deploymentMetadataEnvironmentId !== undefined) return { environmentId: deploymentMetadataEnvironmentId };
+    if (deploymentMetadataEnvironmentId !== undefined) {
+        return projectExternalActionDeploymentMetadataPublicInputV1(input.actionId, deploymentMetadataEnvironmentId);
+    }
     return input.presetPreparationAdmission ?? input.deploymentNativeAdmission ?? envelope.sessionSpawnAdmission ?? input.managedInput
         ?? (input.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? readExternalActionManagedAcquireAdmission(envelope)?.input : undefined)
         ?? (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && envelope.contributedAction
@@ -1996,6 +1999,8 @@ export function isDeploymentReadPreparation(binding: ExternalActionExecutionAuth
         const spec = getActionSpec(effectActionId);
         if (spec.sideEffectClass === 'read' && spec.serverTransport !== undefined) return true;
     }
+    // A declared Environment read spends only the Environment mint admitted for this requester.
+    if (declaresEnvironmentScopedRead(binding, effectActionId)) return true;
     // Template writes retain their existing exact preparation/child purpose checks.
     const root = ActionIdSchema.safeParse(binding.actionId);
     return root.success && getActionSpec(root.data).deploymentPreparationScope?.(binding).storageEffects.includes(effectActionId) === true;
@@ -3838,8 +3843,13 @@ async function isAdmittedDeclaredDeploymentReadInScope(
         const source = readDeploymentSourceReadOperands(binding.serverIdentityId, proof);
         return source ? await isDeploymentReadOperandInAdmittedScopeInTx(db, binding, source, acceptedEnvironmentId, undefined, effectActionId) === true : false;
     }
-    if (!isDeclaredReadActionId(effectActionId) || !isAccountActionHttpOperation(effectActionId, proof)) return false;
-    return await isDeploymentReadOperandInAdmittedScopeInTx(db, binding, proof.routeInput ?? proof.body, acceptedEnvironmentId, undefined, effectActionId) === true;
+    if (!isDeclaredReadActionId(effectActionId)) return false;
+    // An Artifact read declares no Account transport; only a declaring root's exact GET route names its one operand.
+    const artifactId = effectActionId !== ARTIFACT_GET_ACTION_ID_V1 ? undefined
+        : declaresEnvironmentScopedRead(binding, effectActionId) ? readArtifactGetHttpPurpose(proof) : null;
+    if (artifactId === null || artifactId === undefined && !isAccountActionHttpOperation(effectActionId, proof)) return false;
+    return await isDeploymentReadOperandInAdmittedScopeInTx(db, binding, artifactId === undefined ? proof.routeInput ?? proof.body : { artifactId },
+        acceptedEnvironmentId, undefined, effectActionId) === true;
 }
 
 /**

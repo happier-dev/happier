@@ -273,6 +273,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   /** Local admitted-job declaration; never serialized as caller authority. */
   deploymentPreparationScope: z.optional(z.custom<DeploymentPreparationScopeDeclarationV1>((value) => typeof value === 'function')),
   deploymentReadScope: z.optional(z.custom<DeploymentReadScopeV1>()),
+  /**
+   * Read Actions this root's signed children spend inside the one Environment its mint
+   * admitted for the requester; the deployment scope owner confines each operand.
+   */
+  environmentScopedReads: z.optional(z.readonly(z.array(ActionIdSchema))),
   // UI placements where the action can appear when the relevant surface is enabled.
   placements: z._default(z.array(ActionUiPlacementSchema), []),
   // Optional stable slash command token for UI slash-command placement.
@@ -673,6 +678,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   executionChildEffects?: ParsedActionSpec['executionChildEffects'];
   deploymentPreparationScope?: ParsedActionSpec['deploymentPreparationScope'];
   deploymentReadScope?: ParsedActionSpec['deploymentReadScope'];
+  environmentScopedReads?: ParsedActionSpec['environmentScopedReads'];
   machineRuntimeDemandForInput?: ParsedActionSpec['machineRuntimeDemandForInput'];
   requesterAccountContentDemandForInput?: ParsedActionSpec['requesterAccountContentDemandForInput'];
   title: ParsedActionSpec['title'];

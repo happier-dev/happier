@@ -69,7 +69,8 @@ import { deploymentOperationForRootActionV1, isDeploymentDomainChildActionIdV1, 
   DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1,
   DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1,
-  DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentNativeReadActionIdV1, isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+  DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentNativeReadActionIdV1, isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentReviewedCandidateV1Schema } from '../deployments/deploymentCandidatePublicationV1.js';
 import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isDeploymentReadAdmissionActionIdV1, isDeploymentReadCarrierAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1,
   type DeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
@@ -1132,15 +1133,32 @@ export function projectExternalActionDeploymentStopEnvelopeReceiptV1(input: Read
   return undefined;
 }
 
-/** Public resource scope only; metadata content remains sealed in V2. */
-export function projectExternalActionDeploymentMetadataEnvironmentIdV1(actionId: string, input: unknown): string | undefined {
-  return (isDeploymentEnvironmentMetadataReadActionIdV1(actionId) || actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
+/** Actions whose public resource scope is one saved Environment. */
+function isDeploymentMetadataEnvironmentActionIdV1(actionId: string): boolean {
+  return isDeploymentEnvironmentMetadataReadActionIdV1(actionId) || actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
     || actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
     || actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1
     || actionId === DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 || actionId === DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1
-    || isDeploymentApprovalMetadataPreparationActionIdV1(actionId))
-    ? actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && readRecord(input)?.environmentId === undefined ? undefined
-      : z.looseObject({ environmentId: DeploymentIdentifierV1Schema }).parse(input).environmentId : undefined;
+    || isDeploymentApprovalMetadataPreparationActionIdV1(actionId) || actionId === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1;
+}
+/** Only a bare receipt lookup omits its Environment; every other scoped Action names one. */
+function admitDeploymentMetadataEnvironmentIdV1(actionId: string, environmentId: unknown): string | undefined {
+  if (!isDeploymentMetadataEnvironmentActionIdV1(actionId)) return undefined;
+  return actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && environmentId === undefined ? undefined
+    : DeploymentIdentifierV1Schema.parse(environmentId);
+}
+/** An Analytics query nests its Environment address in the selected operation's input. */
+function nestsDeploymentMetadataEnvironmentV1(actionId: string): boolean {
+  return actionId === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1;
+}
+/** Public resource scope only; metadata content remains sealed in V2. */
+export function projectExternalActionDeploymentMetadataEnvironmentIdV1(actionId: string, input: unknown): string | undefined {
+  const address = nestsDeploymentMetadataEnvironmentV1(actionId) ? readRecord(readRecord(input)?.input) : readRecord(input);
+  return admitDeploymentMetadataEnvironmentIdV1(actionId, address?.environmentId);
+}
+/** The public portion of a sealed request, in the address layout the plain input uses. */
+export function projectExternalActionDeploymentMetadataPublicInputV1(actionId: string, environmentId: string): Readonly<Record<string, unknown>> {
+  return nestsDeploymentMetadataEnvironmentV1(actionId) ? { input: { environmentId } } : { environmentId };
 }
 /** Only a bare receipt lookup or an exact receipt observation exposes the receipt operand. */
 export function projectExternalActionDeploymentMetadataReceiptIdV1(actionId: string, input: unknown): string | undefined {
@@ -1166,8 +1184,7 @@ export function projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1(i
   actionId: string; envelope: ExternalActionRequestEnvelope;
 }>): string | undefined {
   if (input.envelope.v === 1) return projectExternalActionDeploymentMetadataEnvironmentIdV1(input.actionId, input.envelope.input);
-  const environmentId = projectExternalActionDeploymentMetadataEnvironmentIdV1(input.actionId,
-    { environmentId: input.envelope.deploymentMetadataEnvironmentId });
+  const environmentId = admitDeploymentMetadataEnvironmentIdV1(input.actionId, input.envelope.deploymentMetadataEnvironmentId);
   if (environmentId === undefined && input.envelope.deploymentMetadataEnvironmentId !== undefined) {
     throw new TypeError('Unexpected metadata Environment');
   }
@@ -2063,7 +2080,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['automationId'], message: 'Automation admission binds only run-now' });
   }
   if (value.environmentId !== undefined && ((!API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === value.actionId)
-    && projectExternalActionDeploymentMetadataEnvironmentIdV1(value.actionId, { environmentId: value.environmentId }) === undefined
+    && !isDeploymentMetadataEnvironmentActionIdV1(value.actionId)
     && value.actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
     && value.actionId !== DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
     && !('authentication' in value && (value.deploymentChildRoot === true || value.actionId === 'deployments.teardown'

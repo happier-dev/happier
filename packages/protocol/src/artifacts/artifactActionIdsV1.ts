@@ -1,5 +1,6 @@
 /** Ordinary Artifact Action wire epoch V1. Kept independent of schema initialization. */
 export const ARTIFACT_CREATE_ACTION_ID_V1 = 'artifact.create';
+export const ARTIFACT_GET_ACTION_ID_V1 = 'artifact.get';
 export const ARTIFACT_UPDATE_ACTION_ID_V1 = 'artifact.update';
 export const ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'artifact.public_link.create';
 export const ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1 = 'artifact.revisions.trim';
