@@ -8,6 +8,8 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import { getAccountPlanEntry, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { supporterCodeApplyError } from '@/components/plans/offer/supporterCodeApplyCopy';
+import { t } from '@/text';
 
 import { applySupporterCode, buildCheckoutUrl, checkPurchaseAgain, claimGithubSponsorship, openBillingManage, openPlanCheckout, openSupporterCheckout, redeemAppleReferralReward, resolvePurchaseRef } from './purchaseFlow';
 
@@ -51,6 +53,7 @@ describe('purchaseFlow', () => {
     let checkout: () => Response;
     let portal: () => Response;
     let referral: () => Response | Promise<Response>;
+    let storeSupporter: () => Response;
 
     beforeEach(() => {
         resetAccountPlanResourceForTests();
@@ -62,6 +65,7 @@ describe('purchaseFlow', () => {
         planStatus = 200;
         checkout = () => Response.json({ url: 'https://polar.sh/checkout/session-1' });
         referral = () => Response.json({ kind: 'none' });
+        storeSupporter = () => Response.json({ ok: true });
         portal = () => Response.json({ error: 'billing_customer_missing' }, { status: 404 });
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
@@ -72,7 +76,7 @@ describe('purchaseFlow', () => {
             if (url.endsWith('/v1/account/supporter') && method === 'GET') {
                 return new Response(JSON.stringify({ record: supporterRecord }), { status: 200 });
             }
-            if (url.endsWith('/v1/account/supporter') && method === 'PUT') return new Response(JSON.stringify({ ok: true }), { status: 200 });
+            if (url.endsWith('/v1/account/supporter') && method === 'PUT') return storeSupporter();
             if (url.endsWith('/v1/supporter/lookup')) return Response.json(legacyLookup);
             if (url.endsWith('/v1/billing/refresh')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
             if (url.endsWith('/v1/billing/checkout')) return checkout();
@@ -298,6 +302,16 @@ describe('purchaseFlow', () => {
         expect(await applySupporterCode('not-a-code')).toBe('invalid');
         expect(calls).toEqual([]);
         expect(await applySupporterCode(CODE.toUpperCase())).toBe('applied');
+    });
+
+    it.each([
+        ['supporter_record_conflict', 'planSurface.codeConflict'],
+        ['supporter_code_in_use', 'planSurface.codeInUse'],
+    ] as const)('explains the Home refusal %s as its own cause', async (error, copyKey) => {
+        await upsertAndActivateServer({ serverUrl: 'http://self.example.test' });
+        storeSupporter = () => Response.json({ error }, { status: 409 });
+        const result = await applySupporterCode(CODE);
+        expect(supporterCodeApplyError(`supporter_code_${result}`)).toBe(t(copyKey));
     });
 
     it('asks the server for a signed-in portal first, and opens the public email-code portal where it has none', async () => {

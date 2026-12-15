@@ -1893,6 +1893,7 @@ export const pt: TranslationStructure = {
         codeInvalid: 'Esse código não parece certo. Ele tem 32 letras e números.',
         codeNotFound: 'Ainda não encontramos esse código. Se você acabou de concluir a compra, tente de novo em um minuto.',
         codeConflict: 'Esta conta já tem outro código de apoiador.',
+        codeInUse: 'Outra conta neste Home já usa este código de apoiador.',
         thanksTitle: 'Obrigado.',
         thanksTitleNamed: ({ name }: { name: string }) => `Obrigado, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Você é o apoiador Nº ${number}. O pacote é seu para sempre.`,

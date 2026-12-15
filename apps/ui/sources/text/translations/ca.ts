@@ -1825,6 +1825,7 @@ export const ca: TranslationStructure = {
         codeInvalid: 'Aquest codi no sembla correcte. Té 32 lletres i números.',
         codeNotFound: 'Encara no trobem aquest codi. Si acabes de completar la compra, torna-ho a provar d’aquí a un minut.',
         codeConflict: 'Aquest compte ja té un altre codi de col·laborador.',
+        codeInUse: 'Un altre compte d’aquest Home ja fa servir aquest codi de col·laborador.',
         thanksTitle: 'Gràcies.',
         thanksTitleNamed: ({ name }: { name: string }) => `Gràcies, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Ets el col·laborador núm. ${number}. El paquet és teu per sempre.`,

@@ -1858,6 +1858,7 @@ export const es: TranslationStructure = {
         codeInvalid: 'Ese código no parece correcto. Tiene 32 letras y números.',
         codeNotFound: 'Todavía no encontramos ese código. Si acabas de terminar la compra, inténtalo de nuevo en un minuto.',
         codeConflict: 'Esta cuenta ya tiene otro código de colaborador.',
+        codeInUse: 'Otra cuenta de este Home ya usa este código de colaborador.',
         thanksTitle: 'Gracias.',
         thanksTitleNamed: ({ name }: { name: string }) => `Gracias, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Eres el colaborador N.º ${number}. El pack es tuyo para siempre.`,

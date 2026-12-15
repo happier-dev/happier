@@ -1876,6 +1876,7 @@ export const ru: TranslationStructure = {
         codeInvalid: 'Этот код выглядит неверным. В нём 32 буквы и цифры.',
         codeNotFound: 'Мы пока не нашли этот код. Если вы только что завершили оформление, попробуйте ещё раз через минуту.',
         codeConflict: 'У этого аккаунта уже есть другой код сторонника.',
+        codeInUse: 'Другой аккаунт в этом Home уже использует этот код сторонника.',
         thanksTitle: 'Спасибо.',
         thanksTitleNamed: ({ name }: { name: string }) => `Спасибо, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Ваш номер сторонника — ${number}. Набор остаётся у вас навсегда.`,

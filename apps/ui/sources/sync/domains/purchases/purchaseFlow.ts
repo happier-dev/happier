@@ -41,7 +41,7 @@ import * as z from 'zod/mini';
 
 export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached';
 type PurchaseOpenResult = CheckoutOpenResult | Readonly<{ checkoutId: string }> | Readonly<{ storePurchaseCompleted: true }>;
-export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'conflict' | 'failed';
+export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'conflict' | 'in_use' | 'failed';
 
 type PurchaseTransport = Readonly<{ request: ServerFetch; signal?: AbortSignal }>;
 
@@ -445,6 +445,7 @@ export async function applySupporterCode(input: string): Promise<SupporterCodeAp
         await putAccountSupporter({ code: parsed.data, facts });
     } catch (error) {
         if (error instanceof PlanSurfaceRequestError && error.code === 'supporter_record_conflict') return 'conflict';
+        if (error instanceof PlanSurfaceRequestError && error.code === 'supporter_code_in_use') return 'in_use';
         return 'failed';
     }
     if (currentness.isCurrent()) await refreshAccountPlan();

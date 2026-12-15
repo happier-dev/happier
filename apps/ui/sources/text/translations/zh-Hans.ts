@@ -1857,6 +1857,7 @@ export const zhHans: TranslationStructure = {
         codeInvalid: '这个代码看起来不对。它由 32 位字母和数字组成。',
         codeNotFound: '暂时找不到这个代码。如果你刚完成购买，请过一分钟再试。',
         codeConflict: '此账户已有另一个支持者代码。',
+        codeInUse: '此 Home 中的另一个账户已在使用此支持者代码。',
         thanksTitle: '谢谢你。',
         thanksTitleNamed: ({ name }: { name: string }) => `谢谢你，${name}。`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 号支持者。礼包永久属于你。`,

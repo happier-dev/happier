@@ -1637,6 +1637,7 @@ export const de: TranslationStructure = {
         codeInvalid: 'Dieser Code sieht nicht richtig aus. Er besteht aus 32 Buchstaben und Ziffern.',
         codeNotFound: 'Wir konnten diesen Code noch nicht finden. Wenn du den Kauf gerade abgeschlossen hast, versuch es in einer Minute noch einmal.',
         codeConflict: 'Dieses Konto hat bereits einen anderen Unterstützer-Code.',
+        codeInUse: 'Ein anderes Konto auf diesem Home verwendet diesen Unterstützer-Code bereits.',
         thanksTitle: 'Danke.',
         thanksTitleNamed: ({ name }: { name: string }) => `Danke, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Du bist Unterstützer Nr. ${number}. Das Paket gehört dir.`,

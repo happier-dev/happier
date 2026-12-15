@@ -1841,6 +1841,7 @@ export const ja: TranslationStructure = {
         codeInvalid: 'コードが正しくないようです。英数字 32 文字のコードです。',
         codeNotFound: 'そのコードはまだ見つかりません。購入を完了したばかりの場合は、1 分ほどしてからもう一度お試しください。',
         codeConflict: 'このアカウントにはすでに別のサポーターコードがあります。',
+        codeInUse: 'この Home の別のアカウントがすでにこのサポーターコードを使用しています。',
         thanksTitle: 'ありがとうございます。',
         thanksTitleNamed: ({ name }: { name: string }) => `${name}さん、ありがとうございます。`,
         thanksBody: ({ number }: { number: string }) => `あなたはサポーター No. ${number} です。パックはずっとあなたのものです。`,

@@ -189,6 +189,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
 /**
  * Self-hosted write from the Account's own app: a freshly minted code (pending) or the facts the app
  * read from Happier Cloud's lookup for that code. Touches the supporter row only, never the plan.
+ * Erasing an Account leaves its row detached with the code, so the code's next holder takes that row over.
  */
 export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -213,7 +214,12 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     if (existing) {
         await tx.supporterRecord.update({ where: { id: existing.id }, data: next, select: { id: true } });
     } else {
-        await tx.supporterRecord.create({ data: { ...next, accountId: params.accountId }, select: { id: true } });
+        // One conditional write: a row a live Account holds never matches, and only one claimant can win.
+        const taken = await tx.supporterRecord.updateMany({
+            where: { code: params.code, accountId: null },
+            data: { ...next, accountId: params.accountId },
+        });
+        if (taken.count === 0) await tx.supporterRecord.create({ data: { ...next, accountId: params.accountId }, select: { id: true } });
     }
     return { changed: true, record: next };
 }

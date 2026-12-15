@@ -1857,6 +1857,7 @@ export const it: TranslationStructure = {
         codeInvalid: 'Questo codice non sembra corretto. Ha 32 lettere e numeri.',
         codeNotFound: 'Non troviamo ancora questo codice. Se hai appena completato l’acquisto, riprova tra un minuto.',
         codeConflict: 'Questo account ha già un altro codice sostenitore.',
+        codeInUse: 'Un altro account su questo Home usa già questo codice sostenitore.',
         thanksTitle: 'Grazie.',
         thanksTitleNamed: ({ name }: { name: string }) => `Grazie, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Sei il sostenitore N. ${number}. Il pacchetto resta tuo.`,

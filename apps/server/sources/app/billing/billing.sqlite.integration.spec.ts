@@ -20,6 +20,7 @@ import { createAutomation } from "@/app/automations/automationCrudService";
 import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceService";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { inTx } from "@/storage/inTx";
+import { eraseAccountSupporterProfileInTx } from "@/app/supporter/supporterPerks";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 
@@ -1156,6 +1157,31 @@ describe("Polar billing end to end on a real database", () => {
         expect(plan.supporter).toMatchObject({ active: true, number: 42 });
         expect(JSON.stringify(plan)).not.toContain(code);
         expect(polar.state.calls).toBe(0);
+        await app.close();
+    });
+
+    it("a self-hosted server lets a new Account claim the code an erased Account left, and refuses a code another Account holds", async () => {
+        const polar = createFakePolar();
+        const app = await buildApp(BASE_ENV, polar.fetchImpl);
+        const [first, second, third] = [await createAccountWithSessions(0), await createAccountWithSessions(0), await createAccountWithSessions(0)];
+        const code = "abcdefabcdefabcdefabcdefabcdef04";
+        const facts = { number: 904, kind: "supporter_once", grantedAt: Date.now(), recurringActive: false, revokedAt: null };
+        const claim = (accountId: string) => app.inject({
+            method: "PUT", url: "/v1/account/supporter", headers: { "x-test-user-id": accountId }, payload: { code, facts },
+        });
+        expect((await claim(first.accountId)).statusCode).toBe(200);
+
+        const held = await claim(second.accountId);
+        expect(held.statusCode).toBe(409);
+        expect(held.json()).toEqual({ error: "supporter_code_in_use" });
+
+        await inTx((tx) => eraseAccountSupporterProfileInTx(tx, first.accountId));
+        const claims = await Promise.all([claim(second.accountId), claim(third.accountId)]);
+        expect(claims.map((reply) => reply.statusCode).sort()).toEqual([200, 409]);
+        expect(claims.find((reply) => reply.statusCode === 409)?.json()).toEqual({ error: "supporter_code_in_use" });
+        const winner = claims[0]!.statusCode === 200 ? second.accountId : third.accountId;
+        expect(await db.supporterRecord.findMany({ where: { code }, select: { accountId: true, number: true } }))
+            .toEqual([{ accountId: winner, number: 904 }]);
         await app.close();
     });
     it("persists overdue Voice blocks and clears them on cancellation while preserving non-Voice access and replay idempotency", async () => {

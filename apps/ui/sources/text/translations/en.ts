@@ -26453,6 +26453,7 @@ const enPlanSurface = {
         codeInvalid: 'That code doesn’t look right. It has 32 letters and numbers.',
         codeNotFound: 'We couldn’t find that code yet. If you just finished checkout, try again in a minute.',
         codeConflict: 'This account already has a different supporter code.',
+        codeInUse: 'Another account on this Home already uses this supporter code.',
         thanksTitle: 'Thank you.',
         thanksTitleNamed: ({ name }: { name: string }) => `Thank you, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `You’re supporter No. ${number}. The pack is yours to keep.`,

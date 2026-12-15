@@ -51,7 +51,7 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
             response: {
                 200: AccountSupporterResponseV1Schema,
                 403: z.object({ error: z.literal("billing_configured") }),
-                409: z.object({ error: z.literal("supporter_record_conflict") }),
+                409: z.object({ error: z.enum(["supporter_record_conflict", "supporter_code_in_use"]) }),
             },
         },
     }, async (request, reply) => {
@@ -71,7 +71,7 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
             return reply.send({ record: { ...toSupporterFactsV1(result.record), code: result.record.code } });
         } catch (error) {
             // Another Account on this server already holds this code or number.
-            if (isPrismaErrorCode(error, "P2002")) return reply.code(409).send({ error: "supporter_record_conflict" });
+            if (isPrismaErrorCode(error, "P2002")) return reply.code(409).send({ error: "supporter_code_in_use" });
             throw error;
         }
     });

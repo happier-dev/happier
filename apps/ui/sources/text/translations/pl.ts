@@ -1875,6 +1875,7 @@ export const pl: TranslationStructure = {
         codeInvalid: 'Ten kod nie wygląda poprawnie. Ma 32 litery i cyfry.',
         codeNotFound: 'Nie możemy jeszcze znaleźć tego kodu. Jeśli właśnie zakończono zakup, spróbuj ponownie za minutę.',
         codeConflict: 'To konto ma już inny kod wspierającego.',
+        codeInUse: 'Inne konto w tym Home używa już tego kodu wspierającego.',
         thanksTitle: 'Dziękujemy.',
         thanksTitleNamed: ({ name }: { name: string }) => `Dziękujemy, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Twój numer wspierającego to ${number}. Pakiet zostaje z Tobą.`,
