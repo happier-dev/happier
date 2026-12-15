@@ -2084,6 +2084,12 @@ describe('workflow library page anatomy', () => {
         expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
         expect(screen.findByTestId('workflow-builtins:builtin:repository-review')).not.toBeNull();
         expect(screen.findByTestId('workflow-builtins:builtin:keep-going')).toBeNull();
+        // The examples narrow with the same view: only those whose definition is a Hunt (a whole-repository review).
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-examples:cards')).not.toBeNull());
+        await reportCollectionLayout(screen, 'workflow-examples:cards');
+        expect(screen.findByTestId('workflow-examples:ask-once:use')).toBeNull();
+        expect(screen.findByTestId('workflow-examples:review-pull-request:use')).toBeNull();
+        expect(screen.findByTestId('workflow-examples:repo-hygiene-sweep:use')).not.toBeNull();
         // No saved Hunt yet: the Hunts view invites one, and New hunt opens the editor on a whole-repository review draft.
         expect(screen.findByTestId('workflows-home:empty')).toBeNull();
         expect(screen.findByTestId('workflows-home:huntsEmpty')).not.toBeNull();

@@ -460,7 +460,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
                             cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
                         {/* Secondary on a returning library: one compact row, the whole catalog one press away. */}
-                        <WorkflowExamplesSection presentation="strip" />
+                        <WorkflowExamplesSection presentation="strip" isVisible={libraryView.isDefinitionVisible} />
                         <SelectionActionBarReserve store={model.selectionStore!} />
                     </PageContentColumn>
                     </CoreCollectionScope>

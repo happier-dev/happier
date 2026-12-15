@@ -82,7 +82,9 @@ export function WorkflowExamplesSection(props: Readonly<{
     presentation?: 'cards' | 'list' | 'strip' | 'featured';
     /** A phone sheet already names the picker in its header. */
     hideTitle?: boolean;
-}>): React.ReactElement {
+    /** The library's active view (its space filter and facet): an example shows only when its definition matches it. */
+    isVisible?: (definition: WorkflowDefinitionV1) => boolean;
+}>): React.ReactElement | null {
     const router = useRouter();
     const mounted = useMountedRef();
     const routeLifetime = useWorkflowAccountLifetime();
@@ -106,6 +108,10 @@ export function WorkflowExamplesSection(props: Readonly<{
     }, [accountLifetime, attempt]);
     const outcome = catalog?.accountLifetime === accountLifetime && catalog?.attempt === attempt
         && accountLifetime?.isCurrent() !== false ? catalog.outcome : null;
+    const { isVisible } = props;
+    const catalogExamples = outcome === null || 'error' in outcome ? null : outcome.examples;
+    const viewExamples = React.useMemo(() => catalogExamples === null || isVisible === undefined ? catalogExamples
+        : catalogExamples.filter(example => isVisible(example.definition)), [catalogExamples, isVisible]);
     if (outcome === null) {
         return <EmptyState layout="line" title={t('common.loading')} />;
     }
@@ -129,8 +135,9 @@ export function WorkflowExamplesSection(props: Readonly<{
     const session = props.session;
     // Event recipes need their own When setup. The block-only and inline pickers leave the receiving triggers alone.
     const opensEventDraft = props.opensDraft !== false && (props.onUse === undefined || session !== undefined);
-    const examples = opensEventDraft ? outcome.examples
-        : outcome.examples.filter(example => example.eventSeed === undefined
+    const offered = viewExamples ?? outcome.examples;
+    const examples = opensEventDraft ? offered
+        : offered.filter(example => example.eventSeed === undefined
             && (props.opensDraft !== false || !workflowStarterRequiresSession(example)));
     const choose = (example: WorkflowStarterExampleV1) => {
         const lifetime = accountLifetime;
@@ -166,7 +173,8 @@ export function WorkflowExamplesSection(props: Readonly<{
             })}
         </ItemGroup></ListPresentationProvider>;
     }
-    if (props.presentation === 'strip' || props.presentation === 'featured') return <ExamplesStrip examples={examples}
+    // None left in the library's view, no section, as the built-ins beside it.
+    if (props.presentation === 'strip' || props.presentation === 'featured') return examples.length === 0 ? null : <ExamplesStrip examples={examples}
         featured={props.presentation === 'featured'} choose={choose} choice={choice}
         onCloseChoice={() => setChoice(null)} onUse={useExample} />;
     return <ItemGroup title={props.hideTitle ? undefined : t('workflows.examples.title')} surface="none"

@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows';
 import { getBuiltinWorkflowCatalogV1, type BuiltinWorkflowCatalogEntryV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { workflowDefinitionPreviewReviewScopesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { hasWorkingWorkflowLibraryRun } from './workflowRunStrip';
 import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from './workflowLibraryReads';
 import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, type WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
@@ -33,11 +34,14 @@ export type WorkflowLibraryRow = WorkflowLibraryRecordRow | Readonly<{ key: stri
 export const workflowLibraryRowTitle = (row: WorkflowLibraryRow) => row.group === 'fromPlugins' ? row.plugin.title
     : row.group === 'builtin' ? tLoose(row.entry.titleKey) : row.name;
 
+/** A definition no Account trigger or library run belongs to (a built-in, plugin or example): only its shape is a fact. */
+function workflowDefinitionFilterFacts(definition: Pick<WorkflowDefinitionV1, 'blocks'>): WorkflowListFilterFactsV1 {
+    return { triggered: false, running: false, hunts: workflowDefinitionPreviewReviewScopesV1(definition.blocks).includes('repository') };
+}
+
 /** Adapt only facts already admitted by the library and its shared summary owner. */
 export function workflowLibraryRowFilterFacts(row: WorkflowLibraryRow | Readonly<{ key: string; group: 'library' | 'sharedWithYou'; definition: WorkflowLibraryDefinition }>, summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null): WorkflowListFilterFactsV1 {
-    // Plugin and built-in workflows carry no Account triggers or library runs.
-    if (row.group === 'fromPlugins' || row.group === 'builtin') return { triggered: false, running: false,
-        hunts: workflowDefinitionPreviewReviewScopesV1((row.group === 'builtin' ? row.entry : row.plugin).definition.blocks).includes('repository') };
+    if (row.group === 'fromPlugins' || row.group === 'builtin') return workflowDefinitionFilterFacts((row.group === 'builtin' ? row.entry : row.plugin).definition);
     if ('accountTrigger' in row) {
         const lastRun = row.lastRunSummary?.lastRun;
         return {
@@ -215,6 +219,9 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     }, [enabled, binding.spacesReady, binding.bound, match, needle, rows, sourceCoverage, summaries]);
     const filter = React.useCallback((row: WorkflowLibraryRow) => visibleKeySet.has(row.key), [visibleKeySet]);
     const isVisible = React.useCallback((key: string) => visibleKeySet.has(key), [visibleKeySet]);
+    // Examples are not library rows (their catalog loads in its own section): the same view narrows them by their definition.
+    const isDefinitionVisible = React.useCallback((definition: Pick<WorkflowDefinitionV1, 'blocks'>) => binding.bound
+        && match(workflowDefinitionFilterFacts(definition)) === 'match', [binding.bound, match]);
     const visibleLibraryRows = React.useMemo(() => enabled ? libraryRows.filter(row => visibleKeySet.has(row.key)) : EMPTY_RECORD_ROWS, [enabled, libraryRows, visibleKeySet]);
     const update = React.useCallback((patch: Readonly<{ filters?: Partial<WorkflowListFilterV1>; searchQuery?: string }>): boolean => {
         const nextFilters = patch.filters ? WorkflowListFilterPatchV1Schema.safeParse(patch.filters) : null;
@@ -243,6 +250,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         filterResult,
         filter,
         isVisible,
+        isDefinitionVisible,
         needle,
         update,
         setFilters: binding.setFilters,
@@ -266,7 +274,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
     }), [
         accountWorkflows, activeFocus, automationSummaries, binding.activeSpace, binding.selectedSpace,
         binding.setFilters, binding.spaceSettingsScope, binding.spaces, binding.spacesEnabled, binding.spacesReady,
-        filter, filterResult, filters, inventoryPending, isVisible, library, libraryCount, libraryIsEmpty,
+        filter, filterResult, filters, inventoryPending, isDefinitionVisible, isVisible, library, libraryCount, libraryIsEmpty,
         libraryRows, lifetime, needle, offeredViews, projectsByWorkflow, reset, rows, searchQuery,
         selectedSpaceId, setSearchQuery, setView, sourceCoverage, split, summaries, update,
         visibleKeys, visibleLibraryRows, workflowSections,
