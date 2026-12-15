@@ -2015,13 +2015,20 @@ export async function claudeRemoteLauncher(
                         session.clearSessionId();
                     },
                     onReady: async (outcome?: 'interrupted') => {
-                        if (outcome === 'interrupted') session.abortCurrentTaskTurn();
+                        if (outcome === 'interrupted') {
+                            session.abortCurrentTaskTurn();
+                            // Send Now can release the SDK's next prompt while its transcript
+                            // rows continue through the same ordered queue.
+                            void messageQueue.flush().catch((error) => {
+                                logger.infoFile('[remote] Failed to drain Claude transcript after interrupt', { error });
+                            });
+                            return;
+                        }
                         await messageQueue.flush();
                         if (isUnifiedTerminalTranscriptActive()) {
                             await unifiedBinding.sessionOptions.onReady?.();
                             return;
                         }
-                        if (outcome === 'interrupted') return;
                         try {
                             await session.client.sessionTurnLifecycle?.completeTurn({ provider: 'claude' });
                         } catch (error) {

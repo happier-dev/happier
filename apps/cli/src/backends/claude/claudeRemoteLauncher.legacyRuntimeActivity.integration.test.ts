@@ -819,12 +819,19 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
   });
 
 
-  it.each(['locally queued', 'durable'] as const)('settles the turn before sending a %s replacement (#1211)', async (delivery) => {
+  it.each(['locally queued', 'durable'] as const)('settles the turn before sending a %s replacement while a transcript acknowledgement is pending', async (delivery) => {
     const hasOrdinaryLocalInput = delivery === 'locally queued';
     const { session } = createHarness(undefined, { providerSessionId: null });
+    let toolRowStarted = false;
+    const toolRowAcknowledged = createDeferred<void>();
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
       upsertSessionSystemRecord: async () => {},
+      sendClaudeSessionMessageCommittedExact: async (row: { uuid?: string }) => {
+        if (row.uuid !== 'in-flight-tool') return;
+        toolRowStarted = true;
+        await toolRowAcknowledged.promise;
+      },
     });
     const firstStarted = createDeferred<void>();
     const finishFirst = createDeferred<void>();
@@ -845,6 +852,10 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
         const first = await readPrompt(() => firstStarted.resolve());
         yield { type: 'system', subtype: 'init', session_id: 'sess_exact' };
         yield { type: 'system', subtype: 'task_started', session_id: 'sess_exact', task_id: 'shell', task_type: 'local_bash' };
+        yield {
+          type: 'assistant', uuid: 'in-flight-tool', session_id: 'sess_exact', parent_tool_use_id: null,
+          message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool-1', name: 'Bash', input: { command: 'true' } }] },
+        };
         const replacementInput = readPrompt();
         await finishFirst.promise;
         yield {
@@ -911,6 +922,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       expect(received).toHaveLength(1);
       expect(session.queue.size()).toBe(hasOrdinaryLocalInput ? 1 : 0);
       finishFirst.resolve();
+      await vi.waitFor(() => expect(toolRowStarted).toBe(true));
       await vi.waitFor(() => expect(received).toHaveLength(2));
       expect(received[1]).toEqual([{ type: 'text', text: 'replacement' }]);
       const lifecycle = vi.mocked(session.client.sendAgentMessage).mock.calls
@@ -918,6 +930,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
         .filter((type) => type === 'task_started' || type === 'task_complete' || type === 'turn_aborted');
       expect(lifecycle).toEqual(['task_started', 'turn_aborted', 'task_started']);
       expect(session.client.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'ready' });
+      toolRowAcknowledged.resolve();
       finishReplacement.resolve();
       if (hasOrdinaryLocalInput) {
         await vi.waitFor(() => expect(received[2]).toEqual([{ type: 'text', text: 'ordinary' }]));
@@ -925,6 +938,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
         await vi.waitFor(() => expect(session.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
       }
     } finally {
+      toolRowAcknowledged.resolve();
       finishFirst.resolve();
       finishReplacement.resolve();
       finishQuery.resolve();

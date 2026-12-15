@@ -273,6 +273,8 @@ The Agent SDK runner publishes buffered tool calls and results before an SDK ech
 or attributed result reports acceptance. Publishing these rows enters the launcher
 queue without waiting for relay acknowledgements. Retained streamed text whose
 first write is already queued keeps that place when relay readiness returns.
+After Send Now interrupts an SDK turn, the launcher records the aborted turn and
+lets the SDK accept the replacement prompt while the ordered transcript drains.
 
 The session runner records each scheduled retry in its file log. When an accepted
 row remains unresolved after a non-retryable outcome, it records a file-only info
