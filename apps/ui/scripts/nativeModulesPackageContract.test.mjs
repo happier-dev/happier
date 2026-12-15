@@ -730,8 +730,9 @@ test('terminal-native records native renderer supply-chain gates', async () => {
     assert.equal(rendererPolicy.iosGhostty.upstream.observedPackageVersion, '1.2.4');
     assert.deepEqual(rendererPolicy.iosGhostty.artifact.linkCompatibility, {
         reactNativeSkiaWuffsIsolation: 'required',
+        reactNativeQuickBase64SimdutfIsolation: 'required',
         buildPhase: 'ios/namespaceGhosttyWuffs.sh',
-        reason: "Ghostty Wuffs 0.4 and React Native Skia Wuffs 0.3 export overlapping unversioned symbols; isolate Ghostty's private copy before the final app link.",
+        reason: "Ghostty bundles Wuffs 0.4 and simdutf, while React Native Skia links Wuffs 0.3 and react-native-quick-base64 links simdutf 8.2.0; both pairs export overlapping symbols, so Ghostty's copies are made private before the final app link.",
     });
     assert.deepEqual(rendererPolicy.iosGhostty.license, {
         kind: 'MIT',
@@ -1207,17 +1208,9 @@ test('terminal-native podspec links GhosttyKit only when the XCFramework artifac
     assert.match(podspec, /execution_position\s*=>\s*:after_compile/);
     assert.match(podspec, /HAPPIER_TERMINAL_NATIVE_HAS_GHOSTTY/);
 
-    const wuffsIsolation = await readText(join(
-        repoRoot,
-        'packages',
-        'terminal-native',
-        'ios',
-        'namespaceGhosttyWuffs.sh',
-    ));
-    assert.match(wuffsIsolation, /libghostty_zcu\.o wuffs-v0\.4\.o/);
-    assert.match(wuffsIsolation, /nmedit -R wuffs-symbols\.txt/);
-    assert.match(wuffsIsolation, /_ghostty_surface_new\$/);
-    assert.match(wuffsIsolation, /Ghostty Wuffs symbols remain public after isolation/);
+    // The build phase exists; packages/terminal-native/scripts/probes.test.mjs proves on macOS that it makes
+    // Ghostty's Wuffs and simdutf symbols private on every Apple slice of the pinned archive.
+    await readText(join(repoRoot, 'packages', 'terminal-native', 'ios', 'namespaceGhosttyWuffs.sh'));
 });
 
 test('terminal-native is registered as a workspace and UI dependency', async () => {

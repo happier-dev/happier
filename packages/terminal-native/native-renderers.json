@@ -62,8 +62,9 @@
       "expandedSha256": "f59c864108a9ef3002f6dcaaa00f87e5b56ce4966fb6c90d5ad744cc7aef37c7",
       "linkCompatibility": {
         "reactNativeSkiaWuffsIsolation": "required",
+        "reactNativeQuickBase64SimdutfIsolation": "required",
         "buildPhase": "ios/namespaceGhosttyWuffs.sh",
-        "reason": "Ghostty Wuffs 0.4 and React Native Skia Wuffs 0.3 export overlapping unversioned symbols; isolate Ghostty's private copy before the final app link."
+        "reason": "Ghostty bundles Wuffs 0.4 and simdutf, while React Native Skia links Wuffs 0.3 and react-native-quick-base64 links simdutf 8.2.0; both pairs export overlapping symbols, so Ghostty's copies are made private before the final app link."
       },
       "vendoredBinaryAllowedAfterApproval": true,
       "directGhosttyBuild": {

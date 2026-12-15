@@ -39,7 +39,7 @@ test('iOS GhosttyKit policy records distinct zip and expanded artifact checksums
   assert.equal(artifact.directGhosttyBuild.status, 'future-contingency');
 });
 
-test('iOS Ghostty build copy isolates the complete Wuffs namespace on every Apple slice', { skip: vendoredGhosttyKitTestSkip }, async () => {
+test('iOS Ghostty build copy keeps its bundled Wuffs and simdutf symbols private on every Apple slice', { skip: vendoredGhosttyKitTestSkip }, async () => {
   const fixtureRoot = await mkdtempPath();
   const isolationScript = join(packageRoot, 'ios', 'namespaceGhosttyWuffs.sh');
   const cases = [
@@ -81,6 +81,9 @@ test('iOS Ghostty build copy isolates the complete Wuffs namespace on every Appl
       });
 
       assert.doesNotMatch(symbols, / [TDSB] _(?:(?:sizeof__)?wuffs_|WUFFS_)/);
+      // The app links react-native-quick-base64's own simdutf; a second public copy mixes the two at link time.
+      assert.doesNotMatch(symbols, / [TDSB] _\S*7simdutf/);
+      assert.match(symbols, / [TDSB] _ghostty_simd_base64_decode$/m);
       assert.match(symbols, / [TDSB] _ghostty_surface_new$/m);
 
       const { stdout: architectureList } = await execFileAsync('lipo', ['-archs', archive]);
@@ -94,6 +97,7 @@ test('iOS Ghostty build copy isolates the complete Wuffs namespace on every Appl
         }
         const { stdout: members } = await execFileAsync('ar', ['-t', thinArchive]);
         assert.match(members, /^libghostty_zcu_wuffs_private\.o$/m);
+        assert.match(members, /^libghostty_simdutf_private\.o$/m);
       }
     }
   } finally {

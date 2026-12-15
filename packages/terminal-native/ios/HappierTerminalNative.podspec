@@ -56,10 +56,10 @@ Pod::Spec.new do |s|
     s.vendored_frameworks = 'Vendor/GhosttyKit.xcframework'
     s.libraries = 'c++'
     s.script_phase = {
-      :name => 'Isolate Ghostty Wuffs symbols',
-      :script => '/bin/bash "${PODS_TARGET_SRCROOT}/namespaceGhosttyWuffs.sh" "${PODS_XCFRAMEWORKS_BUILD_DIR}/HappierTerminalNative/libghostty.a" && touch "${DERIVED_FILE_DIR}/happier-terminal-native-wuffs-isolated"',
+      :name => 'Isolate Ghostty bundled library symbols',
+      :script => '/bin/bash "${PODS_TARGET_SRCROOT}/namespaceGhosttyWuffs.sh" "${PODS_XCFRAMEWORKS_BUILD_DIR}/HappierTerminalNative/libghostty.a" && touch "${DERIVED_FILE_DIR}/happier-terminal-native-libraries-isolated"',
       :input_files => ['${PODS_XCFRAMEWORKS_BUILD_DIR}/HappierTerminalNative/libghostty.a'],
-      :output_files => ['${DERIVED_FILE_DIR}/happier-terminal-native-wuffs-isolated'],
+      :output_files => ['${DERIVED_FILE_DIR}/happier-terminal-native-libraries-isolated'],
       :execution_position => :after_compile
     }
     swift_flags << '-DHAPPIER_TERMINAL_NATIVE_HAS_GHOSTTY'
