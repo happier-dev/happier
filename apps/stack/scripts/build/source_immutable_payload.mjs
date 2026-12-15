@@ -42,9 +42,16 @@ async function sharePayloadFiles(source, output, options) {
     // Reused payloads can arrive already sealed. Only rewrite entries in the
     // writable part of the new bundle, before the final publication seal.
     if ((next.mode & 0o222) === 0) return;
-    for (const name of await readdir(output)) {
-      await sharePayloadFiles(join(source, name), join(output, name), options);
+    // The staging tree is private. Once all eligible children are shared,
+    // older donors have nothing left to contribute anywhere in this subtree.
+    let complete = true;
+    for (const entry of await readdir(output, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const child = join(output, entry.name);
+      await sharePayloadFiles(join(source, entry.name), child, options);
+      if (!shared.has(child)) complete = false;
     }
+    if (complete) shared.add(output);
     return;
   }
   if (!sameSealedPayload(previous, next)) return;
@@ -81,7 +88,8 @@ async function sharePayloadFiles(source, output, options) {
       shared.add(output);
     }
   } finally {
-    await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    // Successful rename already consumed the scratch name.
+    if (!shared.has(output)) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
 }
 
@@ -126,6 +134,7 @@ export async function shareSourceImmutablePayload({ bundleRoot, outputDir, recor
       const completion = await statIfPresent(completionPath);
       if (!completion?.isFile()) continue;
       for (const root of roots) {
+        if (options.shared.has(join(outputDir, root))) continue;
         const path = root.split(sep);
         if (await ownedDirectory(precedingBundle, path) && await ownedDirectory(outputDir, path)) {
           const recordedOutput = root === runtimeRoot ? outputDigests : null;
