@@ -1,12 +1,14 @@
-import {
-    SESSION_LIST_ROW_HEIGHT_COMPACT,
-    SESSION_LIST_ROW_HEIGHT_DEFAULT,
-    SESSION_LIST_ROW_HEIGHT_MINIMAL,
-    SESSION_LIST_ROW_HEIGHT_MINIMAL_NATIVE_PHONE,
-} from './sessionListRowHeights';
+import { Platform } from 'react-native';
+import { useLocalSetting } from '@/sync/domains/state/storage';
+import { useIsTablet } from '@/utils/platform/responsive';
+import type { SessionRowDensity } from './row/resolveSessionRowPresentation';
 
-export type SessionListRowPlatform = 'ios' | 'android' | 'web' | 'windows' | 'macos';
-export type SessionListRowDensity = 'default' | 'compact' | 'minimal';
+const SESSION_LIST_ROW_HEIGHT = {
+    default: 84,
+    compact: 58,
+    minimal: 34,
+    minimalNativePhone: 42,
+} as const;
 
 export const SESSION_LIST_ROW_CORNER_RADIUS = 12;
 
@@ -31,7 +33,7 @@ export const SESSION_LIST_ROW_IDENTITY_METRICS = {
 } as const;
 
 export function resolveSessionListRowTitleTextMetrics(params: Readonly<{
-    density: SessionListRowDensity;
+    density: SessionRowDensity;
     readableNativePhoneMinimal: boolean;
 }>): Readonly<{ fontSize: number; lineHeight: number }> {
     if (params.density === 'minimal' && params.readableNativePhoneMinimal) {
@@ -41,7 +43,7 @@ export function resolveSessionListRowTitleTextMetrics(params: Readonly<{
 }
 
 export function resolveSessionListRowIdentityMetrics(params: Readonly<{
-    density: SessionListRowDensity;
+    density: SessionRowDensity;
     readableNativePhoneMinimal: boolean;
 }>): Readonly<{ slotSize: number; agentLogoSize: number }> {
     if (params.density === 'minimal' && params.readableNativePhoneMinimal) {
@@ -50,32 +52,15 @@ export function resolveSessionListRowIdentityMetrics(params: Readonly<{
     return SESSION_LIST_ROW_IDENTITY_METRICS[params.density];
 }
 
-export function shouldUseReadableNativePhoneMinimalSessionRow(params: Readonly<{
-    compact: boolean;
-    compactMinimal: boolean;
-    isTablet: boolean;
-    platform: SessionListRowPlatform | string;
-}>): boolean {
-    return params.compact
-        && params.compactMinimal
-        && !params.isTablet
-        && (params.platform === 'ios' || params.platform === 'android');
-}
-
-export function resolveSessionListRowHeight(params: Readonly<{
-    compact: boolean;
-    compactMinimal: boolean;
-    isTablet: boolean;
-    platform: SessionListRowPlatform | string;
-}>): number {
-    if (shouldUseReadableNativePhoneMinimalSessionRow(params)) {
-        return SESSION_LIST_ROW_HEIGHT_MINIMAL_NATIVE_PHONE;
-    }
-    if (params.compactMinimal) {
-        return SESSION_LIST_ROW_HEIGHT_MINIMAL;
-    }
-    if (params.compact) {
-        return SESSION_LIST_ROW_HEIGHT_COMPACT;
-    }
-    return SESSION_LIST_ROW_HEIGHT_DEFAULT;
+export function useSessionListRowLayout(density: SessionRowDensity) {
+    const isTablet = useIsTablet();
+    const uiFontScale = useLocalSetting('uiFontScale');
+    const readableNativePhoneMinimal = density === 'minimal'
+        && !isTablet
+        && (Platform.OS === 'ios' || Platform.OS === 'android');
+    const baseHeight = SESSION_LIST_ROW_HEIGHT[readableNativePhoneMinimal ? 'minimalNativePhone' : density];
+    // Keep a fixed height within each density and text-size combination so
+    // rows with extra lines fit and can share a FlashList recycling pool.
+    const rowHeight = Math.ceil(baseHeight * Math.max(1, uiFontScale ?? 1));
+    return { rowHeight, readableNativePhoneMinimal };
 }

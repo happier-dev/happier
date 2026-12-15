@@ -15,6 +15,7 @@ let platformOs: 'ios' | 'android' | 'web' = 'ios';
 let forbidWholeSettingsSubscription = false;
 let mockPathname = '';
 let isTabletDevice = false;
+let uiFontScale = localSettingsDefaults.uiFontScale;
 let pinnedSessionKeysV1: string[] = [];
 const setPinnedSessionKeysV1 = vi.fn();
 let sessionMruOrderV1: string[] = [];
@@ -506,7 +507,7 @@ installSessionShellCommonModuleMocks({
         return createModalModuleMock().module;
     },
     storage: async (importOriginal) => {
-        const { createStorageModuleMock, createReactiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+        const { createStorageModuleMock, createReactiveStorageStoreMock, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleMock({
             importOriginal,
             overrides: {
@@ -545,6 +546,7 @@ installSessionShellCommonModuleMocks({
                     return [null, vi.fn()];
                 },
                 useSessionFolderAssignmentsBySessionKey: () => sessionFolderAssignmentsBySessionKey,
+                useLocalSetting: createUseLocalSettingMock({ fallback: (key) => key === 'uiFontScale' ? uiFontScale : undefined }),
                 useLocalSettingMutable: useLocalSettingMutableMock,
                 storage: createReactiveStorageStoreMock(storageState),
             },
@@ -826,6 +828,7 @@ describe('SessionsList (native virtualization)', () => {
         platformOs = 'ios';
         mockPathname = '';
         isTabletDevice = false;
+        uiFontScale = localSettingsDefaults.uiFontScale;
         pinnedSessionKeysV1 = [];
         sessionMruOrderV1 = [];
         sessionTagsV1 = {};
@@ -1542,8 +1545,31 @@ describe('SessionsList (native virtualization)', () => {
         // never bring a stale height from a different position into view,
         // while position flips within the same height class (first↔middle)
         // do not force a remount.
-        expect(list.props.getItemType?.(visibleSessionListViewData[1], 1)).toBe('session:default:body');
-        expect(list.props.getItemType?.(visibleSessionListViewData[2], 2)).toBe('session:default:tail');
+        expect(list.props.getItemType?.(visibleSessionListViewData[1], 1)).toMatch(/^session:default:body:/);
+        expect(list.props.getItemType?.(visibleSessionListViewData[2], 2)).toMatch(/^session:default:tail:/);
+    });
+
+    it('refreshes session recycling pools when the text scale changes row height', async () => {
+        const { SessionsList } = await import('./SessionsList');
+        const screen = await renderScreen(<SessionsList />);
+        const list = () => expectPresent(
+            screen.root.findAll((node) => String(node.type) === 'FlashListCompat')[0],
+            'expected native FlashListCompat',
+        );
+        const data = expectPresent(mockVisibleSessionListViewData, 'expected visible session list data');
+        const headerType = list().props.getItemType(data[0], 0);
+        const bodyType = list().props.getItemType(data[1], 1);
+        const tailType = list().props.getItemType(data[2], 2);
+        const initialExtraData = list().props.extraData;
+
+        uiFontScale = 1.7;
+        await screen.update(<SessionsList />);
+
+        expect(list().props.extraData).not.toBe(initialExtraData);
+        expect(list().props.getItemType(data[0], 0)).toBe(headerType);
+        expect(list().props.getItemType(data[1], 1)).not.toBe(bodyType);
+        expect(list().props.getItemType(data[2], 2)).not.toBe(tailType);
+        expect(list().props.getItemType(data[1], 1)).not.toBe(list().props.getItemType(data[2], 2));
     });
 
     it('uses the shared virtualized surface for first-page-sized web lists', async () => {
@@ -1621,8 +1647,8 @@ describe('SessionsList (native virtualization)', () => {
 
         expect(screen.root.findAll((node) => String(node.type) === 'FlatList')).toHaveLength(0);
         expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[0], 0)).toBe('header:date');
-        expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[1], 1)).toBe('session:default:body');
-        expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[2], 2)).toBe('session:default:body');
+        expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[1], 1)).toMatch(/^session:default:body:/);
+        expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[2], 2)).toMatch(/^session:default:body:/);
     });
 
     it('renders the full priority prefix before inactive history on large web lists', async () => {
