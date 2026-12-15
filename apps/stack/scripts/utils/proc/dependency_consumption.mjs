@@ -99,7 +99,7 @@ export async function withDependencyReadLock({ lockPath, installDir, env, signal
       unlinkSync(recordPath);
       const owner = readJsonOwnerLockSnapshot(lockPath).owner;
       if (!wait) throw Object.assign(new Error(`Dependency refresh is busy with writer pid=${owner?.pid ?? 'unknown'}`),
-        { code: JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE });
+        { code: JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, dependencyRefreshWriterBusy: true });
       notify({ lockPath, owner, waitedMs: Date.now() - startedAt });
       await observer.wait({ snapshot, readSnapshot: readGate, maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS, signal });
     }

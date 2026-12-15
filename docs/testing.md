@@ -992,7 +992,9 @@ committed gate, along with applicable lockfile and migration checks. Committed
 gate imports come from the tooling revision. Develop gate edits privately.
 A tooling change can require replay with the updated launcher.
 
-The writer waits for a preparation seat before rendering and checking. It takes
+The writer waits for a preparation seat before rendering and checking. When an
+active dependency refresh blocks a render, the writer keeps that seat, waits
+for the refresh outside the publication lock, and retries preparation. It takes
 one publication lock after preparation. If the parent moves, it
 replays against the new parent and reuses checks only while their inputs still
 match. A conflict returns `stale_base`. Refresh the patch and resubmit it.

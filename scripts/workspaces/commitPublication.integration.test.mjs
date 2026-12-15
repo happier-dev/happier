@@ -1776,7 +1776,7 @@ test('publication validates a bundled manifest against replayed transitive works
   assert.equal(readFileSync(join(repo, input), 'utf8'), 'export const id = "dirty";\n');
 });
 
-test('publication leaves gate-owned projections fresh after an Action edit on the published tip', async t => {
+test('publication leaves gate-owned projections fresh after an Action edit and dependency refresh on the published tip', async t => {
   allowFixtureCapture(t);
   const actions = 'packages/protocol/src/actions/specs/fixture.ts';
   const output = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
@@ -1876,7 +1876,8 @@ test('publication leaves gate-owned projections fresh after an Action edit on th
   git('update-index', '--chmod=+x', website);
   git('commit', '-qm', 'website catalog is executable');
   const base = git('rev-parse', 'HEAD');
-  for (const withFixedOutput of [false, true]) {
+  for (const scenario of ['authored', 'generated', 'refresh']) {
+    const withFixedOutput = scenario === 'generated';
     git('read-tree', base);
     commit(toolchainInput, updated);
     commit(workflowInput, updated);
@@ -1886,6 +1887,52 @@ test('publication leaves gate-owned projections fresh after an Action edit on th
     git('read-tree', base);
     commit(companion, winnerInput);
     const winner = commit(output, original + winnerInput);
+    if (scenario === 'refresh') {
+      git('update-ref', 'HEAD', winner);
+      const { withDependencyRefreshLock } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+      const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers();
+      const { promise: released, resolve: releaseWriter } = Promise.withResolvers();
+      const writer = withDependencyRefreshLock({ installDir: repo }, async () => {
+        reportAcquired();
+        await released;
+      });
+      await Promise.race([acquired, writer]);
+      const notice = process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
+      process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = '0';
+      const output = process.stderr.write.bind(process.stderr);
+      let waited = false;
+      let refLockHeld = false;
+      let waitedUnderRefLock = false;
+      const stderr = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+        if (String(chunk).includes('waiting for dependency refresh lock')) {
+          waited = true;
+          waitedUnderRefLock ||= refLockHeld;
+          releaseWriter();
+        }
+        return output(chunk, ...args);
+      });
+      const publication = { lostWriterTurns: 2, preparationMs: 2000 };
+      try {
+        const result = await finalizeFrozenCommit({ repo, candidate: queued, publication }, undefined,
+          (options, run) => withCommitLock(options, async () => {
+            refLockHeld = true;
+            try { return await run(); }
+            finally { refLockHeld = false; }
+          }));
+        assert.ok(result.commit, JSON.stringify(result));
+        assert.ok(waited, 'the busy dependency writer was observed');
+        assert.equal(waitedUnderRefLock, false, 'the dependency writer can finish with the ref unlocked');
+      } finally {
+        releaseWriter();
+        await writer;
+        publication.releasePreparation?.();
+        stderr.mock.restore();
+        if (notice === undefined) delete process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
+        else process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = notice;
+      }
+      assert.equal(git('show', `HEAD:${map}`), (updated + winnerInput).trim());
+      continue;
+    }
     let publicationTurns = 0;
     const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
       publicationTurns += 1;

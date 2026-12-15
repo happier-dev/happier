@@ -183,8 +183,10 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
 
 /** Finite readers share the installer's existing exclusion boundary. Acquire
  * only after capacity admission; preparation and repairs precede consumption. */
-export async function withDependencyConsumption({ installDir, env = process.env, signal, wait = true, waitForPublication = false, stableCheckout = false }, consume) {
-  if (wait) await refreshRemoteDependenciesIfNeeded({ installDir, env, signal });
+export async function withDependencyConsumption({
+  installDir, env = process.env, signal, wait = true, refresh = wait, waitForPublication = false, stableCheckout = false,
+}, consume) {
+  if (refresh) await refreshRemoteDependenciesIfNeeded({ installDir, env, signal });
   const lockPath = resolveDependencyRefreshLockPath(installDir, env);
   if (dependencyWriters.getStore()?.get(lockPath)?.active) return await consume(env);
   const generationPath = `${lockPath}.generation`;

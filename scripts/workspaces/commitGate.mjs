@@ -20,6 +20,8 @@ import { installCommitIndexExitSignals, registerCommitIndexScratch } from './com
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
+const dependencyRefreshWriterBusy = error => error?.dependencyRefreshWriterBusy === true;
+
 const pass = { verdict: 'pass', check: null, findings: [], notes: [] };
 const refusal = (check, findings) => ({ verdict: 'refused', check, findings, notes: [] });
 const stale = detail => ({ gate: refusal('stale_base', [detail]) });
@@ -515,7 +517,9 @@ async function finalizeAdmittedCommit({
           });
         } catch (error) {
           const staleTooling = currentTooling('runtime-generated');
-          return staleTooling ?? { gate: refusal('runtime generated outputs', [
+          if (staleTooling) return staleTooling;
+          if (dependencyRefreshWriterBusy(error)) throw error;
+          return { gate: refusal('runtime generated outputs', [
             error.message, ...suppliedProducts.map(path => `${path}: not verified`),
           ]) };
         }
@@ -626,6 +630,12 @@ async function finalizeAdmittedCommit({
         return run();
       });
     };
+    const waitForRenderDependencies = async () => {
+      const { withDependencyConsumption } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+      // Keep preparation admission while the existing writer finishes, without
+      // holding the publication ref lock or starting another dependency refresh.
+      await withDependencyConsumption({ installDir: repo, refresh: false }, () => {});
+    };
     let previous;
     publication.lostWriterTurns ??= 0;
     const prepareHead = async head => {
@@ -673,7 +683,7 @@ async function finalizeAdmittedCommit({
               reportCommitPublicationSegment('lock-yield', { candidate, head, reason: 'protected-preparation-budget-exceeded' });
               return { retryOrigin: true };
             }
-            if (readHead() !== head) return { retryOrigin: true };
+            if (readHead() !== head || dependencyRefreshWriterBusy(prepared.error)) return { retryOrigin: true };
             if ('error' in prepared) throw prepared.error;
             return publish(prepared.value);
           } finally {
@@ -683,15 +693,23 @@ async function finalizeAdmittedCommit({
             });
           }
         });
+        // Once the lock is free, drain any in-flight use of the private index
+        // before starting another replay. A dependency wait preserves the protected turn.
+        if (dependencyRefreshWriterBusy((await pending)?.error)) {
+          await waitForRenderDependencies();
+          continue;
+        }
         // Bootstrap replays stale tooling with this same publication. It still owes the packet a protected turn.
         if (result.gate?.reason?.code !== 'stale_publication_tooling') publication.lostWriterTurns = 0;
-        // Once the lock is free, drain any in-flight use of the private index
-        // before starting another replay.
-        await pending;
         continue;
       }
       const head = readHead();
       const prepared = await prepareHead(head);
+      if (dependencyRefreshWriterBusy(prepared.error)) {
+        await waitForRenderDependencies();
+        result = { retryOrigin: true };
+        continue;
+      }
       if (prepared.value?.requiresFullPreparation) return prepared.value;
       let indexInterrupted = false;
       result = await finalize(async () => {
