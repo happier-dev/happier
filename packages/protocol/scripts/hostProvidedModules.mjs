@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { build, version as esbuildVersion } from 'esbuild';
@@ -206,7 +207,19 @@ async function analyzeAndRecord(packageRoot, candidates, inputs, candidateKey) {
   const derived = { provided, refused, requiredRefusals };
   // One full esbuild graph walk; under Protocol churn it dominates test preparation.
   console.error(`[protocol-host-modules] analyzed ${graph.files.length} files for ${candidates.size} public subpaths in ${Date.now() - startedAt}ms`);
-  const files = [...new Set([...graph.files, ...inputFiles])].sort();
+  // esbuild lists the resolved source, but omits the package exports that
+  // selected it. Capture those manifests once while discovering both graphs.
+  const inputsReached = new Set([...graph.files, ...inputFiles]);
+  const visited = new Set(['.']);
+  for (const file of inputsReached) {
+    for (let dir = dirname(file); !visited.has(dir); dir = dirname(dir)) {
+      if (basename(dir) === '..' || basename(dir) === 'node_modules') break;
+      visited.add(dir);
+      const manifest = join(dir, 'package.json');
+      if (existsSync(join(packageRoot, manifest))) inputsReached.add(manifest);
+    }
+  }
+  const files = [...inputsReached].sort();
   const record = { candidateKey, files, filesDigest: await digestFiles(packageRoot, files),
     provided, refused: [...refused], requiredRefusals: [...requiredRefusals] };
   try {

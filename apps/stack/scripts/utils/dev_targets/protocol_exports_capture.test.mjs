@@ -79,3 +79,37 @@ flush_selected_sync "$@"
     assert.equal(await readFile(manifestPath, 'utf8'), original);
   }
 });
+
+test('warm Protocol capture follows a dependency export change from both the SDK and the host', async t => {
+  const { deriveHostProvidedProtocolModules, HOST_PROVIDED_SUBPATHS_FILE } = await import('../../../../../packages/protocol/scripts/hostProvidedModules.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'protocol-resolution-' });
+  const packageRoot = fixture.path('packages/protocol');
+  const sdk = fixture.path('packages/plugin-sdk');
+  const sdkDependency = fixture.path('node_modules/@happier-dev/sdk-contracts');
+  const hostDependency = fixture.path('node_modules/@happier-dev/host-contracts');
+  for (const root of [packageRoot, sdk, sdkDependency, hostDependency]) {
+    await mkdir(join(root, 'src'), { recursive: true });
+  }
+  await writeFile(join(sdk, 'package.json'), JSON.stringify({ exports: { '.': './src/index.ts' } }));
+  await writeFile(join(sdk, 'src/index.ts'), "export * from '@happier-dev/sdk-contracts';");
+  await writeFile(join(packageRoot, 'src/consumer.ts'), "export * from '@happier-dev/host-contracts';");
+  const select = (root, name) => writeFile(join(root, 'package.json'),
+    JSON.stringify({ exports: { '.': { 'happier-source': './src/' + name + '.ts' } } }));
+  for (const dependency of [sdkDependency, hostDependency]) {
+    await writeFile(join(dependency, 'src/valid.ts'), 'export const value = 1;');
+    await select(dependency, 'valid');
+  }
+  await writeFile(join(sdkDependency, 'src/invalid.ts'), "export * from '@happier-dev/protocol/missing';");
+  await writeFile(join(hostDependency, 'src/native.ts'), "export * from 'node:fs';");
+  const capture = () => deriveHostProvidedProtocolModules({ packageRoot, publicSources: new Set(['consumer']), exports: {} });
+  await capture();
+  await select(sdkDependency, 'invalid');
+  await assert.rejects(capture(), /@happier-dev\/protocol\/missing/);
+  await select(sdkDependency, 'valid');
+  const restored = await capture();
+  const subpaths = restored.files.find(file => file.path === join(packageRoot, HOST_PROVIDED_SUBPATHS_FILE));
+  await mkdir(join(packageRoot, 'src/plugins/ui'), { recursive: true });
+  await writeFile(subpaths.path, subpaths.next);
+  await select(hostDependency, 'native');
+  await assert.rejects(capture(), /@happier-dev\/protocol\/consumer/);
+});
