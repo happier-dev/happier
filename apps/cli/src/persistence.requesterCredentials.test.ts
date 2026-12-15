@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey,
+  sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
@@ -217,6 +219,54 @@ describe('a Session launch copy of the stored sign-in', () => {
     // The refresh owners keep comparing the whole stored credential.
     expect(sameStoredCredentials(launched, stored)).toBe(false);
     expect(sameStoredCredentials(stored, renewable(encryption, 'refresh-2'))).toBe(false);
+  });
+
+  describe('after a recovery-key rotation', () => {
+    const originalContentKey = deriveAccountMachineKeyFromRecoverySecret(bytes(4));
+    const currentRoot = deriveAccountContentRootV2(bytes(5));
+    const original = { type: 'dataKey' as const, machineKey: originalContentKey };
+    const rotatedSignIn = () => store({ token: 'owner-token',
+      encryption: { type: 'legacy', secret: bytes(5), recoveryLocator: bytes(6), legacyContentKey: originalContentKey } });
+    const seal = (material: AccountScopedContentCryptoMaterial, accountScopedWriteV2At: number | null) =>
+      sealAccountScopedBlobCiphertext({ kind: 'account_settings', material, payload: { fixture: 'value' },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), randomBytes: tweetnacl.randomBytes });
+    const open = (material: AccountScopedContentCryptoMaterial, ciphertext: string) =>
+      openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext })?.value;
+
+    it('opens older content, refuses to seal in the older format, and seals content another device opens', () => {
+      const stored = rotatedSignIn();
+      const launched = launch(stored);
+      if (stored.encryption?.type !== 'legacy' || launched.encryption?.type !== 'legacy') throw new Error('Recovery sign-in expected');
+      // Boolean assertions: a failure must not print key material.
+      expect(Buffer.from(resolveAccountContentSecretKey(stored.encryption)).equals(originalContentKey)).toBe(true);
+      expect(Buffer.from(resolveAccountContentSecretKey(launched.encryption)).equals(originalContentKey)).toBe(true);
+      const older = seal(original, null);
+      const secondDevice = { type: 'contentRoot' as const, contentRoot: currentRoot };
+      for (const signIn of [stored, launched]) {
+        const material = resolveCliAccountScopedCryptoMaterial({ encryption: signIn.encryption })!;
+        expect(open(material, older)).toEqual({ fixture: 'value' });
+        expect(() => seal(material, null)).toThrow(expect.objectContaining({ code: 're_link_required' }));
+        expect(open(secondDevice, seal(material, 1))).toEqual({ fixture: 'value' });
+      }
+    });
+
+    it('still refuses to seal in the older format when the original content key is missing', () => {
+      const stored = store({ token: 'owner-token', encryption: { type: 'legacy', secret: bytes(5), recoveryLocator: bytes(6) } });
+      expect(() => seal(resolveCliAccountScopedCryptoMaterial({ encryption: launch(stored).encryption })!, null))
+        .toThrow(expect.objectContaining({ code: 're_link_required' }));
+    });
+
+    it('keeps the recovery locator, recovery secret and current root off another person\'s Machine', () => {
+      const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(rotatedSignIn(),
+        { requesterAccountId: 'bob', targetOwnerAccountId: 'alice' }));
+      const received = decodeStoredCredentials(JSON.parse(JSON.stringify(wire)) as unknown);
+      if (!received) throw new Error('Host refused the guest credentials');
+      const launched = launch(received);
+      expect(launched.encryption?.type).toBe('dataKey');
+      expect(Object.keys(launched.encryption ?? {}).sort()).toEqual(['machineKey', 'publicKey', 'type']);
+      const carried = Object.values(launched.encryption ?? {}).filter(value => value instanceof Uint8Array);
+      expect([bytes(5), bytes(6), currentRoot].some(secret => carried.some(value => Buffer.from(value).equals(secret)))).toBe(false);
+    });
   });
 
   it.each<{ label: string; from: AccountEncryptionCredentials | null; replaced: () => StoredCredentials | null }>([

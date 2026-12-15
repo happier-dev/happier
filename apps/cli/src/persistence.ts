@@ -958,8 +958,8 @@ export function sameStoredCredentials(
 /**
  * Whether the sign-in a Session was launched with is still the stored one. The launch projection
  * (`readStoredCredentials` in plugins/runtime/runtimeCore/plugin/sessionLaunch.ts) never carries the
- * refresh credential, and reduces a legacy sign-in to its secret; a field the Session was never
- * given is no evidence that the sign-in was replaced. Every carried field stays exact.
+ * refresh credential, so its absence is no evidence that the sign-in was replaced. Every carried
+ * field stays exact.
  */
 export function sameSessionLaunchCredentials(
   launched: StoredCredentials,
@@ -967,11 +967,7 @@ export function sameSessionLaunchCredentials(
 ): boolean {
   if (!stored) return false;
   const { refreshCredential } = launched;
-  const legacySecretOnly = launched.encryption?.type === 'legacy' && !launched.encryption.recoveryLocator;
-  return sameStoredCredentials(launched, preserveStoredCredentialsHostContext(stored, stored.encryption === null
-    ? { ...stored, refreshCredential }
-    : { ...stored, refreshCredential, encryption: legacySecretOnly && stored.encryption.type === 'legacy'
-      ? { type: 'legacy', secret: stored.encryption.secret } : stored.encryption }));
+  return sameStoredCredentials(launched, preserveStoredCredentialsHostContext(stored, { ...stored, refreshCredential }));
 }
 
 /**

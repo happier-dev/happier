@@ -130,6 +130,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isKeyBytes(value: unknown): value is Uint8Array {
+    return value instanceof Uint8Array && value.byteLength === 32;
+}
+
 function readStoredCredentials(value: unknown): StoredCredentials | null {
     if (isSessionAccountWithheld()) return WITHHELD_SESSION_CREDENTIALS;
     if (!isRecord(value) || typeof value.token !== 'string' || value.token.length === 0) {
@@ -149,12 +153,19 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
         value.encryption.type === 'legacy'
         && value.encryption.secret instanceof Uint8Array
     ) {
+        const { recoveryLocator, legacyContentKey } = value.encryption;
+        if ((recoveryLocator !== undefined && !isKeyBytes(recoveryLocator))
+            || (legacyContentKey !== undefined && !isKeyBytes(legacyContentKey))) {
+            return null;
+        }
         return {
             token: value.token,
             ...custody,
             encryption: {
                 type: 'legacy',
                 secret: value.encryption.secret,
+                // A rotated recovery secret cannot derive the Account's original content key.
+                ...(recoveryLocator ? { recoveryLocator, ...(legacyContentKey ? { legacyContentKey } : {}) } : {}),
             },
         };
     }
