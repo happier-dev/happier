@@ -808,13 +808,14 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
   facts.packageComponent = facts.component.startsWith('packages/') ? '1' : '0';
   applyCommandRules(facts, FINAL_COMMAND_RULES, policy);
   let skipCompilerSetup = false;
+  let preparation;
   if ((facts.component === 'apps/cli' || policy.kind === 'runtime') && policy.workerTool === 'vitest'
     && policy.runnerKnown === '1' && facts.resolverOverride === '0' && policy.generatorCheck === '0'
     && !win32.isAbsolute(facts.config)) {
     // Resolve the config from Vitest's package cwd, including sibling config
     // files that travel with the checkout to the worker.
     const configPath = posix.join(facts.component, facts.config);
-    const preparation = configPath === '..' || configPath.startsWith('../') ? null
+    preparation = configPath === '..' || configPath.startsWith('../') ? null
       : readVitestSourcePreparation(repoRoot, join(repoRoot, configPath), { ...env, ...facts.commandEnvironment });
     const skipBuild = isCliTestBuildSkipped(env);
     if (preparation && (!preparation.buildsDist || skipBuild)) {
@@ -842,7 +843,7 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
     policy.requiredTools = resolveSourceTestRequiredTools(repoRoot, facts.component, policy.requiredTools);
     // Composed tests can launch apps/cli/src directly from the same checkout.
     if (facts.component === 'packages/tests'
-      && shouldUseCliSourceEntrypoint({ ...env, ...facts.commandEnvironment })) {
+      && (preparation?.launchesCliFromSource ?? shouldUseCliSourceEntrypoint({ ...env, ...facts.commandEnvironment }))) {
       policy.requiredTools = resolveSourceTestRequiredTools(repoRoot, 'apps/cli', policy.requiredTools);
       policy.preparationScope = 'host-native';
     }

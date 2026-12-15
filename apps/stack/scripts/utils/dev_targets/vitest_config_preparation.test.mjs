@@ -133,7 +133,7 @@ test('shared source resolver configs skip package-dist preparation in both dispa
 });
 
 test('composed core configs skip package publication only in source mode', async () => {
-  const { resolvePackageCommandPolicy } = await import('./remote_commands.mjs');
+  const { resolveRemoteCommandPolicy } = await import('./remote_commands.mjs');
   const cliSource = 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1';
   const skipServerBuild = 'HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD=yes';
   const cwd = join(repoRoot, 'packages/tests');
@@ -142,16 +142,24 @@ test('composed core configs skip package publication only in source mode', async
     ['vitest.core.slow.config.ts', 'suites/core-e2e/triage.savedViews.journey.slow.e2e.test.ts'],
   ]) {
     const args = ['vitest', 'run', '--config', config, selection];
-    const policy = async (...assignments) => resolvePackageCommandPolicy(
+    const policy = (...assignments) => resolveRemoteCommandPolicy(
       assignments.length ? ['env', ...assignments, ...args] : args, { repoRoot, cwd, env: {} });
-    const source = await policy(cliSource, skipServerBuild);
+    const source = policy(cliSource, skipServerBuild);
     assert.equal(source.kind, 'source-test', config);
-    assert.equal(source.heavyClass, 'focused-validation', config);
     assert.equal(source.workspaceLock, '', config);
-    assert.equal((await policy()).kind, 'runtime', config);
-    assert.equal((await policy(cliSource)).kind, 'runtime', config);
-    assert.equal((await policy(skipServerBuild)).kind, 'runtime', config);
-    assert.equal((await policy(cliSource, 'HAPPY_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD=1',
+    // P03 2026-12-14 r328: core-slow defaults to source mode; strict dist stays an explicit opt-in.
+    const slow = config === 'vitest.core.slow.config.ts';
+    const defaults = policy();
+    assert.equal(defaults.kind, slow ? 'source-test' : 'runtime', config);
+    if (slow) {
+      assert.equal(defaults.preparationScope, 'host-native');
+      assert.deepEqual(defaults.requiredTools.split(' ').sort(), source.requiredTools.split(' ').sort());
+      assert.ok(defaults.requiredTools.split(' ').includes('go'));
+    }
+    assert.equal((policy(cliSource)).kind, slow ? 'source-test' : 'runtime', config);
+    assert.equal((policy(skipServerBuild)).kind, slow ? 'source-test' : 'runtime', config);
+    assert.equal((policy(cliSource, 'HAPPY_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD=1',
       'HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD=0')).kind, 'runtime', config);
+    assert.equal((policy('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=0')).kind, 'runtime', config);
   }
 });

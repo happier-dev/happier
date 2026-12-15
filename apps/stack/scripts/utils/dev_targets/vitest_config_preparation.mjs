@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
+  resolveCoreSlowSourceModeDefaults,
   shouldSkipServerSharedDepsBuild,
   shouldUseCliSourceEntrypoint,
 } from '../../../../../packages/tests/src/testkit/process/providerSourcePreparation.mjs';
@@ -101,6 +102,7 @@ export function readVitestSourcePreparation(repoRoot, configPath, env = {}) {
     if (!setup && /\bglobalSetup\s*:/u.test(source)) return null;
     if (!setup) return inherited ?? { buildsDist: false };
     let buildsDist = false;
+    let launchesCliFromSource;
     for (const entry of setup[1].split(',').map(value => value.trim()).filter(Boolean)) {
       const literal = /^['"](.+)['"]$/u.exec(entry);
       if (!literal) return null;
@@ -113,14 +115,17 @@ export function readVitestSourcePreparation(repoRoot, configPath, env = {}) {
         && /^src\/testkit\/vitest\/globalSetup\.core(?:Fast|Slow)\.ts$/u.test(literal[1])
         && /\bawait prepareCliForGlobalSetup\(/u.test(setupSource)
         && /\bawait prepareServerSharedDepsForRun\(/u.test(setupSource)) {
-        if (!shouldUseCliSourceEntrypoint(env) || !shouldSkipServerSharedDepsBuild(env)) return null;
+        // The core-slow setup applies its source-mode defaults before preparing.
+        const setupEnv = literal[1].endsWith('Slow.ts') ? { ...env, ...resolveCoreSlowSourceModeDefaults(env) } : env;
+        if (!shouldUseCliSourceEntrypoint(setupEnv) || !shouldSkipServerSharedDepsBuild(setupEnv)) return null;
+        launchesCliFromSource = true;
         continue;
       }
       if (!/from\s*['"]\.\/test-setup['"]/u.test(setupSource)) return null;
       if (/\bbuildMode\s*:\s*['"](?:full|shared-only)['"]/u.test(setupSource)) buildsDist = true;
       else if (!/\bbuildMode\s*:\s*['"]none['"]/u.test(setupSource)) return null;
     }
-    return { buildsDist };
+    return { buildsDist, launchesCliFromSource };
   };
   return read(resolve(configPath));
 }
