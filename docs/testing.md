@@ -332,6 +332,8 @@ inherit that precedence with their existing `source-bundle` resource envelope.
 A queued client retains its submitted class: relaunch it to adopt a changed
 classification. A long-lived broker must adopt updated priority policy too.
 
+A cold revision base that needs the daemon Plugin UI compiler waits for source-reload admission before taking the revision lock to build. A server-only reload may prepare the same revision during that wait. Once admitted, the daemon rechecks the base marker under the revision lock before upgrading or cloning it.
+
 In 0.3 development, public package typechecks resolve first-party workspace
 exports to their TypeScript source through `happier-source`. The shared compiler
 runner uses the canonical workspace source-export mapping, including when an

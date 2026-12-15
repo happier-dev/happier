@@ -17,6 +17,7 @@ import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './s
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
 import { isHistoricalTreeReferenced } from '../utils/dev_targets/historical_temp_roots.mjs';
+import { runHostAdmittedTask } from '../utils/proc/admission_client.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
 import { publishDependencyRefreshMarker, resolveDependencyInstallRoot, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { cloneTree, extractRevision, isRevisionDependencyInput, mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionInstallDir, revisionReclaimableBytes, sourceRevisionTreesRoot, releaseRevisionInstallPins, sweepUnreferencedInstalls, withBaseLock } from './source_revision_install.mjs';
@@ -238,7 +239,7 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
   await publishDependencyRefreshMarker({ installDir: baseDir, identity: install.identity });
   // Plugin UI preparation reads the manifests this derivation places.
   await deriveDaemonPluginPublication({ treeDir: baseDir, env, signal });
-  if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal });
+  if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal, admitted: true });
   // Clones share inodes with the base; a write-in-place would leak into every Stack.
   await setBundleReadOnly(baseDir, true);
   // The marker publishes the base; until it exists the next builder starts over.
@@ -254,12 +255,14 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
 const PROJECTIONS = '.source-daemon-projections';
 const CLI_PLUGIN_MANIFEST_ASSETS = 'apps/cli/assets/bundled-plugin-manifests';
 const CLI_PLUGIN_PROJECTION_MODULES = 'apps/cli/src/plugins/projection/registry/sources';
+const DAEMON_PLUGIN_UI_LOCATORS = `${CLI_PLUGIN_PROJECTION_MODULES}/generatedBundledPluginManifests.ts`;
+const DAEMON_PLUGIN_GENERATOR = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
 const SUPPORT_STORE = 'daemon-support-store';
 
 /** Source locators read package-local graphs, just like the source CLI. Keep
  * compilation, retained-input reuse and publication failures with that owner. */
-async function prepareDaemonPluginUi({ treeDir, treesRoot, env, signal }) {
-  const locators = join(treeDir, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
+async function prepareDaemonPluginUi({ treeDir, treesRoot, env, signal, admitted = false }) {
+  const locators = join(treeDir, DAEMON_PLUGIN_UI_LOCATORS);
   if (!existsSync(locators)) return;
   const code = `const { withSourcePluginUiInputCache } = await import(${JSON.stringify(new URL('./source_revision_install.mjs', import.meta.url).href)});
 const { prepareSourceCliPluginUiArtifacts } = await import(${JSON.stringify(pathToFileURL(join(treeDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs')).href)});
@@ -271,9 +274,14 @@ await withSourcePluginUiInputCache(${JSON.stringify(treesRoot)}, inputCacheDir =
   const buildEnv = process.platform === 'linux' ? env : {
     ...env, GOMAXPROCS: String(resolveColdAdmissionCpuCost(SOURCE_RELOAD_ADMISSION_CLASS)),
   };
-  await runSourceBuildCommand({ repoDir: treeDir, command: process.execPath,
-    args: sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: '--input-type=module', args: ['-e', code] }),
-    cwd: treeDir, env: buildEnv, signal, captureStdout: false, admissionClass: SOURCE_RELOAD_ADMISSION_CLASS });
+  const args = sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: '--input-type=module', args: ['-e', code] });
+  if (admitted) {
+    await run(process.execPath, args, { cwd: treeDir, env: buildEnv, signal, stdio: ['ignore', 'inherit', 'inherit'],
+      captureFailureDiagnostic: true });
+  } else {
+    await runSourceBuildCommand({ repoDir: treeDir, command: process.execPath, args,
+      cwd: treeDir, env: buildEnv, signal, captureStdout: false, admissionClass: SOURCE_RELOAD_ADMISSION_CLASS });
+  }
 }
 
 function supportStoreDir(treesRoot) {
@@ -357,7 +365,7 @@ async function sweepUnreferencedSupport({ treesRoot }) {
  * its own (the owner's generator-input exception, a light step).
  */
 async function deriveDaemonPluginPublication({ treeDir, env, signal }) {
-  const generator = join(treeDir, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts');
+  const generator = join(treeDir, DAEMON_PLUGIN_GENERATOR);
   if (!existsSync(generator)) return;
   const output = join(treeDir, PROJECTIONS);
   await rm(output, { recursive: true, force: true });
@@ -428,12 +436,17 @@ async function readJson(path) {
 export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor, treeDir, preparePluginUi = false, env = process.env, signal, requestBaseArchive, cloneInto }) {
   const baseDir = join(resolve(treesRoot), descriptor.revision);
   await mkdir(treesRoot, { recursive: true });
-  return await withBaseLock(baseDir, signal, async () => {
+  const needsPluginCompiler = preparePluginUi && (Object.hasOwn(descriptor.tree, DAEMON_PLUGIN_UI_LOCATORS)
+    || Object.hasOwn(descriptor.tree, DAEMON_PLUGIN_GENERATOR));
+  const prepare = (buildEnv, buildSignal, admitted) => withBaseLock(baseDir, buildSignal, async () => {
     const marker = await readJson(join(baseDir, BASE_MARKER));
     // Upgrade legacy installations, missing component inputs and pre-compiler bases.
     // Existing clones retain their own files and pinned installation.
     const built = !marker?.installIdentity || !BASE_COMPONENTS.every(component => marker.components?.includes(component))
       || (preparePluginUi && !marker.pluginUiPrepared);
+    // Leave the revision available to server-only reloads while a cold daemon
+    // compiler waits. Recheck the marker under this same lock after admission.
+    if (built && needsPluginCompiler && !admitted) return null;
     if (!built && existsSync(join(baseDir, 'node_modules'))
       && (await readJson(resolveDependencyRefreshMarkerPath(baseDir)))?.identity !== marker.installIdentity) {
       // A base published before it carried its installation's marker: publish it in
@@ -446,9 +459,9 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
       } finally { await chmod(modules, 0o555); }
     }
     if (built) {
-      await assertSourceBundleWriteBudget(baseDir, env);
+      await assertSourceBundleWriteBudget(baseDir, buildEnv);
       await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, preparePluginUi,
-        installIdentity: marker?.installIdentity, env, signal, requestBaseArchive });
+        installIdentity: marker?.installIdentity, env: buildEnv, signal: buildSignal, requestBaseArchive });
     }
     // Another preparation can upgrade this base in place. Complete the clone
     // under the same lock, before the old directory can be replaced.
@@ -460,6 +473,8 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
     const installIdentity = built ? (await readJson(join(baseDir, BASE_MARKER))).installIdentity : marker.installIdentity;
     return { baseDir, built, installIdentity };
   });
+  return await prepare(env, signal, false) ?? await runHostAdmittedTask({ className: SOURCE_RELOAD_ADMISSION_CLASS,
+    repoDir, env, signal }, (admittedEnv, admittedSignal) => prepare(admittedEnv, admittedSignal, true));
 }
 
 function revisionCloneStack(stacksRoot, treeDir) {

@@ -2,16 +2,19 @@
 import { readIndexedBundledDeclarationManifest, renderIndexedBundledDeclaration } from '../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFile, spawn } from 'node:child_process';
+import childProcess, { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { cp, lstat, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { SOURCE_REVISION_TREE_MARKER } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
+import { installNativeAdmissionFixture, buildNativeAdmissionFixtureEnv } from '../testkit/core/native_admission_fixture.mjs';
+import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { inspectDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
@@ -478,6 +481,80 @@ test('upgrading a same-cut base for daemon UI leaves the running support inputs 
   assert.equal((await lstat(join(plain.treeDir, nativeInput))).mode, before.mode,
     'retiring the base must not chmod the other reload’s hardlinked native support inputs');
 });
+
+test('a queued daemon reload leaves its revision available to a second Stack',
+  { skip: process.platform !== 'linux', timeout: 20_000 }, async t => {
+    const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
+    const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
+    const locators = join(repoDir, 'apps/cli/src/plugins/projection/registry/sources');
+    await mkdir(locators, { recursive: true });
+    await writeFile(join(locators, 'generatedBundledPluginManifests.ts'),
+      'export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = [];');
+    await mkdir(join(repoDir, 'apps/cli/scripts'));
+    await writeFile(join(repoDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs'),
+      'export async function prepareSourceCliPluginUiArtifacts() {}');
+    // The tiny fixture leaves TypeScript modules to Node's native type stripping.
+    await gitIn('add', '-A');
+    await gitIn('commit', '-qm', 'daemon has a finite plugin compiler');
+    const descriptor = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'),
+      rev: 'HEAD', overlay: [], outputDir: fixture.path('descriptors') });
+
+    const native = await installNativeAdmissionFixture({ root: fixture.root });
+    const originalFork = childProcess.fork;
+    // Give the real native process boundary its own socket. The production
+    // admission client, broker and revision locks all run unchanged.
+    t.mock.method(childProcess, 'fork', (entry, args, options) => {
+      if (entry.endsWith('/utils/proc/proc.mjs') && options?.cwd?.startsWith(fixture.root)) {
+        const invocation = JSON.parse(args[1]);
+        if (invocation.args[1] === '--heavyweight-admission') invocation.args[0] = native.launcher;
+        args = [args[0], JSON.stringify(invocation)];
+      }
+      return originalFork(entry, args, options);
+    });
+    syncBuiltinESMExports();
+    const capacity = 40 * 1024 ** 2;
+    let availableMemoryKiB = 0;
+    const broker = createAdmissionBroker({ root: native.admissionRoot, readCpuCapacity: () => 32,
+      sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB: capacity }) });
+    await broker.start();
+    const cancel = new AbortController();
+    const signal = AbortSignal.any([cancel.signal, t.signal]);
+    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
+      HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') };
+    const daemonStack = fixture.path('stacks/reviews');
+    const prepare = (stackBaseDir, component) => prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir,
+      descriptorPath: descriptor.descriptorPath, components: [{ component }],
+      env, signal, logger: { error() {} } });
+    const daemon = prepare(daemonStack, 'daemon');
+    let server;
+    try {
+      const queued = async () => {
+        while (broker.status().waitingCount === 0) await delay(25, null, { signal });
+      };
+      await Promise.race([queued(), daemon.then(() => assert.fail('daemon completed without admission'))]);
+      const lockPath = join(sourceRevisionTreesRoot(daemonStack), `${descriptor.revision}.lock`);
+      const heldWhileQueued = await lstat(lockPath).then(() => true, error => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      });
+      server = prepare(fixture.path('stacks/r9'), 'server');
+      server.catch(() => {});
+      assert.equal(heldWhileQueued, false, 'queued daemon must leave the shared revision lock free for R9');
+      const r9 = await server;
+      assert.equal(r9.server.sourceCapture.revision, descriptor.revision);
+      assert.equal(broker.status().waitingCount, 1, 'R9 finished during the daemon admission wait');
+      availableMemoryKiB = capacity;
+      const reviews = await daemon;
+      assert.equal(reviews.daemon.sourceCapture.revision, r9.server.sourceCapture.revision);
+    } finally {
+      cancel.abort();
+      await Promise.allSettled([daemon, server]);
+      await broker.close();
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
 
 test('a cold source reload prepares one shared base for the server and daemon', async t => {
   const { fixture, repoDir } = await createRevisionFixture(t);
