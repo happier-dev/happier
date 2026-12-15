@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { createDeferred, createExpoRouterMock, createModalModuleMock, createPlainAccountEncryptionCurrentnessFixture, renderHook, renderScreen, renderInCollectionLayout, standardCleanup } from '@/dev/testkit';
 import type { IModal } from '@/modal';
+import { findLast } from '@/utils/findLast';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { RemoteHostCatalogRowMutationV1Schema, type RemoteHostCatalogRowReadResponseV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
@@ -581,8 +582,8 @@ it('offers adding a host in words in the phone page menu, which mounts outside t
   }
   await renderInCollectionLayout(<PhonePage />, 'stacked');
   await vi.waitFor(() => { expect(getRemoteHostCatalogSnapshot(scope)?.stale).toBe(false); });
-  const options = navigation.setOptions.mock.calls.map(([value]) => value as { headerRight?: () => React.ReactElement })
-    .findLast(value => value.headerRight)!;
+  const options = findLast(navigation.setOptions.mock.calls.map(([value]) => value as { headerRight?: () => React.ReactElement }),
+    value => value.headerRight !== undefined)!;
   const bar = await renderScreen(options.headerRight!());
   const menu = bar.tree.root.findAll(node => typeof node.type !== 'string' && Array.isArray(node.props.actions))[0]!;
   expect(menu.props.content).toBeUndefined();

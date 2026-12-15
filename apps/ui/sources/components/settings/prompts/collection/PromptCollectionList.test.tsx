@@ -2,6 +2,7 @@ import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderInCollectionLayout, renderScreen, type CollectionLayoutHarnessMode } from '@/dev/testkit';
+import { findLast } from '@/utils/findLast';
 import {
     installPromptTemplatesCommonModuleMocks,
     promptTemplatesRouterPushSpy,
@@ -117,7 +118,7 @@ describe('PromptCollectionIndex', () => {
         navigation.setOptions.mockClear();
         await renderInCollectionLayout(
             <NavigationTitleChromeProvider showsTitle><PromptCollectionIndex kind="template" /></NavigationTitleChromeProvider>, 'stacked');
-        const options = navigation.setOptions.mock.calls.map(([value]) => value as { headerRight?: () => React.ReactElement }).findLast(value => value.headerRight)!;
+        const options = findLast(navigation.setOptions.mock.calls.map(([value]) => value as { headerRight?: () => React.ReactElement }), value => value.headerRight !== undefined)!;
         // The navigator mounts the bar outside the page.
         const bar = await renderScreen(options.headerRight!());
         const menu = bar.tree.root.findAll(node => typeof node.type !== 'string' && Array.isArray(node.props.actions))[0]!;
