@@ -229,24 +229,13 @@ export type WorkflowsActionInputById = {
     };
     readonly "workflow.store.updates.check": {
         kind: 'workflow';
-        lineage: ActionDtoShape_8f0ecc08badd4fed;
-        definition: WorkflowsActionDefinition1;
+        definitionId: string;
     };
     readonly "workflow.store.updates.apply": {
-        mode: 'copy_separate' | 'replace_confirmed';
         definitionId: string;
         expectedRevision: ActionDtoShape_968a7793d24a089b;
-        metadata: ActionDtoShape_115d4dda65483b56;
-        lineage: ActionDtoShape_8f0ecc08badd4fed;
         latestVersion: string;
-    } | {
-        mode: 'replace_unedited';
-        definition: WorkflowsActionDefinition1;
-        definitionId: string;
-        expectedRevision: ActionDtoShape_968a7793d24a089b;
-        metadata: ActionDtoShape_115d4dda65483b56;
-        lineage: ActionDtoShape_8f0ecc08badd4fed;
-        latestVersion: string;
+        mode: 'copy_separate' | 'replace_confirmed' | 'replace_unedited';
     };
     readonly "workflow.subjects.list": {
         kind: 'healthCheck';

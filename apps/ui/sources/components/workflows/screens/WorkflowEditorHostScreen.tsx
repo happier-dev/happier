@@ -2114,7 +2114,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         checkedStoreCopyOpenRef.current = storeCopyOpenKey;
         const sourceGeneration = sourceGenerationRef.current;
         const controller = new AbortController();
-        void checkStoreCopyUpdate({ kind: 'workflow', lineage,
+        void checkStoreCopyUpdate({ kind: 'workflow', definitionId: opening.definitionId, lineage,
             definition: opening.definition, recipient: lifetime, signal: controller.signal,
         }).then(result => {
             if (controller.signal.aborted || sourceGenerationRef.current !== sourceGeneration || !lifetime.isCurrent()) return;
@@ -2140,9 +2140,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setStoreCopyUpdatePending(true);
         try {
             const applied = await applyStoreCopyWorkflowUpdate({ definitionId: saved.definitionId, expectedRevision: saved.revision,
-                metadata: saved.metadata, lineage, latestVersion: update.latestVersion, recipient: lifetime,
+                latestVersion: update.latestVersion, recipient: lifetime,
                 ...(mode === 'copy_separate' ? { mode } : update.state === 'needs_choice' ? { mode: 'replace_confirmed' }
-                    : { mode: 'replace_unedited', definition: saved.definition }),
+                    : { mode: 'replace_unedited' }),
             });
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
             if (applied.kind === 'needs_choice') {

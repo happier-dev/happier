@@ -12,6 +12,7 @@ import { WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListRequestV1Sch
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { resolveInputOptions } from '../../inputs/inputOptions.js';
 import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
+import { WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import type { ActionExecutorDeps } from './types.js';
 import { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { workflowDefinitionAgentCaller } from '../../workflows/workflowDefinition.testkit.js';
@@ -272,14 +273,16 @@ describe('shared workflow definition create', () => {
     ]) });
     // A saved-definition field (workflow.definition.get's definitionId) offers only saved workflows, by name
     // (FIN-DESIGN-REVIEW L4): built-in and plugin references are not definition ids.
-    const saved = await resolveInputOptions({ deps, ctx: { surface: 'ui' }, actionId: 'workflow.definition.get',
-      optionsSourceId: 'workflows.references.available', input: {},
-      readFailure: value => { const parsed = ActionExecuteFailureSchema.safeParse(value); return parsed.success ? parsed.data : null; },
-      resolveSessionId: unused, reviewScope: unused,
-    });
-    expect(saved).toEqual({ ok: true, result: [
-      { value: definitionId, label: definitionId }, { value: neighborId, label: 'Readable neighbor' },
-    ] });
+    for (const actionId of ['workflow.definition.get', WORKFLOW_STORE_ACTION_IDS_V1.check] as const) {
+      const saved = await resolveInputOptions({ deps, ctx: { surface: 'ui' }, actionId,
+        optionsSourceId: 'workflows.references.available', input: {},
+        readFailure: value => { const parsed = ActionExecuteFailureSchema.safeParse(value); return parsed.success ? parsed.data : null; },
+        resolveSessionId: unused, reviewScope: unused,
+      });
+      expect(saved).toEqual({ ok: true, result: [
+        { value: definitionId, label: definitionId }, { value: neighborId, label: 'Readable neighbor' },
+      ] });
+    }
   });
   it.each(['owner', 'edit', 'admin', 'view'] as const)('returns the Artifact-effective %s access through the definition Action', async (access) => {
     const definitions = createWorkflowDefinitionActions({ artifactStore: {

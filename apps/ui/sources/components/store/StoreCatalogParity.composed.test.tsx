@@ -273,10 +273,10 @@ it('browses, installs, updates and reports the same Community Workflow through i
 
     answer(`${listingPath}/versions`, { body: update });
     answer(`${listingPath}/versions/2`, { body: update });
-    const check = await checkStoreCopyUpdate({ kind: 'workflow', lineage, definition: saved.definition, recipient });
+    const check = await checkStoreCopyUpdate({ kind: 'workflow', definitionId: copy.id, lineage, definition: saved.definition, recipient });
     expect(check).toMatchObject({ state: 'update_available', latestVersion: '2' });
-    await applyStoreCopyWorkflowUpdate({ definitionId: copy.id, expectedRevision: saved.revision, metadata: saved.metadata, lineage,
-        latestVersion: '2', mode: 'replace_unedited', definition: saved.definition, recipient });
+    await applyStoreCopyWorkflowUpdate({ definitionId: copy.id, expectedRevision: saved.revision,
+        latestVersion: '2', mode: 'replace_unedited', recipient });
     const updated = await getWorkflowDefinition({ definitionId: copy.id, accountLifetime: recipient });
     expect(updated.metadata.storeCopy?.lineage.source.version).toBe('2');
     expect(updated.definition.blocks).toMatchObject([{ document: { text: 'Updated review' } }]);
@@ -334,13 +334,13 @@ it('requires a choice before replacing a Store Workflow bundle with a locally ed
     const { definitionId, root, lineage, member, memberDefinition, recipient } = await adoptStoreBundleUpdateFixture('workflow-member-update');
     const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate } = await import('./community/storeCopyUpdate');
-    const input = { kind: 'workflow' as const, lineage, definition: root.definition, recipient };
+    const input = { kind: 'workflow' as const, definitionId, lineage, definition: root.definition, recipient };
     expect(await checkStoreCopyUpdate(input)).toMatchObject({ state: 'update_available', latestVersion: '2' });
 
     await updateWorkflowDefinition({ definitionId: member.definitionId, expectedRevision: member.revision,
         definition: memberDefinition('My local edit'), metadata: member.metadata, accountLifetime: recipient });
-    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: root.revision, metadata: root.metadata,
-        lineage, latestVersion: '2', mode: 'replace_unedited', definition: root.definition, recipient }))
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: root.revision,
+        latestVersion: '2', mode: 'replace_unedited', recipient }))
         .toMatchObject({ kind: 'needs_choice', update: { state: 'needs_choice', latestVersion: '2' } });
     expect(await checkStoreCopyUpdate(input)).toMatchObject({ state: 'needs_choice', latestVersion: '2' });
 });
@@ -349,9 +349,9 @@ it('keeps bundled Workflow updates on the root instead of replacing an opened me
     const { member, memberLineage, recipient } = await adoptStoreBundleUpdateFixture('workflow-member-keeps-role');
     const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate } = await import('./community/storeCopyUpdate');
-    const check = await checkStoreCopyUpdate({ kind: 'workflow', lineage: memberLineage, definition: member.definition, recipient });
+    const check = await checkStoreCopyUpdate({ kind: 'workflow', definitionId: member.definitionId, lineage: memberLineage, definition: member.definition, recipient });
     const apply = applyStoreCopyWorkflowUpdate({ definitionId: member.definitionId, expectedRevision: member.revision,
-        metadata: member.metadata, lineage: memberLineage, latestVersion: '2', mode: 'replace_confirmed', recipient });
+        latestVersion: '2', mode: 'replace_confirmed', recipient });
     await expect(apply).rejects.toMatchObject({ code: 'listing_unavailable' });
     expect(check).toBeNull();
     const saved = await getWorkflowDefinition({ definitionId: member.definitionId, accountLifetime: recipient });

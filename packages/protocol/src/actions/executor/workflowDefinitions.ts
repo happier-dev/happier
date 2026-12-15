@@ -109,9 +109,9 @@ function header(definitionId: string, revision: WorkflowArtifactRevisionV1, meta
     previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(definition.blocks) });
 }
 
-function assertRevisionMatches(actual: WorkflowArtifactRevisionV1, expected: WorkflowArtifactRevisionV1) {
+export function assertRevisionMatches(actual: WorkflowArtifactRevisionV1, expected: WorkflowArtifactRevisionV1) {
   if (actual.headerVersion !== expected.headerVersion || actual.bodyVersion !== expected.bodyVersion) {
-    throw Object.assign(new Error('artifact_version_mismatch'), { code: 'currentness_conflict' });
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'currentness_conflict', error: 'artifact_version_mismatch' });
   }
 }
 

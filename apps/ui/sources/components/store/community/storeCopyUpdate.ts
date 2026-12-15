@@ -1,9 +1,8 @@
 import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1, type RegistryCopyLineageV1 } from '@happier-dev/protocol/registries';
 import { WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { WorkflowActionOutputSchemasV1, type WorkflowStoreApplyResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActionOutputSchemasV1, type WorkflowActionInputSchemasV1, type WorkflowStoreApplyResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import type { WorkflowStoreUpdateCheckResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import type { WorkflowArtifactRevisionV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
@@ -25,12 +24,12 @@ export function updateStoreCopyStatusForSavedWorkflow(input: Readonly<{
 }
 
 
-export async function checkStoreCopyUpdate(input: Readonly<{ kind: 'workflow'; lineage: RegistryCopyLineageV1;
+export async function checkStoreCopyUpdate(input: Readonly<{ kind: 'workflow'; definitionId: string; lineage: RegistryCopyLineageV1;
   definition: WorkflowDefinitionV1; recipient: ServerAccountScopeLifetime; signal?: AbortSignal }>): Promise<StoreCopyUpdateCheckResult | null> {
-  const { recipient, signal, ...request } = input;
+  const { recipient, signal, lineage, definition, ...request } = input;
   const id = WORKFLOW_STORE_ACTION_IDS_V1.check;
   const unavailable = (cause: unknown) => evaluateStoreCopyUpdateV1({
-    lineage: request.lineage, currentContentHash: hashRegistryCopyContentV1(request.definition),
+    lineage, currentContentHash: hashRegistryCopyContentV1(definition),
     upstream: classifyStoreCopyReadFailureV1(cause),
   });
   try {
@@ -48,10 +47,8 @@ export async function readStoreCopyWorkflowVersion(input: Readonly<{ lineage: Re
   requireActionSuccess(result, id);
   return WorkflowActionOutputSchemasV1[id].parse(result.result);
 }
-export async function applyStoreCopyWorkflowUpdate(input: Readonly<{ definitionId: string; expectedRevision: WorkflowArtifactRevisionV1;
-  metadata: WorkflowDefinitionMetadataV1; lineage: RegistryCopyLineageV1; latestVersion: string;
-  recipient: ServerAccountScopeLifetime; signal?: AbortSignal }> & (Readonly<{ mode: 'replace_unedited'; definition: WorkflowDefinitionV1 }>
-  | Readonly<{ mode: 'replace_confirmed' | 'copy_separate' }>)): Promise<z.infer<typeof WorkflowStoreApplyResultV1Schema>> {
+export async function applyStoreCopyWorkflowUpdate(input: z.infer<(typeof WorkflowActionInputSchemasV1)[typeof WORKFLOW_STORE_ACTION_IDS_V1.apply]>
+  & Readonly<{ recipient: ServerAccountScopeLifetime; signal?: AbortSignal }>): Promise<z.infer<typeof WorkflowStoreApplyResultV1Schema>> {
   const { recipient, signal, ...request } = input;
   const id = WORKFLOW_STORE_ACTION_IDS_V1.apply;
   const result = await scopedHomeActionExecutor(recipient.scope)(id, request, { surface: 'ui', authority: 'present_user', signal });

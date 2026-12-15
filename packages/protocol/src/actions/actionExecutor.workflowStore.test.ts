@@ -13,7 +13,7 @@ import { RegistryFetchErrorV1 } from '../registries/registryListV1.js';
 import { ActionApprovalRequestCreatedResultSchema } from './actionExecutionResult.js';
 import type { ActionExecutorDeps, ActionExecutorContext } from './executor/types.js';
 
-it('copies a pinned Store Workflow for the agent requester, compares the supplied saved snapshot, updates and keeps a separate copy without arming recipes', async () => {
+it('copies a pinned Store Workflow for the agent requester, protects saved edits, updates and keeps a separate copy without arming recipes', async () => {
   const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
   const savedBy: unknown[] = [];
   const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '', resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
@@ -93,42 +93,46 @@ it('copies a pinned Store Workflow for the agent requester, compares the supplie
   expect(stored.size).toBe(1);
   expect(WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(definitionId)!.header).metadata.storeCopy?.automations).toMatchObject([{ name: 'Daily review' }]);
   expect(savedBy).toEqual([{ kind: 'agent', accountId: 'requester', sessionId: 'requester-session' }]);
-  const checked = await executor.execute(ids.check, { kind: 'workflow', lineage, definition: v1 }, context);
+  const checked = await executor.execute(ids.check, { kind: 'workflow', definitionId }, context);
   expect(checked, JSON.stringify(checked)).toMatchObject({ ok: true, result: { state: 'update_available', latestVersion: '2' } });
   expect(stored.size).toBe(1);
   expect(savedBy).toHaveLength(1);
-  expect(await executor.execute(ids.check, { kind: 'workflow', lineage, definition: v2 }, context))
+  expect(await executor.execute('workflow.definition.update', { definitionId,
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition: v2,
+    metadata: { title: 'My review', storeCopy: { lineage, automations: [] } },
+  }, context)).toMatchObject({ ok: true, result: { definition: v2 } });
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
     .toMatchObject({ ok: true, result: { state: 'needs_choice', locallyModified: true } });
   expect(stored.size).toBe(1);
   expect(savedBy).toHaveLength(1);
   const exact = await executor.execute(ids.version, { lineage, latestVersion: '2' }, context);
   expect(exact).toMatchObject({ ok: true, result: { definition: v2 } });
-  const update = { definitionId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'My review' }, lineage, latestVersion: '2' };
-  expect(await executor.execute(ids.check, { kind: 'workflow', lineage, definition: v1 }, { ...context, runtimeAccountId: 'other-person' }))
+  const update = { definitionId, expectedRevision: { headerVersion: 2, bodyVersion: 2 }, latestVersion: '2' };
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, { ...context, runtimeAccountId: 'other-person' }))
     .toMatchObject({ ok: true, result: { state: 'restricted', failure: { ok: false, errorCode: 'permission_denied', details: { reason: 'requester_not_allowed' } } } });
   const normalContext = { ...context, callerPermissionMode: 'default' as const, authority: 'account_automation' as const,
     actionRequestId: 'store-apply-request',
     causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
     agentStartContext: { ...context.agentStartContext, callerPermissionCeiling: 'default' as const } };
-  expect(await executor.execute(ids.apply, { ...update, mode: 'replace_unedited', definition: v2 }, normalContext))
+  expect(await executor.execute(ids.apply, { ...update, mode: 'replace_unedited' }, normalContext))
     .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'store-apply-approval-1', actionId: ids.apply } });
   expect(approvalRequests).toMatchObject([{ actionId: ids.apply, status: 'open' }]);
   expect(approvalRequests[0]).toMatchObject({ executionOriginV1: {
     accountId: 'requester', caller: { kind: 'session', sessionId: 'requester-session' },
   } });
-  expect(stored.get(definitionId)?.revision).toEqual({ headerVersion: 1, bodyVersion: 1 });
-  const approve = async (artifactId: string) => {
+  expect(stored.get(definitionId)?.revision).toEqual({ headerVersion: 2, bodyVersion: 2 });
+  const approve = async (artifactId: string, expectedStatus: 'executed' | 'failed' = 'executed') => {
     const result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
       { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'requester' });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    if (result.ok) expect(result.result, JSON.stringify(result.result)).toMatchObject({ status: 'executed' });
+    if (result.ok) expect(result.result, JSON.stringify(result.result)).toMatchObject({ status: expectedStatus });
     return result;
   };
-  const applyApproved = async (input: unknown, actionRequestId: string) => {
+  const applyApproved = async (input: unknown, actionRequestId: string, expectedStatus: 'executed' | 'failed' = 'executed') => {
     const pending = await executor.execute(ids.apply, input, { ...normalContext, actionRequestId });
     expect(pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     if (!pending.ok) throw new Error('Expected deferred Store update');
-    return approve(ActionApprovalRequestCreatedResultSchema.parse(pending.result).artifactId);
+    return approve(ActionApprovalRequestCreatedResultSchema.parse(pending.result).artifactId, expectedStatus);
   };
   expect(await approve('store-apply-approval-1'))
     .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { kind: 'needs_choice' } } } });
@@ -152,7 +156,41 @@ it('copies a pinned Store Workflow for the agent requester, compares the supplie
   expect(await executor.execute(ids.adopt, { source }, { ...context, runtimeAccountId: 'other-person' }))
     .toMatchObject({ ok: false, errorCode: 'permission_denied', details: { reason: 'requester_not_allowed' } });
   expect(stored.size).toBe(2);
+  const editedDefinitionId = randomUUID();
+  const editedDefinition = { ...v1, blocks: [{ ...v1.blocks[0]!,
+    document: { ...v1.blocks[0]!.document, text: 'My saved local edits' } }] };
+  expect(await executor.execute('workflow.definition.create', {
+    definitionId: editedDefinitionId, definition: editedDefinition,
+    metadata: { title: 'My edited copy', storeCopy: { lineage, automations: [] } },
+  }, context)).toMatchObject({ ok: true, result: { definition: editedDefinition } });
+  const editedBefore = structuredClone(stored.get(editedDefinitionId));
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId: editedDefinitionId }, context))
+    .toMatchObject({ ok: true, result: { state: 'needs_choice', locallyModified: true } });
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId: editedDefinitionId,
+    lineage, definition: v1 }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+  const editedUpdate = { definitionId: editedDefinitionId,
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 }, latestVersion: '2' };
+  // The agent's claimed original must never override the saved copy's edit decision.
+  expect(await executor.execute(ids.apply, { ...editedUpdate, mode: 'replace_unedited',
+    definition: v1, lineage, metadata: { title: 'Agent claimed original' },
+  }, { ...normalContext, actionRequestId: 'store-forged-copy-request' }))
+    .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+  expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
+  expect(await applyApproved({ ...editedUpdate, mode: 'replace_unedited' }, 'store-edited-copy-request'))
+    .toMatchObject({ ok: true, result: { status: 'executed', execution: {
+      ok: true, result: { kind: 'needs_choice', update: { locallyModified: true } },
+    } } });
+  expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
+  for (const mode of ['replace_unedited', 'replace_confirmed', 'copy_separate'] as const) {
+    expect(await applyApproved({ ...editedUpdate, mode,
+      expectedRevision: { headerVersion: 0, bodyVersion: 0 } }, `store-stale-copy-${mode}`, 'failed'))
+      .toMatchObject({ ok: true, result: { status: 'failed', execution: {
+        ok: false, errorCode: 'currentness_conflict',
+      } } });
+    expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
+    expect(stored.size).toBe(3);
+  }
   registryRestricted = true;
-  expect(await executor.execute(ids.check, { kind: 'workflow', lineage, definition: v1 }, context))
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
     .toMatchObject({ ok: true, result: { state: 'restricted' } });
 });

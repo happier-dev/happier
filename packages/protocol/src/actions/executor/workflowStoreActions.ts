@@ -5,7 +5,8 @@ import { materializeRegistryWorkflowV1 } from '../../registries/registryWorkflow
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
-import type { WorkflowArtifactRevisionV1, WorkflowDefinitionMetadataV1 } from '../../workflows/workflowDefinitionV1.js';
+import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
+import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
@@ -80,15 +81,18 @@ async function workflowBundleMemberContentChanged(input: Readonly<{
  */
 export async function checkStoreCopyUpdate(input: Readonly<{
   kind: 'workflow';
-  lineage: RegistryCopyLineageV1;
-  definition: WorkflowDefinitionV1;
+  definitionId: string;
   ports: WorkflowStorePorts;
   signal?: AbortSignal;
 }>): Promise<StoreCopyUpdateCheckResult | null> {
-  const source = storeWorkflowUpdateSource(input.lineage);
+  const saved = await input.ports.getWorkflowDefinition({ definitionId: input.definitionId,
+    ...(input.signal ? { signal: input.signal } : {}) });
+  const lineage = saved.metadata.storeCopy?.lineage;
+  if (!lineage) return null;
+  const source = storeWorkflowUpdateSource(lineage);
   if (!source) return null;
   const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
-  const currentContentHash = hashRegistryCopyContentV1(input.definition);
+  const currentContentHash = hashRegistryCopyContentV1(saved.definition);
   try {
     const result = await input.ports.executeRegistry(
       actionId,
@@ -97,16 +101,17 @@ export async function checkStoreCopyUpdate(input: Readonly<{
     );
     if (!result.ok) {
       return evaluateStoreCopyUpdateV1({
-        lineage: input.lineage,
+        lineage,
         currentContentHash,
         upstream: classifyStoreCopyReadFailureV1(result),
       });
     }
     const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
     const latestVersion = item.summary.version ?? ('version' in item.payload ? item.payload.version : source.version);
-    const memberContentChanged = latestVersion !== source.version && await workflowBundleMemberContentChanged(input);
+    const memberContentChanged = latestVersion !== source.version
+      && await workflowBundleMemberContentChanged({ ...input, definition: saved.definition, lineage });
     const status = evaluateStoreCopyUpdateV1({
-      lineage: input.lineage,
+      lineage,
       currentContentHash,
       memberContentChanged,
       upstream: { kind: 'available', latestVersion },
@@ -114,7 +119,7 @@ export async function checkStoreCopyUpdate(input: Readonly<{
     return { ...status, latestTitle: item.summary.title, ...(memberContentChanged ? { memberContentChanged: true } : {}) };
   } catch (error) {
     return evaluateStoreCopyUpdateV1({
-      lineage: input.lineage,
+      lineage,
       currentContentHash,
       upstream: classifyStoreCopyReadFailureV1(error),
     });
@@ -165,23 +170,26 @@ export async function readStoreCopyWorkflowVersion(input: Readonly<{
 export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   definitionId: string;
   expectedRevision: WorkflowArtifactRevisionV1;
-  metadata: WorkflowDefinitionMetadataV1;
-  lineage: RegistryCopyLineageV1;
   latestVersion: string;
+  mode: 'replace_unedited' | 'replace_confirmed' | 'copy_separate';
   ports: WorkflowStorePorts;
   signal?: AbortSignal;
-}> & (Readonly<{ mode: 'replace_unedited'; definition: WorkflowDefinitionV1 }>
-      | Readonly<{ mode: 'replace_confirmed' | 'copy_separate' }>)): Promise<StoreCopyWorkflowUpdateResult> {
-  const nextSource = requireStoreWorkflowNextSource(input.lineage, input.latestVersion);
+}>): Promise<StoreCopyWorkflowUpdateResult> {
+  const saved = await input.ports.getWorkflowDefinition({ definitionId: input.definitionId,
+    ...(input.signal ? { signal: input.signal } : {}) });
+  assertRevisionMatches(saved.revision, input.expectedRevision);
+  const lineage = saved.metadata.storeCopy?.lineage;
+  if (!lineage) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters', error: 'The saved Workflow is not a Store copy.' });
+  const nextSource = requireStoreWorkflowNextSource(lineage, input.latestVersion);
   if (input.mode === 'copy_separate') {
     const definitionId = await adoptStoreWorkflow(nextSource, input.ports);
     return { kind: 'separate', definitionId, version: input.latestVersion };
   }
   if (input.mode === 'replace_unedited') {
-    const memberContentChanged = await workflowBundleMemberContentChanged(input);
+    const memberContentChanged = await workflowBundleMemberContentChanged({ ...input, definition: saved.definition, lineage });
     const status = evaluateStoreCopyUpdateV1({
-      lineage: input.lineage,
-      currentContentHash: hashRegistryCopyContentV1(input.definition),
+      lineage,
+      currentContentHash: hashRegistryCopyContentV1(saved.definition),
       memberContentChanged,
       upstream: { kind: 'available', latestVersion: input.latestVersion },
     });
@@ -222,12 +230,12 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
 
   const receipt = await input.ports.updateWorkflowDefinition({
     definitionId: input.definitionId,
-    expectedRevision: input.expectedRevision,
+    expectedRevision: saved.revision,
     definition: bundle.definition,
 
     intendedTriggers: [],
     metadata: {
-      ...input.metadata,
+      ...saved.metadata,
       storeCopy: {
         lineage: {
           source: nextSource,

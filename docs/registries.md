@@ -659,11 +659,15 @@ chooses to create it.
 Store Workflow adoption, exact-version reading, update checks, replacement and
 keeping a separate updated copy share the Workflow Action family. UI adapters
 and agent calls use the same operations with the admitted requester Account and
-Session context. `workflow.store.updates.apply` compares the supplied saved
-definition snapshot against its accepted Store base and returns `needs_choice`
-for local edits unless replacement was explicitly selected. `expectedRevision`
-rejects a concurrently changed copy; it does not re-read content to establish
-that the supplied snapshot is unedited. Copying keeps the existing definition. The generated Action reference owns these inputs and
+Session context. Update checks and application read the saved Workflow by its
+definition ID. Its saved content, metadata and Store lineage determine whether
+it has local edits, including edits to copied bundle members.
+`workflow.store.updates.apply` returns `needs_choice` for local edits unless
+replacement was explicitly selected. `expectedRevision` rejects a concurrently
+changed copy before either replacement or copying; writes use the revision read
+with the saved content. Copying keeps the existing definition. Matching 0.3
+development Action callers and executors use these saved-copy inputs together.
+The generated Action reference owns these inputs and
 results. Update checks retain an original typed Action failure on the existing
 restricted or unreachable status; opening the editor presents that status quietly.
 Agent update application uses the existing dangerous-Action approval default.

@@ -90,7 +90,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -1411,7 +1411,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const { WORKFLOW_STORE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
         expect(await createFrontDoorActionExecute()(WORKFLOW_STORE_ACTION_IDS_V1.check, { kind: 'workflow',
-            lineage: header.metadata.storeCopy!.lineage, definition: v2Definition }, { surface: 'ui', authority: 'present_user',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID }, { surface: 'ui', authority: 'present_user',
             serverId: boundary.scope.serverId, runtimeAccountId: boundary.scope.accountId }))
             .toMatchObject({ ok: true, result: { state: 'up_to_date', currentVersion: '2', locallyModified: false } });
     });
@@ -1440,12 +1440,16 @@ describe('WorkflowEditorHostScreen composition', () => {
                 return response;
             } });
         daemonProjection.resolves = true;
+        boundary.artifact.header = encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
+            kind: 'workflow-definition.v1', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Owner copy',
+                storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition) }, automations: [] } }, previewSteps: [],
+        }));
         artifacts.replaceStoredRow({ ...boundary.artifact, ownerAccountId: 'other-person',
             access: 'owner', encryptionMode: 'plain', publicAudience: 'none' });
         const original = artifacts.read(SAVED_TRIGGER_WORKFLOW_ID);
         const input = {
             definitionId: SAVED_TRIGGER_WORKFLOW_ID, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
-            metadata: { title: 'Requester replacement' }, lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition) },
             latestVersion: '2', mode: 'replace_confirmed' as const,
         };
         const context = { surface: 'ui' as const, authority: 'present_user' as const,
@@ -1495,6 +1499,11 @@ describe('WorkflowEditorHostScreen composition', () => {
                     method: init?.method ?? 'GET', status: response.status });
                 return response;
             } });
+        boundary.artifact.header = encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
+            kind: 'workflow-definition.v1', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Reviewed copy',
+                storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition) }, automations: [] } }, previewSteps: [],
+        }));
         artifacts.replaceStoredRow({ ...boundary.artifact, access: 'owner', encryptionMode: 'plain', publicAudience: 'none' });
         daemonProjection.resolves = true;
         const deliveries: Array<{ sessionId: string; accountId: string | undefined }> = [];
@@ -1516,7 +1525,6 @@ describe('WorkflowEditorHostScreen composition', () => {
         const before = artifacts.read(SAVED_TRIGGER_WORKFLOW_ID);
         const pending = await executor.execute(WORKFLOW_STORE_ACTION_IDS_V1.apply, {
             definitionId: SAVED_TRIGGER_WORKFLOW_ID, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
-            metadata: { title: 'Reviewed copy' }, lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition) },
             latestVersion: '2', mode: 'replace_confirmed',
         }, context);
         expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
