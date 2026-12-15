@@ -445,7 +445,7 @@ describe('Account storage and admitted Artifact page', () => {
             await addAttachments(2, 25, 52);
             const firstParticipant = await app.inject({ url: scopePath + participantDiscussionId, headers: participantHeaders });
             expect(firstParticipant.statusCode, firstParticipant.body).toBe(200);
-            const nextParticipant = StorageInventoryV1Schema.parse(firstParticipant.json()).page.nextCursor;
+            const nextParticipant = StorageInventoryV1Schema.parse(firstParticipant.json()).page?.nextCursor;
             expect(nextParticipant).toBeTruthy();
             const pageSize = 10;
             const participantContinuationUrl = `${scopePath}${participantDiscussionId}&cursor=${nextParticipant}`;

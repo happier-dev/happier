@@ -180,7 +180,7 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   const exactFailure = exact.failure;
   const retryNames = React.useCallback(() => {
     if (headerFailure) setHeaderAttempt(attempt => attempt + 1);
-    if (exactFailure) retryExact();
+    if (exactFailure) retryExact?.();
   }, [exactFailure, headerFailure, retryExact]);
   const authorLabel = useDiscussionStorageAuthorLabel(scope);
   const accountId = scope?.accountId ?? null;
