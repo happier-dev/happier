@@ -106,6 +106,9 @@ function admissionScriptClass(request) {
 const IDENTITY_PEAK_WINDOW = 20;
 const nearestRank = (values, percentile) => values.toSorted((a, b) => a - b)[Math.ceil(values.length * percentile) - 1];
 const IDENTITY_FLOOR_ROUNDING_KIB = 512 * 1024;
+// Reuse the 20% compiler headroom calibrated for compilation-ui-tsrs. A
+// cold or cap-censored identity can grow past its catalog reservation.
+const COMPILER_PEAK_HEADROOM = 1.2;
 const IDENTITY_PEAKS_FILENAME = 'identity-kernel-peaks.json';
 // P03 ORCH 2026-11-18 (P03-BROKER-W2): a request without its run's duration (a
 // preparation step or a producer inside a run) is projected by its own identity's
@@ -126,7 +129,8 @@ const isFullCoherence = item => isCoherence(item) && !isScopedCoherence(item);
 const identityProjects = item => isScopedCoherence(item)
   ? item.projects.filter(project => project !== COMMIT_TYPE_COHERENCE_SCOPED_PROJECT) : item.projects;
 
-const retainsCompilerMemoryFloor = item => isFullCoherence(item) || item.compilerMemoryMeasurement === true;
+const retainsCompilerMemoryFloor = item =>
+  isFullCoherence(item) || item.compilerMemoryMeasurement === true || Boolean(item.compilerBudget);
 
 function slotMemoryChargeKiB(slot) {
   // A measured compiler can reach its peak in a late stage. Credit the
@@ -527,12 +531,29 @@ export function createAdmissionBroker({ root,
     const minimum = HEAVYWEIGHT_COMMAND_RESOURCES[item.resourceClass ?? item.className]?.minimumMemoryKiB ?? 0;
     return Math.max(floor, minimum);
   }
+  const compilerHostCapacityKiB = () => Math.floor((sample.hostTotalMemoryKiB ?? Infinity) / 2);
+  function compilerBudgetFloorKiB(item, peak, reservationFloorKiB, resourceClass) {
+    const { reserveKiB, scopeLimitKiB = Infinity } = item.compilerBudget;
+    const hostTotalKiB = sample.hostTotalMemoryKiB ?? Infinity;
+    const classFloorKiB = Math.max(item.requestedFloorKiB ?? item.floorKiB,
+      HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB);
+    const targetKiB = Math.max(reservationFloorKiB, roundPeak(Math.max(classFloorKiB, peak ?? 0) * COMPILER_PEAK_HEADROOM));
+    const hostLimitKiB = Math.min(sample.totalMemoryKiB, compilerHostCapacityKiB(), hostTotalKiB - reserveKiB);
+    // Trim only the headroom on a smaller host. A host below the declared or
+    // observed load still fails the existing capacity check.
+    const minimumKiB = Math.max(classFloorKiB, roundPeak(peak ?? 0));
+    return Math.min(scopeLimitKiB, Math.max(minimumKiB, Math.min(targetKiB, hostLimitKiB)));
+  }
   /** Worker-count options follow the same identity rule: with a recorded peak,
    * offer the worker counts whose modelled floor fits inside it (else the
    * smallest), each reserving that peak, never the modelled maximum. */
   function sizeWaitingItem(item, peak = recordedIdentityPeakKiB(item)) {
-    item.floorKiB = recordedIdentityFloorKiB(item, peak);
     const resourceClass = item.resourceClass ?? item.className;
+    const reservationFloorKiB = recordedIdentityFloorKiB(item, peak);
+    item.floorKiB = item.compilerBudget
+      ? compilerBudgetFloorKiB(item, peak, reservationFloorKiB, resourceClass)
+      : reservationFloorKiB;
+    if (item.compilerBudget) item.autoHostMemoryFloorKiB = item.compilerBudget.reserveKiB + item.floorKiB;
     const workerGrant = usesElasticAdmissionWorkers(resourceClass);
     const cold = resolveColdAdmissionCpuCost(resourceClass);
     // Retained clients can resend either legacy CPU field after succession.
@@ -727,9 +748,9 @@ export function createAdmissionBroker({ root,
     if (retainsCompilerMemoryFloor(item)) {
       for (const slot of activeSlots) {
         // The incoming host floor already includes its own compiler budget.
-        if (slot !== item.slot && retainsCompilerMemoryFloor(slot)) {
-          availableKiB -= Math.max(0, slotMemoryChargeKiB(slot) - (slot.workingSetKiB ?? 0));
-        }
+        if (slot === item.slot || (!item.compilerBudget && !retainsCompilerMemoryFloor(slot))) continue;
+        const residentKiB = slot.workingSetKiB ?? sampledResidentByRoot?.get(slot.pid) ?? 0;
+        availableKiB -= Math.max(0, slotMemoryChargeKiB(slot) - residentKiB);
       }
     }
     return availableKiB >= requiredKiB;
@@ -783,7 +804,7 @@ export function createAdmissionBroker({ root,
     const hostTotalMemoryKiB = sample.hostTotalMemoryKiB ?? Infinity;
     return minimumFloor(item) <= sample.totalMemoryKiB
       && (item.autoHostMemoryFloorKiB ?? 0) <= hostTotalMemoryKiB
-      && (!isTypeScriptCompilationClass(item.resourceClass ?? item.className) || item.floorKiB <= hostTotalMemoryKiB / 2);
+      && (!isTypeScriptCompilationClass(item.resourceClass ?? item.className) || item.floorKiB <= compilerHostCapacityKiB());
   }
   function protectedWaiter(now) {
     // Keep ownership through the client's ready handshake. A workspace block
@@ -1036,8 +1057,15 @@ export function createAdmissionBroker({ root,
       slots: memorySlots, waiters: waiting.filter(item => !item.slot).map(({ pid }) => ({ pid })) });
     sampledResidentByRoot = residentByRoot;
     ramDisk = readLinuxRamDiskUsage();
+    const capacityChanged = resources.totalMemoryKiB !== sample.totalMemoryKiB
+      || resources.hostTotalMemoryKiB !== sample.hostTotalMemoryKiB;
     sample = { ...(sample.lastFailure ? { lastFailure: sample.lastFailure } : {}),
       ...resources };
+    if (capacityChanged) {
+      for (const item of waiting) {
+        if (item.compilerBudget && !item.slot) sizeWaitingItem(item);
+      }
+    }
     for (const { address, scopeWorkingSetKiB } of memorySlots) {
       const slot = slots.get(address);
       if (!slot?.admitted) continue;
@@ -1340,8 +1368,8 @@ export function createAdmissionBroker({ root,
       while (running.length && (capacityKiB - usedKiB < neededKiB || capacityCores - usedCores < neededCores
         || (item && !hostMemoryFloorFits(item, hostAvailableKiB, activeSlots)))) releaseNext();
       if (runMs !== undefined) {
-        // A projected comparison starts with its minimum charge and no measured resident pages.
-        const slot = item && isFullCoherence(item) ? { resourceClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, floorKiB } : undefined;
+        // Projected compiler reservations begin with no measured resident pages.
+        const slot = item && retainsCompilerMemoryFloor(item) ? { ...item, floorKiB } : undefined;
         if (slot) activeSlots.add(slot);
         running.push([at + runMs, neededKiB, neededCores, 0, slot]);
         usedKiB += neededKiB;
@@ -1622,7 +1650,7 @@ export function createAdmissionBroker({ root,
       const key = item.identityKey;
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
         slotId, durationClass, p99DurationMs, identityKey: key,
-        compilerMemoryMeasurement: item.compilerMemoryMeasurement,
+        compilerMemoryMeasurement: item.compilerMemoryMeasurement, compilerBudget: Boolean(item.compilerBudget),
         identityDuration: item.identityDuration,
         memoryWarmupMs: recordedMemoryWarmupMs(key), pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment };
@@ -1639,6 +1667,7 @@ export function createAdmissionBroker({ root,
       item.resourceSnapshot = resources.snapshot;
       send(item.socket, { kind: 'reserved', slotAddress: address, floorKiB, cpuCores, workers: slot.workers,
         ...(slot.compilerMemoryMeasurement ? { compilerMemoryMeasurement: true } : {}),
+        ...(slot.compilerBudget ? { compilerBudget: true } : {}),
         ...(slot.diskReservations ? { diskReservations: slot.diskReservations,
           ...(slot.resourceClass === 'gate-entry-loads' && slot.diskRequest.diskScratch ? { diskPhase: true } : {}) } : {}),
         ...(backfill ? { backfill } : {}) });
@@ -1741,12 +1770,13 @@ export function createAdmissionBroker({ root,
             slot.resourceClass = metadata.resourceClass;
             slot.projects = metadata.projects;
             slot.compilerMemoryMeasurement = metadata.compilerMemoryMeasurement === true;
+            slot.compilerBudget = metadata.compilerBudget === true;
             slot.memoryWarmupMs = recordedMemoryWarmupMs(key);
             slot.identityDuration = recordedIdentityDuration(key);
           }
           const peaks = recordedIdentityPeaks().get(key);
           const peak = peaks && nearestRank(peaks, 0.95);
-          if (!slot.compilerMemoryMeasurement) {
+          if (!slot.compilerMemoryMeasurement && !slot.compilerBudget) {
             if (slot.recovered && isCoherence(metadata)) {
               slot.floorKiB = Math.max(slot.floorKiB, recordedIdentityFloorKiB({ ...metadata, floorKiB: slot.floorKiB }, peak));
             } else if (peak !== undefined) slot.floorKiB = Math.max(slot.floorKiB, roundPeak(peak));
@@ -1958,6 +1988,11 @@ export function createAdmissionBroker({ root,
       }
       if (!validCpuRequest(request) || !validDuration(request)
         || request.kind !== 'acquire' || item || !Number.isSafeInteger(request.floorKiB) || request.floorKiB <= 0
+        || (request.compilerBudget !== undefined && (!request.compilerBudget || request.compilerMemoryMeasurement
+          || !isTypeScriptCompilationClass(request.resourceClass ?? request.className)
+          || !Number.isSafeInteger(request.compilerBudget.reserveKiB) || request.compilerBudget.reserveKiB < 0
+          || (request.compilerBudget.scopeLimitKiB !== undefined && (!Number.isSafeInteger(request.compilerBudget.scopeLimitKiB)
+            || request.compilerBudget.scopeLimitKiB <= 0))))
         || (request.compilerMemoryMeasurement !== undefined && (request.compilerMemoryMeasurement !== true
           || !isTypeScriptCompilationClass(request.resourceClass ?? request.className)))
         || (request.queueFirst !== undefined && typeof request.queueFirst !== 'boolean')

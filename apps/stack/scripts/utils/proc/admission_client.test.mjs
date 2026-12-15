@@ -1309,10 +1309,13 @@ test('worker compiler sends its compiler-scope host memory floor so the broker q
     const measuredKey = JSON.stringify(['gate-type-coherence', measuredIdentity.component, measuredIdentity.entry, measuredIdentity.projects]);
     const cliIdentity = { component: 'apps/cli', entry: 'pnpm exec vitest', projects: ['.'] };
     const cliKey = JSON.stringify(['compilation-cli', cliIdentity.component, cliIdentity.entry, cliIdentity.projects]);
+    const warmedCliIdentity = { ...cliIdentity, entry: 'pnpm exec vitest run growthPackSocial.e2e.test.ts' };
+    const warmedCliKey = JSON.stringify(['compilation-cli', warmedCliIdentity.component, warmedCliIdentity.entry, warmedCliIdentity.projects]);
     await writeFile(join(fixture.native.admissionRoot, 'identity-kernel-peaks.json'), JSON.stringify({
-      [measuredKey]: [37_739_112], [cliKey]: [15 * gib - 128],
+      [measuredKey]: [37_739_112], [cliKey]: [15 * gib - 128], [warmedCliKey]: [16.5 * gib],
     }));
     let hostAvailable = 54 * gib;
+    let hostTotal = 128 * gib;
     let onSample;
     const broker = createAdmissionBroker({
       root: fixture.native.admissionRoot,
@@ -1323,7 +1326,8 @@ test('worker compiler sends its compiler-scope host memory floor so the broker q
         const result = await readAdmissionMemorySample({
           slots,
           readProcesses: () => new Map(),
-          readMemory: () => ({ availableMemoryKiB: hostAvailable, totalMemoryKiB: 128 * gib, hostAvailableMemoryKiB: hostAvailable }),
+          readMemory: () => ({ availableMemoryKiB: hostAvailable, totalMemoryKiB: 128 * gib,
+            hostAvailableMemoryKiB: hostAvailable, hostTotalMemoryKiB: hostTotal }),
         });
         onSample?.();
         return result;
@@ -1387,7 +1391,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
               beforeNextReady = undefined;
               beforeReady();
             }
-            if (parsed.kind === 'queued' && parsed.floorKiB === 36 * gib) observeRequeuedCompiler?.();
+            if (parsed.kind === 'queued' && parsed.floorKiB === 43.5 * gib) observeRequeuedCompiler?.();
           } catch {}
         }
       }
@@ -1404,8 +1408,8 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       ...extra,
     });
 
-    // Live bug: autoHostMemoryFloorKiB=25 GiB + gate-type-coherence ceiling=36 GiB = 61 GiB needed,
-    // while hostAvailable=54 GiB. Broker must queue (not grant a slot that fails exit 75).
+    // A cold 36 GiB coherence class needs 43.5 GiB with headroom, plus the 25 GiB host reserve.
+    // The broker leaves the request queued while available memory is 54 GiB.
     let settledStatus;
     const observed = new Promise(resolve => { onSample = resolve; });
     const pending = runAdmissionCommand({
@@ -1425,25 +1429,24 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     await observed;
     const snapshot = await requestAdmissionSample(fixture.native.admissionRoot);
     assert.equal(admittedMessages.length, 0,
-      `broker must not grant compiler slot at 54 GiB when 61 GiB is required (settled=${settledStatus}, stderr=${stderrLines.join(' | ')})`);
+      `broker must not grant compiler slot at 54 GiB when 68.5 GiB is required (settled=${settledStatus}, stderr=${stderrLines.join(' | ')})`);
     assert.equal(settledStatus, undefined,
       `compiler must queue instead of failing early (exit=${settledStatus}, stderr=${stderrLines.join(' | ')})`);
     assert.equal(snapshot.waitingCount, 1, 'compiler request must wait in broker queue below required host floor');
     assert.equal(acquires[0]?.autoHostMemoryFloorKiB, 61 * gib,
-      'client must send exact compiler-scope required host floor (25 + 36 = 61 GiB)');
+      'retained brokers still receive the combined legacy host floor');
     assert.ok(!stderrLines.some(line => line.includes('HSTACK_HOST_MEMORY_FLOOR')),
       `must not fail inside limitWorkerCompilerScope with HSTACK_HOST_MEMORY_FLOOR: ${stderrLines.join(' | ')}`);
 
-    // Once hostAvailable rises above 61 GiB, broker admits and compiler succeeds cleanly.
-    hostAvailable = 62 * gib;
+    hostAvailable = 69 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
-    assert.equal(await pending, 0, `compiler must succeed once host memory reaches 62 GiB: ${stderrLines.join(' | ')}`);
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 36 * gib * 1024);
+    assert.equal(await pending, 0, `compiler must succeed once host memory reaches 69 GiB: ${stderrLines.join(' | ')}`);
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 43.5 * gib * 1024);
 
     // Outside pressure consumed headroom after the offer, before the launch handshake.
     const requeued = new Promise(resolve => {
       beforeNextReady = () => {
-        hostAvailable = 60 * gib;
+        hostAvailable = 68 * gib;
         observeRequeuedCompiler = () => resolve('waiting');
       };
     });
@@ -1465,7 +1468,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       'the same request should keep waiting when memory falls before launch');
     assert.equal(admittedMessages.length, launchesBeforeDip, 'a deferred offer must not be recorded as a grant');
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
-    hostAvailable = 62 * gib;
+    hostAvailable = 69 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
     assert.equal(await launchAfterDip, 0);
     assert.equal(acquires.length, 2, 'the second compiler kept its original acquire on the same connection');
@@ -1561,4 +1564,31 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.equal(Number(await readFile(limitFile, 'utf8')), 24 * gib * 1024, 'apply the one-run CLI cap');
     assert.equal(acquires.at(-1)?.autoHostMemoryFloorKiB, 49 * gib);
     assert.equal(admittedMessages.at(-1)?.floorKiB, 24 * gib, 'reserve the whole budget despite the censored CLI run');
+
+    const runWarmedCli = () => runAdmissionCommand({
+      root: fixture.native.admissionRoot,
+      className: 'compilation-cli',
+      floorKiB: 15 * gib,
+      ...warmedCliIdentity,
+      machine: 'fixture',
+      repoDir: fixture.root,
+      cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    });
+    await writeFile(limitFile, 'max');
+    hostAvailable = 46 * gib;
+    assert.equal(await runWarmedCli(), 0);
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 20 * gib * 1024,
+      'a 16.5 GiB learned CLI peak needs headroom above the 15 GiB class limit');
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 20 * gib, 'broker must charge the entire scope limit');
+
+    await writeFile(limitFile, 'max');
+    hostTotal = hostAvailable = 44 * gib;
+    assert.equal(await runWarmedCli(), 0);
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 19 * gib * 1024,
+      'cap must fit physical memory after the 25 GiB host reserve');
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 19 * gib);
   });

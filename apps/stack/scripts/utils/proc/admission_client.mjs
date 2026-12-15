@@ -190,15 +190,15 @@ const COMPILER_MEASUREMENT_MEMORY_KIB = Object.freeze({
 
 function resolveWorkerCompilerScopeBudget(className, hostFloorKiB, measurementKiB) {
   const scope = readOwnJobScopeMemoryMax();
-  // Use the measured cold envelope. Learned working-set history sizes broker
-  // reservations, but lowering memory.max to that history can kill a valid run.
+  // Retained brokers use the existing catalog cap and combined host floor.
   const ceiling = (measurementKiB ?? HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB) * 1024;
   const bytes = scope ? Math.min(scope.bytes, ceiling) : ceiling;
   if (measurementKiB && (!scope || bytes !== ceiling)) {
     throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
       `compiler measurement requires a jobs scope that can hold ${measurementKiB} KiB`);
   }
-  return { bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024) };
+  return { bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024),
+    ...(Number.isFinite(scope?.bytes) ? { scopeLimitKiB: Math.floor(scope.bytes / 1024) } : {}) };
 }
 
 async function limitWorkerCompilerScope(budget, { env, machine, signal, hostMemoryFloorChecked }) {
@@ -413,7 +413,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     // has succeeded. The new broker uses resourceClass for the gate footprint.
     const diskClass = resourceClass === 'gate-entry-loads' ? 'validation' : resolveAdmissionDiskClass(className);
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
-      ...(measurementKiB ? { compilerMemoryMeasurement: true } : {}),
+      ...(measurementKiB ? { compilerMemoryMeasurement: true } : compilerScopeBudget ? {
+        compilerBudget: { reserveKiB: hostFloorKiB, scopeLimitKiB: compilerScopeBudget.scopeLimitKiB },
+      } : {}),
       ...(queueFirst ? { queueFirst: true } : {}),
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
       cpuCost,
@@ -431,6 +433,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       priorityScope = createWorkspaceBuildResourcePriorityScope({ locks, env, signal: cancellation.signal });
     }
     let selectedFloorKiB = floorKiB;
+    let selectedCompilerScopeBudget = compilerScopeBudget;
     let selectedWorkers;
     let selectedCpuCores;
     let releaseAddress;
@@ -475,6 +478,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
             }
             selectedFloorKiB = response.floorKiB;
+            const managedCompilerBudget = request.compilerBudget && response.compilerBudget === true;
+            selectedCompilerScopeBudget = managedCompilerBudget
+              ? { bytes: selectedFloorKiB * 1024, requiredHostMemoryFloorKiB: hostFloorKiB + selectedFloorKiB }
+              : compilerScopeBudget;
             if (measurementKiB && (selectedFloorKiB !== measurementKiB
               || (measureCompilerMemory && response.compilerMemoryMeasurement !== true))) {
               throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
@@ -533,10 +540,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 });
               }
               // A successor can use this identity's local duration and peak history.
-              if (request.entry !== undefined || measurementKiB) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
+              if (request.entry !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
                 resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
                 ...(settleStalledPayload ? { canSettleStall: true } : {}),
                 ...(measurementKiB ? { compilerMemoryMeasurement: true } : {}),
+                ...(managedCompilerBudget ? { compilerBudget: true } : {}),
                 judgment: request.judgment, repoDir: request.repoDir }) + '\n');
             });
             await new Promise((ready, reject) => {
@@ -586,8 +594,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             // closes. The broker combines it with its in-flight observations.
             const report = line => Promise.all([...slotConnections].map(socket =>
               new Promise(done => socket.write(JSON.stringify(line) + '\n', () => done()))));
-            const compilerScope = compilerScopeBudget
-              ? await limitWorkerCompilerScope(compilerScopeBudget, { env: acquiredEnv, machine, signal: cancellation.signal,
+            const compilerScope = selectedCompilerScopeBudget
+              ? await limitWorkerCompilerScope(selectedCompilerScopeBudget, { env: acquiredEnv, machine, signal: cancellation.signal,
                 hostMemoryFloorChecked: response.hostMemoryFloorChecked === true })
               : null;
             if (measurementKiB && compilerScope.bytes !== compilerScopeBudget.bytes) {
