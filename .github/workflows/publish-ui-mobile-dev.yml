@@ -159,6 +159,9 @@ jobs:
       contents: read
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
+    env:
+      POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
+      SENTRY_DSN: ${{ vars.SENTRY_DSN }}
     steps:
       - name: Checkout candidate source as untrusted preparation input
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2

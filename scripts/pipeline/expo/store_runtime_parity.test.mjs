@@ -29,7 +29,7 @@ if (args.includes('fingerprint:generate')) {
 }
 `;
       for (const name of ['yarn', 'npx']) fs.writeFileSync(path.join(bin, name), stub, { mode: 0o700 });
-      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CI: 'true', EXPO_TOKEN: 'boundary-fixture', SENTRY_AUTH_TOKEN: '', HAPPIER_EXPO_RUNTIME_VERSION: 'stale-inherited-runtime', EXPO_UPDATES_FINGERPRINT_OVERRIDE: 'stale-inherited-fingerprint', HAPPIER_EXPO_RUNTIME_VERSION_POLICY: 'fingerprint', HAPPIER_PIPELINE_STAGE_EAS_LOCAL_BUILD: '0', RUNTIME_CAPTURE: path.join(tmp, 'native'), OTA_CAPTURE: path.join(tmp, 'ota') };
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CI: 'true', EXPO_TOKEN: 'boundary-fixture', POSTHOG_API_KEY: 'phc_test', SENTRY_DSN: `https://${'0'.repeat(32)}@sentry.example.test/1`, SENTRY_AUTH_TOKEN: '', HAPPIER_EXPO_RUNTIME_VERSION: 'stale-inherited-runtime', EXPO_UPDATES_FINGERPRINT_OVERRIDE: 'stale-inherited-fingerprint', HAPPIER_EXPO_RUNTIME_VERSION_POLICY: 'fingerprint', HAPPIER_PIPELINE_STAGE_EAS_LOCAL_BUILD: '0', RUNTIME_CAPTURE: path.join(tmp, 'native'), OTA_CAPTURE: path.join(tmp, 'ota') };
       const run = (file, args) => execFileSync(process.execPath, [path.join(root, 'scripts/pipeline/expo', file), ...args], { cwd: root, env, stdio: 'pipe' });
       const environment = profile.replace(/-apk$/, '');
       run('ota-update.mjs', ['--environment', environment, '--platform', 'android', '--interactive', 'false', '--message', 'runtime parity test']);

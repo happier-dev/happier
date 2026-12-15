@@ -167,6 +167,10 @@ test('expo ota update publishes production directly through EAS update instead o
     prefix: 'happier-pipeline-eas-ota-production-direct-',
     extraEnv: {
       EXPO_TOKEN: 'contract-test',
+      // GitHub Actions refuses a production update without the public app keys.
+      GITHUB_ACTIONS: 'true',
+      POSTHOG_API_KEY: 'phc_test',
+      SENTRY_DSN: `https://${'0'.repeat(32)}@sentry.example.test/1`,
     },
   });
 
