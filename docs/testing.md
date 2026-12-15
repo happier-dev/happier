@@ -827,9 +827,9 @@ In current 0.3 development, the Linux broker protects a waiter's turn once it
 has waited 22m24s. That bound is the nearest-rank p95 of 63,482 successful
 targeted-validation wrapper durations measured on 2026-11-13, including both
 preparation and admission. Overdue waiters are served in arrival order across
-classes, after named queue-first submissions. When an overdue head waits for
-CPU or memory from running slots, a later job can backfill if it fits today's
-capacity and its recorded duration fits before the head's projected start.
+classes, after named queue-first submissions. When an overdue or queue-first
+head waits for CPU or memory from running slots, a later job can backfill if it
+fits current capacity and its recorded duration fits before the head's projected start.
 The broker projects that start using when running slots are expected to release
 their CPU, slice reservations, and any resident pages needed for the host memory floor. A slot with an unknown or elapsed estimate contributes no
 backfill time. Shared producer heads keep exclusive reservations.

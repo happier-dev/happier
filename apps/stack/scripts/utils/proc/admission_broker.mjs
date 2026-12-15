@@ -1486,7 +1486,7 @@ export function createAdmissionBroker({ root,
       head = item;
       reserveHead(head);
       const reservation = headReservation(head, availableMemoryKiB);
-      if (overdue(head, now) && head.headPriority < PRODUCER_RANK) {
+      if (protectedTurn(head, now) && head.headPriority < PRODUCER_RANK) {
         headStartAt = projectedHeadStartAt(head, now);
         // Keep the physical budget for duration-qualified followers only.
         if (headStartAt > now) return;

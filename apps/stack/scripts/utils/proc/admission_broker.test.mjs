@@ -5493,7 +5493,7 @@ test('AUTO placement charges each queued full comparison until its projected rel
   await (await second.admit()).release();
 });
 
-test('an overdue compiler backfills until resident memory can meet its host floor', { ...linux, timeout: 10_000 }, async t => {
+for (const queueFirst of [false, true]) test(`the ${queueFirst ? 'recent queue-first' : 'overdue ordinary'} compiler backfills until resident memory can meet its host floor`, { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -5510,7 +5510,7 @@ test('an overdue compiler backfills until resident memory can meet its host floo
   residentKiB = 18 * gib;
   await requestAdmissionSample(root);
   const head = await acquire(root, 3 * gib, t, { className: 'compilation', cpuCost: 2,
-    autoHostMemoryFloorKiB: 42 * gib, queueFirst: true, arrivedAt: now - headReservationDelayMs });
+    autoHostMemoryFloorKiB: 42 * gib, queueFirst, arrivedAt: queueFirst ? now : now - headReservationDelayMs });
   const placement = await requestAdmissionSample(root, { kind: 'sample',
     identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: gib } });
   assert.equal(placement.expectedStartMs, 1_000,
