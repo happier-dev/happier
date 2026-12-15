@@ -15,6 +15,7 @@ import {
   type QualifiedConnectedAccountPurposeBindingsV1,
 } from '@happier-dev/protocol';
 
+import type { ManagedProviderRuntimeInvocationServices } from '@/plugins/runtime/invocation/services/production';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
@@ -912,16 +913,17 @@ describe('public managed Provider explicit-start production operation', () => {
       });
     });
     const runtime = Object.freeze({ start });
+    let runtimeCurrent = true;
     const acquiredRuntime = Object.freeze({
       runtime,
       activationOccurrenceId: 'activation-7',
       sourceCustody: createManagedPluginSourceCustody('immutable-7'),
-      isCurrent: () => true,
+      isCurrent: () => runtimeCurrent,
     });
     const acquireRuntime = vi.fn(async () => acquiredRuntime);
     const invocationCleanup = vi.fn();
     const projectionCleanup = vi.fn();
-    const projectEndpointAccess = vi.fn(async () => Object.freeze({
+    const projectEndpointAccess = vi.fn<ManagedProviderRuntimeInvocationServices['projectEndpointAccess']>(async () => Object.freeze({
       access: Object.freeze({ endpointUrl: () => 'http://127.0.0.1:45123/v1' }),
       isCurrent: () => true,
       cleanup: projectionCleanup,
@@ -995,7 +997,6 @@ describe('public managed Provider explicit-start production operation', () => {
 
     expect(admitStart).toHaveBeenCalledOnce();
     expect(start).toHaveBeenCalledOnce();
-    expect(acquireRuntime).toHaveBeenCalledTimes(2);
     expect(createInvocationServices).toHaveBeenCalledWith(expect.objectContaining({
       identity: { pluginId, localId },
       purposeBindings,
@@ -1007,6 +1008,10 @@ describe('public managed Provider explicit-start production operation', () => {
       isCurrent: expect.any(Function),
     }));
     expect(projectEndpointAccess).toHaveBeenCalledOnce();
+    const [endpointProjection] = projectEndpointAccess.mock.lastCall!;
+    expect(endpointProjection.isCurrent()).toBe(true);
+    runtimeCurrent = false;
+    expect(endpointProjection.isCurrent()).toBe(false);
     expect(addRuntimeDisposable).toHaveBeenCalledOnce();
     expect(addRuntimeDisposable).toHaveBeenCalledWith(
       pluginId,
