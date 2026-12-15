@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 
+import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
+
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
@@ -27,7 +29,7 @@ function extractPathAfterSpaces(record: string, spaceCount: number): string | nu
 
 /**
  * Extract every worktree-divergent or untracked path directly from
- * `git status --porcelain=v2 -z --branch --untracked-files=all --no-renames --ignore-submodules=none`,
+ * the shared change status (`GIT_WORKTREE_CHANGES_STATUS_ARGS`),
  * avoiding redundant full-index `git diff --name-only` and full-tree `git ls-files --others` spawns.
  */
 function extractPendingPathsFromPorcelainV2(stdout: string): string[] {
@@ -59,7 +61,7 @@ function extractPendingPathsFromPorcelainV2(stdout: string): string[] {
             continue;
         }
         if (kind === '2') {
-            // `--no-renames` suppresses rename/copy entries; skip the paired origPath record defensively.
+            // A rename or copy: the next record is its original path.
             const worktreeStatus = record[3];
             if (worktreeStatus !== '.') {
                 const path = extractPathAfterSpaces(record, 9);
@@ -71,23 +73,29 @@ function extractPendingPathsFromPorcelainV2(stdout: string): string[] {
     return [...paths].sort();
 }
 
+/** The checkout's change status, or `undefined` when Git can't answer. */
+export async function readWorktreeChangeStatus(cwd: string): Promise<string | undefined> {
+    // Porcelain v2 always emits repo-root-relative paths regardless of cwd, and already
+    // covers worktree edits, unmerged files, dirty submodules, and all untracked entries.
+    const status = await runScmCommand({ bin: 'git', cwd, args: [...GIT_WORKTREE_CHANGES_STATUS_ARGS] });
+    return status.success ? status.stdout : undefined;
+}
+
 export async function readWorktreeChangeFingerprint(
     cwd: string,
-    /** Set when the caller knows `cwd` is the checkout's own root. */
-    options?: Readonly<{ isCheckoutRoot?: boolean }>,
+    options?: Readonly<{
+        /** Set when the caller knows `cwd` is the checkout's own root. */
+        isCheckoutRoot?: boolean;
+        /** The checkout's status, when the caller already read it with `readWorktreeChangeStatus`. */
+        status?: string;
+    }>,
 ): Promise<WorktreeChangeFingerprintResult> {
     try {
-        // Porcelain v2 always emits repo-root-relative paths regardless of cwd, and already
-        // covers worktree edits, unmerged files, dirty submodules, and all untracked entries.
-        const status = await runScmCommand({
-            bin: 'git', cwd,
-            args: ['status', '--porcelain=v2', '-z', '--branch',
-                '--untracked-files=all', '--no-renames', '--ignore-submodules=none'],
-        });
-        if (!status.success) return { kind: 'unavailable' };
+        const status = options?.status ?? await readWorktreeChangeStatus(cwd);
+        if (status === undefined) return { kind: 'unavailable' };
 
-        const hash = createHash('sha256').update(JSON.stringify(status.stdout));
-        const paths = extractPendingPathsFromPorcelainV2(status.stdout);
+        const hash = createHash('sha256').update(JSON.stringify(status));
+        const paths = extractPendingPathsFromPorcelainV2(status);
         if (paths.length === 0) {
             return { kind: 'available', fingerprint: `sha256:${hash.digest('hex')}` };
         }

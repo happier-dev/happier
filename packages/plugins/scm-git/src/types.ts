@@ -212,6 +212,8 @@ export interface ScmBackend {
   worktreesEnrichment?(input: {
     context: ScmBackendContext;
     request: ScmWorktreesEnrichmentRequest;
+    /** Host only: statuses already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by requested path. */
+    gitWorktreeChangeStatuses?: ReadonlyMap<string, string>;
   }): Promise<ScmWorktreesEnrichmentResponse>;
   ignoredPaths?(input: { context: ScmBackendContext; request: { cwd?: string }; signal?: AbortSignal }):
     Promise<Awaited<ReturnType<NonNullable<NonNullable<BackendRuntimeHandlers['read']>['ignoredPaths']>>>>;

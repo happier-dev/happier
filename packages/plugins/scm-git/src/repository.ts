@@ -422,6 +422,8 @@ async function readListedCheckoutIdentities(input: Readonly<{
 export async function getGitWorktreesEnrichment(input: {
     context: ScmBackendContext;
     request: Pick<ScmWorktreesEnrichmentRequest, 'worktreePaths'>;
+    /** Statuses the host already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by requested path. */
+    gitWorktreeChangeStatuses?: ReadonlyMap<string, string>;
 }): Promise<ScmWorktreesEnrichmentResponse> {
     const paths = input.request.worktreePaths ?? [];
     if (paths.length === 0) {
@@ -471,6 +473,7 @@ export async function getGitWorktreesEnrichment(input: {
     const allowedPaths: string[] = [];
     const seenAllowed = new Set<string>();
     const orphanBackRefByPath = new Map<string, string | null>();
+    const listedStatuses = new Map<string, string>();
     for (let index = 0; index < requestedCanonicals.length; index++) {
         const canonical = requestedCanonicals[index]!;
         const registered = canonicalToRegisteredPath.get(canonical);
@@ -478,6 +481,8 @@ export async function getGitWorktreesEnrichment(input: {
         const allowed = registered ?? (orphan !== null ? paths[index]! : undefined);
         if (allowed === undefined || seenAllowed.has(allowed)) continue;
         seenAllowed.add(allowed);
+        const listed = input.gitWorktreeChangeStatuses?.get(paths[index]!);
+        if (listed !== undefined) listedStatuses.set(allowed, listed);
         orphanBackRefByPath.set(allowed, registered !== undefined ? null : orphan);
         allowedPaths.push(allowed);
     }
@@ -497,7 +502,8 @@ export async function getGitWorktreesEnrichment(input: {
         && !isGitLinkedWorktreeIdentity(repositoryIdentity);
     const completeStatuses = readsMainCheckout ? new Map<string, string>() : undefined;
     const integrations: GitBranchIntegrationObservations = new Map();
-    const entries = await readWorktreeStatusEnrichmentForPaths({ worktreePaths: allowedPaths, readIdentities, completeStatuses, integrations });
+    const entries = await readWorktreeStatusEnrichmentForPaths({ worktreePaths: allowedPaths, readIdentities, completeStatuses, integrations,
+        listedStatuses });
     await Promise.all(entries.map(async entry => {
         const retention = await readGitRetentionFacts(entry.path, repoRoot, {
             repository: repositoryIdentity,

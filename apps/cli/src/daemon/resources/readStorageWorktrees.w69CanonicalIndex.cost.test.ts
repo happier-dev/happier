@@ -25,6 +25,7 @@ vi.mock('@/utils/path/expandHomeDirPath', async (importOriginal) => {
 });
 
 vi.mock('@/scm/readWorktreeChangeFingerprint', () => ({
+  readWorktreeChangeStatus: vi.fn(async () => ''),
   readWorktreeChangeFingerprint: vi.fn(async (path: string) => ({
     kind: 'available' as const,
     fingerprint: `fp:${path}`,

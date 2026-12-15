@@ -226,7 +226,9 @@ describe('SCM remote workspace zero-local-fallback isolation', () => {
             }),
             async runCommand(input) {
                 const args = input.args.join(' ');
-                if (args === 'status --porcelain -z') return { success: true, stdout: ' M a.txt\0', stderr: '', exitCode: 0 };
+                if (args.startsWith('status --porcelain=v2 ')) {
+                    return { success: true, stdout: `1 .M N... 100644 100644 100644 ${'b'.repeat(40)} ${'b'.repeat(40)} a.txt\0`, stderr: '', exitCode: 0 };
+                }
                 if (args === 'ls-files --stage -z') return { success: true, stdout: '', stderr: '', exitCode: 0 };
                 if (args === 'rev-parse --verify HEAD') return { success: true, stdout: 'a'.repeat(40) + '\n', stderr: '', exitCode: 0 };
                 if (args === 'symbolic-ref --quiet --short HEAD') return { success: true, stdout: 'main\n', stderr: '', exitCode: 0 };
@@ -280,7 +282,7 @@ describe('SCM remote workspace zero-local-fallback isolation', () => {
                 if (args === 'worktree list --porcelain -z') {
                     return { success: true, stdout: `worktree ${remoteRoot}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0`, stderr: '', exitCode: 0 };
                 }
-                if (args === 'status --porcelain -z') return { success: true, stdout: '', stderr: '', exitCode: 0 };
+                if (args.startsWith('status --porcelain=v2 ')) return { success: true, stdout: '', stderr: '', exitCode: 0 };
                 if (args === 'ls-files --stage -z') return { success: true, stdout: '', stderr: '', exitCode: 0 };
                 if (args === 'rev-parse --verify HEAD') return { success: true, stdout: `${'a'.repeat(40)}\n`, stderr: '', exitCode: 0 };
                 if (args === 'symbolic-ref --quiet --short HEAD') return { success: true, stdout: 'main\n', stderr: '', exitCode: 0 };

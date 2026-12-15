@@ -1,10 +1,12 @@
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
 import { join } from 'node:path';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
+import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
 import type { ScmWorktree, ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
 import { runScmCommand, type ScmExecResult } from './runtime.js';
 import { inspectGitCheckoutIdentity, type GitCheckoutIdentity } from './checkoutIdentity.js';
-import { parseGitStatusPorcelainShortZ } from './statusParser.js';
+import { parseGitStatusPorcelainV2Z } from './statusParser.js';
+import { countGitStatusChanges, GIT_WORKTREE_OWN_CHANGES_STATUS_ARGS, listUntrackedParentDirectories } from './worktreeChangeCount.js';
 import { resolveGitDefaultRef } from './statusSnapshot.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';
 import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './operations/branchIntegration.js';
@@ -44,38 +46,52 @@ export type ReadWorktreeStatusEnrichmentForPathsInput = EnrichmentOptions & Read
     worktreePaths: ReadonlyArray<string>;
     detail?: WorktreeStatusEnrichmentDetail;
     readIdentities?: ReadCheckoutIdentities;
-    /** Receives each worktree's complete status, for a reader that needs every untracked file. */
+    /** Receives each worktree's complete listing (`GIT_WORKTREE_CHANGES_STATUS_ARGS`), for a reader that needs every untracked file. */
     completeStatuses?: Map<string, string>;
     /** Receives each completed merge check for the repository's other readers. */
     integrations?: GitBranchIntegrationObservations;
+    /** Statuses the host already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by worktree path. */
+    listedStatuses?: ReadonlyMap<string, string>;
 }>;
 
 // ASCII bytes for `160000 ` (Git gitlink / submodule mode prefix in `git ls-files --stage -z`).
-const SUBMODULE_STAGE_PREFIX = new Uint8Array([0x31, 0x36, 0x30, 0x30, 0x30, 0x30, 0x20]);
+const SUBMODULE_STAGE_PREFIX = Buffer.from('160000 ', 'latin1');
+const TAB = 0x09;
 
-async function readHasSubmodules(path: string, timeoutMs: number): Promise<boolean | undefined> {
-    let foundSubmodule = false;
+type IndexFacts = Readonly<{ hasSubmodules: boolean; trackedDirectories: ReadonlySet<string> }>;
+
+/**
+ * Whether the index has a submodule, and which of `directories` have tracked files inside.
+ * It stops reading once both are answered.
+ */
+async function readIndexFacts(path: string, timeoutMs: number, directories: ReadonlySet<string>): Promise<IndexFacts | undefined> {
+    let hasSubmodules = false;
+    const unanswered = new Set(directories);
+    const trackedDirectories = new Set<string>();
     let consumerCalled = false;
-    let matchIndex = 0;
-
+    let partial: Buffer | null = null;
+    const readRecord = (record: Buffer) => {
+        if (!hasSubmodules && record.subarray(0, SUBMODULE_STAGE_PREFIX.length).equals(SUBMODULE_STAGE_PREFIX)) hasSubmodules = true;
+        if (unanswered.size === 0) return;
+        const tab = record.indexOf(TAB);
+        if (tab < 0) return;
+        const file = record.subarray(tab + 1).toString('utf8');
+        for (let slash = file.indexOf('/'); slash > 0; slash = file.indexOf('/', slash + 1)) {
+            const directory = file.slice(0, slash);
+            if (unanswered.delete(directory)) trackedDirectories.add(directory);
+        }
+    };
     const scanChunk = (chunk: Uint8Array): 'continue' | 'stop' => {
         consumerCalled = true;
-        for (let i = 0; i < chunk.length; i += 1) {
-            const byte = chunk[i]!;
-            if (byte === 0) {
-                matchIndex = 0;
-            } else if (matchIndex >= 0) {
-                if (byte === SUBMODULE_STAGE_PREFIX[matchIndex]) {
-                    matchIndex += 1;
-                    if (matchIndex === SUBMODULE_STAGE_PREFIX.length) {
-                        foundSubmodule = true;
-                        return 'stop';
-                    }
-                } else {
-                    matchIndex = -1;
-                }
-            }
+        let data = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        if (partial) { data = Buffer.concat([partial, data]); partial = null; }
+        let start = 0;
+        for (let end = data.indexOf(0, start); end >= 0; end = data.indexOf(0, start)) {
+            readRecord(data.subarray(start, end));
+            start = end + 1;
+            if (hasSubmodules && unanswered.size === 0) return 'stop';
         }
+        if (start < data.length) partial = Buffer.from(data.subarray(start));
         return 'continue';
     };
 
@@ -88,10 +104,8 @@ async function readHasSubmodules(path: string, timeoutMs: number): Promise<boole
         stdoutConsumer: scanChunk,
     });
     if (!result.success) return undefined;
-    if (!foundSubmodule && !consumerCalled && result.stdout.length > 0) {
-        scanChunk(Buffer.from(result.stdout, 'utf8'));
-    }
-    return foundSubmodule;
+    if (!consumerCalled && result.stdout.length > 0) scanChunk(Buffer.from(result.stdout, 'utf8'));
+    return { hasSubmodules, trackedDirectories };
 }
 
 async function readLastReflogTime(gitDirPath: string, command: (args: string[]) => Promise<ScmExecResult>): Promise<number | undefined> {
@@ -120,7 +134,7 @@ export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeSt
     const concurrency = input.concurrency ?? DEFAULT_WORKTREE_STATUS_CONCURRENCY;
     const detail: WorktreeStatusEnrichmentDetail = input.detail ?? 'full';
     const statuses = await mapWithConcurrency(input.worktreePaths, concurrency, path =>
-        readWorktreeStatus(path, timeoutMs, detail, input.completeStatuses));
+        readWorktreeStatus(path, timeoutMs, detail, input.completeStatuses, input.listedStatuses?.get(path)));
     const identities = await input.readIdentities?.();
     const reads = await mapWithConcurrency(statuses, concurrency, async (facts): Promise<WorktreeRead> => {
         const identity = identities?.get(facts.path) ?? await inspectGitCheckoutIdentity({ cwd: facts.path });
@@ -146,28 +160,27 @@ async function readWorktreeStatus(
     timeoutMs: number,
     detail: WorktreeStatusEnrichmentDetail,
     completeStatuses: Map<string, string> | undefined,
+    listedStatus: string | undefined,
 ): Promise<ScmWorktreeEnrichmentEntry> {
     const facts: ScmWorktreeEnrichmentEntry = { path };
-    const command = (args: string[]) => runScmCommand({ bin: 'git', cwd: path, args, timeoutMs, env: buildScmNonInteractiveEnv() });
-    const readChangeCount = async (): Promise<number | undefined> => {
-        if (completeStatuses) {
-            const complete = await command(['status', '--porcelain', '-z', '--untracked-files=all']);
-            if (complete.success) {
-                completeStatuses.set(path, complete.stdout);
-                const changes = parseGitStatusPorcelainShortZ(complete.stdout);
-                // The two reads only differ in how they list untracked files.
-                if (!changes.some(change => change.isUntracked)) return changes.length;
-            }
-        }
-        const status = await command(['status', '--porcelain', '-z']);
-        return status.success ? parseGitStatusPorcelainShortZ(status.stdout).length : undefined;
-    };
-    const [changeCount, hasSubmodules] = await Promise.all([
-        readChangeCount(),
-        detail === 'full' ? readHasSubmodules(path, timeoutMs) : undefined,
+    const command = (args: readonly string[]) => runScmCommand({ bin: 'git', cwd: path, args: [...args], timeoutMs, env: buildScmNonInteractiveEnv() });
+    // A complete listing names every untracked file: the host's, or our own when loss facts need one.
+    // The index then says which of their directories Git lists once.
+    const listing = listedStatus ?? (completeStatuses
+        ? await command(GIT_WORKTREE_CHANGES_STATUS_ARGS).then(status => (status.success ? status.stdout : undefined)) : undefined);
+    if (listing !== undefined) completeStatuses?.set(path, listing);
+    const listed = listing === undefined ? undefined : parseGitStatusPorcelainV2Z(listing);
+    const directories = listed ? listUntrackedParentDirectories(listed) : new Set<string>();
+    const [own, index] = await Promise.all([
+        listed ? undefined : command(GIT_WORKTREE_OWN_CHANGES_STATUS_ARGS),
+        detail === 'full' || directories.size > 0 ? readIndexFacts(path, timeoutMs, directories) : undefined,
     ]);
-    if (changeCount !== undefined) facts.changeCount = changeCount;
-    if (hasSubmodules !== undefined) facts.hasSubmodules = hasSubmodules;
+    // With no untracked directories, every listed path is its own entry and the index has nothing to decide.
+    if (listed && (directories.size === 0 || index)) {
+        facts.changeCount = countGitStatusChanges(listed, directory => index?.trackedDirectories.has(directory) ?? false);
+    }
+    if (own?.success) facts.changeCount = countGitStatusChanges(parseGitStatusPorcelainV2Z(own.stdout));
+    if (detail === 'full' && index) facts.hasSubmodules = index.hasSubmodules;
     return facts;
 }
 

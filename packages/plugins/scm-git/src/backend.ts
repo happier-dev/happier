@@ -121,8 +121,8 @@ export function createGitBackend(): ScmBackend {
         async statusSnapshot({ context, request }) {
             return getGitSnapshot({ context, request });
         },
-        async worktreesEnrichment({ context, request }) {
-            return getGitWorktreesEnrichment({ context, request });
+        async worktreesEnrichment({ context, request, gitWorktreeChangeStatuses }) {
+            return getGitWorktreesEnrichment({ context, request, gitWorktreeChangeStatuses });
         },
         ignoredPaths: gitIgnoredPaths,
         diffFile: gitDiffFile,

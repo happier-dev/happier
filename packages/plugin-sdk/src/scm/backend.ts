@@ -654,7 +654,10 @@ export type BackendRuntimeHandlers = Readonly<{
             input: BackendRuntimeHandlerInput<ScmStatusSnapshotRequest>
         ) => Promise<ScmStatusSnapshotResponse> | ScmStatusSnapshotResponse;
         worktreesEnrichment?: (
-            input: BackendRuntimeHandlerInput<ScmWorktreesEnrichmentRequest>
+            input: BackendRuntimeHandlerInput<ScmWorktreesEnrichmentRequest> & Readonly<{
+                /** Host only: statuses already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by requested path. */
+                gitWorktreeChangeStatuses?: ReadonlyMap<string, string>;
+            }>
         ) => Promise<ScmWorktreesEnrichmentResponse> | ScmWorktreesEnrichmentResponse;
         diffFile?: (
             input: BackendRuntimeHandlerInput<ScmDiffFileRequest>

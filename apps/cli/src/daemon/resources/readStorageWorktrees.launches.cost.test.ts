@@ -40,6 +40,12 @@ async function fixture() {
         git(path, 'commit', '-m', `own ${index}`);
         paths.push(path);
     }
+    // w3 has an edit, a loose file and an untracked directory Git lists once.
+    await writeFile(join(paths[3]!, 'file'), 'edited');
+    await writeFile(join(paths[3]!, 'loose'), 'untracked');
+    await mkdir(join(paths[3]!, 'fresh', 'deep'), { recursive: true });
+    await writeFile(join(paths[3]!, 'fresh', 'one'), '1');
+    await writeFile(join(paths[3]!, 'fresh', 'deep', 'two'), '2');
     // b0 landed on main with a different commit, so only its patch proves the merge.
     git(root, 'cherry-pick', 'b0');
     git(root, 'commit', '--amend', '-m', 'landed own 0');
@@ -78,7 +84,7 @@ const host = createHostScmCommandRunner({
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) },
     isCurrent: () => true,
 });
-const isFingerprint = ({ args }: ScmCommandInput) => args[0] === 'status' && args.includes('--no-renames');
+const isFingerprint = ({ args }: ScmCommandInput) => args[0] === 'status' && args.includes('--porcelain=v2') && args.includes('--untracked-files=all');
 
 describe('Storage worktree read launches', () => {
     it('reads repository facts and each branch patch once, however many worktrees the repository has', async () => {
@@ -101,10 +107,14 @@ describe('Storage worktree read launches', () => {
         // One repository: one full snapshot, one remote list.
         expect(count(args => args[0] === 'status' && args.includes('--show-stash'))).toBe(1);
         expect(count(args => args[0] === 'remote')).toBe(1);
-        // Only a worktree's own index and files need a process of their own.
+        // Only a worktree's own index and files need a process of their own: one status, one index read.
         const perWorktree = launches.filter(({ cwd }) => !canonicalAbsolutePathsEqual(cwd, f.root)).map(({ args }) => args[0]);
         expect(new Set(perWorktree)).toEqual(new Set(['status', 'ls-files']));
-        expect(perWorktree).toHaveLength(3 * WORKTREES);
+        expect(perWorktree).toHaveLength(2 * WORKTREES);
+        // SCM counts the same changes Git lists by default, from the status the fingerprint read.
+        const listedByDefault = git(f.paths[3]!, 'status', '--porcelain', '-z').split('\0').filter(Boolean);
+        expect(listedByDefault).toHaveLength(3);
+        expect(f.find(worktrees, f.paths[3]!)?.facts?.changeCount).toBe(listedByDefault.length);
         // Branches are compared together; only the one that landed is compared on its own.
         expect(count(args => args[0] === 'cherry')).toBe(1);
         expect(count(args => ['rev-list', 'merge-base', 'log', 'diff', 'diff-tree', 'for-each-ref'].includes(args[0]!))).toBeLessThan(WORKTREES);

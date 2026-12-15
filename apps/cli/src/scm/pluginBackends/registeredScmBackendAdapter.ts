@@ -471,8 +471,9 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
                 }),
             });
         },
-        async worktreesEnrichment({ context, request }) {
-            return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read?.worktreesEnrichment, { context, request });
+        async worktreesEnrichment({ context, request, gitWorktreeChangeStatuses }) {
+            return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read?.worktreesEnrichment,
+                { context, request, ...(gitWorktreeChangeStatuses ? { gitWorktreeChangeStatuses } : {}) });
         },
         async ignoredPaths(operationInput) {
             return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read?.ignoredPaths, operationInput);

@@ -6,7 +6,8 @@ import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
 import { inspectGitCheckoutIdentity, resolveGitAdminPath, type GitCheckoutIdentity } from '../checkoutIdentity.js';
 import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
-import { parseGitStatusPorcelainShortZ } from '../statusParser.js';
+import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
+import { parseGitStatusPorcelainV2Z } from '../statusParser.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { resolveGitDefaultRef } from '../statusSnapshot.js';
 import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './branchIntegration.js';
@@ -127,7 +128,7 @@ export type ReadGitRetentionFactsPreResolved = Readonly<{
     repository?: GitCheckoutIdentity | null;
     orphanBackReference?: string | null;
     integrations?: GitBranchIntegrationObservations;
-    /** `git status --untracked-files=all` output the same read already has, by worktree path. */
+    /** Complete listings (`GIT_WORKTREE_CHANGES_STATUS_ARGS`) the same read already has, by worktree path. */
     completeStatuses?: ReadonlyMap<string, string>;
 }>;
 
@@ -266,7 +267,7 @@ export async function readGitRetentionFacts(
         }
         const known = preResolved?.completeStatuses?.get(worktree.path);
         if (known !== undefined) return { kind: 'ready' as const, stdout: known };
-        const status = await command(worktree.path, ['status', '--porcelain', '-z', '--untracked-files=all']);
+        const status = await command(worktree.path, [...GIT_WORKTREE_CHANGES_STATUS_ARGS]);
         if (!status.success) return { kind: 'failed' as const };
         return { kind: 'ready' as const, stdout: status.stdout };
     });
@@ -277,9 +278,9 @@ export async function readGitRetentionFacts(
         if (check.kind === 'missing') continue;
         const worktree = worktrees[index]!;
         statuses.push(worktree.path, check.stdout);
-        for (const change of parseGitStatusPorcelainShortZ(check.stdout)) {
-            losses.changes.push({ path: change.path, untracked: change.isUntracked, worktreePath: worktree.path });
-        }
+        const changes = parseGitStatusPorcelainV2Z(check.stdout);
+        for (const { path: changed } of changes.files) losses.changes.push({ path: changed, untracked: false, worktreePath: worktree.path });
+        for (const changed of changes.notAdded) losses.changes.push({ path: changed, untracked: true, worktreePath: worktree.path });
     }
     losses.dependentWorktrees.sort();
     return { kind: 'main', commonDirPath: identity.commonDirPath, losses,

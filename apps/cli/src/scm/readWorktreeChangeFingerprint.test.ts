@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { readWorktreeChangeFingerprint } from './readWorktreeChangeFingerprint';
+import { readWorktreeChangeFingerprint, readWorktreeChangeStatus } from './readWorktreeChangeFingerprint';
 import { runScmCommand } from './runtime';
 
 describe('readWorktreeChangeFingerprint', () => {
@@ -57,6 +57,17 @@ describe('readWorktreeChangeFingerprint', () => {
         expect(await fingerprint()).not.toBe(firstEdit);
         await writeFile(join(repo, 'tracked.txt'), 'original\n');
         expect(await fingerprint()).toBe(original);
+    });
+
+    it('detects successive edits of a staged rename, which Git reports with identical status', async () => {
+        await git(['mv', 'tracked.txt', 'renamed.txt']);
+        await writeFile(join(repo, 'renamed.txt'), 'changed1\n');
+        const status = await readWorktreeChangeStatus(repo);
+        expect(status).toMatch(/\0(2 RM .* renamed\.txt)\0tracked\.txt\0/u);
+        const firstEdit = await fingerprint();
+        await writeFile(join(repo, 'renamed.txt'), 'changed2\n');
+        expect(await readWorktreeChangeStatus(repo)).toBe(status);
+        expect(await fingerprint()).not.toBe(firstEdit);
     });
 
     it('detects untracked names and binary content, and restores the value on removal', async () => {

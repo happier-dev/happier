@@ -6,6 +6,7 @@ import type { ScmBackendRegistry } from '@/scm/registry';
 import { readStorageWorktrees } from './readStorageWorktrees';
 
 vi.mock('@/scm/readWorktreeChangeFingerprint', () => ({
+    readWorktreeChangeStatus: vi.fn(async () => ''),
     readWorktreeChangeFingerprint: vi.fn(async (path: string) => ({
         kind: 'available' as const,
         fingerprint: `fp:${path}`,

@@ -79,12 +79,12 @@ describe('w29e scm-git concurrency & spawn budget cost contracts', () => {
         revListInFlight -= 1;
         return ok('2\n');
       }
-      if (args[0] === 'status' && args[1] === '--porcelain') {
+      if (args[0] === 'status' && args[1] === '--porcelain=v2') {
         statusInFlight += 1;
         maxStatusInFlight = Math.max(maxStatusInFlight, statusInFlight);
         await new Promise((resolve) => setTimeout(resolve, 10));
         statusInFlight -= 1;
-        return ok(` M modified-${input.cwd.split('/').pop()}.txt\0`);
+        return ok(`1 .M N... 100644 100644 100644 ${'b'.repeat(40)} ${'b'.repeat(40)} modified-${input.cwd.split('/').pop()}.txt\0`);
       }
       return ok('');
     });

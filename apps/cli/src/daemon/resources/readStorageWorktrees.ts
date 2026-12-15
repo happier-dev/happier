@@ -7,7 +7,7 @@ import { createScmProjectKey } from '@/scm/resolveScmSelection';
 import { runScmRoute } from '@/scm/rpc/dispatch';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
-import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
+import { readWorktreeChangeFingerprint, readWorktreeChangeStatus } from '@/scm/readWorktreeChangeFingerprint';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import type { StorageWorktree } from '@/storage/categories/types';
 import { dirname, join } from 'node:path';
@@ -86,6 +86,7 @@ export async function readStorageWorktrees(input: Readonly<{
         // review/effect calls this owner again and receives entirely fresh facts.
         const snapshots = new Map<string, Promise<ScmStatusSnapshotResponse>>();
         const coveredRoots = new Set<string>();
+        const changeStatuses = new Map<string, Promise<string | undefined>>();
         const fingerprints = new Map<string, ReturnType<typeof readWorktreeChangeFingerprint>>();
         const readSnapshot = (cwd: string) => runScmRoute<ScmStatusSnapshotRequest, ScmStatusSnapshotResponse>({
             request: { cwd }, workingDirectory: cwd, registry, onNonRepository: () => ({ success: false }),
@@ -102,10 +103,21 @@ export async function readStorageWorktrees(input: Readonly<{
                 return current;
             },
         });
+        // One status per checkout decides its changes: SCM counts them and the fingerprint hashes them.
+        const readChangeStatus = (path: string) => {
+            const key = resolveCanonicalAbsolutePath(path)?.comparisonKey ?? path;
+            let current = changeStatuses.get(key);
+            if (!current) { current = readWorktreeChangeStatus(path).catch(() => undefined); changeStatuses.set(key, current); }
+            return current;
+        };
         const readFingerprint = (path: string) => {
             const key = resolveCanonicalAbsolutePath(path)?.comparisonKey ?? path;
             let current = fingerprints.get(key);
-            if (!current) { current = readWorktreeChangeFingerprint(path, { isCheckoutRoot: true }); fingerprints.set(key, current); }
+            if (!current) {
+                current = readChangeStatus(path).then(status => status === undefined ? { kind: 'unavailable' as const }
+                    : readWorktreeChangeFingerprint(path, { isCheckoutRoot: true, status }));
+                fingerprints.set(key, current);
+            }
             return current;
         };
         const worktrees = new Map<string, StorageWorktree>(unavailable.map(item => [item.path, item]));
@@ -142,6 +154,11 @@ export async function readStorageWorktrees(input: Readonly<{
                 return worktreeKey !== undefined && candidateKeys.has(worktreeKey);
             });
             const snapshot = result.snapshot;
+            const listedStatuses = new Map<string, string>();
+            await runBounded(registered, STORAGE_WORKTREE_SCAN_CONCURRENCY, async worktree => {
+                const status = await readChangeStatus(worktree.path);
+                if (status !== undefined) listedStatuses.set(worktree.path, status);
+            });
             const pullRequestStates = new Map<string, StorageWorktree['pullRequestState']>();
             const enriched = await runScmRoute<{ cwd: string }, ScmWorktreesEnrichmentResponse>({
                 request: { cwd: repositoryRoot }, workingDirectory: repositoryRoot, registry,
@@ -152,7 +169,7 @@ export async function readStorageWorktrees(input: Readonly<{
                     for (let offset = 0; offset < requested.length; offset += SCM_WORKTREES_ENRICHMENT_MAX_PATHS) {
                         const response = await selection.backend.worktreesEnrichment?.({ context, request: {
                             cwd: repositoryRoot, worktreePaths: requested.slice(offset, offset + SCM_WORKTREES_ENRICHMENT_MAX_PATHS),
-                        } });
+                        }, gitWorktreeChangeStatuses: listedStatuses });
                         if (response?.success && response.worktrees) facts.push(...response.worktrees);
                     }
                     const upstreams = new Map(facts.map(entry => [entry.path, entry.upstream]));
