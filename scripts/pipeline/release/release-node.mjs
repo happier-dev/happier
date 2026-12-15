@@ -61,7 +61,9 @@ export async function stageCliPublicationAssets(deps, artifactDir, assets) {
     : [stageFiles(artifactDir(dep), assets, (name) => name.endsWith('.tar.gz'))]));
 }
 
-export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedRoot, env, secrets, artifactDir }) {
+export function createReleaseNodeExecutor({
+  controlRoot, candidateRoot, trustedRoot, env, secrets, artifactDir, readAppKeys = () => ({}),
+}) {
   const candidate = (options) => candidateRoot(allowlistReleaseBuildEnv(env), options);
   const nodeScript = (root, script, args, environment, secretValues, cwd = root) =>
     runReleaseProcess(process.execPath, [join(root, script), ...args], { cwd, env: environment, secretValues });
@@ -127,11 +129,11 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
     let result = { ...(version && { version }), sourceSha };
     if (id.startsWith('mobile:')) {
       result = await executeMobileNode(node, { admitted, out, dir, artifactDir, controlRoot,
-        candidate, trusted, buildEnv, run });
+        candidate, trusted, buildEnv, readAppKeys, run });
     } else if (id.startsWith('desktop:')) {
       const build = () => executeDesktopNode(node, { admitted, out, dir, artifactDir, controlRoot,
         candidate,
-        trusted, buildEnv, run, runProcess: runReleaseProcess });
+        trusted, buildEnv, readAppKeys, run, runProcess: runReleaseProcess });
       // Tauri targets share generated frontend and sidecar paths in each desktop tree.
       desktopTail = desktopTail.then(build, build);
       result = await desktopTail;

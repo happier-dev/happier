@@ -41,7 +41,7 @@ async function materialize(root, sha, directory, env, withGit) {
   await runReleaseProcess('tar', ['-xf', archive, '-C', directory], { cwd: root, env });
 }
 
-function executor({ root, operationDir, admitted, env, secrets, artifactDir }) {
+function executor({ root, operationDir, admitted, env, secrets, artifactDir, readAppKeys }) {
   let candidate;
   let candidateArchive;
   let control;
@@ -54,7 +54,7 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir }) {
     return directory;
   }
   return createReleaseNodeExecutor({
-    controlRoot: root, env, secrets, artifactDir,
+    controlRoot: root, env, secrets, artifactDir, readAppKeys,
     candidateRoot(buildEnv, { archive = false } = {}) {
       if (archive) {
         candidateArchive ??= checkout({
@@ -98,6 +98,24 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir }) {
       return control;
     },
   });
+}
+
+async function readLocalProductionAppKeys(repository, env) {
+  const missing = ['POSTHOG_API_KEY', 'SENTRY_DSN'].filter((name) => !env[name]?.trim());
+  if (missing.length === 0) return {};
+
+  const values = {};
+  await Promise.all(missing.map(async (name) => {
+    try {
+      // Use the operator's gh login, as for the other local release reads.
+      const { stdout } = await exec('gh', ['api', `repos/${repository}/actions/variables/${name}`], { env });
+      const { value } = JSON.parse(stdout);
+      if (typeof value === 'string' && value.trim()) values[name] = value.trim();
+    } catch {
+      // Leave the variable unset so the app-key guard can report the missing input.
+    }
+  }));
+  return { values, source: `GitHub repository variables for ${repository} via gh api` };
 }
 
 function localSecrets(environment) {
@@ -417,7 +435,11 @@ export async function runReleaseOperation(input, {
         ...request.resumeVersions,
         ...resumedVersions,
       });
-      nodeExecutor = executor({ root: repoRoot, operationDir: dir, admitted, env: process.env, secrets,
+      let appKeys;
+      const readAppKeys = mode === 'local' && admitted.environment === 'production'
+        ? () => appKeys ??= readLocalProductionAppKeys(admitted.repository, process.env)
+        : undefined;
+      nodeExecutor = executor({ root: repoRoot, operationDir: dir, admitted, env: process.env, secrets, readAppKeys,
         artifactDir: (id) => hostedArtifactDirectory(dir, id),
       });
       console.log(`[release] ${operationId} control=${admitted.controlSha} source=${admitted.sourceSha} status=${statusPath}`);

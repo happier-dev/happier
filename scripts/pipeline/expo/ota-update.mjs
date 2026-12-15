@@ -269,6 +269,8 @@ async function main() {
       message: { type: 'string', default: '' },
       'runtime-version': { type: 'string', default: '' },
       phase: { type: 'string', default: 'all' },
+      release: { type: 'boolean', default: false },
+      'app-key-source': { type: 'string' },
       'input-dir': { type: 'string', default: 'dist' },
       'source-sha': { type: 'string', default: '' },
       'expected-source-sha': { type: 'string', default: '' },
@@ -360,7 +362,9 @@ async function main() {
   // The update carries its own manifest and bundle, so it needs the same public keys as a store build.
   if (phase !== 'publish' && !dryRun) {
     try {
-      requireProductionAppKeys({ environment: normalizedEnvironment, env: easCommandEnv });
+      requireProductionAppKeys({
+        environment: normalizedEnvironment, env: easCommandEnv, release: values.release, source: values['app-key-source'],
+      });
     } catch (error) {
       fail(/** @type {Error} */ (error).message);
     }

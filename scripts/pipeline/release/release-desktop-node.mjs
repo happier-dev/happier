@@ -12,7 +12,7 @@ import { resolveRollingPublishVersion } from './lib/rolling-version-allocation.m
 const targets = new Map(planBundleCandidates({}).buildMatrix.include.map(({ platform_key, tauri_target }) => [platform_key, tauri_target]));
 
 export async function executeDesktopNode(node, {
-  admitted, out, dir, artifactDir, controlRoot, candidate, trusted, buildEnv, run, runProcess,
+  admitted, out, dir, artifactDir, controlRoot, candidate, trusted, buildEnv, readAppKeys, run, runProcess,
 }) {
   const { id, platform } = node;
   const { environment, repository, sourceSha } = admitted;
@@ -31,8 +31,9 @@ export async function executeDesktopNode(node, {
     EXPO_PUBLIC_SERVER_URL: 'https://api.happier.dev',
   };
   if (id.startsWith('desktop:build-')) {
-    const compileEnv = normalizePipelineEnvAliases(env);
-    requireProductionAppKeys({ environment, env: compileEnv });
+    const { values, source } = await readAppKeys();
+    const compileEnv = normalizePipelineEnvAliases({ ...env, ...values });
+    requireProductionAppKeys({ environment, env: compileEnv, release: true, source });
     const cwd = await candidate();
     const tauriTarget = targets.get(platform);
     await run(cwd, 'tauri/build-updater-artifacts', [

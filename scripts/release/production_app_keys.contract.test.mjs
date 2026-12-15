@@ -113,13 +113,16 @@ for (const [id, worker] of [
     if (worker) {
       assert.ok(good.stdout.includes(JSON.stringify([KEYS.POSTHOG_API_KEY, KEYS.SENTRY_DSN])));
     }
-    for (const options of [{ environment: 'dev' }, { ci: '' }]) {
-      const result = run({}, options);
-      if (worker) {
-        assert.match(result.stdout, /native build reached/);
-      } else {
-        assert.match(result.stderr, /spawnSync (?:yarn|git) ENOENT/);
-      }
+    const local = run({}, { ci: '' });
+    assert.match(local.stderr, /POSTHOG_API_KEY is missing.*SENTRY_DSN is missing/u);
+    assert.doesNotMatch(local.stdout, /native build reached/);
+    assert.doesNotMatch(local.stderr, /spawnSync (?:yarn|git) ENOENT/);
+
+    const dev = run({}, { environment: 'dev', ci: '' });
+    if (worker) {
+      assert.match(dev.stdout, /native build reached/);
+    } else {
+      assert.match(dev.stderr, /spawnSync (?:yarn|git) ENOENT/);
     }
   });
 }

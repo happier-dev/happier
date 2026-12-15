@@ -13,7 +13,9 @@ const platforms = ['android', 'ios'];
 const profileFor = (environment, id) => id === 'mobile:build-apk' ? `${environment}-apk` : environment;
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'));
 
-export async function executeMobileNode(node, { admitted, out, dir, artifactDir, controlRoot, candidate, trusted, buildEnv, run }) {
+export async function executeMobileNode(node, {
+  admitted, out, dir, artifactDir, controlRoot, candidate, trusted, buildEnv, readAppKeys, run,
+}) {
   const { id, platform } = node;
   const { environment, sourceSha, releaseNotesId } = admitted;
   const production = environment === 'production';
@@ -22,22 +24,26 @@ export async function executeMobileNode(node, { admitted, out, dir, artifactDir,
   if (id === 'mobile:prepare-ota' || id === 'mobile:publish-ota') {
     const prepare = id === 'mobile:prepare-ota';
     const credentials = prepare ? { root: controlRoot, env: buildEnv } : await trusted();
+    const { values, source } = prepare ? await readAppKeys() : {};
     const cwd = prepare ? await candidate() : credentials.root;
     for (const os of platforms) {
       await run(controlRoot, 'expo/ota-update', [
         '--phase', prepare ? 'prepare' : 'publish', '--environment', environment, '--platform', os,
         '--input-dir', join(prepare ? dir : artifactDir('mobile:prepare-ota'), os),
         prepare ? '--source-sha' : '--expected-source-sha', sourceSha,
-        ...(prepare ? [] : [`--message=${admitted.expoReleaseMessage ?? admitted.releaseMessage ?? ''}`]),
-      ], { ...credentials, cwd, env: { ...credentials.env, HAPPIER_RELEASE_SOURCE_CI_RESULT: 'success' } });
+        ...(prepare
+          ? ['--release', ...(source ? ['--app-key-source', source] : [])]
+          : [`--message=${admitted.expoReleaseMessage ?? admitted.releaseMessage ?? ''}`]),
+      ], { ...credentials, cwd, env: { ...credentials.env, ...values, HAPPIER_RELEASE_SOURCE_CI_RESULT: 'success' } });
     }
     return result;
   }
 
   if (id.startsWith('mobile:build-')) {
     const credentials = await trusted();
-    const env = normalizePipelineEnvAliases(credentials.env);
-    requireProductionAppKeys({ environment, env });
+    const { values, source } = await readAppKeys();
+    const env = normalizePipelineEnvAliases({ ...credentials.env, ...values });
+    requireProductionAppKeys({ environment, env, release: true, source });
     const cwd = await candidate();
     const os = platform ?? 'android';
     const profile = profileFor(environment, id);

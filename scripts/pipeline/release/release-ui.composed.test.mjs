@@ -17,6 +17,10 @@ import { resolveReleaseResume } from './resolve-release-resume.mjs';
 const sourceSha = 'a'.repeat(40);
 const controlSha = 'b'.repeat(40);
 const operationId = 'rel_ui_fixture';
+const productionAppKeys = {
+  POSTHOG_API_KEY: 'phc_fixture',
+  SENTRY_DSN: `https://${'a'.repeat(32)}@sentry.example.test/1`,
+};
 const request = {
   sourceSha, controlSha, operationId, repository: 'happier-dev/happier',
   environment: 'dev', ciRunId: '23', versions: { desktop: '1.2.3-dev.1', mobile: '1.2.3' },
@@ -260,7 +264,7 @@ test('production APK uses its own build profile and sends the admitted GitHub no
   const artifactDir = (id) => join(operationDir, id.replace(':', '-'));
   const { execute } = createReleaseNodeExecutor({
     controlRoot: control, candidateRoot: async () => control, trustedRoot: async () => control,
-    env: {}, secrets: async () => ({ env: {}, secretValues: [] }), artifactDir,
+    env: {}, secrets: async () => ({ env: productionAppKeys, secretValues: [] }), artifactDir,
   });
   const graph = planGraph(admitted);
   const build = await execute(graph.find(({ id }) => id === 'mobile:build-apk'), { admitted });
@@ -283,7 +287,7 @@ test('production refuses an invalid Google Play credential before spending a nat
   `);
   const { execute } = createReleaseNodeExecutor({
     controlRoot: operationDir, candidateRoot: async () => operationDir, trustedRoot: async () => operationDir,
-    env: {}, secrets: async () => ({ env: { GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: '{}' }, secretValues: [] }),
+    env: {}, secrets: async () => ({ env: { ...productionAppKeys, GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: '{}' }, secretValues: [] }),
     artifactDir: (id) => join(operationDir, id.replace(':', '-')),
   });
   await assert.rejects(execute(node, { admitted }), /GOOGLE_PLAY_SERVICE_ACCOUNT_JSON/u);

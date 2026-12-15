@@ -554,6 +554,9 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
   git('init', '-b', 'main');
   const packageVersion = (version) => JSON.stringify({ version });
   const nativeInstall = join(dir, 'native-install');
+  const appKeyReads = join(dir, 'app-key-reads');
+  const appKeys = { POSTHOG_API_KEY: 'phc_fixture', SENTRY_DSN: `https://${'a'.repeat(32)}@sentry.example.test/1` };
+  const expectedBuildKeys = [appKeys.POSTHOG_API_KEY, appKeys.SENTRY_DSN];
   const baseSha = await commit({
     'apps/ui/package.json': JSON.stringify({ version: '1.2.3', happierExpoRuntimeVersion: 'runtime' }),
     'apps/ui/eas.json': JSON.stringify({ build: { production: {} } }),
@@ -563,7 +566,12 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
     'apps/ui/CHANGELOG.md': '## Release fixture - 2026-12-15\n\n<!-- happier-release-note-projections:v1\n{"expo":{"message":"Fixture notes."}}\n-->\n\nFixture notes.\n',
     'apps/server/package.json': packageVersion('1.2.3'),
     'packages/relay-server/package.json': packageVersion('1.2.3'),
-    'scripts/pipeline/tauri/build-updater-artifacts.mjs': 'console.error("fixture desktop build reached"); process.exit(31);',
+    'scripts/pipeline/tauri/build-updater-artifacts.mjs': `
+      console.error('fixture desktop build reached', JSON.stringify([
+        process.env.EXPO_PUBLIC_POSTHOG_KEY, process.env.EXPO_PUBLIC_SENTRY_DSN,
+      ]));
+      process.exit(31);
+    `,
   });
   git('tag', 'ui-web-v1.2.3');
   git('tag', 'server-v1.2.3');
@@ -582,7 +590,11 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
     'apps/cli/package.json': packageVersion('1.2.4'),
     'apps/server/package.json': packageVersion('1.2.4'),
     'packages/relay-server/package.json': packageVersion('1.2.4'),
-    'scripts/pipeline/expo/ota-update.mjs': 'console.log("fixture OTA preparation");',
+    'scripts/pipeline/expo/ota-update.mjs': `
+      console.log('fixture OTA preparation', JSON.stringify([
+        process.env.POSTHOG_API_KEY, process.env.SENTRY_DSN,
+      ]));
+    `,
     'apps/docs/fixture.md': 'Changed docs',
     'apps/website/fixture.md': 'Changed website',
   });
@@ -641,13 +653,21 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
 test -z "$RELEASE_BOT_PRIVATE_KEY" || exit 81
 echo '{"hash":"fixture","sources":[{"type":"contents","id":"native","hash":"same"}]}'
 `, { mode: 0o755 });
-  async function serveCi(sourceSha, extraLanes = []) {
+  async function serveCi(sourceSha, extraLanes = [], variables = {}) {
+    await rm(appKeyReads, { force: true });
     await writeFile(join(dir, 'gh'), `#!/usr/bin/env node
-const { writeFileSync } = require('node:fs');
+const { appendFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 if (process.argv.join(' ').includes('status=in_progress')) process.exit(0);
 const route = process.argv[3] ?? '';
-if (route.includes('/workflows/release.yml/runs?')) console.log(JSON.stringify({ workflow_runs: [${JSON.stringify(nativeRun)}] }));
+if (process.argv[2] === 'api' && route.startsWith('repos/${repository}/actions/variables/')) {
+  const name = route.split('/').at(-1);
+  appendFileSync(${JSON.stringify(appKeyReads)}, name + '\\n');
+  const value = ${JSON.stringify(variables)}[name];
+  if (value === undefined) process.exit(1);
+  console.log(JSON.stringify({ name, value }));
+}
+else if (route.includes('/workflows/release.yml/runs?')) console.log(JSON.stringify({ workflow_runs: [${JSON.stringify(nativeRun)}] }));
 else if (route.includes('/runs/20/artifacts?')) console.log(JSON.stringify([{ artifacts: [${JSON.stringify(nativeArtifact)}] }]));
 else if (route.endsWith('/artifacts/200/zip')) process.stdout.write(Buffer.from('${archive.stdout.toString('base64')}', 'base64'));
 else if (process.argv[2] === 'api') console.log(JSON.stringify(${JSON.stringify({
@@ -716,37 +736,58 @@ else process.exit(91);
     }
   });
 
-  async function localCli(args, grant) {
+  async function localCli(args, grant, env = {}) {
     const packet = join(dir, 'approved.json');
     if (grant) await writeFile(packet, JSON.stringify(grant));
     const darwin = 'data:text/javascript,Object.defineProperty(process,"platform",{value:"darwin"})';
     return spawnSync(process.execPath, ['--import', darwin, 'scripts/pipeline/run.mjs', 'release', '--run', 'local',
       '--ci-run-id', '21', '--dry-run', ...(grant ? ['--approved-intent', packet] : []), ...args,
     ], { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, HOME: dir, HAPPIER_PIPELINE_REPO_ROOT: root,
-      GITHUB_ACTIONS: '', POSTHOG_API_KEY: '', SENTRY_DSN: '', RELEASE_BOT_PRIVATE_KEY: 'fixture-key' } });
+      GITHUB_ACTIONS: '', POSTHOG_API_KEY: '', SENTRY_DSN: '', RELEASE_BOT_PRIVATE_KEY: 'fixture-key', ...env } });
   }
 
   await writeFile(join(dir, 'corepack'), '#!/bin/sh\ntest -z "$RELEASE_BOT_PRIVATE_KEY"\n', { mode: 0o755 });
   await writeFile(join(dir, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
-  for (const [name, ui_expo_action, desktop_mode] of [['OTA', 'ota', 'none'], ['desktop', 'none', 'build_and_publish']]) {
-    await t.test(`admits an approved production ${name}-only packet through the local CLI`, async () => {
-      await serveCi(changed);
-      const id = `rel_hotfix_${name.toLowerCase()}_only`;
-      const grant = request(changed, false, 'ui').packet({ ui_expo_action, desktop_mode, hmaint_operation_id: id });
-      const result = await localCli([], grant);
-      assert.match(result.stdout, new RegExp(`\\[release\\] ${id} control=${changed} source=${changed} status=`, 'u'), result.stderr);
-      const status = JSON.parse(await readFile(join(dir, '.happier', 'release-operations', id, 'release-status.json'), 'utf8'));
-      if (name === 'OTA') {
-        assert.equal(result.status, 0, result.stderr);
-        assert.deepEqual(status.surfaces.map(({ id, result }) => [id, result]), [['mobile:prepare-ota', 'success']]);
-      } else {
-        // Stop at the build boundary, after admission, without running a Mac toolchain.
-        assert.equal(result.status, 1, result.stderr);
-        assert.match(result.stderr, /fixture desktop build reached/u);
-        assert.ok(status.surfaces.length > 0 && status.surfaces.every(({ id }) => id.startsWith('desktop:build-')));
-      }
-    });
+  async function localAppRelease(id, { ui_expo_action = 'none', desktop_mode = 'build_and_publish' } = {}, env) {
+    const operationId = `rel_hotfix_${id}`;
+    const grant = request(changed, false, 'ui').packet({ ui_expo_action, desktop_mode, hmaint_operation_id: operationId });
+    const result = await localCli([], grant, env);
+    assert.match(result.stdout, new RegExp(`\\[release\\] ${operationId} control=${changed} source=${changed} status=`, 'u'), result.stderr);
+    const status = JSON.parse(await readFile(join(dir, '.happier', 'release-operations', operationId, 'release-status.json'), 'utf8'));
+    return { ...result, surfaces: status.surfaces };
   }
+
+  await t.test('production desktop reaches the local build worker with repository app keys', async () => {
+    await serveCi(changed, [], appKeys);
+    const result = await localAppRelease('desktop_with_keys');
+    // Stop at the build boundary, after admission, without running a Mac toolchain.
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /fixture desktop build reached/u);
+    assert.ok(result.surfaces.length > 0 && result.surfaces.every(({ id }) => id.startsWith('desktop:build-')));
+    assert.ok(result.stderr.includes(JSON.stringify(expectedBuildKeys)), result.stderr);
+    assert.deepEqual((await readFile(appKeyReads, 'utf8')).trim().split('\n').sort(), Object.keys(appKeys).sort());
+  });
+
+  await t.test('production desktop refuses missing repository app keys before reaching the local build worker', async () => {
+    await serveCi(changed);
+    const result = await localAppRelease('desktop_no_keys');
+    assert.equal(result.status, 1, result.stderr);
+    assert.doesNotMatch(result.stderr, /fixture desktop build reached/u);
+    assert.match(result.stderr, /POSTHOG_API_KEY is missing.*SENTRY_DSN is missing/u);
+    assert.match(result.stderr, /GitHub repository variables.*happier-dev\/happier/u);
+    assert.deepEqual((await readFile(appKeyReads, 'utf8')).trim().split('\n').sort(), Object.keys(appKeys).sort());
+  });
+
+  await t.test('production OTA keeps the supplied app key and fetches the missing variable for both platforms', async () => {
+    await serveCi(changed, [], appKeys);
+    const env = { POSTHOG_API_KEY: 'phc_fromEnv' };
+    const result = await localAppRelease('ota_only', { ui_expo_action: 'ota', desktop_mode: 'none' }, env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.surfaces.map(({ id, result }) => [id, result]), [['mobile:prepare-ota', 'success']]);
+    const workers = result.stdout.split('\n').filter((line) => line.startsWith('fixture OTA preparation'));
+    assert.deepEqual(workers, Array(2).fill(`fixture OTA preparation ${JSON.stringify([env.POSTHOG_API_KEY, appKeys.SENTRY_DSN])}`));
+    assert.equal(await readFile(appKeyReads, 'utf8'), 'SENTRY_DSN\n');
+  });
 
   await t.test('local dev validates the public target list and selects web from ui', async () => {
     const invalid = await localCli(['--channel', 'dev', '--source-sha', changed, '--deploy-targets', 'ui_web']);
