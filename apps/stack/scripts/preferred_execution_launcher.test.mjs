@@ -861,7 +861,7 @@ esac
   assert.equal(out, `${body}\n`);
 });
 
-async function runtimeAdmissionTransportFixture(t, { availableKiB = resolveHeavyweightMemoryFloorKiB('validation') - 1 } = {}) {
+async function runtimeAdmissionTransportFixture(t, { availableKiB = resolveHeavyweightMemoryFloorKiB('validation') - 1, rawTransport = false } = {}) {
   const fixture = await memoryRoutingFixture(t, { availableKiB, roomyAvailableKiB: availableKiB, roomyLoad: 12 });
   const workers = {};
   for (const name of ['starved', 'roomy']) {
@@ -910,15 +910,15 @@ printf '%s\\n' "$FIXTURE_GO_ROOT"
     ' *-O\\ check*|*-MNf*) exit 0 ;;',
     ' *remote_execution_custody.sh*)',
     '  case "$remote" in *" cancel "*) eval "$remote"; exit $? ;; esac',
-    // Real SSH does not forward Node's private controller test-run marker.
-    '  unset NODE_TEST_CONTEXT',
+    // Real SSH does not forward the controller's test-run marker or arrival.
+    '  unset NODE_TEST_CONTEXT HAPPIER_COMMIT_GATE_ARRIVED_AT',
     '  printf "%s\\n" "$worker" >> "$DISPATCHES"',
     '  remote=${remote//"$RUNTIME_REAL_LAUNCHER"/"$native"}',
     '  remote=${remote//"apps/stack/scripts/build/remote_runtime_build.mjs"/"$RUNTIME_CONTROLLER"}',
     '  eval "$remote" ;;',
     ' *) eval "$remote" ;;',
     'esac', '',
-  ].join('\n'));
+  ].join('\n'), { rawTransport });
   fixture.invocation.env = { ...fixture.invocation.env, STARVED_SAMPLE: workers.starved.sample, ROOMY_SAMPLE: workers.roomy.sample,
     STARVED_GO_ROOT: workers.starved.goRoot, ROOMY_GO_ROOT: workers.roomy.goRoot,
     STARVED_NATIVE: workers.starved.launcher, ROOMY_NATIVE: workers.roomy.launcher,
@@ -946,6 +946,35 @@ process.exitCode = 37;`);
   assert.equal(rows[0].sampleCount, before.sampleCount + 1, 'the remote payload has one admission');
   await waitForRuntime(async () => (await worker.brokerStatus()).activeCount === 0, () => result.stderr);
   assert.equal((await worker.brokerStatus()).sampleCount, before.sampleCount + 2, 'payload exit releases the same slot');
+});
+
+test('native worker grants use the original arrival before running the payload', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  await waitForRuntime(async () => (await worker.brokerStatus()).activeCount === 0, () => 'fixture pressure slot was not released');
+  const checkout = resolve(worker.launcher, '../../../..');
+  await writeFile(join(checkout, 'focused.test.mjs'), "process.stdout.write('payload ran\\n');\n");
+  const provenance = join(worker.admissionRoot, 'dev-target-command-load-native', 'provenance.jsonl');
+  const validationGrants = async () => (await readFile(provenance, 'utf8')).trim().split('\n')
+    .map(line => JSON.parse(line)).filter(row => row.phase === 'admitted' && row.className === 'validation');
+  let priorGrants = (await validationGrants()).length;
+  const originalArrival = Date.now() - 3_600_000;
+  for (const [options, arrivedAt] of [[['--queue-first'], originalArrival], [[], originalArrival + 1000]]) {
+    const inherited = options.length > 0;
+    const remoteOptions = inherited ? options : [`--env=HAPPIER_COMMIT_GATE_ARRIVED_AT=${arrivedAt}`];
+    const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', ...remoteOptions,
+      '--', 'node', '--test', 'focused.test.mjs'], {
+      ...fixture.invocation,
+      env: { ...fixture.invocation.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(originalArrival) },
+    });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.match(result.stdout, /payload ran/);
+    const grants = await validationGrants();
+    priorGrants += 1;
+    assert.equal(grants.length, priorGrants, 'every routed payload acquires exactly one broker slot');
+    assert.equal(grants.at(-1).enqueuedAt, arrivedAt, 'the broker should record the original arrival for this grant');
+  }
 });
 
 async function isolatedRoutingController(fixture) {

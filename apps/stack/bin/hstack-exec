@@ -426,7 +426,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
       --projects=*) heavyweight_admission_projects=${1#--projects=} ;;
       # The worker client gets the authored command identity and the same
       # validation inputs used for workspace preparation.
-      --identity-arg=*|--identity-cwd=*|--judged-trees=*|--judged-file=*|--judged-files-file=*|--component-relative-dir=*|--validation-kind=*|--preparation-scope=*|--repo-dir=*|--required-tools=*)
+      --arrived-at=*|--identity-arg=*|--identity-cwd=*|--judged-trees=*|--judged-file=*|--judged-files-file=*|--component-relative-dir=*|--validation-kind=*|--preparation-scope=*|--repo-dir=*|--required-tools=*)
         if [ "${1%%=*}" = --required-tools ]; then
           policy_requiredTools=$heavyweight_declared_tools
           native_add_required_tools "${1#--required-tools=}" || exit $?
@@ -924,6 +924,7 @@ explicit_remote_vitest_environment=0
 explicit_relative_cwd=
 explicit_relative_cwd_set=0
 queue_first_option=
+admission_arrived_at=${HAPPIER_COMMIT_GATE_ARRIVED_AT-}
 # Resolve cwd against the chosen repository on whichever host is selected.
 # Restart transport retains these validated options across control/host hops.
 while [ "$#" -gt 0 ]; do
@@ -961,6 +962,9 @@ while [ "$#" -gt 0 ]; do
       remote_env_assignment=" export $remote_env_key=$(quote_remote "$remote_env_value");"
       explicit_remote_environment="$explicit_remote_environment$remote_env_assignment"
       case "$remote_env_key" in
+        HAPPIER_COMMIT_GATE_ARRIVED_AT)
+          admission_arrived_at=$remote_env_value
+          ;;
         HAPPIER_STACK_SKIP_REFRESH_DEPS|HAPPIER_STACK_DISABLE_REFRESH_DEPS)
           explicit_remote_dependency_environment="$explicit_remote_dependency_environment$remote_env_assignment"
           ;;
@@ -2894,7 +2898,10 @@ if [ "$heavyweight_admission_required" -eq 1 ] && [ "${policy_selfPublisher-0}" 
   # The same native launcher owns local and target admission. The target's
   # POSIX account home is machine-local rather than target-config-local, so
   # independently routed jobs contend even when their CLI homes differ.
-  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo"); $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$admission_identity_options$remote_validation_preparation_options --"
+  # A carried arrival belongs to the broker request, before the payload gets its environment.
+  arrival_option=
+  [ -z "$admission_arrived_at" ] || arrival_option=" $(quote_remote "--arrived-at=$admission_arrived_at")"
+  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo"); $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$arrival_option$admission_identity_options$remote_validation_preparation_options --"
   if [ -n "$remote_workspace_lock_argument" ]; then
     heavyweight_admission_prefix="${heavyweight_admission_prefix% --}$remote_workspace_lock_argument --"
   fi

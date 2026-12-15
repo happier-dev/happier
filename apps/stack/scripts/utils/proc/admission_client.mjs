@@ -822,10 +822,12 @@ function applyWorkerLimitToArgs(command, args, env) {
   return bounded;
 }
 
-export async function runAdmissionCommand({ command, args = [], authoredArgs, validationPreparation, ...options } = {}) {
+export async function runAdmissionCommand({ command, args = [], authoredArgs, validationPreparation, arrivedAt, ...options } = {}) {
   // This command's first arrival also covers its native preparation and readmission.
   const runEnv = options.env ?? process.env;
-  if (!runEnv.HAPPIER_COMMIT_GATE_ARRIVED_AT) options.env = { ...runEnv, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(Date.now()) };
+  if (arrivedAt !== undefined || !runEnv.HAPPIER_COMMIT_GATE_ARRIVED_AT) {
+    options.env = { ...runEnv, HAPPIER_COMMIT_GATE_ARRIVED_AT: arrivedAt ?? String(Date.now()) };
+  }
   let payloadStarted = false;
   let payloadStartedAt;
   try {
@@ -989,6 +991,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     selectedFiles,
     repoDir, locks: JSON.parse(value('workspace-locks') ?? '[]'),
     noWait: options.includes('--no-wait'), queueFirst: options.includes('--queue-first'),
+    arrivedAt: value('arrived-at'),
     requireInherited: options.includes('--require-inherited'),
     failureId: value('failure-id'), command: argv[delimiter + 1], args: argv.slice(delimiter + 2),
     ...(identityArgs.length ? { authoredArgs: identityArgs } : {}) });
