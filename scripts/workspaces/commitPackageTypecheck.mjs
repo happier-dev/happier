@@ -1333,7 +1333,8 @@ export async function queueCommitGateReport({ repo, env = process.env, commit })
 function rollingGreenWorkspaces(lines, history) {
   const greens = new Map();
   for (const line of lines) {
-    const row = / ROLLING-(\S+) scope=\S+ base=\S+ head=(\S+) packages=(\S+)/u.exec(line);
+    const row = / ROLLING-(\S+) scope=\S+ base=\S+ head=(\S+) packages=(\S+)/u.exec(line)
+      ?? / ROLLING-HEAD status=(GREEN) base=\S+ head=(\S+) greenPackages=(\S+)/u.exec(line);
     if (!row || !history.has(row[2])) continue;
     const explicit = / greenPackages=(\S+)/u.exec(line)?.[1];
     const dirs = explicit ?? (row[1] === 'ok' && !/ (?:unavailable|incomplete)=[^-\s]/u.test(line) ? row[3] : '-');
@@ -4416,7 +4417,11 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             }, Math.max(0, next - now()));
           }
         };
+        // A green comparison may still carry baseline diagnostics. Only a
+        // clean workspace can stand in for its outstanding exact reports.
+        const greenPackages = [];
         const onAccepted = (scope, accepted) => {
+          for (const { dir, diagnostics } of accepted) if (!diagnostics.length) greenPackages.push(dir);
           const fresh = accepted.filter(({ dir }) => completed.get(dir)?.head !== revision);
           if (!fresh.length) return;
           for (const { dir } of fresh) completed.set(dir, { head: revision, at: now() });
@@ -4478,7 +4483,8 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           if (verdict === 'GREEN' && verified !== attempted) {
             git(['update-ref', '-m', 'rolling HEAD compiler verdict', VERIFIED_ROLLING_REF, attempted, verified || '0'.repeat(attempted.length)]);
           }
-          append(`${result} diagnosticBase=${diagnosticBase}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}${dependencies.length ? ` dependencies=${JSON.stringify(dependencies)}` : ''}`);
+          const coverage = verdict === 'GREEN' ? ` greenPackages=${greenPackages.sort().join(',') || '-'}` : '';
+          append(`${result}${coverage} diagnosticBase=${diagnosticBase}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}${dependencies.length ? ` dependencies=${JSON.stringify(dependencies)}` : ''}`);
           if (verdict === 'GREEN' && readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))) {
             try { await runNextCommitGateReport({ repo, env, pruneOnly: true, log }); }
             catch (error) { log(`[rolling-head-typecheck] gate report prune unavailable: ${error.message}`); }

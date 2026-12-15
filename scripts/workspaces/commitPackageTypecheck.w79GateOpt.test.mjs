@@ -347,17 +347,22 @@ test('W77 C3: kickRollingHeadTypecheck omits redundant --rolling-prune-reports s
     syncBuiltinESMExports();
   }
 
-  // Verify in-process pruning on green rolling batch when an exact request is covered.
-  const base = git('rev-parse', 'HEAD');
+  // Only the real batch may provide coverage. An earlier RED must leave the request pending.
+  const dirty = await commit('packages/unrelated/src/index.ts', 'export const v: number = "broken";\n');
+  await queueCommitGateReport({ repo, env, commit: dirty });
   const head = await commit('packages/protocol/src/index.ts', 'export const v = 99;\n');
   await queueCommitGateReport({ repo, env, commit: head });
-  writeFileSync(join(state, 'verdicts.log'),
-    `2026-12-10T00:00:00Z ROLLING-ok scope=packages base=${base} head=${head} packages=packages/protocol new=0 0.5s\n`);
-  const status = await runRollingHeadBatches({
-    repo, env, log: () => {}, post: () => {}, follow: false,
-    remoteForScope: () => async (treeId, dirs) => new Map(dirs.map(dir => [dir, []])),
-  });
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const remoteForScope = () => async (treeId, dirs) => new Map(dirs.map(dir => [dir,
+    dir === 'packages/unrelated' || (treeId === tree && dir === 'packages/protocol')
+      ? [{ file: `${dir}/src/index.ts`, line: 1, column: 14, code: 2322, text: 'invalid assignment' }] : []]));
+  const options = { repo, env, log: () => {}, post: () => {}, follow: false, remoteForScope };
+  const red = await runRollingHeadBatches(options);
+  assert.equal(red, 10);
+  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `exact ${dirty}\nexact ${head}\n`);
+  await commit('packages/protocol/src/index.ts', 'export const v = 100;\n');
+  const status = await runRollingHeadBatches(options);
   assert.equal(status, 0);
-  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '',
-    'green rolling batch should prune covered exact requests in-process');
+  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `exact ${dirty}\n`,
+    'a relative green batch covers only workspaces without existing diagnostics');
 });
