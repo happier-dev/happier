@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, openSync, readSync, closeSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, openSync, readSync, closeSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 
@@ -52,6 +52,7 @@ export function resolveClaudeSubagentJsonlPath(params: Readonly<{
   claudeSessionId: string;
   agentId: string;
   sidechainId?: string | undefined;
+  metadataIndex?: ClaudeSubagentMetadataIndex;
 }>): string | null {
   const sanitizedSessionId = String(params.claudeSessionId ?? '').trim();
   if (!sanitizedSessionId) return null;
@@ -60,7 +61,7 @@ export function resolveClaudeSubagentJsonlPath(params: Readonly<{
   const subagentsDir = join(params.projectDir, sanitizedSessionId, 'subagents');
   const sidechainId = readNonBlankOpaqueIdentifier(params.sidechainId) ?? '';
   if (sidechainId) {
-    const fromMeta = resolveJsonlPathFromToolUseMetadata(subagentsDir, sidechainId);
+    const fromMeta = (params.metadataIndex ?? new ClaudeSubagentMetadataIndex()).resolve(subagentsDir, sidechainId);
     if (fromMeta) return fromMeta;
   }
 
@@ -112,29 +113,66 @@ export function resolveClaudeSubagentJsonlPath(params: Readonly<{
   return null;
 }
 
-function resolveJsonlPathFromToolUseMetadata(subagentsDir: string, sidechainId: string): string | null {
-  let entries: string[] = [];
+type MetadataEntry = Readonly<{ version: string; toolUseId: string | null }>;
+
+function readMetadataToolUseId(contents: string): string | null {
   try {
-    entries = readdirSync(subagentsDir);
+    const parsed: unknown = JSON.parse(contents);
+    return parsed && typeof parsed === 'object' && 'toolUseId' in parsed
+      ? readNonBlankOpaqueIdentifier(parsed.toolUseId)
+      : null;
   } catch {
+    // A provider write may be incomplete. The next changed version gets parsed again.
     return null;
   }
+}
 
-  for (const fileName of entries) {
-    if (!fileName.startsWith('agent-') || !fileName.endsWith('.meta.json')) continue;
-    const metaPath = join(subagentsDir, fileName);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(metaPath, 'utf8'));
-    } catch {
-      continue;
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-    const toolUseId = (parsed as Record<string, unknown>).toolUseId;
-    if (readNonBlankOpaqueIdentifier(toolUseId) !== sidechainId) continue;
+/** One collector owns the last observed file versions. Lookups share a scan only within a synchronous batch. */
+export class ClaudeSubagentMetadataIndex {
+  private files = new Map<string, MetadataEntry>();
+  private current: { directory: string; paths: Map<string, string> } | undefined;
 
-    const jsonlPath = join(subagentsDir, fileName.replace(/\.meta\.json$/, '.jsonl'));
-    return existsSync(jsonlPath) ? jsonlPath : null;
+  beginBatch(): void {
+    this.current = undefined;
   }
-  return null;
+
+  resolve(directory: string, sidechainId: string): string | null {
+    if (this.current?.directory !== directory) {
+      this.current = { directory, paths: this.scan(directory) };
+    }
+    const path = this.current.paths.get(sidechainId);
+    return path && existsSync(path) ? path : null;
+  }
+
+  private scan(directory: string): Map<string, string> {
+    const paths = new Map<string, string>();
+    const previous = this.files;
+    this.files = new Map();
+    let entries: string[];
+    try {
+      entries = readdirSync(directory);
+    } catch {
+      return paths;
+    }
+    for (const name of entries) {
+      if (!name.startsWith('agent-') || !name.endsWith('.meta.json')) continue;
+      const path = join(directory, name);
+      try {
+        const stat = statSync(path, { bigint: true });
+        const version = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+        const prior = previous.get(path);
+        const entry = prior?.version === version
+          ? prior
+          : { version, toolUseId: readMetadataToolUseId(readFileSync(path, 'utf8')) };
+        this.files.set(path, entry);
+        // Keep the first match in directory order, even while its transcript is missing.
+        if (entry.toolUseId && !paths.has(entry.toolUseId)) {
+          paths.set(entry.toolUseId, path.replace(/\.meta\.json$/, '.jsonl'));
+        }
+      } catch {
+        // A missing/unreadable file has no reusable result. Retry on the next batch.
+      }
+    }
+    return paths;
+  }
 }

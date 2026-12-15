@@ -396,7 +396,7 @@ export async function createSessionScanner(opts: {
                 logger.debug('[SESSION_SCANNER] onMessage callback threw (sidechain import):', err);
             }
         },
-        resolveJsonlPathForAgentId: ({ agentId, sidechainId, claudeSessionId }) => {
+        resolveJsonlPathForAgentId: ({ agentId, sidechainId, claudeSessionId, metadataIndex }) => {
             if (!claudeSessionId) return null;
             const sanitized = String(agentId ?? '').trim();
             return resolveClaudeSubagentJsonlPath({
@@ -404,6 +404,7 @@ export async function createSessionScanner(opts: {
                 claudeSessionId,
                 agentId: sanitized,
                 sidechainId,
+                metadataIndex,
             });
         },
     });

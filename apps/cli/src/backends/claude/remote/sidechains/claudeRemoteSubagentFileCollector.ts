@@ -1,3 +1,4 @@
+import { ClaudeSubagentMetadataIndex } from './resolveClaudeSubagentJsonlPath';
 import type { SDKAssistantMessage, SDKMessage, SDKUserMessage } from '@/backends/claude/sdk';
 import type { RawJSONLines } from '@/backends/claude/types';
 import { configuration } from '@/configuration';
@@ -42,6 +43,7 @@ export type ClaudeRemoteSubagentFileActivity = Readonly<{
 }>;
 
 type ResolveJsonlPathForAgentId = (params: {
+  metadataIndex: ClaudeSubagentMetadataIndex;
   agentId: string;
   sidechainId: string;
   claudeSessionId: string | null;
@@ -83,6 +85,7 @@ type PendingRegistration = {
 };
 
 export class ClaudeRemoteSubagentFileCollector {
+  private readonly metadataIndex = new ClaudeSubagentMetadataIndex();
   private readonly emitImported: EmitImported;
   private readonly watchFile: WatchFile;
   private readonly resolveJsonlPathForAgentId: ResolveJsonlPathForAgentId | null;
@@ -113,6 +116,7 @@ export class ClaudeRemoteSubagentFileCollector {
   }
 
   observe(message: SDKMessage): void {
+    this.metadataIndex.beginBatch();
     this.observeClaudeSessionId(message);
     if ((message as any)?.type === 'assistant') {
       this.observeAssistantToolUses(message as SDKAssistantMessage);
@@ -140,6 +144,7 @@ export class ClaudeRemoteSubagentFileCollector {
       // Ensure we don't miss an initial import in the same tick as Task tool_result observation.
       await Promise.allSettled([...this.pendingRegistrations]);
     }
+    this.metadataIndex.beginBatch();
     this.flushPendingRegistrations();
     if (this.pendingRegistrations.size > 0) {
       await Promise.allSettled([...this.pendingRegistrations]);
@@ -153,6 +158,7 @@ export class ClaudeRemoteSubagentFileCollector {
     const content = (message as any)?.message?.content;
     if (!Array.isArray(content)) return;
 
+    let addedPending = false;
     for (const item of content) {
       if (!item || typeof item !== 'object') continue;
       if ((item as any).type !== 'tool_use') continue;
@@ -182,9 +188,10 @@ export class ClaudeRemoteSubagentFileCollector {
           }),
           markCompletedAfterRegister: false,
         });
-        this.flushPendingRegistrations();
+        addedPending = true;
       }
     }
+    if (addedPending) this.flushPendingRegistrations();
   }
 
   private observeUserToolResults(message: SDKUserMessage): void {
@@ -237,7 +244,7 @@ export class ClaudeRemoteSubagentFileCollector {
         (() => {
           if (!this.resolveJsonlPathForAgentId) return null;
           const claudeSessionId = this.resolveClaudeSessionId(message);
-          return this.resolveJsonlPathForAgentId({ agentId, sidechainId: toolUseId, claudeSessionId });
+          return this.resolveJsonlPathForAgentId({ agentId, sidechainId: toolUseId, claudeSessionId, metadataIndex: this.metadataIndex });
         })();
       const shouldMarkCompleted = shouldMarkSidechainCompletedAfterToolResult({ toolName, toolUseResult });
 
@@ -562,6 +569,7 @@ export class ClaudeRemoteSubagentFileCollector {
       }
 
       const outputFilePath = this.resolveJsonlPathForAgentId({
+        metadataIndex: this.metadataIndex,
         agentId: pending.agentId,
         sidechainId: pending.sidechainId,
         claudeSessionId,
