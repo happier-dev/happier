@@ -190,6 +190,15 @@ export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
       || (project.authoredProject && original !== resolve(cwd, project.authoredProject))
       ? dirname(original) : resolveTypecheckCacheDirectory(dirname(original));
     const target = resolve(cache, `source-${basename(original)}`);
+    // Both inherited and inferred snapshots can land in a package's dist,
+    // changing the runtime identity seen by dependents after a source check.
+    const snapshot = options.noEmit && ts.getTsBuildInfoEmitOutputFilePath({
+      ...options, ...compilerOptions, configFilePath: target,
+    });
+    if (snapshot && [...sources.packageRoots.values()].some(root =>
+      isPackageBuildDistOutputTarget(relative(root, snapshot).replaceAll('\\', '/')))) {
+      compilerOptions.tsBuildInfoFile = `${target}.tsbuildinfo`;
+    }
     preparedProjects.set(original, { project, target, config: {
       extends: original,
       compilerOptions,

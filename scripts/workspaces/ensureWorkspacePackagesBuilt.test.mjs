@@ -3880,7 +3880,7 @@ test('continuing concurrent source edits publish the newest completed capture an
   assert.equal(existsSync(recordPath), true);
 });
 
-test('a recorded build remains valid after source edits but not after a dependency output changes', async (t) => {
+test('a recorded build survives dependency source checks but not a dependency output change', async (t) => {
   const repoRoot = mkdtempSync(join(tmpdir(), 'happier-workspace-built-dependencies-'));
   t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
   writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['packages/*', 'apps/*'] });
@@ -3910,6 +3910,24 @@ test('a recorded build remains valid after source edits but not after a dependen
   writeFileSync(join(parent, 'src', 'index.ts'), 'export const value = 2;\n');
   const input = { dependencyDirs: [leaf], monorepoRoot: repoRoot };
   assert.equal(isWorkspacePackageOutputValid(parent, input), true);
+  // Rolling checks inherit the package build's incremental settings. A
+  // compiler snapshot must never become part of the published dependency.
+  const { prepareWorkspaceSourceTypecheckProjects } = await import('./workspaceSourceTypecheck.mjs');
+  const env = buildNativeAdmissionFixtureEnv();
+  const admission = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: repoRoot }) : null;
+  for (const explicit of [false, true]) {
+    const project = join(leaf, explicit ? 'tsconfig.json' : 'tsconfig.implicit.json');
+    writeFileSync(project, JSON.stringify({ compilerOptions: { types: [], target: 'ES2022', rootDir: 'src', outDir: 'dist',
+      ...(explicit ? { incremental: true, tsBuildInfoFile: 'dist/.tsbuildinfo' } : {}) }, files: ['src/index.ts'] }));
+    const check = { project, args: ['--noEmit', ...(explicit ? [] : ['--incremental']), '-p', project] };
+    assert.deepEqual(await prepareWorkspaceSourceTypecheckProjects([check], leaf), []);
+    const invocation = resolveTypeScriptCliInvocation({ args: check.args, workspaceDir: leaf, env });
+    await promisify(execFile)(admission?.launcher ?? invocation.command,
+      [...invocation.argsPrefix, ...check.args, ...(invocation.argsSuffix ?? [])], { cwd: leaf, env });
+    assert.equal(isWorkspacePackageOutputValid(parent, input), true, `checking ${project} invalidated its dependent`);
+    const { tsBuildInfoFile } = JSON.parse(readFileSync(check.project, 'utf8')).compilerOptions;
+    assert.ok(statSync(tsBuildInfoFile + invocation.cacheSuffix).size > 0, 'the source check still keeps incremental state');
+  }
   writeFileSync(join(leaf, 'dist', 'index.js'), 'export const value = 3;\n');
   assert.equal(isWorkspacePackageOutputValid(parent, input), false);
 });
