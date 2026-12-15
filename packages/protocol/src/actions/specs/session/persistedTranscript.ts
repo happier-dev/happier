@@ -305,7 +305,7 @@ function createPersistedTranscriptActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'transcript.unfollow', executionPlacement: 'session', approval: {result: 'none'},
+    id: 'transcript.unfollow', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     title: 'Unfollow session transcript',
     description: 'Release a retained transcript follow lease.',
     safety: 'safe',

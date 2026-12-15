@@ -9199,8 +9199,9 @@ describe("pendingMessageService (shared sessions)", () => {
                                     payload: appSend ? envelope : { v: 1, machineId, envelope, ...agentOrigin },
                                 });
                                 if (sender === "signed-automation") {
-                                    expect(issued.statusCode, issued.body).toBe(403);
-                                    expect(issued.json()).toMatchObject({ code: "machine_reach_denied" });
+                                    // An app sign-in lowered to automation runs no Agent on a Machine, so no Machine limit applies (blocker 45).
+                                    expect(issued.statusCode, issued.body).toBe(200);
+                                    expect(authorization).toBeDefined();
                                     return;
                                 }
                                 if (sender === "signed-other-person") {

@@ -6,8 +6,8 @@ import { resolveMachineRpcRoutePolicy, resolveMachineRpcExternalActionEffectV1 }
 
 describe('plugin transport authority', () => {
   it('keeps capture discovery read-only and contributed execution behind authenticated ingress', () => {
-    expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_PLUGIN_UI_CAPTURE_SOURCE_READ)).toEqual({ rpcClassification: 'internal_only' });
-    expect(resolveMachineRpcGovernance(RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE)).toEqual({ rpcClassification: 'internal_only' });
+    expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_PLUGIN_UI_CAPTURE_SOURCE_READ)).toEqual({ rpcClassification: 'internal_only', agentMachineReach: 'drive' });
+    expect(resolveMachineRpcGovernance(RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE)).toEqual({ rpcClassification: 'internal_only', agentMachineReach: 'drive' });
     expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_PLUGIN_UI_CAPTURE_SOURCE_READ)).toMatchObject({
       routeClass: 'direct_ephemeral', rpcClassification: 'internal_only',
       scope: { accountRequired: true, machineRequired: true, serverRequired: false },
@@ -23,7 +23,7 @@ describe('plugin transport authority', () => {
   it('requires exact Session authority for catalog invalidation and native CLI attachment', () => {
     for (const method of [SESSION_RPC_METHODS.SESSION_PLUGIN_CATALOG_INVALIDATE_V1,
       SESSION_RPC_METHODS.SESSION_PROVIDER_CLI_ATTACH_PREPARE]) {
-      expect(resolveMachineRpcGovernance(method)).toEqual({ rpcClassification: 'internal_only' });
+      expect(resolveMachineRpcGovernance(method)).toEqual({ rpcClassification: 'internal_only', agentMachineReach: 'drive' });
       expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required', serverRequiredReason: 'auth', rpcClassification: 'internal_only',
         scope: { accountRequired: true, machineRequired: true, serverRequired: true },

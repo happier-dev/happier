@@ -75,6 +75,7 @@ import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { db, initDbPostgres } from '@/storage/db';
 import { createDbMaintenanceClient } from '@/storage/prisma';
 import { readDatabaseTransactionConfigFromEnv } from '@/config/databaseTransactions';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -908,7 +909,10 @@ describe('composed CLI managed Action origination', () => {
         const invocationContext = () => ({ surface: 'cli' as const,
             authority: signer === 'account' ? 'present_user' as const : 'account_automation' as const, actionRequestId: crypto.randomUUID(),
             ...(signer === 'explicit' ? { externalActionTarget: { kind: 'machine' as const, machineId: selected.controller.machineId } } : {}) });
-        const sender = () => createCliActionExecutorFromCredentials({ credentials: signer === 'account' ? accountCredentials : terminalCredentials, serverId: homeId,
+        const senderCredentials = signer === 'explicit'
+            ? { ...accountCredentials, token: await createMachineTerminalTokenForTests({ accountId: selected.account.id, machineId: selected.controller.machineId }) }
+            : signer === 'account' ? accountCredentials : terminalCredentials;
+        const sender = () => createCliActionExecutorFromCredentials({ credentials: senderCredentials, serverId: homeId,
             serverIdentityId: homeId, serverApiUrl: serverUrl, actionsSettingsProvider: policy, happyHomeDir: accountHome });
         try {
             const unsigned = await instance.inject({ method: 'POST', url: '/v1/machines/managed/controller/report-resize',
@@ -2804,7 +2808,7 @@ describe('composed CLI managed Action origination', () => {
         await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: member.account.id,
             accessLevel: 'admin', createdByAccountId: owner.account.id } });
         const credentials = { token: member.token, credentialProvenance: 'stored_session' as const, encryption: null };
-        const terminalToken = await auth.createToken(member.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const terminalToken = await createMachineTerminalTokenForTests({ accountId: member.account.id, machineId: member.controller.machineId });
         const ownerCredentials = { ...credentials, token: owner.token };
         const serverHttpBaseUrl = 'http://managed-seam.test';
         const actionId = 'machines.agents.install';
@@ -2894,7 +2898,7 @@ describe('composed CLI managed Action origination', () => {
     }) => {
         const selected = await fixture(true, 'e2ee');
         const requester = await fixture(true, 'e2ee');
-        const requesterToken = await auth.createToken(requester.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const requesterToken = await createMachineTerminalTokenForTests({ accountId: requester.account.id, machineId: requester.controller.machineId });
         const dataKey = tweetnacl.randomBytes(32);
         const custodianKey = selected.account.contentPublicKey!;
         const recipientKey = requester.account.contentPublicKey!;

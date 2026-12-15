@@ -31,6 +31,7 @@ import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, DESKTOP_UI_ACTION_CLIENT_RPC_
 import { mountedRenderMethodV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { createSha256SecretDigest } from "@/app/auth/secretDigest";
 import { auth } from "@/app/auth/auth";
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import type { MachineAdmissionFacts } from '@/app/machines/machineAccess';
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { computeExternalActionSocketRpcRequestDigestV1, ExternalActionExecutionAuthorizationV1Schema } from "@happier-dev/protocol/actions";
@@ -478,14 +479,18 @@ describe("registerSocketRpcHandlers", () => {
             expect(effect).not.toHaveBeenCalled();
         });
 
-        it('uses admitted terminal identity until disconnect and preserves the socket ceiling (B4)', async () => {
+        it('delivers a present-user decision to a terminal origin until disconnect and preserves the socket ceiling (B4)', async () => {
             accountFindUniqueMock.mockResolvedValue({ status: 'active', tokenEpoch: 3 });
-            const token = await auth.createToken('user-1', undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+            const token = await auth.createToken('user-1', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const admitted = await auth.verifyTokenForRoute(token);
+            if (!admitted) throw new Error('Expected the deciding Account to sign in');
             const effect = vi.fn(async () => ({ ok: true }));
-            const target = { id: 'live-cli-origin', data: receiverData, timeout: () => ({ emitWithAck: effect }) };
+            const target = { id: 'live-cli-origin', data: { ...receiverData, authTokenKind: 'terminal', authAuthority: AUTH_TOKEN_KIND_AUTHORITIES.terminal },
+                timeout: () => ({ emitWithAck: effect }) };
             const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
             const handshake: { auth: { token: string; authorityCeiling?: 'account_automation' } } = { auth: { token } };
-            const socket = createFakeSocket({ id: 'terminal-decider', data: { ...receiverData, authTokenKind: 'terminal' }, handshake });
+            const socket = createFakeSocket({ id: 'account-decider', data: { ...receiverData, userId: admitted.userId,
+                tokenEpoch: admitted.tokenEpoch, authTokenKind: admitted.authTokenKind, authAuthority: admitted.authority }, handshake });
             registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
             const allowed = vi.fn();
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, allowed);
@@ -1838,9 +1843,13 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const target = { id: "machine-daemon", data: { clientType: "machine-scoped", machineId: "machine-1" },
             timeout: () => ({ emitWithAck: effect }) };
         const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
-        for (const authority of ["account_automation", "present_user"] as const) {
-            const socket = createFakeSocket({ id: `terminal-${authority}`,
-                data: { clientType: "user-scoped", authTokenKind: "terminal", authAuthority: authority } });
+        for (const [kind, authority] of [
+            ["terminal", AUTH_TOKEN_KIND_AUTHORITIES.terminal],
+            ["account", "account_automation"],
+            ["account", AUTH_TOKEN_KIND_AUTHORITIES.account],
+        ] as const) {
+            const socket = createFakeSocket({ id: `${kind}-${authority}`,
+                data: { clientType: "user-scoped", authTokenKind: kind, authAuthority: authority } });
             registerSocketRpcHandlers({ userId: "user-1", socket: socket as unknown as Socket, io });
             const ack = vi.fn();
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {

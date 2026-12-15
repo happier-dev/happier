@@ -77,6 +77,8 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     } as const satisfies Record<RoleActionIdV1, readonly [title: string, summary: string]>)[id];
     return {
       id, executionPlacement: id.startsWith('session.') ? 'session' : 'account',
+      // Session notes are Home's record; roles change what the Session's Agent does, so they stay covered.
+      ...(id === 'session.notes.set' ? { agentMachineReach: 'outside' as const } : {}),
       approval: { result: 'required' }, title: copy[0], safety: accountMutation ? 'danger' : 'safe',
       ...(id === 'roles.delete' || id === 'roles.override.reset' ? { irreversible: true as const } : {}),
       ...(id.startsWith('session.') ? { sessionTarget: { field: 'sessionId', cardinality: 'one' as const } } : {}),

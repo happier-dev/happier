@@ -99,9 +99,8 @@ import {
 import { db } from "@/storage/db";
 import { readMachineAdmissionFactsInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx } from "@/app/machines/machineAccess";
 import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
-import { hasAgentMachineDriveActionV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { isAgentMachineDriveRpcMethodV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { isPrivateSessionSpawnRpcMethodV1, resolveMachineRpcGovernance } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isMachineOperationSupportedForRequester, isRetainedMachineOperationRequest, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { readMachineDevcontainerWorkspaceSyncRouteInTx } from "@/app/machines/managed/managedRows";
 import { recoverMachineAccessLossCustody } from '@/app/machines/machineAccessCustody';
@@ -2486,10 +2485,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     callback?.(buildForbiddenRpcResponse()); return;
                 }
                 const rpcMethod = method.slice(method.indexOf(':') + 1);
-                const action = resolveMachineRpcGovernance(rpcMethod).actionSpecId;
-                const drivesMachine = isPrivateSessionSpawnRpcMethodV1(rpcMethod)
-                    || (action && (isAgentStartActionV1(action) || hasAgentMachineDriveActionV1(action)));
-                const driveCallerMachineId = !verifiedExternalAction && drivesMachine
+                const driveCallerMachineId = !verifiedExternalAction && isAgentMachineDriveRpcMethodV1(rpcMethod)
                     ? readMachineDriveCallerId(readSocketData(params.socket)) : undefined;
                 const requester: MachineOperationRequesterContext = { callerAuthority: requestAuthentication.authority,
                     sessionActionOrigin, ...(verifiedExternalAction ? { executionBinding: verifiedExternalAction.binding } : {}) };

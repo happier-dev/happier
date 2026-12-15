@@ -23,6 +23,14 @@ export type RuntimeActionSpecFamily = Readonly<{
   descriptions?: RuntimeActionSpecTextMap;
   /** Agent-only call instructions (ActionSpec `prompting.agentGuidance`); descriptions stay readable by people. */
   agentGuidance?: RuntimeActionSpecTextMap;
+  /**
+   * The Agent Machine limit (ActionSpec `agentMachineReach`). `readsShowMachine` covers every read in this family,
+   * because each shows another Machine's screen, browser or device; `exceptions` declares single Actions.
+   */
+  agentMachineReach?: Readonly<{
+    readsShowMachine?: true;
+    exceptions?: Readonly<Partial<Record<RuntimeActionIdV1, NonNullable<PreNormalizedActionSpec['agentMachineReach']>>>>;
+  }>;
   /** Canonical per-id schema rows for public/runtime projections. */
   inputSchemas?: RuntimeActionSchemaMap;
   outputSchemas?: RuntimeActionSchemaMap;

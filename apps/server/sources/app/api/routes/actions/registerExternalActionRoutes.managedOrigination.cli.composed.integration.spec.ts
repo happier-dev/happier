@@ -73,6 +73,7 @@ import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { db, isPrismaErrorCode } from '@/storage/db';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
@@ -495,11 +496,7 @@ describe('ordinary Account managed Action origination', () => {
                 kind, authority: 'present_user',
             });
         }
-        const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: selected.account.id, kind: 'terminal' }));
-        await db.machine.update({ where: { id: selected.controller.machineId }, data: { signInId } });
-        return auth.createToken(selected.account.id, undefined, { signIn: { existing: signInId },
-            kind: 'terminal', authority: 'account_automation',
-        });
+        return createMachineTerminalTokenForTests({ accountId: selected.account.id, machineId: selected.controller.machineId });
     }
 
     it.each([
@@ -1992,7 +1989,7 @@ describe('ordinary Account managed Action origination', () => {
         const created = await admitManagedAcquire({ custodianAccountId: custodian.account.id, requesterAccountId: creator.account.id,
             authentication: { authenticationAuthority: 'present_user' }, requestEnvelopeDigest: 'sponsored-admission',
             input: { input: custodian.input, requestId: crypto.randomUUID(), continuationPresent: false } });
-        const token = await auth.createToken(custodian.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const token = await issueActionToken(custodian, 'terminal');
         const headers = { authorization: `Bearer ${token}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
         const envelope = { v: 1 as const, requestId: crypto.randomUUID(),
             target: { kind: 'machine' as const, machineId: custodian.controller.machineId },

@@ -424,7 +424,7 @@ it.each(['cold', 'retained'] as const)('routes the installed Workflow preview Cr
             execution: { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' },
         }));
     });
-    const token = await auth.createToken(server.accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+    const token = publisher.token;
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain', ctx: null,
         serverId: server.homeId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
         externalActionMachineRequestPrivateKey: publisher.keys.secretKey,

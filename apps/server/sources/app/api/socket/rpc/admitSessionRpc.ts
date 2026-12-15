@@ -2,7 +2,7 @@ import type { Server } from 'socket.io';
 import type { SocketRpcSessionWriteClassificationV1 } from '@happier-dev/protocol/socketRpc';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
-import { hasAgentMachineDriveActionV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { hasAgentMachineDriveActionV1, isAgentMachineDriveRpcMethodV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import type { VerifiedApiTokenPrincipal } from '@/app/auth/auth';
@@ -81,8 +81,10 @@ export async function admitSessionRpc(input: Readonly<{
         if (!tokenAdmission.ok) return { status: 'unavailable' };
     }
     const { driveCallerMachineId } = input;
-    const needsMachineDriveCheck = !input.verifiedExternalAction && driveCallerMachineId !== undefined && rule.actionId !== undefined
-        && (isAgentStartActionV1(rule.actionId) || hasAgentMachineDriveActionV1(rule.actionId));
+    // The row's Action decides; a method without one carries its own fact.
+    const needsMachineDriveCheck = !input.verifiedExternalAction && driveCallerMachineId !== undefined
+        && (rule.actionId === undefined ? isAgentMachineDriveRpcMethodV1(rule.method)
+            : isAgentStartActionV1(rule.actionId) || hasAgentMachineDriveActionV1(rule.actionId));
     const readMachineDriveRefusal = () => readSessionMachineDriveRefusalInTx(db, {
         accountId: input.actorAccountId, sessionId, callerMachineId: driveCallerMachineId!,
         resolveCurrentSessionMachine: target => (

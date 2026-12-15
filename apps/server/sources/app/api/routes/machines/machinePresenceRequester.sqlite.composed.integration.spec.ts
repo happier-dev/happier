@@ -19,6 +19,8 @@ import { registerAccountSettingsRoutes } from '@/app/api/routes/account/register
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
+import { createTrustedMachineInstallation } from '@/testkit/pluginInstallationPublisherTestkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { registerMachineAccessRoutes } from './machineAccessRoutes';
@@ -58,9 +60,16 @@ it.each([
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
     }
     const ownerCredentials = { token: await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null };
-    const requesterCredentials = { token: await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" },
-        kind, authority: kind === 'account' ? 'present_user' : 'account_automation',
-    }), encryption: null };
+    let requesterToken: string;
+    if (kind === 'terminal') {
+        const callerMachineId = randomUUID();
+        await createTrustedMachineInstallation({ accountId: requester.id, machineId: callerMachineId,
+            installationId: randomUUID(), keyPair: tweetnacl.sign.keyPair() });
+        requesterToken = await createMachineTerminalTokenForTests({ accountId: requester.id, machineId: callerMachineId });
+    } else {
+        requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind, authority: 'present_user' });
+    }
+    const requesterCredentials = { token: requesterToken, encryption: null };
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
     enableSchemaValidation(app);
     enableErrorHandlers(app);

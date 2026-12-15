@@ -45,7 +45,7 @@ import {
   SIMULATOR_RUNTIME_ACTION_SPEC_FAMILY,
 } from './simulator.js';
 
-const RUNTIME_ACTION_SPEC_FAMILIES = Object.freeze([
+const RUNTIME_ACTION_SPEC_FAMILIES: readonly RuntimeActionSpecFamily[] = Object.freeze([
   COMPUTER_RUNTIME_ACTION_SPEC_FAMILY,
   BROWSER_RUNTIME_ACTION_SPEC_FAMILY,
   LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY,
@@ -60,6 +60,10 @@ function mergeRuntimeActionTextMaps(
 }
 
 const RUNTIME_ACTION_TITLES = mergeRuntimeActionTextMaps((family) => family.titles);
+function readRuntimeActionAgentMachineReach(actionId: RuntimeActionIdV1, sideEffectClass: string) {
+  const family = RUNTIME_ACTION_SPEC_FAMILIES.find((candidate) => Object.hasOwn(candidate.titles, actionId))?.agentMachineReach;
+  return family?.exceptions?.[actionId] ?? (family?.readsShowMachine && sideEffectClass === 'read' ? 'drive' as const : undefined);
+}
 const RUNTIME_ACTION_DESCRIPTIONS = mergeRuntimeActionTextMaps((family) => family.descriptions);
 const RUNTIME_ACTION_AGENT_GUIDANCE = mergeRuntimeActionTextMaps((family) => family.agentGuidance);
 const RUNTIME_ACTION_ORIGINAL_EXECUTION: NonNullable<RuntimeActionSpecFamily['originalExecution']> = Object.freeze(
@@ -153,6 +157,7 @@ function createRuntimeActionSpecFor<
 }>): RuntimeActionSpecFor<TActionId, TInputSchema, TOutputSchema> {
   const { actionId } = params;
   const sideEffectClass = runtimeActionSideEffectClass(actionId);
+  const agentMachineReach = readRuntimeActionAgentMachineReach(actionId, sideEffectClass);
   const title = RUNTIME_ACTION_TITLES[actionId] ?? actionId;
   const executorReal = isRuntimeActionExecutorReal(actionId);
   const humanDescription = RUNTIME_ACTION_DESCRIPTIONS[actionId] ?? title;
@@ -184,6 +189,7 @@ function createRuntimeActionSpecFor<
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
     },
     sideEffectClass,
+    ...(agentMachineReach ? { agentMachineReach } : {}),
     outputSchema: params.outputSchema,
     inputSchema: params.inputSchema,
     ...(actionId === 'browser.profile.logins.import' ? {

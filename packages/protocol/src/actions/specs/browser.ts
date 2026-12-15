@@ -702,6 +702,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   approvalPolicies: NonNullable<RuntimeActionSpecFamily['approvalPolicies']>;
   approvalTechnicalInputPaths: typeof BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS;
   approvalSummaries: NonNullable<RuntimeActionSpecFamily['approvalSummaries']>;
+  agentMachineReach: NonNullable<RuntimeActionSpecFamily['agentMachineReach']>;
   titles: typeof BROWSER_RUNTIME_ACTION_TITLES;
   descriptions: typeof BROWSER_RUNTIME_ACTION_DESCRIPTIONS;
   agentGuidance: typeof BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE;
@@ -754,6 +755,9 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
       return host ? `Go to ${host} in the Browser` : null;
     },
   },
+  // A browser on another Machine shows that Machine's pages; ending a recording is a Stop.
+  agentMachineReach: { readsShowMachine: true, exceptions: {
+    [BROWSER_RECORDING_ACTION_IDS_V1.stop]: 'outside', [BROWSER_RECORDING_ACTION_IDS_V1.cancel]: 'outside' } },
   titles: BROWSER_RUNTIME_ACTION_TITLES,
   descriptions: BROWSER_RUNTIME_ACTION_DESCRIPTIONS,
   agentGuidance: BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE,

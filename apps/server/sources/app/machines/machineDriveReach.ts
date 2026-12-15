@@ -184,16 +184,14 @@ export async function readMachineDriveRefusalInTx(
 export function readMachineDriveCallerId(auth: Readonly<{
     authMachineId?: unknown;
     authTokenKind?: unknown;
-    authAuthority?: unknown;
 }>, verifiedOriginMachineId?: string): string | null | undefined {
     if (verifiedOriginMachineId !== undefined) {
         return typeof auth.authMachineId === 'string' && auth.authMachineId !== verifiedOriginMachineId
             ? null : verifiedOriginMachineId;
     }
     if (typeof auth.authMachineId === 'string') return auth.authMachineId;
-    if (auth.authTokenKind === 'terminal'
-        || auth.authTokenKind === 'account' && auth.authAuthority === 'account_automation') return null;
-    return undefined;
+    // An app sign-in stays unlimited when it lowers one call to automation (Voice, plugin UI): no Agent runs on a Machine.
+    return auth.authTokenKind === 'terminal' ? null : undefined;
 }
 
 /**

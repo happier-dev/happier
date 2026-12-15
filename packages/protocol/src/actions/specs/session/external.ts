@@ -202,7 +202,7 @@ function createExternalSessionOperationActionSpecsV1() {
     },
   },
   {
-    id: 'sessions.external.operation.cancel', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    id: 'sessions.external.operation.cancel', executionPlacement: 'machine', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
     title: 'Cancel external session operation',
     description: 'Record an explicit cancellation intent for the current operation revision.',
     safety: 'danger',
@@ -512,7 +512,7 @@ function createExternalSessionActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.external.unfollow', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    id: 'sessions.external.unfollow', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
     title: 'Unfollow external session lease',
     description: 'Detach an external-session follow lease.',
     safety: 'danger',

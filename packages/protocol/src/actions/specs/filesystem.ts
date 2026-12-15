@@ -172,7 +172,7 @@ function createFilesystemActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'daemon.filesystem.transfer.cancel', executionPlacement: 'machine', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'daemon.filesystem.transfer.cancel', executionPlacement: 'machine', agentMachineReach: 'outside', approvalPolicy: { rpcConfirmation: true }, approval: {result: 'optional',flow: 'deferred'},
     title: 'Cancel file transfer',
     description: 'Cancel only the transfer owned by the admitted requester and workspace root.',
     safety: 'danger', sideEffectClass: 'danger', placements: [],

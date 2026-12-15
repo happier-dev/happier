@@ -57,7 +57,7 @@ function createSessionLifetimeControlActionSpecs() {
     cli: { commands: [{ path: ['session', 'compact'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.turn.cancel', executionPlacement: 'session', approval: {result: 'none'},
+    id: 'session.turn.cancel', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Stop current turn',
     description: 'Request cancellation of the current turn while keeping the session process available.',
@@ -99,7 +99,8 @@ function createSessionLifetimeControlActionSpecs() {
     examples: { mcp: { argsExample: '{"sessionId":"{{sessionId}}","machineId":"{{machineId}}"}' } },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.stop', executionPlacement: 'session', approval: {result: 'none'},
+    // Stop ends existing work, so it decides no Machine reach (docs/actions.md).
+    id: 'session.stop', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Stop session',
     description: 'Stop the specified session. Explicit Stop holds automatic wake until Resume or a new message send; lifecycle control only frees the runner.',
@@ -288,7 +289,7 @@ function createSessionRecoveryActionSpecs() {
     inputSchema: SessionUsageLimitWaitResumeEnableRequestV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.usageLimit.waitResume.cancel', executionPlacement: 'session', approval: {result: 'none',flow: 'deferred'},
+    id: 'session.usageLimit.waitResume.cancel', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none',flow: 'deferred'},
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     sideEffectClass: 'write',
     title: 'Cancel usage-limit wait resume',

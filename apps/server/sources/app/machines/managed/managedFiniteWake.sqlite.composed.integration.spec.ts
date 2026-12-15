@@ -17,6 +17,7 @@ import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
 import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
 import { projectManagedMachine } from './managedRows';
@@ -1596,7 +1597,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
 
     it('issues and dispatches the real terminal finite request without promoting its authority, then closes it on epoch retirement', async () => {
         const test = await setup();
-        const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const token = await createMachineTerminalTokenForTests({ accountId: test.account.id, machineId: test.controller.id });
         const envelope = { v: 1 as const, requestId: test.requestId,
             target: { kind: 'machine' as const, machineId: test.guest.id }, input: { retained: 'original terminal request' } };
         const methods: string[] = [];

@@ -21,6 +21,7 @@ import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRp
 import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -46,7 +47,8 @@ describe('signed Session Agent readiness children', () => {
                 daemonState: null, daemonStateVersion: 0, installationId: randomUUID(),
                 installationPublicKey: new Uint8Array(secondKey.publicKey),
             } });
-            const terminalToken = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+            // The same terminal originates both requests, even when the second installation is selected.
+            const terminalToken = await createMachineTerminalTokenForTests({ accountId: f.account.id, machineId: f.machine.id });
             for (const selected of [{ machine: f.machine, key: f.keyPair }, { machine: second, key: secondKey }]) {
                 await db.machine.update({ where: { id: selected.machine.id }, data: { active: true, lastActiveAt: new Date(),
                     operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({

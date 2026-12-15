@@ -7,7 +7,8 @@ import type { PreNormalizedActionSpec } from '../definition.js';
 function createSessionPresentationActionSpecs() {
   return Object.freeze([
   {
-    id: 'session.update.post', approval: {result: 'required'}, title: 'Post an update',
+    // Home's record and a client presentation; neither runs on the Session's Machine.
+    id: 'session.update.post', approval: {result: 'required'}, agentMachineReach: 'outside', title: 'Post an update',
     safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'session',
     placements: [], bindings: { mcpToolName: 'session_update_post', voiceClientToolName: 'session_update_post', rpcMethod: 'session.update.post' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
@@ -19,7 +20,7 @@ function createSessionPresentationActionSpecs() {
   // executor and Agents through the generic Action/tool projection; neither gets a
   // Board-specific dispatcher, parser, or approval rule.
   {
-    id: 'session.presentation.apply', approval: {result: 'required'},
+    id: 'session.presentation.apply', approval: {result: 'required'}, agentMachineReach: 'outside',
     cli: { commands: [{ path: ['session', 'presentation', 'apply'], visibility: 'canonical' }] },
     title: 'Present in the current Session',
     description: 'Apply one reversible Board, Companion, Chat, or Computer/Browser viewer presentation intent to the exact focused client bound to this Agent Session. This never mutates durable Board content or target execution.',

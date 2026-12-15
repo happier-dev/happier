@@ -1,6 +1,9 @@
 import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
 import { findActionSpec } from './actionSpecs.js';
 import type { ActionExecutorContext, ActionMachineRuntimeDemandV1 } from './executor/types.js';
+import { resolveExternalActionTargetFromInputV1 } from './externalActionTargetSelectors.js';
+import { resolveMachineRpcGovernance } from '../machines/peer/mediation/rpc/governanceV1.js';
+import { resolveMachineRpcRoutePolicy } from '../machines/peer/mediation/rpc/routePolicyV1.js';
 
 /** Native Starts have their own admission; other drives use the Action runtime declaration. */
 const AGENT_START_ACTIONS_V1 = {
@@ -19,15 +22,50 @@ export function readAgentStartActionV1(actionId: string): AgentStartActionV1 | u
     ? AGENT_START_ACTIONS_V1[actionId as keyof typeof AGENT_START_ACTIONS_V1] : undefined;
 }
 
-/** Hydrate Agent policy for Actions that can demand a Machine, before resolving their input. */
-export function hasAgentMachineDriveActionV1(actionId: string): boolean {
-  return !isAgentStartActionV1(actionId) && findActionSpec(actionId)?.machineRuntimeDemandForInput !== undefined;
+type AgentMachineReachSpecV1 = NonNullable<ReturnType<typeof findActionSpec>>;
+
+/**
+ * The Agent Machine limit ("start or drive work on") covers every effect that executes, mutates or drives work on a
+ * Machine. An Action that wakes a Machine, or declares `drive`, always counts; one that declares `outside` (Stop or
+ * cancel of existing work, Home's own records) never does; otherwise any Machine- or Session-placed effect counts.
+ */
+function drivesAgentMachine(spec: AgentMachineReachSpecV1): boolean {
+  if (spec.machineRuntimeDemandForInput) return true;
+  if (spec.agentMachineReach) return spec.agentMachineReach === 'drive';
+  const placements = spec.executionPlacements ?? [spec.executionPlacement];
+  return placements.some((placement) => placement === 'machine' || placement === 'session')
+    && spec.sideEffectClass !== 'read' && spec.sideEffectClass !== 'none';
 }
 
+/** Hydrate Agent policy for Actions that drive a Machine, before resolving their input. */
+export function hasAgentMachineDriveActionV1(actionId: string): boolean {
+  const spec = isAgentStartActionV1(actionId) ? undefined : findActionSpec(actionId);
+  return spec !== undefined && drivesAgentMachine(spec);
+}
+
+/** The drive and its target: a runtime demand names its own; other drives use the Action's declared selector. */
 export function readAgentMachineDriveActionV1(actionId: string, input: unknown,
   context: ActionExecutorContext): ActionMachineRuntimeDemandV1 | null {
-  return isAgentStartActionV1(actionId) ? null
-    : findActionSpec(actionId)?.machineRuntimeDemandForInput?.(input, context) ?? null;
+  const spec = isAgentStartActionV1(actionId) ? undefined : findActionSpec(actionId);
+  if (!spec || !drivesAgentMachine(spec)) return null;
+  if (spec.machineRuntimeDemandForInput) return spec.machineRuntimeDemandForInput(input, context);
+  const target = resolveExternalActionTargetFromInputV1(spec.id, input, context) ?? context.externalActionTarget;
+  return target?.kind === 'machine' || target?.kind === 'session'
+    ? { target, ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
+}
+
+/**
+ * The same fact for a raw Machine RPC: an Action-bound or Action-named method is its Action (a Start included), and a method
+ * without an Action carries its own row fact. An unknown Action fails closed as a drive.
+ */
+export function isAgentMachineDriveRpcMethodV1(method: string): boolean {
+  const governance = resolveMachineRpcGovernance(method);
+  const actionSpecId = resolveMachineRpcRoutePolicy(method).actionSpecId ?? governance.actionSpecId
+    ?? (findActionSpec(method) ? method : undefined);
+  if (!actionSpecId) return governance.agentMachineReach !== 'outside';
+  if (isAgentStartActionV1(actionSpecId)) return true;
+  const spec = findActionSpec(actionSpecId);
+  return spec === undefined || drivesAgentMachine(spec);
 }
 
 export function isAgentStartActionV1(actionId: string): boolean {

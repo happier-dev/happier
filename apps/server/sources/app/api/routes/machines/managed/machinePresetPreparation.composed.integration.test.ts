@@ -15,7 +15,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecuti
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { auth } from '@/app/auth/auth';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { db } from '@/storage/db';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { readMachinePresetRecipientCensus } from '@/app/machines/managed/machinePresetService';
@@ -49,7 +49,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
-        token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        token = await createMachineTerminalTokenForTests({ accountId, machineId });
         app = createAuthenticatedTestApp({ authentication: 'real' });
         registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Mint must not execute Prepare'); } });
         machinesRoutes(app);
@@ -103,7 +103,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
         expect(conflict.statusCode, conflict.body).toBe(409);
         expect(conflict.json()).toEqual({ kind: 'conflict', currentRevision: 2 });
         expect((await mint('prepared', { expectedRevision: 2 })).statusCode).toBe(401);
-        token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        token = await createMachineTerminalTokenForTests({ accountId, machineId });
     });
 
     it('retains one Archive admission through exact cleanup CAS and the final revision', async () => {

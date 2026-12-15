@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { AgentState } from '@/api/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -14,6 +14,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createSwapAwareRpcHandlerRegistrar } from '@/agent/runtime/session/loop/createSwapAwareRpcHandlerRegistrar';
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionDaemonAuthorityFixture } from './sessionDaemonAuthority.testkit';
 
 // Daemon IPC is outside the Session process; the MCP/executor/approval owners stay real.
 vi.mock('@/daemon/controlClient', async importOriginal => ({
@@ -42,6 +43,9 @@ it.each(['bound', 'foreign-owner', 'missing-witness'] as const)(
       }) },
     });
     new WorkerQuestionHandler(session);
+    // The question drives the Session's Machine, so the host first reads the current Agent policy from its daemon (blocker 45).
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
+      execute: async () => { throw new Error('Session Actions run in the Session, not the daemon'); } });
     const runtime = createHappierMcpServer({ ...session, sessionId,
       getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
       getActiveTurnPermissionWitness: () => binding === 'missing-witness' ? null : {
@@ -85,6 +89,7 @@ it.each(['bound', 'foreign-owner', 'missing-witness'] as const)(
     } finally {
       await client.close();
       await runtime.mcp.close();
+      await daemon.close();
     }
   },
 );
@@ -111,6 +116,9 @@ it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny'] as const)('sett
   });
   const witness = { turnId: 'actionwait-turn',
     causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } };
+  // Both Actions drive the Session's Machine, so the host first reads the current Agent policy from its daemon (blocker 45).
+  const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
+    execute: async () => { throw new Error('Session Actions run in the Session, not the daemon'); } });
   const runtime = createHappierMcpServer({ sessionId, rpcHandlerManager: currentRpc.registrar, updateMetadata() {},
     getMetadataSnapshot: () => ({}),
     getServerBinding: () => ({ serverId: 'actionwait-home', serverUrl: 'https://actionwait.test' }),
@@ -178,6 +186,7 @@ it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny'] as const)('sett
     await client.close();
     await runtime.mcp.close();
     await execution?.catch(() => undefined);
+    await daemon.close();
   }
 });
 

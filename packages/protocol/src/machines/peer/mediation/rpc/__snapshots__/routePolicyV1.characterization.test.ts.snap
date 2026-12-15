@@ -3,6 +3,7 @@
 exports[`preserves every declared method and complete effective policy through declaration consolidation 1`] = `
 [
   {
+    "agentMachineReach": "drive",
     "method": "daemon.connectedAccounts.authentication.command",
     "ownerPacket": "PMS-5",
     "rationale": "Native connected-account commands use the custodian Account credentials, secrets and connection persistence; shared Machine grants do not confer that Account authority.",
@@ -17,6 +18,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.connectedAccounts.control.command",
     "ownerPacket": "PMS-5",
     "rationale": "Native connected-account commands use the custodian Account credentials, secrets and connection persistence; shared Machine grants do not confer that Account authority.",
@@ -46,6 +48,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "ui.actions.child.execute.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Client Action children retain their admitted parent Session and server-stamped requester Account; they do not act as the Machine custodian.",
@@ -91,6 +94,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.agents.install.start",
     "ownerPacket": "PMS-5",
     "rationale": "Use starts requester-scoped Agent install and update jobs; Machine uninstall remains Manage-only at the daemon, which alone sees the E2EE intent.",
@@ -105,6 +109,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.agents.install.cancel",
     "ownerPacket": "PMS-5",
     "rationale": "Use cancels only the admitted requester Account's Agent install jobs.",
@@ -134,6 +139,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.agents.install.read",
     "ownerPacket": "PMS-5",
     "rationale": "Agent install jobs retain authenticated exact-Machine routing; configured definitions and job visibility require current requester Account admission, while reviewed install/update/uninstall effects remain owned by their public Actions.",
@@ -148,6 +154,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.agents.install.list",
     "ownerPacket": "PMS-5",
     "rationale": "Agent install jobs retain authenticated exact-Machine routing; configured definitions and job visibility require current requester Account admission, while reviewed install/update/uninstall effects remain owned by their public Actions.",
@@ -162,6 +169,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.deployments.child.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Raw Deployment child execution requires Manage; verified composite roots retain their existing admitted Project authority.",
@@ -176,6 +184,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.extensions.contributionRegistryProjection.describe",
     "ownerPacket": "PMS-5",
     "rationale": "Contribution registry projection admits cross-device Session creation and plugin surfaces; a Machine loopback advertisement does not establish client reachability, so read through the authenticated Home without an uncertain direct attempt.",
@@ -191,6 +200,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "ui.actions.contributed.execute",
     "ownerPacket": "PMS-5",
     "rationale": "Reverse contributed-Action execution reaches the answering UI through authenticated Home ingress; exact occurrence admission, Action policy and approval remain at the canonical front door.",
@@ -220,6 +230,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.connectedServices.pools.selection.getBatchV1",
     "ownerPacket": "PMS-5",
     "rationale": "Pool selection observes the custodian Account group and private quota evidence through the current exact-Machine owner; shared Machine Use does not grant access to that Account data.",
@@ -310,6 +321,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "actionOperation.serviceMoveStart.claim.v1",
     "ownerPacket": "PMS-5",
     "rationale": "The SOURCE operation runner admits the exact requester-owned Move Start once, only while its coordinator is executing the Start phase.",
@@ -830,6 +842,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.serviceHealth.deliver.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Deliver one exact private C1 opening at its current controller under current same-Account Machine admission.",
@@ -1112,6 +1125,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.executionRuns.brokerAuthority.resolve.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Nonce- and Home-bound exact-Machine Run currentness read for broker admission; no credential or durable proof.",
@@ -1139,6 +1153,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.approval.request.secretContinue.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Private human continuation consumes exact approval custody; ephemeral input is never receipted or replayed. Normal authenticated relay remains available.",
@@ -1152,6 +1167,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.secrets.source.invoke.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Private native vault metadata/write exchange; values stay inside the Account content codec and no invocation receipt is persisted.",
@@ -1179,6 +1195,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voiceInference.status",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local voice inference worker status read.",
@@ -1192,6 +1209,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.inference.models.list",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local installed/available model list read.",
@@ -1205,6 +1223,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.inference.models.status",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local model status read.",
@@ -1218,6 +1237,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voice.speech.catalog",
     "ownerPacket": "PMS-5",
     "rationale": "Resolver-backed speech catalog read; SavedSecret material remains inside the daemon operation.",
@@ -1231,6 +1251,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.extensions.reload.status",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local extension reload status read.",
@@ -1244,6 +1265,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.npmRegistries.get",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local npm registry profile read keeps private registry configuration inside the selected machine boundary.",
@@ -1271,6 +1293,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.settings.get",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local plugin settings read with no server persistence or cross-device fanout.",
@@ -1284,6 +1307,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.settings.watch",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local plugin settings invalidation wait returns only revision and status with no setting values, server persistence, or cross-device fanout.",
@@ -1297,6 +1321,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.secrets.status",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local declared plugin-secret status projects only safe presence and revision through the current generation-bound custody service; no material, server persistence, or cross-device fanout.",
@@ -1310,6 +1335,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.invocationLogs.read",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine bounded structured plugin-log read through the canonical daemon logger; no server persistence, new log store, or cross-device fanout.",
@@ -1323,6 +1349,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.plugins.actionForms.connectedAccountOptions.resolve",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local, generation-leased Connected Account form option read derives one Action-declared select authorization and returns only bounded safe labels plus opaque exact account references; no durable form state, account enumeration, or server persistence.",
@@ -1336,6 +1363,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.actions.schemas.read",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local read of one current Action's declared input/output schemas for its exact projected occurrence; no server persistence or cross-device fanout.",
@@ -1349,6 +1377,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.uiArtifacts.bytes.read",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local installed plugin UI artifact byte read with no server persistence or cross-device fanout.",
@@ -1362,6 +1391,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.composerReferences.search",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local generation-leased composer-reference picker search returns bounded candidates through the canonical registered reference; no durable resolved context, server persistence, or cross-device fanout.",
@@ -1375,6 +1405,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.ui.targetedContributions.read",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local read of the current contributions to one mounted plugin target; no server persistence or cross-device fanout.",
@@ -1388,6 +1419,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.ui.resources.read",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local generation-leased plugin resource snapshot read for a mounted plugin UI surface; no server persistence or cross-device fanout.",
@@ -1401,6 +1433,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.plugins.ui.captureSource.read",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-Machine, occurrence-bound capture viewing metadata discovery; capture approval and stream admission remain at their existing owners, with no durable mutation or server fanout.",
@@ -1414,6 +1447,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.ui.storedImage.read",
     "ownerPacket": "PMS-5",
     "rationale": "Exact plugin occurrence Session READ-scoped image disclosure; no server persistence or mutation.",
@@ -1427,6 +1461,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.ui.resources.watch.open",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local plugin resource invalidation subscription open; establishes one bounded daemon-side observer and returns its current digest without server persistence or cross-device fanout.",
@@ -1440,6 +1475,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.ui.resources.watch.next",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local plugin resource invalidation long-poll; returns one bounded signal carrying no resource bytes, without server persistence or cross-device fanout.",
@@ -1453,6 +1489,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.plugins.ui.resources.watch.close",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local plugin resource invalidation subscription retirement with no server persistence or cross-device fanout.",
@@ -1466,6 +1503,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voiceDiagnostics.status",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine Voice diagnostics status reads private daemon-local retention state without mutation or server persistence.",
@@ -1479,6 +1517,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceDiagnostics.artifact.download.chunk",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine Voice diagnostics export chunk reads encrypted bytes from an already-authorized ephemeral download session.",
@@ -1534,6 +1573,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.guard.watch",
     "ownerPacket": "PMS-5",
     "rationale": "Machine-local parked guard view with current Use admission.",
@@ -1548,6 +1588,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.guard.activity.watch",
     "ownerPacket": "PMS-5",
     "rationale": "Machine-local requester-filtered Activity watch; parks on durable appends without Guard demand.",
@@ -1690,6 +1731,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.vitals.watch",
     "ownerPacket": "PMS-5",
     "rationale": "Machine-local parked vitals read with shared Use admission and no persisted relay state.",
@@ -1760,6 +1802,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.processes.watch",
     "ownerPacket": "PMS-5",
     "rationale": "Machine-local parked process read with requester filtering and no persisted relay state.",
@@ -1877,6 +1920,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.storage.watch",
     "ownerPacket": "PMS-5",
     "rationale": "Machine-local parked storage read; revision changes use the shared watch lifecycle without server persistence.",
@@ -2272,6 +2316,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.localServices.inventory.snapshot",
     "ownerPacket": "PMS-5",
@@ -2286,6 +2331,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.localServices.inventory.refresh",
     "ownerPacket": "PMS-5",
@@ -2300,6 +2346,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.localServices.inventory.watch",
     "ownerPacket": "PMS-5",
@@ -2314,6 +2361,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.localServices.launcher.snapshot",
     "ownerPacket": "PMS-5",
@@ -2328,6 +2376,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.localServices.preview.snapshot",
     "ownerPacket": "PMS-5",
@@ -2342,6 +2391,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.localServices.publicPreview.status",
     "ownerPacket": "PMS-5",
@@ -2356,6 +2406,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.localServices.publicPreview.copyUrl",
     "ownerPacket": "PMS-5",
@@ -2370,6 +2421,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.control.dispatch",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser control command dispatch (human-owner navigate/reload/stop/close/setTarget on a daemon-authoritative view) routed to the shared control broker with typed validation and no durable server mutation or cross-device fanout.",
@@ -2383,6 +2435,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.computer.actions.execute",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local present-user computer Action dispatch (target list/select, look, stop, hand back, privacy pane) to the computer owner with typed validation and no server persistence or cross-device fanout. Manage grants sight and control of the Machine desktop.",
@@ -2396,6 +2449,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.computer.personal.actions.execute",
     "ownerPacket": "PMS-5",
     "rationale": "Present-user Computer controls confined by the computer owner to the authenticated requester personal desktop. Use never grants the custodian display.",
@@ -2410,6 +2464,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.machines.liveStream.source.admit",
     "ownerPacket": "PMS-5",
     "rationale": "The installed Browser or Computer source owner admits the authenticated viewer to an exact source occurrence before grant minting.",
@@ -2424,6 +2479,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.machines.liveStream.personal.relay.start",
     "ownerPacket": "PMS-5",
     "rationale": "Start the existing capture relay only for the exact source and acting viewer in the signed Home admission. Older receivers lack this scoped method.",
@@ -2438,6 +2494,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.view.list",
     "ownerPacket": "PMS-5",
     "rationale": "Session-filtered browser view discovery projects the daemon control owner and live capture readiness without server persistence or mutation.",
@@ -2451,6 +2508,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.view.watch",
     "ownerPacket": "PMS-5",
     "rationale": "Session-filtered browser discovery parks on native view membership changes at the same daemon control owner, with cancellation and no periodic reads.",
@@ -2464,6 +2522,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.profile.loginSources",
     "ownerPacket": "PMS-5",
     "rationale": "Private native browser login exchange. Manage grants access to the Machine OS user and its browser stores.",
@@ -2477,6 +2536,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.profile.cookieSource.read",
     "ownerPacket": "PMS-5",
     "rationale": "Private native browser login exchange. Manage grants access to the Machine OS user and its browser stores.",
@@ -2490,6 +2550,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.profile.cookies.apply",
     "ownerPacket": "PMS-5",
     "rationale": "Private native browser login exchange. Manage grants access to the Machine OS user and its browser stores.",
@@ -2503,6 +2564,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.profile.passkeys.apply",
     "ownerPacket": "PMS-5",
     "rationale": "Private native browser login exchange. Manage grants access to the Machine OS user and its browser stores.",
@@ -2516,6 +2578,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.diagnostics.snapshot",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser diagnostics snapshot read with bounded redacted events and no server persistence or cross-device fanout.",
@@ -2529,6 +2592,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.recording.start",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser recording start command with typed runtime validation and no server persistence or cross-device fanout.",
@@ -2542,6 +2606,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.browser.recording.stop",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser recording stop command with typed runtime validation and no server persistence or cross-device fanout.",
@@ -2555,6 +2620,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.browser.recording.cancel",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser recording cancel command with typed runtime validation and no server persistence or cross-device fanout.",
@@ -2568,6 +2634,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.recording.status",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser recording status read with no server persistence or cross-device fanout.",
@@ -2581,6 +2648,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.recording.list",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser recording list read with no server persistence or cross-device fanout.",
@@ -2594,6 +2662,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.recording.cleanup",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser recording retention cleanup trigger with typed runtime validation and no server persistence or cross-device fanout.",
@@ -2607,6 +2676,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "ui.browser.recording.captureFrame",
     "ownerPacket": "PMS-5",
     "rationale": "Reverse daemon->UI native-view recording frame capture request: the daemon asks the connected desktop UI to write one reference-only PNG frame from the Wry WebView it owns, bounded by the recording byte cap, with no server persistence or cross-device fanout.",
@@ -2620,6 +2690,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "ui.browser.automation.dispatch",
     "ownerPacket": "PMS-5",
     "rationale": "Authenticated reverse daemon-to-UI execution of an approved automation action on the exact mounted browser view, with no server persistence.",
@@ -2633,6 +2704,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "ui.actions.execute.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-Machine reverse delivery of an already admitted client Action to one connected app, with no server persistence or fanout.",
@@ -2646,6 +2718,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.devices.simulator.preview.snapshot",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local simulator preview snapshot read with no server persistence or cross-device fanout.",
@@ -2659,6 +2732,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.devices.simulator.preview.action",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local simulator preview action dispatch with typed adapter validation and no durable server mutation.",
@@ -2672,6 +2746,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.registries.fetch",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon registry fetch resolves Account sources without receiving credentials or source lists.",
@@ -2685,6 +2760,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionRunner.status.get",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local session-runner runtime status read with no server persistence or cross-device fanout.",
@@ -2698,6 +2774,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionRunner.status.v2.get",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local additive session-runner status read carrying only exact process-currentness evidence beside the unchanged V1 aggregate.",
@@ -2711,6 +2788,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.backend.describe",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local source-control backend capability describe read.",
@@ -2725,6 +2803,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.workspace.watch.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local native workspace change observation; returns revision or unavailable facts and retains no repository content or server state.",
@@ -2740,6 +2819,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "capabilities.describe",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local capability descriptor read.",
@@ -2754,6 +2834,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.localServices.preview.openOrCreate",
     "ownerPacket": "PMS-5",
@@ -2768,6 +2849,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.localServices.preview.revoke",
     "ownerPacket": "PMS-5",
@@ -2782,6 +2864,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.localServices.launcher.start",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local local-services launcher start can launch local service targets.",
@@ -2796,6 +2879,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.localServices.launcher.openPreview",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local local-services launcher openPreview resolves and opens a local preview target.",
@@ -2809,6 +2893,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.localServices.launcher.registerPreview",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local local-services launcher registerPreview persists a private preview target.",
@@ -2822,6 +2907,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.localServices.launcher.history.clear",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local local-services launcher history clear mutates the daemon-owned launcher feed.",
@@ -2835,6 +2921,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.localServices.actions.execute",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local local-services action dispatch can stop/restart/terminate local services.",
@@ -2848,6 +2935,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "manageAccess",
     "method": "daemon.localServices.publicPreview.create",
     "ownerPacket": "PMS-5",
@@ -2862,6 +2950,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "manageAccess",
     "method": "daemon.localServices.publicPreview.revoke",
     "ownerPacket": "PMS-5",
@@ -2876,6 +2965,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.browser.context.dispatch",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local browser context dispatch can capture, attach, clear, or annotate browser context through one typed runtime dispatcher.",
@@ -2889,6 +2979,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.plugins.npmRegistries.mutate",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local npm registry profile mutation writes private machine configuration.",
@@ -2958,6 +3049,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.plugins.settings.set",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local plugin settings mutation writes machine-scoped configuration.",
@@ -2971,6 +3063,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.plugins.collections.candidatePreparation.execute",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-owned Collection candidate preparation reads and stages the installed Account’s Collection data through exact trusted target callbacks.",
@@ -2984,6 +3077,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.plugins.secrets.set",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local declared plugin-secret creation or replacement mutates the selected machine custody through its current generation-bound service.",
@@ -2997,6 +3091,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.plugins.secrets.delete",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local declared plugin-secret deletion mutates the selected machine custody through its current generation-bound service.",
@@ -3143,6 +3238,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.plugins.structuredMessages.actions.execute",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local structured-message action execution enters the canonical plugin action executor.",
@@ -3156,6 +3252,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceDiagnostics.configure",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine Voice diagnostics configuration mutates private local retention policy.",
@@ -3169,6 +3266,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceDiagnostics.deleteAll",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine Voice diagnostics delete-all destroys private retained artifacts and active export sessions.",
@@ -3182,6 +3280,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceDiagnostics.revokeCapture",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine Voice diagnostics revocation mutates local capture authorization.",
@@ -3195,6 +3294,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceDiagnostics.artifact.download.init",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine Voice diagnostics export init authorizes and opens an encrypted ephemeral download session.",
@@ -3208,6 +3308,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceDiagnostics.artifact.download.finalize",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine Voice diagnostics export finalize closes an ephemeral download session.",
@@ -3221,6 +3322,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voiceDiagnostics.artifact.download.abort",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-machine Voice diagnostics export abort closes an ephemeral download session.",
@@ -3234,6 +3336,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.machines.liveStream.relay.start",
     "ownerPacket": "PMS-5",
     "rationale": "Delivers a server-minted signed live-stream start request to the source daemon; the server verifies the echoed signed authorization.",
@@ -3247,6 +3350,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionRunner.restartAll",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local session-runner bulk restart mutates local runtime processes.",
@@ -3260,6 +3364,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.tts.stream.start",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3282,6 +3387,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.tts.stream.next",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3304,6 +3410,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.stt.upload.init",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3326,6 +3433,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.stt.upload.chunk",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3348,6 +3456,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.stt.upload.finalize",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3370,6 +3479,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.stt.transcribe",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3392,6 +3502,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.stt.stream.start",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3414,6 +3525,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.stt.stream.chunk",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3436,6 +3548,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.stt.stream.finish",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3458,6 +3571,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voiceInference.stt.stream.status",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3480,6 +3594,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.speech.transcribe.upload.init",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3502,6 +3617,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.speech.transcribe.upload.chunk",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3524,6 +3640,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.speech.transcribe.upload.finalize",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3546,6 +3663,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.speech.transcribe",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3568,6 +3686,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.speech.synthesize",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3590,6 +3709,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.speech.download.chunk",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -3612,6 +3732,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.speech.download.finalize",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon voice audio/control operation is daemon-local and direct-preferred; server relay fallback remains opt-in and requires signed authorization, relay caps, metering, and lifecycle receipts for remote web or native mobile clients without a direct route.",
@@ -4027,6 +4148,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.machineAccessLoss",
     "ownerPacket": "PMS-5",
     "rationale": "Machine access-loss cleanup is a server-origin notification to the current custodian installation; the body subject is never caller authority and this method has no direct or peer route.",
@@ -4041,6 +4163,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.localServices.preview.admission",
     "ownerPacket": "PMS-5",
     "rationale": "The Home reads or retires disclosure for one selected service through the current custodian installation and Machine admission; this method has no client or direct route.",
@@ -4055,6 +4178,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.approval.request.replayApproved.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-daemon replay can consume input-sensitive human consent, so it requires verified caller authority from authenticated server ingress; an approved Artifact alone is not decision authority.",
@@ -4069,6 +4193,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "followSourceKeyPreparation",
     "method": "daemon.sessionFollow.sourceKey.prepare.v1",
     "ownerPacket": "PMS-5",
@@ -4099,6 +4224,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionHandoff.targetResume.v2",
     "ownerPacket": "PMS-5",
     "rationale": "Predecessor V2 target Resume can start a session runtime and stays server-routed.",
@@ -4563,6 +4689,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.input.cancelExactTurn.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Exact-turn cancellation mutates the live Session runtime and remains bound to server-authoritative Session access.",
@@ -4577,6 +4704,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.guard.notice",
     "ownerPacket": "PMS-5",
     "rationale": "Guard notices commit Session metadata and transcript receipts through the current owner on the authenticated exact-Session route.",
@@ -4591,6 +4719,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.agentTool.call.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Native Agent tool calls execute inside the live Session authority boundary and stay on the authenticated Session route.",
@@ -4605,6 +4734,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.agentStart.selection.read.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Applied native child selection is private to the exact active Session owner and stays on the authenticated Session route.",
@@ -4635,6 +4765,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "discussion.agentPost.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Discussion Agent posts retain the current authenticated Session publisher and original Discussion custody.",
@@ -4649,6 +4780,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.message.reply.observe.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Reply observation changes only the original request through the authenticated source Session publisher.",
@@ -4693,6 +4825,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.pluginCatalog.invalidate.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon catalog invalidation is an exact Session-owner freshness signal; it grants no executable admission and stays on the authenticated Session route.",
@@ -4737,6 +4870,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.mcpApp.resource.read.v1",
     "ownerPacket": "PMS-5",
     "rationale": "MCP App resources are read by the live Session under its server-admitted reader.",
@@ -4751,6 +4885,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.mcpApp.tool.call.v1",
     "ownerPacket": "PMS-5",
     "rationale": "MCP App tool calls run in the live Session under its server-admitted submitter.",
@@ -4765,6 +4900,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.providerCliAttach.prepare.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Native CLI attachment prepares live terminal custody under exact Session-owner authority and stays on the authenticated Session route.",
@@ -5019,6 +5155,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.connectedServiceAuth.applyGeneration",
     "ownerPacket": "PMS-5",
     "rationale": "Session connected-service auth runtime controls expose or mutate authentication state and stay server-routed.",
@@ -5033,6 +5170,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.connectedServiceAuth.readRuntimeIdentity",
     "ownerPacket": "PMS-5",
     "rationale": "Session connected-service auth runtime controls expose or mutate authentication state and stay server-routed.",
@@ -5047,6 +5185,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.providerInput.admission",
     "ownerPacket": "PMS-5",
     "rationale": "Session connected-service auth runtime controls expose or mutate authentication state and stay server-routed.",
@@ -5061,6 +5200,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.agentRealtime.inspect",
     "ownerPacket": "PMS-5",
     "rationale": "Session connected-service auth runtime controls expose or mutate authentication state and stay server-routed.",
@@ -5075,6 +5215,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.agentRealtime.start",
     "ownerPacket": "PMS-5",
     "rationale": "Session connected-service auth runtime controls expose or mutate authentication state and stay server-routed.",
@@ -5089,6 +5230,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.agentRealtime.stop",
     "ownerPacket": "PMS-5",
     "rationale": "Session connected-service auth runtime controls expose or mutate authentication state and stay server-routed.",
@@ -5103,6 +5245,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.agentRealtime.watch",
     "ownerPacket": "PMS-5",
     "rationale": "Session connected-service auth runtime controls expose or mutate authentication state and stay server-routed.",
@@ -5117,6 +5260,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "managedServer.endpoint.read.open.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Managed-service endpoint open, bounded body reads, and cancellation remain private exact-handle transports on the authenticated Session route.",
@@ -5131,6 +5275,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "managedServer.endpoint.read.next.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Managed-service endpoint open, bounded body reads, and cancellation remain private exact-handle transports on the authenticated Session route.",
@@ -5145,6 +5290,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "managedServer.endpoint.read.cancel.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Managed-service endpoint open, bounded body reads, and cancellation remain private exact-handle transports on the authenticated Session route.",
@@ -5159,6 +5305,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "managedServices.custody.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Managed-service custody stays on the authenticated Session-owner transport without granting direct or Runner Machine authority.",
@@ -5173,6 +5320,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.client.rawCredential.materialize",
     "ownerPacket": "PMS-5",
     "rationale": "Voice client credential materialization and authorization expose or mutate credential access state and stay on the authenticated server route.",
@@ -5187,6 +5335,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.client.accountOperation.request",
     "ownerPacket": "PMS-5",
     "rationale": "Voice client credential materialization and authorization expose or mutate credential access state and stay on the authenticated server route.",
@@ -5201,6 +5350,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.client.rawCredential.authorization.inspect",
     "ownerPacket": "PMS-5",
     "rationale": "Voice client credential materialization and authorization expose or mutate credential access state and stay on the authenticated server route.",
@@ -5215,6 +5365,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.client.rawCredential.authorization.request",
     "ownerPacket": "PMS-5",
     "rationale": "Voice client credential materialization and authorization expose or mutate credential access state and stay on the authenticated server route.",
@@ -5244,6 +5395,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.usageLimit.consumeResetCredit",
     "ownerPacket": "PMS-5",
     "rationale": "Session usage-limit reset-credit consumption spends quota recovery state and stays server-routed.",
@@ -5258,6 +5410,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.pendingQueue.wake.capability.get.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Verdict-free Pending wake capability discovery and publication stay on the authenticated exact-session route; they neither decide eligibility nor create a machine-direct authority path.",
@@ -5272,6 +5425,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.pendingQueue.wake.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Verdict-free Pending wake capability discovery and publication stay on the authenticated exact-session route; they neither decide eligibility nor create a machine-direct authority path.",
@@ -5286,6 +5440,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "execution.run.brokerAuthority.resolve.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Live Execution Run broker-authority resolution is an owner-only currentness decision and stays on the authenticated exact-Session route.",
@@ -5300,6 +5455,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.agentTransition",
     "ownerPacket": "PMS-5",
     "rationale": "Same-Session Agent transition stops the exact source runtime, commits a sealed current view, appends a transcript divider, and re-admits one input; it depends on server-authoritative session write access and stays server-routed.",
@@ -5314,6 +5470,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.continuation.inspect",
     "ownerPacket": "PMS-5",
     "rationale": "Live continuation eligibility reads decrypted owner Session metadata and grants no authority; it stays on the authenticated server route because its answer depends on server-authoritative session access.",
@@ -5328,6 +5485,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.continuation.inspectBatch",
     "ownerPacket": "PMS-5",
     "rationale": "The ordered Agent-picker continuation projection shares one decrypted owner Session read across its targets; it grants no authority and stays on the authenticated server route for the same reason as the single-target compatibility operation.",
@@ -5342,6 +5500,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.agentTransition.briefPreview",
     "ownerPacket": "PMS-5",
     "rationale": "Rebuilding the handoff a transcript divider stands for reads decrypted owner Session metadata and transcript rows and grants no authority; it is classified with the continuation READ it mirrors, not with the transition mutation it describes, and stays server-routed because its answer depends on server-authoritative session access.",
@@ -5356,6 +5515,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionRunner.restart",
     "ownerPacket": "PMS-5",
     "rationale": "Per-session runner restart depends on server-authoritative session write access and stays server-routed.",
@@ -5370,6 +5530,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionRunner.restart.confirmedBackground",
     "ownerPacket": "PMS-5",
     "rationale": "Confirmed background-work Session runner restart depends on server-authoritative session write access and stays server-routed.",
@@ -5384,6 +5545,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionRunner.restart.v2",
     "ownerPacket": "PMS-5",
     "rationale": "Process-attested Provider recovery restart depends on server-authoritative session write access and stays server-routed.",
@@ -5398,6 +5560,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionCreation.directoryPreflight.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5414,6 +5577,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "spawn-happy-session",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5429,6 +5593,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "spawn-happy-session.provider-safe.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5460,6 +5625,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionCreation.prepare.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5475,6 +5641,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.spawnSession.abandon",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5490,6 +5657,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionCreation.intent.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5612,6 +5780,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionGoal.get",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5627,6 +5796,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionGoal.set",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5656,6 +5826,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionGoal.clear",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5865,6 +6036,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.connectedServiceAuth.invalidateTransports",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5879,6 +6051,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.pendingQueue.materializeNext",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5893,6 +6066,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.pendingMessage.composerAdmission.prepare.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5907,6 +6081,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.pendingMessage.composerAdmission.accepted.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5921,6 +6096,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.pendingMessage.composerAdmission.abandoned.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5935,6 +6111,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.goal.get",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5949,6 +6126,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.goal.set",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5963,6 +6141,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.goal.clear",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5977,6 +6156,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.usageLimit.waitResume.enable",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -5991,6 +6171,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.usageLimit.waitResume.cancel",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -6005,6 +6186,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.usageLimit.checkNow",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -6019,6 +6201,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.review.startInline",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -6033,6 +6216,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.workState.get",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -6047,6 +6231,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.cloudTranscript.observe.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Only the admitted Session owner may request Cloud history and durable transcript publication.",
@@ -6241,6 +6426,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.workflowStep.withdraw",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -6255,6 +6441,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "session.userMessage.send",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -6419,6 +6606,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "execution.run.cancelTurn.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -6493,6 +6681,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "execution.run.followFrontier",
     "ownerPacket": "PMS-5",
     "rationale": "Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.",
@@ -6568,6 +6757,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.bulkTransfer.composerMedia.capability.get.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6583,6 +6773,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.bulkTransfer.composerMedia.release",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6598,6 +6789,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.promptAssets.download.init",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6612,6 +6804,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.promptAssets.download.chunk",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6626,6 +6819,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.promptAssets.download.finalize",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6640,6 +6834,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.promptAssets.download.abort",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6654,6 +6849,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.registries.download.init",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6668,6 +6864,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.registries.download.chunk",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6682,6 +6879,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.registries.download.finalize",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6696,6 +6894,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.registries.download.abort",
     "ownerPacket": "PMS-5",
     "rationale": "Transfer control-plane RPC remains server-required; PMS bounded-transfer flows own direct byte movement and durable token/control reconciliation.",
@@ -6710,6 +6909,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.bulkTransfer.upload.init",
     "ownerPacket": "PMS-5",
@@ -6726,6 +6926,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.bulkTransfer.upload.chunk",
     "ownerPacket": "PMS-5",
@@ -6742,6 +6943,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.bulkTransfer.upload.finalize",
     "ownerPacket": "PMS-5",
@@ -6758,6 +6960,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.bulkTransfer.upload.abort",
     "ownerPacket": "PMS-5",
@@ -6774,6 +6977,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.directTransfer.import.prepare",
     "ownerPacket": "PMS-5",
@@ -6790,6 +6994,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.directTransfer.import.abort",
     "ownerPacket": "PMS-5",
@@ -6806,6 +7011,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.directTransfer.export.prepare",
     "ownerPacket": "PMS-5",
@@ -6822,6 +7028,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.directTransfer.export.release",
     "ownerPacket": "PMS-5",
@@ -6838,6 +7045,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.bulkTransfer.download.init",
     "ownerPacket": "PMS-5",
@@ -6854,6 +7062,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.bulkTransfer.download.chunk",
     "ownerPacket": "PMS-5",
@@ -6870,6 +7079,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.bulkTransfer.download.finalize",
     "ownerPacket": "PMS-5",
@@ -6886,6 +7096,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.bulkTransfer.download.abort",
     "ownerPacket": "PMS-5",
@@ -6902,6 +7113,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.relationship.create.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -6917,6 +7129,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.conflict.resolve.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -6932,6 +7145,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.prepareBetween.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -6947,6 +7161,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.handoffSourcePhase.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -6962,6 +7177,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.target.conflict.stage.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -6977,6 +7193,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.target.conflict.apply.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -6992,6 +7209,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.target.conflict.stage.discard.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7007,6 +7225,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.conflict.capture.release.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7022,6 +7241,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.target.bootstrap.prepare.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7036,6 +7256,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.target.bootstrap.release.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7050,6 +7271,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.target.committedCopy.remove.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7065,6 +7287,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.target.replacement.preflight.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Destination replacement preflight uses the selected Machine Manage admission; native target custody still owns the destination root.",
@@ -7079,6 +7302,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.workspaceSync.target.conflict.recover.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7110,6 +7334,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "stop-daemon",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7124,6 +7349,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.executionRuns.permission.respond.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7168,6 +7394,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voice.speech.settingsAction.execute",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7182,6 +7409,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.inference.models.install",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7196,6 +7424,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.inference.models.license.accept",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7210,6 +7439,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.inference.models.remove",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7224,6 +7454,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.inference.models.warm",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7238,6 +7469,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.voiceInference.tts.stream.ack",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7252,6 +7484,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voiceInference.tts.stream.cancel",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7266,6 +7499,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voiceInference.stt.upload.abort",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7280,6 +7514,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voiceInference.stt.cancel",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7294,6 +7529,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voiceInference.stt.stream.cancel",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7308,6 +7544,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voice.speech.transcribe.upload.abort",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7322,6 +7559,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.voice.speech.download.abort",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7336,6 +7574,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.connection.mutate",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7350,6 +7589,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.model.settings.mutate",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7364,6 +7604,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.profileMigration.confirm",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7378,6 +7619,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.profileMigration.prepareSource",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7392,6 +7634,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.profileMigration.conflict.confirm",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7406,6 +7649,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.extensions.reload",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7450,6 +7694,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.change.include",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7465,6 +7710,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.change.exclude",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7480,6 +7726,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.change.discard",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7495,6 +7742,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.commit.create",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7510,6 +7758,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.commit.backout",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7541,6 +7790,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.branch.create",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7556,6 +7806,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.branch.checkout",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7571,6 +7822,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.branch.merge",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7586,6 +7838,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.branch.rebase",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7601,6 +7854,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.branch.operation.continue",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7616,6 +7870,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.branch.operation.skip",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7631,6 +7886,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.branch.operation.abort",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7646,6 +7902,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.conflict.acceptSide",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7661,6 +7918,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.conflict.markResolved",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7676,6 +7934,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.worktree.create",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7691,6 +7950,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.worktree.remove",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7706,6 +7966,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.worktree.prune",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7721,6 +7982,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.remote.add",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7736,6 +7998,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.remote.setUrl",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7751,6 +8014,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.remote.remove",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7766,6 +8030,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.remote.fetch",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7781,6 +8046,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.remote.push",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7796,6 +8062,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.remote.pull",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7811,6 +8078,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.remote.publish",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7826,6 +8094,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.stash.drop",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7841,6 +8110,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.stash.create",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7856,6 +8126,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.stash.pop",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -7871,6 +8142,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.stash.apply",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
@@ -8159,6 +8431,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.terminal.input",
     "ownerPacket": "PMS-5",
@@ -8175,6 +8448,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "daemon.terminal.resize",
     "ownerPacket": "PMS-5",
@@ -8276,6 +8550,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "createDirectory",
     "ownerPacket": "PMS-5",
@@ -8292,6 +8567,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "renamePath",
     "ownerPacket": "PMS-5",
@@ -8308,6 +8584,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "deletePath",
     "ownerPacket": "PMS-5",
@@ -8324,6 +8601,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "submitAgentInput",
     "method": "copyPath",
     "ownerPacket": "PMS-5",
@@ -8340,6 +8618,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.get.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8355,6 +8634,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.list.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8370,6 +8650,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.watch.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8385,6 +8666,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.conflicts.list.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8400,6 +8682,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.file.read.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8415,6 +8698,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.relationships.list.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8430,6 +8714,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.relationship.creation.observe.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8445,6 +8730,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.conflict.inspect.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8460,6 +8746,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.selection.diagnose.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8475,6 +8762,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.target.file.read.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8490,6 +8778,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.target.entry.observe.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8505,6 +8794,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.target.selection.diagnose.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8535,6 +8825,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceSync.legacy.inspect.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8549,6 +8840,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.memory.search",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8563,6 +8855,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.memory.getWindow",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8577,6 +8870,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.memory.ensureUpToDate",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8591,6 +8885,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.probe",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8605,6 +8900,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.usage.refresh",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8619,6 +8915,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.providers.models",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8633,6 +8930,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.model.load",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8647,6 +8945,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.providers.connections.describe",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8661,6 +8960,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.providers.model.projection",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8676,6 +8976,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.providers.teamCredentialRequestPolicy.support",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8690,6 +8991,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.providers.teamCredentialResourceTest.candidate",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8704,6 +9006,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.providers.teamCredentialBroker.eligibility",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8718,6 +9021,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.providers.binding.status",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8732,6 +9036,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.providers.profileMigration.preview",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8761,6 +9066,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.serverWork.status",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8775,6 +9081,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionVendorPluginCatalog.list",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8789,6 +9096,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionSkillCatalog.list",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8803,6 +9111,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.spawnSession.resolve",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8818,6 +9127,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.spawnSession.resolveByNonce",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8833,6 +9143,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "preview-env",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8848,6 +9159,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.workspaceFiles.list.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8879,6 +9191,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.lsp.sync.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8894,6 +9207,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.lsp.query.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8909,6 +9223,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.lsp.watch.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8940,6 +9255,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.projectWorker.dependencies.v1",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8954,6 +9270,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "difftastic",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -8969,6 +9286,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.session.log.tail",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9075,6 +9393,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.status.snapshot",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9106,6 +9425,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.diff.file",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9153,6 +9473,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.diff.commit",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9168,6 +9489,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.log.list",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9183,6 +9505,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.history.entries",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9198,6 +9521,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.branch.list",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9213,6 +9537,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.workEvidence.read",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9229,6 +9554,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.stash.list",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9244,6 +9570,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.stash.show",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9259,6 +9586,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "scm.worktrees.enrichment",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9386,6 +9714,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "scm.diffSummary.draftPullRequest",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9481,6 +9810,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "workspace.anchors.resolve",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9496,6 +9826,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "workspace.favicon.resolve",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9511,6 +9842,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.vendorPluginCatalog.list",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9525,6 +9857,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "session.skillCatalog.list",
     "ownerPacket": "PMS-5",
     "rationale": "Read or external-service behavior has privacy, access-policy, transcript, or side-effect ambiguity and must stay on the server route until proven safe.",
@@ -9573,6 +9906,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "daemon.terminal.stream.ack",
     "ownerPacket": "PMS-5",
@@ -9708,6 +10042,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "ephemeralRunnerAuthority": "readTranscript",
     "method": "statFile",
     "ownerPacket": "PMS-5",
@@ -9724,6 +10059,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionHandoff.existingState.check.v3",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -9738,6 +10074,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionHandoff.capability.v3.get",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -9752,6 +10089,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionHandoff.workspaceCapture.v3",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -9946,6 +10284,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionHandoff.capability.v2.get",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -9960,6 +10299,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionHandoff.prepareTarget.v2",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -9974,6 +10314,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionHandoff.prepareTargetResult.get.v2",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -9988,6 +10329,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionHandoff.targetConfirm.v2",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -10002,6 +10344,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.sessionHandoff.commit.v2",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -10016,6 +10359,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.sessionHandoff.abort.v2",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -10092,6 +10436,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.bulkTransfer.composerMedia.claim",
     "ownerPacket": "PMS-5",
     "rationale": "Server persistence or external provider state remains server-authoritative for this RPC family.",
@@ -10107,6 +10452,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.mcpServers.test",
     "ownerPacket": "PMS-5",
     "rationale": "Automation and invocation surfaces stay server-required until separate policy and command-receipt semantics are accepted.",
@@ -10122,6 +10468,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.mcpServers.detect",
     "ownerPacket": "PMS-5",
     "rationale": "Automation and invocation surfaces stay server-required until separate policy and command-receipt semantics are accepted.",
@@ -10137,6 +10484,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
     "method": "daemon.mcpServers.preview",
     "ownerPacket": "PMS-5",
     "rationale": "Automation and invocation surfaces stay server-required until separate policy and command-receipt semantics are accepted.",
@@ -10152,6 +10500,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "capabilities.invoke",
     "ownerPacket": "PMS-5",
     "rationale": "Automation and invocation surfaces stay server-required until separate policy and command-receipt semantics are accepted.",
@@ -10167,6 +10516,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "daemon.connectedServiceQuota.recoveryCredit.consume",
     "ownerPacket": "PMS-5",
     "rationale": "Connected-service quota recovery credit consumption mutates account quota/recovery state and stays server-routed.",
@@ -10181,6 +10531,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "outside",
     "method": "killSession",
     "ownerPacket": "PMS-5",
     "rationale": "Session kill is a durable/destructive lifecycle mutation and must stay server-routed.",
@@ -10195,6 +10546,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
     "method": "bash",
     "ownerPacket": "PMS-5",
     "rationale": "Shell execution has broad side-effect and access-policy ambiguity and must stay server-routed.",

@@ -177,6 +177,8 @@ export const SIMULATOR_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
       },
     },
   },
+  // Pictures and the accessibility tree show the simulator's screen; listing simulators is a plain read.
+  agentMachineReach: { readsShowMachine: true, exceptions: { 'devices.simulator.list': 'outside' } },
   titles: SIMULATOR_RUNTIME_ACTION_TITLES,
   descriptions: SIMULATOR_RUNTIME_ACTION_DESCRIPTIONS,
   inputSchemas: SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS,

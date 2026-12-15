@@ -10,6 +10,7 @@ import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { installedSessionExternalActionStorage as storage } from '../../testkit/installedSessionExternalActionStorage';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
+const terminal = vi.hoisted(() => ({ id: 'apply-terminal', accountId: 'account', kind: 'terminal' }));
 const runs = vi.hoisted(() => ({ row: null as null | {
     id: string; accountId: string; claimedByMachineId: string; workflowAcceptedSnapshotEnvelope: object;
     workflowCustodyState: string; state: string;
@@ -20,6 +21,14 @@ const runs = vi.hoisted(() => ({ row: null as null | {
 vi.mock('@/storage/db', async importOriginal => ({
     ...await importOriginal<typeof import('@/storage/db')>(),
     db: { ...(await import('../../testkit/installedSessionExternalActionStorage')).installedSessionExternalActionStorage.db,
+        async $queryRawUnsafe(query: string, id?: unknown, accountId?: unknown) {
+            if (!query.includes('FROM "AccountSignIn"')) return storage.db.$queryRawUnsafe(query, id);
+            if (id !== terminal.id || accountId !== terminal.accountId) return [];
+            return [{ id, label: null, lastSeenAt: new Date(), machineId: storage.state.machineId,
+                machineRevokedAt: storage.state.revokedAt, machineReplacedByMachineId: null,
+                machineDriveReach: null, machineAccessClass: 'full', accountMachineDriveReach: null,
+                tokenEpoch: storage.account.tokenEpoch, status: storage.account.status }];
+        },
         automationRun: { findFirst: async ({ where }: { where: unknown }) => {
             const { matchesDbMockWhere } = await import('../../testkit/dbMocks');
             return runs.row && matchesDbMockWhere(runs.row, where) ? runs.row : null;
@@ -42,7 +51,9 @@ describe('retained Machine Apply requester at Home issuance', () => {
     ] as const)('issues an admitted Apply leaf with original $kind evidence (Session root: $fromSession)', async ({ kind, fromSession }) => {
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
         storage.state.publicKey = installation.publicKey;
-        const app = createAuthenticatedTestApp();
+        // Direct terminal roots need a bound sign-in. Session roots supply their own signed origin.
+        const directTerminal = kind === 'terminal' && !fromSession;
+        const app = createAuthenticatedTestApp({ authentication: directTerminal ? 'real' : 'fixture' });
         app.addHook('preHandler', async (request: FastifyRequest) => {
             request.authTokenLegacy = false;
             request.authTokenEpoch = 1;
@@ -51,8 +62,13 @@ describe('retained Machine Apply requester at Home issuance', () => {
         registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Issuance does not execute the effect'); } });
         const actionId = 'machines.setup.apply';
         const homeId = storage.state.homeId;
-        const evidence = [{ kind: 'home_method', methodId: 'key_challenge' }];
-        const headers = { 'x-test-user-id': 'account', 'x-test-auth-token-kind': kind,
+        const evidence = [{ kind: 'home_method' as const, methodId: 'key_challenge' }];
+        const headers = directTerminal ? {
+            authorization: 'Bearer ' + await auth.createToken(terminal.accountId, undefined, {
+                signIn: { existing: terminal.id, record: terminal }, kind: 'terminal',
+                authority: 'account_automation', authenticationEvidence: evidence,
+            }),
+        } : { 'x-test-user-id': 'account', 'x-test-auth-token-kind': kind,
             'x-test-authentication-evidence': JSON.stringify(evidence) };
         const envelope = { v: 1 as const, requestId: `root-${kind}-${fromSession}`, target: { kind: 'machine' as const, machineId: 'machine' },
             input: { homeId, machineId: 'machine', targets: [{ homeId, machineId: 'machine', desiredRevision: 0,

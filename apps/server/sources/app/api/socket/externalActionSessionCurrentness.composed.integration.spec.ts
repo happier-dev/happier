@@ -33,6 +33,7 @@ import { encodeBase64, decodeBase64, encrypt, decryptResult } from '../../../../
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { qualifyCurrentAccountStoredContentSocket, currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -130,8 +131,9 @@ describe('original external Session Action currentness composition', () => {
                 recipientPublicKey: contentKey, randomBytes: length => new Uint8Array(length).fill(25) }),
         } });
         await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind,
-            authority: kind === 'account' ? 'present_user' : 'account_automation' });
+        const token = kind === 'terminal'
+            ? await createMachineTerminalTokenForTests({ accountId: account.id, machineId })
+            : await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind, authority: 'present_user' });
         // The installed daemon bearer differs from the external caller. Signed
         // effect reads below must never carry this ambient credential.
         const daemonToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });

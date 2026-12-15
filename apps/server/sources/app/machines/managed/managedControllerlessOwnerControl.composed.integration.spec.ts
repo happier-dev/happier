@@ -41,6 +41,7 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
@@ -408,7 +409,9 @@ describe('controllerless managed row owner control through real signed issuance'
       await share(owner.id, executor.machine.id, other.id, 'admin');
       const app = await server();
       try {
-        const bearer = await token(owner.id, kind);
+        const bearer = kind === 'terminal'
+          ? await createMachineTerminalTokenForTests({ accountId: owner.id, machineId: executor.machine.id })
+          : await token(owner.id, kind);
         const stopRow = await managedRow(owner.id);
         const stopRoot = await mint(
           app,
@@ -590,7 +593,7 @@ describe('controllerless managed row owner control through real signed issuance'
       // At least the Manage grantee's roots reach managed admission, so its refusal is the owner check.
       expect(executed).toBeGreaterThan(0);
 
-      const bearer = await token(owner.id, 'terminal');
+      const bearer = await createMachineTerminalTokenForTests({ accountId: owner.id, machineId: executor.machine.id });
       const root = await mint(
         app,
         bearer,

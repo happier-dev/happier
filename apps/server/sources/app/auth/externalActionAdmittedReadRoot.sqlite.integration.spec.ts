@@ -40,6 +40,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 
 // The admitted read-root rule and the one foreign-custodian read rule, at the verifier owner.
@@ -184,7 +185,7 @@ describe('admitted read-root requester reads', () => {
         const app = createApp(async () => fixture.machine.id);
         const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
         const accountToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const terminalToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const terminalToken = await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id });
         try {
             const mintAndVerify = async (
                 opts: Readonly<{ actionId: string; input: ExternalActionRequestEnvelopeV1['input']; credential: string; withSessionOrigin: boolean }>,

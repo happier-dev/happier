@@ -1,5 +1,9 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { existsSync } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server, type Socket } from 'socket.io';
@@ -475,6 +479,8 @@ describe('Agent Session message to a Session on another Machine', () => {
             signedCredential: { accountId: verified.userId, tokenEpoch: verified.tokenEpoch, signInId: verified.signIn?.id,
               legacySignIn: verified.legacySignIn, ...(verified.terminalCredential ? { terminal: { extras: verified.extras } } : {}) },
             signIn: verified.signIn,
+            // As Home's socket handshake does: the Machine this sign-in belongs to.
+            authMachineId: verified.terminalCredential?.machineId ?? verified.signIn?.machineId,
             // m2's installation proof is verified at its handshake (not under test here).
             ...(clientType === 'machine-scoped' ? { machineId: handshake.machineId, verifiedMachineInstallationId: m2.installationId } : {}),
           });
@@ -534,7 +540,7 @@ describe('Agent Session message to a Session on another Machine', () => {
         installedIdentity.run(m2Identity, () => manager.onSocketConnect(receiver));
         // The manager prefixes m2's id itself.
         const registered = await manager.waitForRegisteredHandlers(
-          [RPC_METHODS.STOP_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION], { timeoutMs: 5_000 });
+          [RPC_METHODS.STOP_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.BASH], { timeoutMs: 5_000 });
         if (registered.status !== 'ready') {
           throw new Error(`m2 Stop did not register: ${JSON.stringify({ registered, registrationEvents: registrationEvents.slice(0, 40) })}`);
         }
@@ -577,6 +583,30 @@ describe('Agent Session message to a Session on another Machine', () => {
             io.engine.close();
           },
         };
+      },
+      /**
+       * An Agent on m1 that runs commands through the Happier CLI or external MCP spends
+       * m1's own sign-in, as the installed CLI does. Nothing below Home or m2 is replaced.
+       */
+      connectMachineCommandCaller: async () => {
+        const signedIn = await auth.createToken(account.id, undefined, {
+          signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        await db.machine.update({ where: { id: m1.id },
+          data: { signInId: (await auth.verifyToken(signedIn))?.signIn?.id } });
+        const executor = createCliActionExecutorFromCredentials({
+          credentials: { token: signedIn, encryption: null },
+          machineId: m1.id, serverId, serverApiUrl: serverHttpBaseUrl, serverIdentityId: homeId,
+          actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['mcp'] } },
+          }) }),
+          pluginActionExecutionOwner: 'current_process',
+        });
+        return (machineId: string, directory: string, command: string) =>
+          runWithServerHttpBaseUrl(serverHttpBaseUrl, () => executor.execute('machines.command.run', { command }, {
+            surface: 'mcp', authority: 'account_automation', serverId, actionRequestId: crypto.randomUUID(),
+            externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+          }));
       },
       setMachineReach: (rule: MachineReachV1) =>
         db.machine.update({ where: { id: m1.id }, data: { driveReach: rule } }),
@@ -780,28 +810,24 @@ describe('Agent Session message to a Session on another Machine', () => {
           (await db.session.findUniqueOrThrow({ where: { id: f.s2.id } })).active,
         ).toBe(false);
 
-        // Outside the led subtree, a same-Account Session on m2 and another Account's
-        // Session are refused by the Stop scope owner: no Machine RPC, no hold, still running.
+        // An Agent acts on what its person can view: a same-Account Session on m2 outside
+        // the led subtree stops too, and Stop stays outside the Machine limit. Another
+        // Account's Session is refused: no Machine RPC, no hold, still running.
         const unled = await f.createSession(f.m2);
         await rpc.publish(unled.id);
+        const unledStop = await f.call('session.stop', { sessionId: unled.id });
+        expect(unledStop, JSON.stringify(unledStop)).toMatchObject({ ok: true, result: { sessionId: unled.id, stopped: true } });
+        expect(rpc.physicalStops).toEqual([f.s2.id, unled.id]);
         const delivered = rpc.received.length;
-        for (const sessionId of [unled.id, f.foreign.id]) {
-          const before = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
-          const refused = await f
-            .call('session.stop', { sessionId })
-            .catch((error: unknown) => error);
-          expect(refused, JSON.stringify(refused)).toMatchObject({
-            ok: false,
-            errorCode: 'target_outside_led_subtree',
-            details: { cause: 'target_outside_led_subtree' },
-          });
-          expect(rpc.received).toHaveLength(delivered);
-          expect(rpc.physicalStops).toEqual([f.s2.id]);
-          const after = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
-          expect(after.active).toBe(true);
-          expect({ metadata: after.metadata, ownerMetadata: after.ownerMetadata, version: after.metadataVersion })
-            .toEqual({ metadata: before.metadata, ownerMetadata: before.ownerMetadata, version: before.metadataVersion });
-        }
+        const before = await db.session.findUniqueOrThrow({ where: { id: f.foreign.id } });
+        const refused = await f.call('session.stop', { sessionId: f.foreign.id }).catch((error: unknown) => error);
+        expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false });
+        expect(rpc.received).toHaveLength(delivered);
+        expect(rpc.physicalStops).toEqual([f.s2.id, unled.id]);
+        const after = await db.session.findUniqueOrThrow({ where: { id: f.foreign.id } });
+        expect(after.active).toBe(true);
+        expect({ metadata: after.metadata, ownerMetadata: after.ownerMetadata, version: after.metadataVersion })
+          .toEqual({ metadata: before.metadata, ownerMetadata: before.ownerMetadata, version: before.metadataVersion });
 
         // The Stop's hold names S1 as its managing author, not a person (#1060 QA8 row 3).
         // Only a person's send crosses a hold (docs/pending-delivery.md): S1's send stays
@@ -830,7 +856,8 @@ describe('Agent Session message to a Session on another Machine', () => {
         const outOfReach = await f.call('session.open', { sessionId: f.s2.id, intent: 'resume' });
         expect(outOfReach, JSON.stringify(outOfReach)).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
         expect(f.mintedMachines.slice(mintedBeforeOpen)).toEqual([f.m2.id]);
-        expect(rpc.received.map((request) => request.method)).toEqual([`${f.m2.id}:${RPC_METHODS.STOP_SESSION}`]);
+        expect(rpc.received.map((request) => request.method)).toEqual([`${f.m2.id}:${RPC_METHODS.STOP_SESSION}`,
+          `${f.m2.id}:${RPC_METHODS.STOP_SESSION}`]);
         // In reach, Home mints m2's root with S1's Session as source. m1 then forwards that
         // root to m2 through Home's relay; this harness runs neither the relay nor m2's
         // launch admission, which the live replay covers.
@@ -840,6 +867,32 @@ describe('Agent Session message to a Session on another Machine', () => {
         expect(f.requests.filter((request) => request.path === '/v1/actions/session.open/execution-authorization')
           .map((request) => request.status)).toEqual([403, 200]);
       } finally {
+        await rpc.close();
+        await f.close();
+      }
+    });
+  }, 300_000);
+  it('runs a command on another Machine only while the caller Machine may drive it', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'agent-cross-machine-command-' }, async () => {
+      const f = await journey();
+      const rpc = await f.connectHomeMachineRpc();
+      const directory = await realpath(await mkdtemp(join(tmpdir(), 'agent-cross-machine-command-')));
+      try {
+        const run = await f.connectMachineCommandCaller();
+        await f.setMachineReach({ kind: 'any' });
+        const allowed = await run(f.m2.id, directory, 'printf ran > allowed');
+        expect(allowed, JSON.stringify({ allowed, responses: rpc.responses,
+          refused: f.requests.filter((request) => request.status >= 400) })).toMatchObject({ ok: true, result: { exitCode: 0 } });
+        expect(existsSync(join(directory, 'allowed'))).toBe(true);
+        expect(rpc.received.map((request) => request.method)).toEqual([`${f.m2.id}:${RPC_METHODS.BASH}`]);
+
+        await f.setMachineReach({ kind: 'own_machine' });
+        const refused = await run(f.m2.id, directory, 'printf ran > refused');
+        expect(existsSync(join(directory, 'refused')), JSON.stringify(refused)).toBe(false);
+        expect(refused).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+        expect(rpc.received).toHaveLength(1);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
         await rpc.close();
         await f.close();
       }

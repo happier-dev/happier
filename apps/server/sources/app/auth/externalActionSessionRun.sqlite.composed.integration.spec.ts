@@ -13,6 +13,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { verifyExternalActionExecutionAuthorizationCurrentness, verifyExternalActionMachineRpcExecution } from './externalActionExecutionAuthorization';
@@ -280,7 +281,12 @@ describe('signed Account Session Run RPC admission', () => {
 
     it('keeps ordinary automation Voice intent without Account invocation custody', async () => {
         const f = await relayFixture();
-        Object.assign(f.caller.data!, { authTokenKind: 'terminal', authAuthority: 'account_automation' });
+        const terminalToken = await createMachineTerminalTokenForTests({ accountId: f.account.id, machineId: f.machine.id });
+        const verified = await auth.verifyTokenForRoute(terminalToken);
+        if (!verified?.signIn?.machineId) throw new Error('Expected the signed-in terminal Machine');
+        // Ordinary automation: the terminal's own authority, not one the Account's terminal policy raises.
+        Object.assign(f.caller.data!, { authTokenKind: verified.authTokenKind, authAuthority: 'account_automation',
+            authMachineId: verified.signIn.machineId, signInId: verified.signIn.id });
         const ack = vi.fn();
         await triggerSocketHandler(f.caller, SOCKET_RPC_EVENTS.CALL, { method: f.packet.method, requestId: randomUUID(),
             params: { intent: 'voice_agent' } }, ack);

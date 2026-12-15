@@ -11,6 +11,7 @@ import {
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createAccountTokenForTests } from './lightSqliteHarness';
 import { createLightSqliteHarness, type LightSqliteSetupPhase } from './lightSqliteHarness';
+import { createMachineTerminalTokenForTests } from './machineTerminal.testkit';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerEnvironmentSecretLaunchAdmissionRoute } from '@/app/api/routes/deployments/environmentSecretLaunchAdmissionRoute';
@@ -94,8 +95,10 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
                 sessionId === options.session?.id ? options.machineId : null);
             registerSessionPatchRoute(app);
         }
-        const token = await auth.createToken(options.accountId, undefined, options.authentication === 'present_user'
-            ? { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' } : { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        // The terminal is the daemon signed in on this Home's Machine, so its Machine limit is that Machine's.
+        const token = options.authentication === 'present_user'
+            ? await auth.createToken(options.accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })
+            : await createMachineTerminalTokenForTests({ accountId: options.accountId, machineId: options.machineId });
         const presentUserToken = await auth.createToken(options.accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const peers = [{ accountId: options.accountId, machineId: options.machineId,
             installationId: options.installationId, token }];

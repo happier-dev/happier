@@ -691,7 +691,7 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionHandoffCommitRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.handoff.abort', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.handoff.abort', executionPlacement: 'session', agentMachineReach: 'outside', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
     title: 'Abort session handoff',
     description: 'Cancel an in-progress session handoff.',

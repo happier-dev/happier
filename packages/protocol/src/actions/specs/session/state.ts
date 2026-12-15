@@ -458,7 +458,8 @@ function createSessionStateActionSpecs() {
     cli: SESSION_MODEL_SET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.archive', executionPlacement: 'session', approval: {result: 'none'},
+    // Home's own record of the Session; nothing runs on its Machine.
+    id: 'session.archive', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Archive session',
@@ -576,7 +577,7 @@ function createSessionStateActionSpecs() {
     cli: { commands: [{ path: ['session', 'space-membership', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.unarchive', executionPlacement: 'session', approval: {result: 'none'},
+    id: 'session.unarchive', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sideEffectClass: 'write',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Unarchive session',

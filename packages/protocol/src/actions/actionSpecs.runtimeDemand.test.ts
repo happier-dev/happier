@@ -1,9 +1,11 @@
 import { expect, it } from 'vitest';
 import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
-import { getActionSpec, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
+import { getActionSpec, listActionSpecs, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { sealExternalActionRequestV2 } from './externalActionEncryption.js';
 import type { ActionExecutorContext } from './executor/types.js';
-import { readAgentMachineDriveActionV1, readExternalActionMachineReachTargetV1 } from './agentStartActions.js';
+import { hasAgentMachineDriveActionV1, isAgentMachineDriveRpcMethodV1, isAgentStartActionV1, readAgentMachineDriveActionV1, readExternalActionMachineReachTargetV1 } from './agentStartActions.js';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '../rpc/methods.js';
+import { resolveMachineRpcGovernance } from '../machines/peer/mediation/rpc/governanceV1.js';
 
 const context: ActionExecutorContext = { serverId: 'home', defaultSessionId: 'current',
   externalActionTarget: { kind: 'machine', machineId: 'guest' }, executionRunTargetMachineId: 'guest' };
@@ -71,6 +73,73 @@ it('classifies a Session open as a drive of its Machine for both envelope versio
   expect(readExternalActionMachineReachTargetV1('session.open', v1({ sessionId: 'selected', intent: 'resume' }), receiving))
     .toEqual(session);
   expect(readExternalActionMachineReachTargetV1('session.list', v1({}, session))).toBeNull();
+});
+
+it.each(['computer.input', 'browser.navigate'] as const)('applies Machine reach to %s without introducing runtime activation', actionId => {
+  const target = { kind: 'machine' as const, machineId: 'other' };
+  const input = getActionSpec(actionId).inputSchema.parse(actionId === 'computer.input'
+    ? { machineId: target.machineId, captureId: 'capture', operation: { kind: 'type', text: 'hello' } }
+    : { commandId: 'navigate', browserSessionId: 'browser', viewId: 'view', kind: 'navigate', url: 'https://example.com' });
+  expect(readExternalActionMachineReachTargetV1(actionId, { v: 1, requestId: 'native', target, input })).toEqual(target);
+  expect(readAgentMachineDriveActionV1(actionId, input, { serverId: 'home', externalActionTarget: target }))
+    .toEqual({ target, serverId: 'home' });
+  const sealed = sealExternalActionRequestV2({
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    binding: { serverIdentityId: 'srv_home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+      actionId, requestId: 'native-sealed', target }, input,
+    material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: size => new Uint8Array(size).fill(5) });
+  expect(readExternalActionMachineReachTargetV1(actionId, sealed)).toEqual(target);
+  expect(readExternalActionMachineReachTargetV1('desktop.notch.set', { v: 1, requestId: 'local', input: {} })).toBeNull();
+  expect(projectExternalActionMachineRuntimeDemandV1(actionId, input, target)).toBeUndefined();
+});
+
+it('counts every effect that executes, mutates or drives work on a Machine', () => {
+  for (const actionId of [
+    'machines.command.run', 'machines.daemon.stop', 'machines.processes.kill',
+    'session.permission.remote.respond', 'session.user_action.remote.answer', 'session.approval_reviewer.set',
+    'session.connected_services_auth.set', 'session.config_option.set', 'session.control.switch',
+    'session.agent.transition', 'session.restore', 'session.continue_with_replay', 'scm.suggestion.apply',
+    'mcp.apps.tool.call', 'computer.input', 'browser.navigate',
+    // Stops any managed service on that Machine, not the requester's own work.
+    'localServices.actions.stopManaged',
+    // Reads that show another Machine's screen stay covered, recordings included.
+    'browser.view.list', 'browser.recording.listForView', 'computer.recording.listForTarget',
+  ]) expect([actionId, hasAgentMachineDriveActionV1(actionId)]).toEqual([actionId, true]);
+  const target = { kind: 'machine' as const, machineId: 'other' };
+  const input = { command: 'true' };
+  expect(readAgentMachineDriveActionV1('machines.command.run', getActionSpec('machines.command.run').inputSchema.parse(input),
+    { serverId: 'home', externalActionTarget: target }))
+    .toEqual({ target, serverId: 'home' });
+  expect(readExternalActionMachineReachTargetV1('machines.command.run', { v: 1, requestId: 'run', target, input })).toEqual(target);
+});
+
+it('leaves Stop or cancel of existing work, Home records and plain reads outside the Machine limit', () => {
+  for (const actionId of [
+    'session.stop', 'session.turn.cancel', 'execution.run.stop', 'browser.recording.stop',
+    'session.usageLimit.waitResume.cancel', 'transcript.unfollow', 'sessions.external.unfollow', 'session.handoff.abort',
+    'session.notes.set', 'session.archive', 'session.unarchive', 'session.board.item.upsert', 'session.update.post',
+    'session.list', 'tools.call',
+  ]) expect([actionId, hasAgentMachineDriveActionV1(actionId)]).toEqual([actionId, false]);
+  expect(readAgentMachineDriveActionV1('session.stop', { sessionId: 'other' }, context)).toBeNull();
+});
+
+it('decides the Machine limit for every RPC method, with or without an Action', () => {
+  const methods = [...new Set([...Object.values(RPC_METHODS), ...Object.values(SESSION_RPC_METHODS)])]
+    .filter((method): method is string => typeof method === 'string');
+  expect(methods.filter(method => !resolveMachineRpcGovernance(method).actionSpecId
+    && resolveMachineRpcGovernance(method).agentMachineReach === undefined)).toEqual([]);
+  for (const method of [RPC_METHODS.BASH, RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE, RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE,
+    RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH, RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH, RPC_METHODS.DAEMON_BROWSER_RECORDING_START,
+    RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START, RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT, RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_ACTION,
+    RPC_METHODS.DAEMON_BROWSER_VIEW_LIST, RPC_METHODS.STOP_DAEMON, RPC_METHODS.SPAWN_HAPPY_SESSION,
+  ]) expect([method, isAgentMachineDriveRpcMethodV1(method)]).toEqual([method, true]);
+  for (const method of [RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST, RPC_METHODS.DAEMON_BROWSER_RECORDING_STOP,
+    RPC_METHODS.KILL_SESSION, RPC_METHODS.SCM_STATUS_SNAPSHOT,
+  ]) expect([method, isAgentMachineDriveRpcMethodV1(method)]).toEqual([method, false]);
+  // A method named after an Action is that Action, with or without a route row (projects.worker.status is a read).
+  expect(listActionSpecs().map(spec => spec.id).filter(id => isAgentMachineDriveRpcMethodV1(id)
+    !== (isAgentStartActionV1(id) || hasAgentMachineDriveActionV1(id)))).toEqual([]);
 });
 
 it('projects the native fork source Session without an envelope target or Session default', () => {

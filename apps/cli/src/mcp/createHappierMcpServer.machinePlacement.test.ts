@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getActionSpec, type ActionId } from '@happier-dev/protocol';
+import { accountSettingsParse, getActionSpec, type ActionId } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHappierMcpServer } from './createHappierMcpServer';
@@ -61,7 +61,8 @@ describe('restricted Session MCP Machine placement', () => {
     let refuse = false;
     // The remote daemon is a process/network boundary. Its strict request parser,
     // capability file, TCP transport and the entire Session MCP composition stay real.
-    const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: async operation => {
+    // stopManaged drives the Machine, so the host reads the current Agent policy first (blocker 45).
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}), execute: async operation => {
       requests.push(operation);
       expect(operation).toMatchObject({ kind: 'action.execute', actionId, input, surface: 'agent',
         witness: { turnId: 'machine-turn', inputId: 'machine-input' } });

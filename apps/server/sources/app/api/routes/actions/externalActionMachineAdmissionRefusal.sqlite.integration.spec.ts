@@ -34,6 +34,7 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 /**
@@ -268,9 +269,14 @@ describe('Home relay Machine admission refusal cause', () => {
       const person = await auth.createToken(account.id, undefined, {
         signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
       });
-      const agent = await auth.createToken(account.id, undefined, {
-        signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
-      });
+      // Each agent is a daemon signed in on its person's own Machine, so the refusal below is
+      // Machine admission rather than an empty Machine limit.
+      const own = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
+        metadata: encodePlainMachineStoredContent({ host: 'own', platform: 'linux', happyCliVersion: 'test',
+          homeDir: '/home/own', happyHomeDir: '/home/own/.happier' }),
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId: crypto.randomUUID(),
+        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), active: true } });
+      const agent = await createMachineTerminalTokenForTests({ accountId: account.id, machineId: own.id });
       return { account, person, agent };
     };
     const outsider = await newAccount();

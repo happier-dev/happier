@@ -123,6 +123,9 @@ export const COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS: ComputerRuntimeActionOutput
 
 export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
   confirmationFacts: computerRecording.confirmationFacts,
+  // Reading another Machine's screen is covered; ending a recording is a Stop.
+  agentMachineReach: { readsShowMachine: true, exceptions: {
+    [COMPUTER_RECORDING_ACTION_IDS_V1.stop]: 'outside', [COMPUTER_RECORDING_ACTION_IDS_V1.cancel]: 'outside' } },
   approvalPolicies: {
     ...computerRecording.approvalPolicies,
     'computer.clipboard.read': { agentDefault: 'egress', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },

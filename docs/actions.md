@@ -9132,10 +9132,10 @@ encrypted Account settings: `Account.machineDriveReach` is the Account rule and
 `Machine.driveReach` an optional per-Machine override that wins over it. Home
 resolves the effective rule from the caller Machine's verified sign-in
 (`apps/server/sources/app/machines/machineDriveReach.ts`), so it binds agents,
-the daemon and the Happier CLI on that Machine alike; a terminal or Account
-automation sign-in with no verified Machine gets an empty rule, a malformed stored
-rule refuses every target, and an app sign-in bound to no Machine is never
-limited. Only that app sign-in can read or change the rules
+the daemon and the Happier CLI on that Machine alike; a terminal sign-in with no
+verified Machine gets an empty rule, a malformed stored rule refuses every target,
+and an app sign-in bound to no Machine is never limited, including the calls the
+app lowers to `account_automation` for Voice or plugin UI. Only that app sign-in can read or change the rules
 (`/v1/account/machine-drive-reach`, `/v1/machines/:id/drive-reach`); any other
 caller gets `present_user_required`. The daemon reads the same rule from
 `/v1/machines/self/drive-reach` for an early local refusal and fails closed when
@@ -9155,8 +9155,21 @@ its failure cause, fails with the owner's code, cause and rule unchanged
 (`apps/cli/src/daemon/workflows/coordinator.ts`). Because the Run's admitted rule
 is frozen, the Run settles `failed` instead of parking `interrupted` for a retry
 that could never pass.
-Existing-Session drives use the Action's `machineRuntimeDemandForInput`
-declaration rather than a separate Action-id list. Selector sends admit reach
+Machine reach covers everything that executes, mutates or drives work on a
+Machine, decided by one fact in `packages/protocol/src/actions/agentStartActions.ts`
+rather than a separate Action-id list. An Action drives when it declares
+`machineRuntimeDemandForInput`, or when it is Machine- or Session-placed with a
+`sideEffectClass` other than `read` or `none`. An Action's `agentMachineReach`
+declaration overrides that: `drive` for reads that show another Machine (browser,
+computer and simulator views and recordings), `outside` for a Stop or cancel of
+the requester's own existing work and for Home's own Session records (notes,
+archive, Boards, update posts). Stopping work that is not the requester's own,
+such as a managed service on another Machine, drives that Machine. A Machine
+RPC method without an Action carries the same fact on its governance row
+(`governanceV1.ts`): plain reads and Stop or cancel methods for the requester's
+own work are declared outside and every other method drives, so a new method is
+covered until it is declared. Home's mint, its Machine- and Session-prefixed socket admission,
+the daemon and the Protocol executor read only this fact. Selector sends admit reach
 for each resolved Session; Goal resumes, Workflow Session participants, attached
 Runs, Run ensure-start and Bot Template creation carry resolved Machine placement
 to the same Agent-start policy owner. An allowed Agent `session.message.send`

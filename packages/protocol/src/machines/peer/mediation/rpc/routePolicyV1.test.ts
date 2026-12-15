@@ -394,7 +394,7 @@ describe('MachineRpcRoutePolicyV1', () => {
   it('admits private native vault operations only with Machine Manage authority', async () => {
     const { resolveMachineRpcRoutePolicy, validateMachineRpcGrantAllowedMethods } = await import('./routePolicyV1');
     expect(validateMachineRpcGrantAllowedMethods([RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE])).toEqual({ ok: true });
-    expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE)).toEqual({ rpcClassification: 'internal_only' });
+    expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE)).toEqual({ rpcClassification: 'internal_only', agentMachineReach: 'drive' });
     expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE)).toMatchObject({
       routeClass: 'direct_ephemeral', sharedMachineAccess: 'manage',
       scope: { accountRequired: true, machineRequired: true, serverRequired: false },
@@ -434,7 +434,9 @@ describe('MachineRpcRoutePolicyV1', () => {
     const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     for (const method of [RPC_METHODS.DAEMON_AGENTS_INSTALL_START, RPC_METHODS.DAEMON_AGENTS_INSTALL_CANCEL,
       RPC_METHODS.DAEMON_AGENTS_INSTALL_READ, RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST]) {
-      expect(resolveMachineRpcGovernance(method)).toEqual({ rpcClassification: 'internal_only' });
+      // Only starting an install drives the Machine; cancel and reads are outside the Agent Machine limit.
+      expect(resolveMachineRpcGovernance(method)).toEqual({ rpcClassification: 'internal_only',
+        agentMachineReach: method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START ? 'drive' : 'outside' });
       expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'server_required',
         rpcClassification: 'internal_only', scope: { accountRequired: true, machineRequired: true, serverRequired: true } });
     }
@@ -1083,7 +1085,7 @@ describe('MachineRpcRoutePolicyV1', () => {
   it('admits session-filtered browser view discovery through exact-machine internal transport', async () => {
     const protocol = await importRpcPolicy();
     if ('importError' in protocol) throw protocol.importError;
-    expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST)).toEqual({ rpcClassification: 'internal_only' });
+    expect(resolveMachineRpcGovernance(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST)).toEqual({ rpcClassification: 'internal_only', agentMachineReach: 'drive' });
     expect(protocol.resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST)).toMatchObject({
       routeClass: 'direct_ephemeral', rpcClassification: 'internal_only',
       scope: { accountRequired: true, machineRequired: true, serverRequired: false },
@@ -1097,7 +1099,7 @@ describe('MachineRpcRoutePolicyV1', () => {
   it('keeps guard notice writes on the current Account and Session server route', async () => {
     const protocol = await importRpcPolicy();
     if ('importError' in protocol) throw protocol.importError;
-    expect(resolveMachineRpcGovernance(SESSION_RPC_METHODS.SESSION_GUARD_NOTICE)).toEqual({ rpcClassification: 'internal_only' });
+    expect(resolveMachineRpcGovernance(SESSION_RPC_METHODS.SESSION_GUARD_NOTICE)).toEqual({ rpcClassification: 'internal_only', agentMachineReach: 'drive' });
     expect(protocol.resolveMachineRpcRoutePolicy(SESSION_RPC_METHODS.SESSION_GUARD_NOTICE)).toMatchObject({
       routeClass: 'server_required', serverRequiredReason: 'durable_session_write', rpcClassification: 'internal_only',
       scope: { accountRequired: true, machineRequired: true, serverRequired: true },
@@ -1310,7 +1312,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
     ]) {
       expect(resolveMachineRpcGovernance(method)).toEqual({
-        rpcClassification: 'internal_only',
+        rpcClassification: 'internal_only', agentMachineReach: 'drive',
       });
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         rpcClassification: 'internal_only',
@@ -1596,7 +1598,7 @@ describe('MachineRpcRoutePolicyV1', () => {
 
     expect(resolveMachineRpcGovernance(
       RPC_METHODS.DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE,
-    )).toEqual({ rpcClassification: 'internal_only' });
+    )).toEqual({ rpcClassification: 'internal_only', agentMachineReach: 'drive' });
     expect(protocol.resolveMachineRpcRoutePolicy(
       RPC_METHODS.DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE,
     )).toMatchObject({
@@ -1705,7 +1707,7 @@ describe('MachineRpcRoutePolicyV1', () => {
 
     expect(resolveMachineRpcGovernance(
       RPC_METHODS.DAEMON_PLUGIN_INVOCATION_LOGS_READ,
-    )).toEqual({ rpcClassification: 'internal_only' });
+    )).toEqual({ rpcClassification: 'internal_only', agentMachineReach: 'outside' });
     expect(protocol.resolveMachineRpcRoutePolicy(
       RPC_METHODS.DAEMON_PLUGIN_INVOCATION_LOGS_READ,
     )).toMatchObject({

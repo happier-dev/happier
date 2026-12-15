@@ -238,6 +238,7 @@ import { DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 } from '@happier
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 
 describe('deployment children retain their controller Action authority', () => {
     const serverId = 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN';
@@ -3485,7 +3486,7 @@ describe('deployment children retain their controller Action authority', () => {
             environment: { kind: 'create', requestKey: crypto.randomUUID(), name: 'Agent Store app',
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: f.controller.id },
             target: { kind: 'new', installationId: f.controller.id }, destination: { kind: 'stored' } };
-        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const token = await createMachineTerminalTokenForTests({ accountId: f.account.id, machineId: f.controller.id });
         await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
             const mint = (installationId: string) => {
                 const requestId = crypto.randomUUID();

@@ -109,6 +109,8 @@ export type MachineRpcRoutePolicyV1 = Readonly<{
   ownerPacket: 'PMS-5';
   rpcClassification: MachineRpcGovernanceClassification;
   actionSpecId?: string;
+  /** Agent Machine limit of a method without an Action; a row with an Action uses that Action's fact. */
+  agentMachineReach?: 'drive' | 'outside';
   /** Machine permission only; Session, Source, root and work custody remain additional checks. */
   sharedMachineAccess: 'use' | 'manage' | 'custodian_only';
   /** Non-custodian effects require the exact daemon enforce-or-refuse capability. */
@@ -239,11 +241,8 @@ function actionSpecServerRequired(
   scope?: MachineRpcRoutePolicyScopeV1,
   requesterExecutionIsolationRequired?: true,
 ): MachineRpcRoutePolicyV1 {
-  return {
-    ...serverRequired(method, serverRequiredReason, rationale, sharedMachineAccess, scope, undefined, requesterExecutionIsolationRequired),
-    rpcClassification: 'action_spec_bound',
-    actionSpecId,
-  };
+  const { agentMachineReach: _methodFact, ...row } = serverRequired(method, serverRequiredReason, rationale, sharedMachineAccess, scope, undefined, requesterExecutionIsolationRequired);
+  return { ...row, rpcClassification: 'action_spec_bound', actionSpecId };
 }
 
 /**
