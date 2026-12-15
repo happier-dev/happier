@@ -13,6 +13,9 @@ export const HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 = 'happier.machine.services';
 export const HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1 = {
   pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health/open-setup',
 } as const;
+export const HEALTH_CHECK_SETUP_ACTION_REF_V1 = {
+  pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health/setup',
+} as const;
 export const HEALTH_CHECK_EVENT_REFS_V1 = {
   status: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-status' },
   failed: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-check-failed' },

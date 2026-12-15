@@ -110,8 +110,8 @@ async function restoreServerAccountForTest(params: Parameters<typeof restoreAcco
         machineId, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
         failure: value => {
             const result = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(value);
-            return result.success && !result.data.ok ? { errorCode: result.data.code, error: result.data.code,
-                details: result.data.details } : null;
+            return result.success && !result.data.ok ? { errorCode: result.data.code, error: result.data.message ?? result.data.code,
+                details: result.data.details, effectAttempted: result.data.effectAttempted } : null;
         },
         execute: async input => {
             rpc.hostActions.push(input);
@@ -777,14 +777,28 @@ it.each([
 });
 
 it('admits the machine-services Health Event, offers its installation as a watcher and opens an editable Configure source form', async () => {
-    const { inputs, event, fresh, source, machineId, pluginId } = healthSetupFixture();
+    const { inputs, event, fresh, source, machineId, pluginId } = healthSetupFixture(undefined, undefined, false, {
+        eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup',
+    });
     expect(inputs.automationEligibleEvents?.find(candidate => candidate.event.id === event.event.id)).toEqual(event);
     expect(readPluginEventAutomationWatcherFailure({ source,
         releaseContent: 'matched', validation: { kind: 'admitted' } }, event)).toBeNull();
     let presentForm: (form: SetupForm | null) => void = () => {};
     const presented = new Promise<SetupForm | null>(resolve => { presentForm = resolve; });
-    const dispatch = vi.fn<PluginContributedActionDispatch>(async () => ({ ok: false, code: 'contributed_action_unavailable',
-        reason: 'contributed_action_unavailable' }));
+    // The daemon adds the default investigation mode when it saves the source.
+    const dispatch = vi.fn<PluginContributedActionDispatch>(async ({ input }) => {
+        const draft = HealthCheckSetupInputV1ProtocolSchema.parse(input);
+        return {
+            ok: true,
+            result: {
+                v: 1,
+                sourceInstanceId: createHealthCheckSourceInstanceIdV1(draft.subject),
+                sourceContractVersion: 1,
+                sourceConfig: { ...draft, investigation: { mode: 'inbox' } },
+                displayLabel: 'Saved health checks',
+            },
+        };
+    });
     const setup = configurePluginEventAutomationSetup({ eligibleEvent: event, observationTransport: 'checkpointedPull',
         filter: null, maximumObservationAgeMs: null, resolveExecutionOrigin: () => fresh,
         accountLifetime: { scope: { serverId: source.serverId, accountId: 'health-account' }, isCurrent: () => true,
@@ -795,7 +809,7 @@ it('admits the machine-services Health Event, offers its installation as a watch
     if (!form) return;
     try {
         const screen = await renderScreen(<ActionInputFormModal form={form} onClose={() => {}} />);
-        expect(form.getFields().map(field => field.path)).toEqual(['subject', 'checks', 'investigation.mode']);
+        expect(form.getFields().map(field => field.path)).toEqual(['subject', 'checks']);
         const controls = () => screen.findAllByType(TextInput);
         expect(controls()).toHaveLength(2);
         expect(dispatch).not.toHaveBeenCalled();
@@ -804,13 +818,13 @@ it('admits the machine-services Health Event, offers its installation as a watch
             config: { host: '127.0.0.1', port: 8080 }, periodMs: 300000, consecutiveFailuresBeforeAlerting: 1 }];
         await act(async () => { changeTextTestInstance(controls()[0], JSON.stringify(subject)); });
         await act(async () => { changeTextTestInstance(controls()[1], JSON.stringify(checks)); });
-        const sourceConfig = { v: 1, subject, checks, investigation: { mode: 'inbox' } };
-        expect(form.getInput()).toEqual(sourceConfig);
+        const setupInput = { v: 1, subject, checks };
+        expect(form.getInput()).toEqual(setupInput);
         await act(async () => {
             expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } });
         });
-        await setup;
-        expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: event.setupAction.identity, input: sourceConfig }));
+        expect(await setup).toMatchObject({ kind: 'configured' });
+        expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: event.setupAction.identity, input: setupInput }));
     } finally { form.cancel(); await setup; }
 });
 
@@ -984,12 +998,15 @@ it.each([
         config: { endpointGroup: 'Production', webhookEndpointId: 'wh_ep_BBBBBBBBBBBBBBBBBBBBBB', observingSince: 1 } },
     { kind: 'http', field: 'Endpoint', key: 'endpoint', original: 'https://before.test/health', edited: 'https://after.test/health',
         config: { expectStatus: 200 } },
+    { kind: 'http cancelled after refused Save', cancelAfterRefusal: true, field: 'Endpoint', key: 'endpoint',
+        original: 'https://before.test/health', edited: 'https://after.test/health', config: { expectStatus: 200 } },
     { kind: 'legacy-http', field: 'Endpoint', key: 'endpoint', original: 'https://before.test/health', edited: 'https://after.test/health',
         config: { expectStatus: 200 } },
     { kind: 'sentry' },
     { kind: 'posthog' },
 ] as const)('persists a saved $kind edit after the setup Action settles', async fixture => {
-    const kind = 'providerKind' in fixture ? fixture.providerKind : fixture.kind;
+    const cancelAfterRefusal = 'cancelAfterRefusal' in fixture;
+    const kind = cancelAfterRefusal ? 'http' : 'providerKind' in fixture ? fixture.providerKind : fixture.kind;
     const legacy = kind === 'legacy-http';
     const fromCheckSettings = legacy || 'providerKind' in fixture;
     const provider = kind === 'sentry' || kind === 'posthog' ? kind : null;
@@ -1090,6 +1107,7 @@ it.each([
         const rawInput = Reflect.get(Object(request.payload), 'input');
         const input = providerConfig ? TriageIssueEventSetupInputV1Schema.parse(rawInput) : HealthCheckSetupInputV1ProtocolSchema.parse(rawInput);
         setupInputs.push(input);
+        if (cancelAfterRefusal) return pendingSetup.promise.then(() => ({ ok: false, code: 'feature_unavailable' }));
         let resultConfig: unknown = input;
         if (providerConfig) {
             const seconds = TriageIssueEventSetupInputV1Schema.parse(input).checkPeriodSeconds;
@@ -1104,13 +1122,14 @@ it.each([
     const originalShow = Modal.show;
     let nativeSurface: PluginUiTestkit | undefined;
     const modal = vi.spyOn(Modal, 'show').mockImplementation(config => {
-        if (config.component === ActionInputFormModal && typeof config.props === 'object' && config.props !== null && 'form' in config.props) {
+        if (typeof config.props === 'object' && config.props !== null && 'form' in config.props) {
             contributedForm.resolve(config.props.form as SetupForm);
             return 'monitor-edit-contributed';
         }
         const launchInput = Reflect.get(Object(config.props), 'launchInput');
         const onSettle: unknown = Reflect.get(Object(config.props), 'onSettle');
         if (typeof onSettle !== 'function') return originalShow(config);
+        if (cancelAfterRefusal) return 'monitor-edit-native';
         const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'embedded', role: 'ephemeralInput', presentation: 'content' },
             target: { kind: 'app' }, accountEncryptionMode: 'plain' });
         let settled = false;
@@ -1137,8 +1156,7 @@ it.each([
         row.props.testID === 'workflows-column-trigger-popover-submit'));
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
-        storage.getState().applyMachines([fresh.machineTarget.machine], true, { sourceServerId: connection.serverId });
-        observeMachinePresenceForTest(lifetime.scope, [machineId]);
+        await publishMachineInventoryForTest(lifetime.scope, [{ ...fresh.machineTarget.machine, activeAt: Date.now() }]);
         if (fromCheckSettings) {
             const { ServiceCheckDetail } = await import('@/components/projects/deployments/ServiceCheckDetail');
             const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
@@ -1175,6 +1193,28 @@ it.each([
                 candidate.props.testID === 'workflows-column-trigger-popover-configure-event'));
             await waitForHomeGovernance(() => expect(screen!.findByType(InlinePluginEventEditor).props.model.sourceStatus).toBe('configured'));
             await pressTestInstanceAsync(screen.findAllByType(HappierPressable).find(candidate => candidate.props.testID === 'automation-event-configure-source'));
+        }
+        if (cancelAfterRefusal) {
+            await waitForHomeGovernance(() => expect(modal).toHaveBeenCalledTimes(1));
+            const settle: unknown = Reflect.get(Object(modal.mock.calls[0]?.[0].props), 'onSettle');
+            if (typeof settle !== 'function') throw new Error('Expected the saved source sheet settlement');
+            const saved = HealthCheckSetupInputV1ProtocolSchema.parse(sourceConfig);
+            const edited = { ...saved, checks: [{ ...saved.checks[0]!, config: { ...fixture.config, endpoint: fixture.edited } }] };
+            let reply: Promise<unknown> | undefined;
+            await act(async () => { reply = settle({ kind: 'completed', input: edited }); });
+            await waitForHomeGovernance(() => expect(setupInputs).toEqual([edited]));
+            await act(async () => pendingSetup.resolve());
+            await expect(reply).resolves.toMatchObject({ code: 'feature_unavailable' });
+            await act(async () => { settle({ kind: 'cancelled' }); });
+            await waitForHomeGovernance(() => {
+                expect(screen!.findByType(InlinePluginEventEditor).props.model.sourceStatus).toBe('configured');
+                expect(button('automation-plugin-event-done')?.props.disabled).toBe(false);
+            });
+            expect(modal).toHaveBeenCalledTimes(1);
+            const retained = await listWorkflowTriggerPage({ automationId, triggerId });
+            expect(retained.sets).toMatchObject([{ revision: 1, triggers: [{ id: triggerId, revision: 0 }] }]);
+            expect(retained.triggerDefinition).toMatchObject({ triggerId, definition: { sourceConfig } });
+            return;
         }
         const editedConfig = 'field' in fixture ? { checks: [{ config: { [fixture.key]: fixture.edited } }] } : { checkPeriodMs: 180_000 };
         if ('field' in fixture) {
@@ -1321,7 +1361,7 @@ it.each([
     }
 });
 
-it.each(['configured', 'refused'] as const)('settles native Add check while its open sheet shows the progress (%s)', async outcome => {
+it.each(['configured', 'refused', 'webhooks-off'] as const)('settles native Add check while its open sheet shows the progress (%s)', async outcome => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { PluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
     const { Modal } = await import('@/modal');
@@ -1367,10 +1407,14 @@ it.each(['configured', 'refused'] as const)('settles native Add check while its 
     } });
     const subject = { kind: 'environment' as const, environmentId: 'production' };
     const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+    const disabledMessage = 'Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.';
     const setupInput = HealthCheckSetupInputV1ProtocolSchema.parse({ v: 1, subject,
-        checks: [{ checkId: 'http', kind: { pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
-            config: { endpoint: 'https://production.example.test/health', expectStatus: 200 },
-            periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] });
+        checks: outcome === 'webhooks-off'
+            ? [{ checkId: 'heartbeat', kind: { pluginId, localId: 'heartbeat' }, binding: { kind: 'healthCheck' },
+                config: { graceMs: 0 }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }]
+            : [{ checkId: 'http', kind: { pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+                config: { endpoint: 'https://production.example.test/health', expectStatus: 200 },
+                periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] });
     const sourceFacts = readPluginUiExecutionOriginCandidates({ pluginId, projection: inputs.pluginUiProjection,
         members: [{ machineId, serverId: connection.serverId, serverIdentityId,
             projection: inputs.pluginUiProjection, phase: 'current', interactionEnabled: true }] });
@@ -1383,12 +1427,16 @@ it.each(['configured', 'refused'] as const)('settles native Add check while its 
     rpc.respond = request => {
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)
             return { protocolVersion: 1, projection, automationEligibleEvents: [event] };
-        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+            if (outcome === 'webhooks-off' && rpc.hostActions.length === 1) return actionResponse.promise.then(() => ({
+                ok: false, code: 'feature_unavailable', message: disabledMessage,
+            }));
             return actionResponse.promise.then(() => outcome === 'refused'
                 ? { ok: false, code: 'credential_scope_denied', details: placementRefusal }
                 : { ok: true, result: { v: 1, sourceInstanceId, sourceContractVersion: 1,
                     sourceConfig: HealthCheckSetupInputV1ProtocolSchema.parse(Reflect.get(Object(request.payload), 'input')),
                     displayLabel: 'Production Health', observationOnly: { kind: 'observationOnly' } } });
+        }
         return undefined;
     };
     const modal = vi.spyOn(Modal, 'show').mockImplementation(config => {
@@ -1396,27 +1444,46 @@ it.each(['configured', 'refused'] as const)('settles native Add check while its 
         expect(config.props).toMatchObject({ launchInput: { observerMachineId: machineId, initialInput: { subject } } });
         return 'native-add-check';
     });
+    const hide = vi.spyOn(Modal, 'hide');
     const onSettled = vi.fn();
     type NativeSetup = NonNullable<React.ComponentProps<typeof PluginEventAutomationEditor>['newSourceSetup']>;
     const renderUnavailable = vi.fn<NativeSetup['renderUnavailable']>(() => null);
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
-        storage.getState().applyMachines([fresh.machineTarget.machine], true, { sourceServerId: connection.serverId });
-        observeMachinePresenceForTest(lifetime.scope, [machineId]);
+        await publishMachineInventoryForTest(lifetime.scope, [{ ...fresh.machineTarget.machine, activeAt: Date.now() }]);
         const seed = subjectStarterEventSeed('addCheck', { subject: { ...subject, machineId }, controllerMachineId: machineId });
         if (!seed) throw new Error('Expected the Environment Add check seed');
         screen = await renderScreen(<PluginEventAutomationEditor automationId="new" clientId="add-check" value={null}
             seed={null} serverId={connection.serverId} authoringMachineId={machineId} onComplete={vi.fn()} onCancel={vi.fn()}
             newSourceSetup={{ seed, onSettled, renderUnavailable, waitingTitle: (_machine, phase) =>
                 phase === 'applying' ? 'Saving this check' : 'Opening this check' }} />);
-        await waitForHomeGovernance(() => expect(modal).toHaveBeenCalledTimes(1));
+        await waitForHomeGovernance(() => expect(modal.mock.calls, JSON.stringify(renderUnavailable.mock.lastCall?.[2])).toHaveLength(1));
         expect(rpc.hostActions).toEqual([]);
         expect(onSettled).not.toHaveBeenCalled();
         // The open native sheet says its own state; the host says nothing behind it (R19-D5 stale "Opening…").
         expect(screen.getTextContent()).not.toContain('Opening this check');
         const settle: unknown = Reflect.get(Object(modal.mock.calls[0]?.[0].props), 'onSettle');
         if (typeof settle !== 'function') throw new Error('Expected native setup settlement');
+        if (outcome === 'webhooks-off') {
+            let firstReply: Promise<unknown> | undefined;
+            await act(async () => { firstReply = settle({ kind: 'completed', input: setupInput }); });
+            await waitForHomeGovernance(() => expect(rpc.hostActions).toHaveLength(1));
+            await act(async () => { actionResponse.resolve(); });
+            await expect(firstReply).resolves.toMatchObject({ code: 'feature_unavailable', message: disabledMessage });
+            expect(hide).not.toHaveBeenCalled();
+            expect(onSettled).not.toHaveBeenCalled();
+            const corrected = { ...setupInput, checks: [{ ...setupInput.checks[0]!, periodMs: 120_000 }] };
+            let retryReply: Promise<unknown> | undefined;
+            await act(async () => { retryReply = settle({ kind: 'completed', input: corrected }); });
+            await waitForHomeGovernance(() => expect(onSettled).toHaveBeenCalledTimes(1));
+            await expect(retryReply).resolves.toBeNull();
+            expect(modal).toHaveBeenCalledTimes(1);
+            expect(hide).toHaveBeenCalledWith('native-add-check');
+            expect(rpc.hostActions).toHaveLength(2);
+            expect(rpc.hostActions[1]).toMatchObject({ input: corrected });
+            return;
+        }
         await act(async () => { settle({ kind: 'submitted', input: setupInput }); });
         await waitForHomeGovernance(() => expect(rpc.hostActions).toHaveLength(1));
         expect(screen.getTextContent()).not.toContain('Saving this check');
@@ -1426,6 +1493,7 @@ it.each(['configured', 'refused'] as const)('settles native Add check while its 
             await waitForHomeGovernance(() => expect(renderUnavailable.mock.lastCall?.[2]).toMatchObject({
                 reason: 'credential_scope_denied', requestId: expect.any(String), details: placementRefusal,
             }));
+            expect(hide).toHaveBeenCalledWith('native-add-check');
             expect(onSettled).not.toHaveBeenCalled();
             return;
         }
@@ -1440,6 +1508,7 @@ it.each(['configured', 'refused'] as const)('settles native Add check while its 
         actionResponse.resolve();
         await screen?.unmount();
         modal.mockRestore();
+        hide.mockRestore();
         disposeProjection();
         clearDaemonMergedProjectionCacheForTests();
         await connection.dispose();
@@ -1602,8 +1671,10 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
     let formReply: unknown;
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        const activeAt = Date.now();
         await publishMachineInventoryForTest(lifetime.scope,
-            [fresh.machineTarget.machine, ...(peer ? [peer.fresh.machineTarget.machine] : [])]);
+            [fresh.machineTarget.machine, ...(peer ? [peer.fresh.machineTarget.machine] : [])]
+                .map(machine => ({ ...machine, activeAt })));
         const seed = subjectStarterEventSeed('addCheck', {
             subject: { ...subject, machineId }, controllerMachineId: machineId,
             ...(telemetry ? { newContributedCheck: {
@@ -1670,7 +1741,10 @@ it.each(['submitted', 'invalidDefinition', 'replyLostAndCompensated', 'replyLost
                 projectionListeners.forEach(listener => listener());
             });
         }
-        await waitForHomeGovernance(() => expect(modal.mock.calls, screen!.getTextContent()).toHaveLength(1));
+        await waitForHomeGovernance(() => {
+            const unavailable = screen!.findByTestId('add-check.unavailable');
+            expect(modal.mock.calls, unavailable?.props.diagnosticCode ?? screen!.getTextContent()).toHaveLength(1);
+        });
         expect(rpc.hostActions).toEqual([]);
         expect(modal.mock.calls[0]?.[0].props).toMatchObject({ launchInput: { observerMachineId: machineId, initialInput: { subject } } });
         if (telemetry) {

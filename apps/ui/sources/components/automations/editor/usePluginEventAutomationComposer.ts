@@ -1001,11 +1001,21 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     }, [setupScope]);
 
     // `openSheet` is the native sheet still open on a refused write: this pass waits on its next Save instead of opening one.
-    const runSetup = useEventCallback((openSheet?: PluginEventAutomationSetupSurfaceHold) => {
+    const runSetup = useEventCallback((
+        openSheet?: PluginEventAutomationSetupSurfaceHold,
+        beforeSetup?: Readonly<{ status: PluginEventAutomationComposerSourceStatus; failure: PluginEventAutomationSetupFailure | null }>,
+    ) => {
         void (async () => {
+            const previous = beforeSetup ?? { status: sourceStatus, failure: sourceFailure };
             // Every pass ends with the sheet closed unless its draft took a refusal back.
             let sheet = openSheet;
             let keepSheet = false;
+            const resumeRefusedDraft = (refusal: PluginEventAutomationSetupSurfaceRefusal): boolean => {
+                if (!sheet || setupScope.signal.aborted || !sheet.refuse(refusal)) return false;
+                keepSheet = true;
+                runSetup(sheet, previous);
+                return true;
+            };
             try {
                 if (!accountLifetime || setupScope.signal.aborted) {
                     setSourceFailure(null);
@@ -1033,8 +1043,6 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     setSourceStatus('unavailable');
                     return;
                 }
-                const previousStatus = sourceStatus;
-                const previousFailure = sourceFailure;
                 setSourceStatus('settingUp');
                 setSourceFailure(null);
                 const setupHeading = (params.newSourceSetup ?? params.savedSourceSetup)?.heading;
@@ -1083,6 +1091,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                         sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
                     }),
                 });
+                if ('surfaceHold' in configured) sheet = configured.surfaceHold ?? sheet;
                 if (
                     setupScope.signal.aborted
                     || selectedEventRef.current === null
@@ -1101,20 +1110,26 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 }
                 if (configured.kind === 'cancelled') {
                     setNativeSetupResume(null);
-                    setSourceStatus(previousStatus);
-                    setSourceFailure(previousFailure);
+                    setSourceStatus(previous.status);
+                    setSourceFailure(previous.failure);
                     (params.savedSourceSetup ?? params.newSourceSetup)?.onSettled({ kind: 'cancelled' });
                     return;
                 }
                 if (configured.kind !== 'configured') {
                     setWebhookEndpoint(null);
-                    setSourceFailure(configured.kind === 'unavailable' && configured.code && configured.reason
-                        ? { ...configured, code: configured.code, reason: configured.reason }
-                        : configured.kind === 'stale' && params.newSourceSetup ? RETIRED_SETUP_FAILURE : null);
+                    if (configured.kind === 'unavailable' && configured.code && configured.reason) {
+                        const { kind: _kind, surfaceHold, code, reason, ...failure } = configured;
+                        if (surfaceHold && resumeRefusedDraft({
+                            failure: { ok: false, errorCode: code, ...failure },
+                            reason: failure.message ?? reason,
+                        })) return;
+                        setSourceFailure({ code, reason, ...failure });
+                    } else {
+                        setSourceFailure(configured.kind === 'stale' && params.newSourceSetup ? RETIRED_SETUP_FAILURE : null);
+                    }
                     setSourceStatus('unavailable');
                     return;
                 }
-                sheet = configured.surfaceHold ?? sheet;
                 setNativeSetupResume(null);
                 setConfiguredSetup(configured.draft);
                 setWebhookEndpoint(configured.webhookEndpoint);
@@ -1128,11 +1143,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     if (params.savedSourceSetup) params.savedSourceSetup.onSettled({ kind: 'configured', trigger });
                     else if (observationOnly && params.newSourceSetup) {
                         const refusal = await params.newSourceSetup.onSettled({ kind: 'configured', trigger, observationOnly });
-                        // A refused write goes back to the open draft, which waits for the person's correction.
-                        if (refusal && sheet?.refuse(refusal) && !setupScope.signal.aborted) {
-                            keepSheet = true;
-                            runSetup(sheet);
-                        }
+                        // A refused Save goes back to the open draft, which waits for the person's correction.
+                        if (refusal) resumeRefusedDraft(refusal);
                     } else setSourceStatus('unavailable');
                 }
             } finally {

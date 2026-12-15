@@ -7,6 +7,7 @@ import type { PluginDiagnosticRemediationV1 } from '@happier-dev/protocol/daemon
 import { PluginUiJsonValueV1Schema, reconstructPluginUiSelectedActionInput, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { AutomationEventSourceDisplayLabelV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { SavedHealthTransitionSourceV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { readInputPath, writeInputPath } from '@happier-dev/protocol/inputs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -84,7 +85,7 @@ type SetupOutcome =
         /** The native sheet, still open on its busy Save: the caller closes it once its write lands, or refuses into it. */
         surfaceHold?: PluginEventAutomationSetupSurfaceHold;
     }>
-    | (Readonly<{ kind: 'unavailable' }> & Partial<PluginEventAutomationSetupFailure>)
+    | (Readonly<{ kind: 'unavailable'; surfaceHold?: PluginEventAutomationSetupSurfaceHold }> & Partial<PluginEventAutomationSetupFailure>)
     | Readonly<{ kind: 'stale'; reason: 'event_retired' }>
     | Readonly<{ kind: 'cancelled' }>
     | Readonly<{ kind: 'superseded'; machineId: string; input: Readonly<Record<string, unknown>> }>;
@@ -555,6 +556,10 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         });
         if (operationScope.signal.aborted) return { kind: 'unavailable' };
         if (!outcome.ok) {
+            // Health setup's typed feature refusal comes from the webhook preflight before enrollment.
+            const refusedBeforeEnrollment = outcome.code === 'feature_unavailable' && outcome.effectAttempted !== true
+                && arePluginContributionIdentitiesEqual(current.event.setupAction.identity, HEALTH_CHECK_SETUP_ACTION_REF_V1);
+            handedSurfaceHold = refusedBeforeEnrollment && surfaceHold !== undefined;
             return {
                 kind: 'unavailable',
                 code: outcome.code,
@@ -566,6 +571,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                 ...(outcome.effectAttempted === undefined ? {} : { effectAttempted: outcome.effectAttempted }),
                 ...(outcome.retryable === undefined ? {} : { retryable: outcome.retryable }),
                 ...(outcome.remediation === undefined ? {} : { remediation: outcome.remediation }),
+                ...(surfaceHold && refusedBeforeEnrollment ? { surfaceHold } : {}),
             };
         }
         const source = validatePluginEventAutomationSetupResult({
