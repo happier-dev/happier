@@ -13,6 +13,8 @@ import { createRegistryGitProtocolV1 } from './gitProtocol';
 import { db } from '../../../server/sources/storage/db';
 import { inTx } from '../../../server/sources/storage/inTx';
 import { resolveMachineAdmission, setMachineAccessGrantInTx } from '../../../server/sources/app/machines/machineAccess';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../server/sources/testkit/lightSqliteHarness';
 import { makeShareEligibleForTest } from '../../../server/sources/testkit/shareEligibility.testkit';
 
@@ -122,6 +124,41 @@ describe('registry Git on a Machine that belongs to another Account', () => {
     await openForge('Basic fixture-owner');
     await readSkill(await openMachine('owner'), { ownerSignIn: true });
     expect(hostHeaders).toEqual([]);
+  });
+
+  it('reports sign-in required, not an outage, when the forge asks a member to sign in', async () => {
+    await forge.close();
+    vi.unstubAllGlobals();
+    await openForge('Basic fixture-owner');
+    const fetchRegistry = await openMachine('use');
+    expect(await fetchRegistry({ op: 'link', url })).toEqual({ op: 'error', status: { state: 'auth_failed' } });
+    expect(signedIn()).toEqual([false]);
+  });
+
+  it('opens one host Git relay for every read of a member’s repository', async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+    await writeFile(join(forge.sourceRepositoryPath, 'review', 'checklist.md'), 'Checklist text\n');
+    git(forge.sourceRepositoryPath, 'add', '.');
+    git(forge.sourceRepositoryPath, 'commit', '-qm', 'checklist');
+    git(forge.sourceRepositoryPath, 'push', '-q', forge.bareRepositoryPath, 'HEAD:main');
+    let relays = 0;
+    // Only the OS process boundary is observed; every process still starts for real.
+    const source = { ...localWorkspaceSource, spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+      if (request.args?.[0] === 'git-http-transport') relays += 1;
+      return localWorkspaceSource.spawn(request);
+    } };
+    const fetchRegistry = await openMachine('use');
+    const linked = await runWithWorkspaceSource(source, () => fetchRegistry({ op: 'link', url }));
+    if (linked.op !== 'link') throw new Error(`Expected linked skills, got ${JSON.stringify(linked)}`);
+    const item = linked.items.find(entry => entry.summary.title === 'review');
+    if (item?.payload.kind !== 'skill') throw new Error('Expected the linked skill');
+    relays = 0;
+    const files = await runWithWorkspaceSource(source, () => fetchRegistry({ op: 'linkFiles', url, itemId: item.summary.itemId,
+      version: item.summary.version, ref: item.payload.skill.ref }));
+    if (files.op !== 'files') throw new Error(`Expected skill files, got ${JSON.stringify(files)}`);
+    expect(files.files).toHaveLength(2);
+    expect(relays).toBe(1);
+    expect(signedIn()).toEqual([false]);
   });
 
   it('refuses a member’s content reference that names a folder on the Machine', async () => {

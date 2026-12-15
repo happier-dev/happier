@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { removeHappierTempDir } from '@happier-dev/cli-common/tempDirs';
 import { runWithAdmittedScmRequesterCredentials } from '@/scm/accountScope';
-import { runAuthenticatedScmRepositoryCommand } from '@/scm/repositoryTransport';
+import { openAuthenticatedScmRepositoryRelay, runAuthenticatedScmRepositoryCommand, type AuthenticatedScmRepositoryRelay } from '@/scm/repositoryTransport';
 import { runScmCommand } from '@/scm/runtime';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { appendGitConfigEnvironment } from '@/scm/gitConfigEnvironment';
 import {
   RegistryFetchErrorV1, computeGitBlobShaV1, computeGitTreeShaV1, type RegistryFetchContextV1, type RegistrySourceV1,
@@ -61,17 +62,23 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
     }
     return { env };
   }
+  /** The relay reads anonymously or with the source's own token. */
+  function relayRepository(source: RegistrySourceV1, access: RepositoryAccess) {
+    return { url: source.url,
+      ...(access.header ? { authorizationHeader: access.header.value, authorizationHeaderName: access.header.name } : {}) };
+  }
   function runRepositoryGit(source: RegistrySourceV1, access: RepositoryAccess,
-    request: Pick<Parameters<typeof runScmCommand>[0], 'cwd' | 'args'> & GitReadOptions): ReturnType<typeof runScmCommand> {
+    request: Pick<Parameters<typeof runScmCommand>[0], 'cwd' | 'args'> & GitReadOptions,
+    relay?: AuthenticatedScmRepositoryRelay): ReturnType<typeof runScmCommand> {
     const command = { bin: 'git', env: access.env, signal: input.signal, ...request };
     if (!input.anotherAccount) return runScmCommand(command);
-    // The relay reads anonymously or with the source's own token.
-    const repository = { url: source.url,
-      ...(access.header ? { authorizationHeader: access.header.value, authorizationHeaderName: access.header.name } : {}) };
-    return runWithAdmittedScmRequesterCredentials(null, () => runAuthenticatedScmRepositoryCommand({ repositories: [repository], command }));
+    if (relay) return runWithAdmittedScmRequesterCredentials(null, () => relay.run(command));
+    return runWithAdmittedScmRequesterCredentials(null, () => runAuthenticatedScmRepositoryCommand({
+      repositories: [relayRepository(source, access)], command }));
   }
   async function withOperation<T>(consume: (git: CheckoutGitProtocol) => Promise<T>): Promise<T> {
     const directories: string[] = [];
+    const relays: AuthenticatedScmRepositoryRelay[] = [];
     const repositories = new Map<string, Promise<Repository>>();
     const pending: Promise<unknown>[] = [];
     const keyFor = (source: RegistrySourceV1, ref: string) => JSON.stringify([source.url, source.token ?? null, ref]);
@@ -85,11 +92,16 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       input.signal?.throwIfAborted();
       const cwd = await mkdtemp(join(tmpdir(), 'happier-registry-git-'));
       directories.push(cwd);
+      // Every command of this acquisition, including lazy blob reads, shares one relay.
+      const relay = input.anotherAccount ? await openAuthenticatedScmRepositoryRelay({
+        repositories: [relayRepository(source, access)], cwd, ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
+      if (relay) relays.push(relay);
       async function command(directory: string, args: string[], options?: GitReadOptions) {
         input.signal?.throwIfAborted();
-        const result = await runRepositoryGit(source, access, { cwd: directory, args: ['-c', 'core.symlinks=false', ...args], ...options });
+        const result = await runRepositoryGit(source, access, { cwd: directory, args: ['-c', 'core.symlinks=false', ...args], ...options }, relay);
         input.signal?.throwIfAborted();
-        if (!result.success) throw new RegistryFetchErrorV1({ state: 'unreachable' });
+        if (!result.success) throw new RegistryFetchErrorV1({
+          state: result.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED ? 'auth_failed' : 'unreachable' });
         return result.stdout;
       }
       const repoCwd = join(cwd, 'repo');
@@ -247,6 +259,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
     finally {
       // A parallel reader's failure must not remove the acquisition beneath readers still settling.
       await Promise.allSettled(pending);
+      await Promise.allSettled(relays.map(relay => relay.close()));
       for (const directory of directories) removeHappierTempDir(directory);
     }
   }

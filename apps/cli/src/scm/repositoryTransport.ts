@@ -1,5 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import { ReadableStream } from 'node:stream/web';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { runWithScmRequesterRepositoryRelay } from './accountScope';
@@ -64,29 +65,59 @@ async function writeBody(stream: Writable, body: AsyncIterable<Uint8Array>): Pro
     await write(stream, Buffer.alloc(4));
 }
 
+type RepositoryTransportRepositories = readonly Readonly<{ url: string; authorizationHeader?: string; authorizationHeaderName?: string }>[];
+
 type RepositoryTransportInput = Readonly<{
     /** `authorizationHeaderName` covers a source whose token travels in its own header. */
-    repositories: readonly Readonly<{ url: string; authorizationHeader?: string; authorizationHeaderName?: string }>[];
+    repositories: RepositoryTransportRepositories;
     command: ScmCommandInput;
+}>;
+
+/** One host relay for a repository operation; every Git command of that operation reuses it. */
+export type AuthenticatedScmRepositoryRelay = Readonly<{
+    run(command: ScmCommandInput, runCommand?: ScmCommandRunner): Promise<ScmExecResult>;
+    close(): Promise<void>;
 }>;
 
 /** Credentials stay in this host process; target Git sees only an operation-local URL rewrite. */
 export async function runAuthenticatedScmRepositoryCommand(input: RepositoryTransportInput,
     runCommand: ScmCommandRunner = runScmCommand): Promise<ScmExecResult> {
+    const relay = await openAuthenticatedScmRepositoryRelay({ repositories: input.repositories,
+        cwd: input.command.cwd, ...(input.command.signal ? { signal: input.command.signal } : {}) });
+    try { return await relay.run(input.command, runCommand); } finally { await relay.close(); }
+}
+
+/** The relay lives until `close` or until the operation's signal aborts. The helper serialises exchanges. */
+export async function openAuthenticatedScmRepositoryRelay(input: Readonly<{
+    repositories: RepositoryTransportRepositories; cwd: string; signal?: AbortSignal;
+}>): Promise<AuthenticatedScmRepositoryRelay> {
     const source = currentWorkspaceSource();
     const executable = source.nativeHelperPath ?? (source.kind === 'local'
         ? resolveProcessCustodySupportExecutable(process.platform) : null);
-    if (!executable) return { success: false, exitCode: -1, stdout: '', stderr: 'Authenticated Git transport is unavailable' };
-    input.command.signal?.throwIfAborted();
-    const helper = source.spawn({ command: executable, args: ['git-http-transport'], cwd: input.command.cwd });
+    if (!executable) return {
+        run: async () => ({ success: false, exitCode: -1, stdout: '', stderr: 'Authenticated Git transport is unavailable' }),
+        close: async () => {},
+    };
+    input.signal?.throwIfAborted();
+    const helper = source.spawn({ command: executable, args: ['git-http-transport'], cwd: input.cwd });
     helper.stderr.resume();
     helper.stdin.on('error', () => {});
     helper.on('error', () => {});
     const controller = new AbortController();
     const abort = () => { controller.abort(); void helper.terminateTree(); };
-    input.command.signal?.addEventListener('abort', abort, { once: true });
+    input.signal?.addEventListener('abort', abort, { once: true });
     const reader = new TransportReader(helper.stdout);
     let serving: Promise<void> | undefined;
+    // The forge's own answer, observed here, types a sign-in refusal without reading Git's stderr.
+    let signInRequired = false;
+    let closed: Promise<void> | undefined;
+    const close = () => closed ??= (async () => {
+        input.signal?.removeEventListener('abort', abort);
+        controller.abort();
+        helper.stdin.end();
+        await helper.terminateTree();
+        await serving?.catch(() => {});
+    })();
     try {
         const hello = await reader.line() as { url: string };
         const endpoint = new URL(hello.url);
@@ -121,6 +152,7 @@ export async function runAuthenticatedScmRepositoryCommand(input: RepositoryTran
                         method: head.method, headers, body: requestBody, redirect: 'manual', signal: controller.signal,
                         ...(requestBody ? { duplex: 'half' } : {}),
                     });
+                    if (response.status === 401) signInRequired = true;
                     // Never return authentication, cookies or redirects from the authenticated host exchange.
                     const contentType = response.headers.get('content-type');
                     responseStarted = true;
@@ -146,15 +178,20 @@ export async function runAuthenticatedScmRepositoryCommand(input: RepositoryTran
         void serving.catch(() => { void helper.terminateTree(); });
         const rewrites = input.repositories.flatMap((repository, index) =>
             ['-c', `url.${endpoint.href}${index}/.insteadOf=${repository.url}`]);
-        return await runWithScmRequesterRepositoryRelay(() => runCommand({ ...input.command,
-            args: [...rewrites, '-c', 'credential.helper=', '-c', `http.${endpoint.href}.extraHeader=`,
-                '-c', 'protocol.http.allow=always', ...input.command.args],
-            env: { ...input.command.env, GIT_ALLOW_PROTOCOL: 'http:https:ssh:git:file' } }));
-    } finally {
-        input.command.signal?.removeEventListener('abort', abort);
-        controller.abort();
-        helper.stdin.end();
-        await helper.terminateTree();
-        await serving?.catch(() => {});
+        return {
+            close,
+            async run(command, runCommand = runScmCommand) {
+                command.signal?.throwIfAborted();
+                const result = await runWithScmRequesterRepositoryRelay(() => runCommand({ ...command,
+                    args: [...rewrites, '-c', 'credential.helper=', '-c', `http.${endpoint.href}.extraHeader=`,
+                        '-c', 'protocol.http.allow=always', ...command.args],
+                    env: { ...command.env, GIT_ALLOW_PROTOCOL: 'http:https:ssh:git:file' } }));
+                return !result.success && signInRequired && !result.errorCode
+                    ? { ...result, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED } : result;
+            },
+        };
+    } catch (error) {
+        await close();
+        throw error;
     }
 }
