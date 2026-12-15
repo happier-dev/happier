@@ -4325,3 +4325,94 @@ test('gate compiler waits for its occupied worktree before preparing the request
     await events.return();
   }
 });
+
+test('a queued replay compiler leaves the shared worktree available to a second replay', {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const { commitPackageTypecheckMain } = await import('./commitPackageTypecheck.mjs');
+  const { isWorkspaceBundleLockActive } = await import('./workspaceBundleLock.mjs');
+  const { tryWorkspaceBuildResources } = await import('../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs');
+  const { repo, write, commit } = await workspace(t);
+  const scope = 'apps/server';
+  await write(scope + '/package.json', JSON.stringify({
+    name: '@x/server', scripts: { 'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs' },
+  }));
+  await write('scripts/workspaces/resolveTypeScriptCliInvocation.mjs',
+    'export const resolveTypeScriptCliInvocation = () => ({ admissionClass: "compilation-server" });');
+  await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', `
+    import { mkdirSync } from 'node:fs';
+    mkdirSync('node_modules', { recursive: true });
+  `);
+  await write('scripts/workspaces/runTypeScriptCli.mjs', `
+    import { appendFileSync, readFileSync } from 'node:fs';
+    appendFileSync(process.env.REPLAY_FIXTURE_COMPILES, readFileSync('source.txt', 'utf8'));
+  `);
+  const first = await commit(scope + '/source.txt', 'first\n');
+  const second = await commit(scope + '/source.txt', 'second\n');
+  const home = await mkdtemp(join(tmpdir(), 'replay-admission-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const slugState = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture');
+  const state = join(slugState, 'lane-replay-server');
+  const bare = join(slugState, 'repo.git');
+  const lockPath = join(state, 'worktree.lock');
+  const compiles = join(home, 'compiles');
+  await mkdir(state, { recursive: true });
+  execFileSync('git', ['clone', '--quiet', '--bare', repo, bare]);
+  const tree = rev => execFileSync('git', ['-C', bare, 'rev-parse', rev + '^{tree}'], { encoding: 'utf8' }).trim();
+  const firstTree = tree(first);
+  const secondTree = tree(second);
+  treeDependencyPreparer({ repo: bare, state })(firstTree);
+  const pending = Promise.withResolvers();
+  const grant = Promise.withResolvers();
+  const originalSpawn = childProcess.spawn;
+  const admission = t.mock.method(childProcess, 'spawn', (launcher, args, options) => {
+    if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
+    const request = JSON.parse(options.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST);
+    const locks = JSON.parse(args.find(arg => arg.startsWith('--workspace-locks='))?.split('=')[1] ?? '[]');
+    void (async () => {
+      if (request.trees[0] === firstTree && args.includes('--class=compilation-server')) {
+        pending.resolve();
+        await grant.promise;
+      }
+      const resources = await tryWorkspaceBuildResources({ locks, env: options.env });
+      assert.equal(resources.acquired, true);
+      try {
+        const payload = originalSpawn(executable, argv, { ...options, env: resources.env });
+        payload.stdout?.pipe(child.stdout);
+        return (await once(payload, 'close'))[0];
+      } finally {
+        await resources.release();
+      }
+    })().then(status => child.emit('close', status), error => child.emit('error', error));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const env = { HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1', REPLAY_FIXTURE_COMPILES: compiles };
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const run = rev => commitPackageTypecheckMain(['--worker-rows', '--slug=fixture', '--lane=replay',
+    '--scope=' + scope, '--packages=' + scope, '--tree=' + rev, '--side=reader', '--ref=HEAD']);
+  const queued = run(firstTree);
+  try {
+    assert.equal(await Promise.race([pending.promise.then(() => true), queued.then(() => false)]), true);
+    assert.equal(isWorkspaceBundleLockActive(lockPath), false, 'a capacity waiter still owns the replay worktree');
+    assert.equal(await run(secondTree), 0);
+    assert.equal(await readFile(compiles, 'utf8'), 'second\n');
+    grant.resolve();
+    assert.equal(await queued, 0);
+    assert.equal(await readFile(compiles, 'utf8'), 'second\nfirst\n');
+  } finally {
+    grant.resolve();
+    try { await queued; } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      admission.mock.restore();
+      syncBuiltinESMExports();
+    }
+  }
+});

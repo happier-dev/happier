@@ -2084,6 +2084,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
 
 const WORKER_STATE = '.happier-stack/cache/commit-typecheck-worker';
 const WORKER_ROWS = 'HAPPIER_ROLLING_ROWS ';
+const WORKER_ROWS_DEPENDENCIES_CHANGED = 'HAPPIER_WORKER_ROWS_DEPENDENCIES_CHANGED';
 
 const completeTypecheckRows = (byTree, trees, packages) => trees.every(
   tree => packages.every(dir => Array.isArray(byTree[tree]?.[dir])),
@@ -3269,84 +3270,93 @@ async function workerRows(argv, entry) {
   mkdirSync(state, { recursive: true });
   // A lane's compile identity names its packages, so the broker sizes each from its own recorded compile peak.
   const projects = lane ? request.packages.join('\n') : scope === 'packages' ? undefined : scope;
-  const admissionOptions = argv.includes('--queue-first') ? ['--queue-first'] : [];
-  const worktreeRequestedAt = Date.now();
-  reportWorkerRowsProgress(`waiting for the ${lane || 'rolling'} worktree (${request.packages.length} workspaces)`);
+  const lockOptions = { lockPath: join(state, 'worktree.lock'), timeoutMs: null };
+  const admissionOptions = [
+    ...(argv.includes('--queue-first') ? ['--queue-first'] : []),
+    `--workspace-locks=${JSON.stringify([{ path: lockOptions.lockPath, timeoutMs: null }])}`,
+  ];
+  const measureApp = isAppScope(scope);
+  const prepare = treeDependencyPreparer({ repo: request.repo, state, env: process.env, worktreeRev: request.ref });
+  const rows = {};
   const stopProgress = startWorkerRowsCpuProgress();
-  return await withWorkspaceBundleLock(async ({ assertOwned }) => {
-    const measureApp = isAppScope(scope);
-    if (measureApp) reportWorkerRowsProgress(`worktree acquired after ${Date.now() - worktreeRequestedAt}ms`);
-    const prepare = treeDependencyPreparer({ repo: request.repo, state, env: process.env, worktreeRev: request.ref });
-    const rows = {};
-    try {
-      for (const [index, tree] of request.trees.entries()) {
-        const job = { ...request, trees: [tree], sides: [request.sides[index]] };
-        const workerEnv = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
-          HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(job) };
-        // Admission for the previous tree has ended before a new generation can install.
-        const dependencyStarted = Date.now();
-        const dependenciesWarm = prepare.prepared(tree);
-        if (!dependenciesWarm) {
+  try {
+    for (const [index, tree] of request.trees.entries()) {
+      const job = { ...request, trees: [tree], sides: [request.sides[index]], sharedWorktree: true };
+      const workerEnv = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+        HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(job) };
+      for (;;) {
+        const worktreeRequestedAt = Date.now();
+        reportWorkerRowsProgress(`waiting for the ${lane || 'rolling'} worktree (${request.packages.length} workspaces)`);
+        // The preflight reads the current generation and the selected tree's compiler config.
+        // Admission owns the same lock separately for each heavyweight phase.
+        const className = await withWorkspaceBundleLock(() => {
+          if (measureApp) reportWorkerRowsProgress(`worktree acquired after ${Date.now() - worktreeRequestedAt}ms`);
+          if (!prepare.prepared(tree)) return null;
+          if (request.gate) return GATE_PACKAGE_CHECK_CLASS;
+          if (!measureApp) return 'compilation';
+
+          const moveStarted = Date.now();
+          moveWorktree({ repo: request.repo, state, worktreeRev: request.ref, log: () => {} }, tree);
+          reportWorkerRowsProgress(`warm worktree moved in ${Date.now() - moveStarted}ms`);
+          const worktree = join(state, 'worktree');
+          const selector = pathToFileURL(join(worktree, 'scripts/workspaces/resolveTypeScriptCliInvocation.mjs')).href;
+          return execFileSync(process.execPath, ['--input-type=module', '-e', `
+            import { resolveTypeScriptCliInvocation } from ${JSON.stringify(selector)};
+            process.stdout.write(resolveTypeScriptCliInvocation({ args: ['-p', 'tsconfig.json'],
+              workspaceDir: ${JSON.stringify(join(worktree, scope))}, repoRoot: ${JSON.stringify(worktree)},
+              env: process.env }).admissionClass);
+          `], { cwd: worktree, env: workerEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+        }, lockOptions);
+
+        if (!className) {
+          const started = Date.now();
           reportWorkerRowsProgress(`preparing dependencies for ${job.sides[0]} ${tree.slice(0, 11)}`);
           const step = admittedCommand(state, [process.execPath, ...process.execArgv, workerEntry, '--prepare-dependencies'],
             false, undefined, 'dependency-install', undefined, undefined, admissionOptions);
           const prepared = spawn(step[0], step.slice(1), { env: workerEnv, stdio: 'inherit' });
           const [status] = await once(prepared, 'close');
           if (status !== 0) return status ?? 2;
+          if (measureApp) reportWorkerRowsProgress(`dependencies prepared in ${Date.now() - started}ms`);
+          continue;
         }
-        if (measureApp) reportWorkerRowsProgress(`dependencies ${dependenciesWarm ? 'warm' : 'prepared'} in ${Date.now() - dependencyStarted}ms`);
-        let className = request.gate ? GATE_PACKAGE_CHECK_CLASS : 'compilation';
-        if (!request.gate && measureApp) {
-          const moveStarted = Date.now();
-          // Read the selected tree's config even when its dependency generation
-          // is already warm. Interactive checks use this same package/compiler owner.
-          moveWorktree({ repo: request.repo, state, worktreeRev: request.ref, log: () => {} }, tree);
-          // The parent holds the worktree lock through this single-tree compiler job.
-          job.worktreePrepared = true;
-          reportWorkerRowsProgress(`warm worktree moved in ${Date.now() - moveStarted}ms`);
-          // The archived runner has no dependencies. Resolve in the prepared
-          // tree, in a fresh process so another judged tree cannot reuse its modules.
-          const worktree = join(state, 'worktree');
-          const selector = pathToFileURL(join(worktree, 'scripts/workspaces/resolveTypeScriptCliInvocation.mjs')).href;
-          className = execFileSync(process.execPath, ['--input-type=module', '-e', `
-            import { resolveTypeScriptCliInvocation } from ${JSON.stringify(selector)};
-            process.stdout.write(resolveTypeScriptCliInvocation({ args: ['-p', 'tsconfig.json'],
-              workspaceDir: ${JSON.stringify(join(worktree, scope))}, repoRoot: ${JSON.stringify(worktree)},
-              env: process.env }).admissionClass);
-          `], { cwd: worktree, env: workerEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
-        }
+
         reportWorkerRowsProgress(`requesting ${className} admission for ${job.sides[0]} ${tree.slice(0, 11)}`);
         const command = admittedCommand(state, payload, false, projects, className, { trees: [tree], files: request.packages },
           undefined, admissionOptions);
-        if (measureApp) workerEnv.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST = JSON.stringify({ ...job, admissionRequestedAt: Date.now() });
-        const child = spawn(command[0], command.slice(1), { env: workerEnv, stdio: ['inherit', 'pipe', 'inherit'] });
+        const env = measureApp ? { ...workerEnv,
+          HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify({ ...job, admissionRequestedAt: Date.now() }) } : workerEnv;
+        const child = spawn(command[0], command.slice(1), { env, stdio: ['inherit', 'pipe', 'inherit'] });
         let output = '';
         child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
         const [status] = await once(child, 'close');
+        const lines = output.trimEnd().split('\n');
+        if (status === 0 && lines.includes(WORKER_ROWS_DEPENDENCIES_CHANGED)) continue;
         // Preserve the worker dispatch's result envelope and diagnostics.
-        for (const line of output.trimEnd().split('\n')) {
+        for (const line of lines) {
           if (line.startsWith(WORKER_ROWS)) Object.assign(rows, JSON.parse(line.slice(WORKER_ROWS.length)));
           else if (line) process.stdout.write(line + '\n');
         }
         if (status !== 0 || !Object.hasOwn(rows, tree)) return status || 2;
-      }
-    } finally {
-      // Rolling and commit-gate worktrees serve future jobs. A named ad hoc
-      // lane returns its rows to the controller and can retire under this lock.
-      if (retireOnFinish) {
-        assertOwned();
-        const worktree = join(state, 'worktree');
-        if (existsSync(join(worktree, '.git'))) {
-          gitAt(request.repo)(['worktree', 'remove', '--force', '--force', worktree]);
-        }
-        for (const name of ['declarations', 'results', 'dependencies-generation', 'worktree-tree']) {
-          rmSync(join(state, name), { recursive: true, force: true });
-        }
+        break;
       }
     }
-    process.stdout.write(`${WORKER_ROWS}${JSON.stringify(rows)}\n`);
-    return 0;
-  }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null }).finally(stopProgress);
+  } finally {
+    stopProgress();
+    // Rolling and commit-gate worktrees serve future jobs. Retire only while
+    // holding the same worktree lock the admitted phases use.
+    if (retireOnFinish) await withWorkspaceBundleLock(({ assertOwned }) => {
+      assertOwned();
+      const worktree = join(state, 'worktree');
+      if (existsSync(join(worktree, '.git'))) {
+        gitAt(request.repo)(['worktree', 'remove', '--force', '--force', worktree]);
+      }
+      for (const name of ['declarations', 'results', 'dependencies-generation', 'worktree-tree']) {
+        rmSync(join(state, name), { recursive: true, force: true });
+      }
+    }, lockOptions);
+  }
+  process.stdout.write(`${WORKER_ROWS}${JSON.stringify(rows)}\n`);
+  return 0;
 }
 
 const rollingPendingPath = (state, scope) => join(state, `attribution-pending-${scope.replaceAll('/', '__')}.json`);
@@ -4459,6 +4469,39 @@ async function rolling(repo, follow) {
     kickAttribution: () => spawnRollingModes(repo, process.env, state, ['--rolling-attribution']) });
 }
 
+function compilerWorkerRows(request, state) {
+  if (request.admissionRequestedAt) reportWorkerRowsProgress(`compiler admitted after ${Date.now() - request.admissionRequestedAt}ms`);
+  const { rowsAt } = treeTypechecker({ repo: request.repo ?? join(state, 'repo.git'), state, env: process.env,
+    log: message => process.stderr.write(`${message}\n`), worktreeRev: request.ref ?? 'rolling',
+    onCompilePackage: (side, dir) => reportWorkerRowsProgress(`compiling ${side} ${dir}`) });
+  const byTree = Object.fromEntries(request.trees.map((tree, index) => {
+    const installedLockfile = request.verifyInstalledLockfile && verifiedWorkerLockfile(request.repo, tree, join(state, 'worktree'));
+    if (request.verifyInstalledLockfile && !installedLockfile) {
+      return [tree, Object.fromEntries(request.packages.map(dir => [dir, { failure: 'installed-lockfile-mismatch' }]))];
+    }
+    const identifyInstalled = row => installedLockfile && installedDependencyPath(row.file) ? { ...row, installedLockfile } : row;
+    const rows = rowsAt(tree, request.packages, request.sides[index] || tree.slice(0, 10), request);
+    return [tree, Object.fromEntries([...rows].map(([dir, value]) => {
+      const failure = rows.failures?.get(dir);
+      let detail = rows.failureDetails?.get(dir);
+      if (installedLockfile && detail) {
+        const diagnostics = declarationFailureDiagnostics([{ detail }]).map(identifyInstalled);
+        if (diagnostics.some(row => row.installedLockfile)) {
+          detail = `[typecheck-declaration-failure] ${JSON.stringify({ diagnostics })}`;
+        }
+      }
+      return [dir, failure ? { failure, detail } : value?.map(identifyInstalled) ?? value];
+    }))];
+  }));
+  process.stdout.write(`${WORKER_ROWS}${JSON.stringify(byTree)}\n`);
+  // A known environmental failure is a usable worker response. Passing it
+  // through keeps the failed scope out of the controller's diagnostic delta.
+  return !request.gate || request.trees.every(tree => request.packages.every(dir => {
+    const value = byTree[tree][dir];
+    return Array.isArray(value) || workspaceOutputFailure(value?.failure);
+  })) ? 0 : 2;
+}
+
 /** CLI; `entry` is the script the worker admits (commitGateTypecheck.mjs runs the same CLI under its own identity). */
 export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(import.meta.url)) {
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[name];
@@ -4477,9 +4520,15 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   if (argv.includes('--prepare-dependencies') && process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST) {
     // Admitted on the worker as a dependency-install step for the selected tree.
     const request = JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST);
-    treeDependencyPreparer({ repo: request.repo, state: process.env.HAPPIER_COMMIT_TYPECHECK_DIR, env: process.env,
-      log: message => process.stderr.write(`${message}\n`), worktreeRev: request.ref ?? 'rolling' })(request.trees[0]);
-    return 0;
+    const state = process.env.HAPPIER_COMMIT_TYPECHECK_DIR;
+    const prepare = () => {
+      treeDependencyPreparer({ repo: request.repo, state, env: process.env,
+        log: message => process.stderr.write(`${message}\n`), worktreeRev: request.ref ?? 'rolling' })(request.trees[0]);
+      return 0;
+    };
+    return request.sharedWorktree
+      ? await withWorkspaceBundleLock(prepare, { lockPath: join(state, 'worktree.lock'), timeoutMs: null })
+      : prepare();
   }
   if (argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST) {
     const request = JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_CONTROLLER_REQUEST);
@@ -4495,36 +4544,19 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     // Admitted on the worker: rows for one tree in the worker's warm worktree.
     const state = process.env.HAPPIER_COMMIT_TYPECHECK_DIR;
     const request = JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST);
-    if (request.admissionRequestedAt) reportWorkerRowsProgress(`compiler admitted after ${Date.now() - request.admissionRequestedAt}ms`);
-    const { rowsAt } = treeTypechecker({ repo: request.repo ?? join(state, 'repo.git'), state, env: process.env,
-      log: message => process.stderr.write(`${message}\n`), worktreeRev: request.ref ?? 'rolling',
-      onCompilePackage: (side, dir) => reportWorkerRowsProgress(`compiling ${side} ${dir}`) });
-    const byTree = Object.fromEntries(request.trees.map((tree, index) => {
-      const installedLockfile = request.verifyInstalledLockfile && verifiedWorkerLockfile(request.repo, tree, join(state, 'worktree'));
-      if (request.verifyInstalledLockfile && !installedLockfile) {
-        return [tree, Object.fromEntries(request.packages.map(dir => [dir, { failure: 'installed-lockfile-mismatch' }]))];
+    if (!request.sharedWorktree) return compilerWorkerRows(request, state);
+    return await withWorkspaceBundleLock(() => {
+      const tree = request.trees[0];
+      const options = { repo: request.repo, state, worktreeRev: request.ref, log: () => {} };
+      // Another admitted job may have moved or retired the worktree while we
+      // waited. Requeue a separate dependency phase if its generation changed.
+      if (!treeDependencyPreparer(options).prepared(tree)) {
+        process.stdout.write(`${WORKER_ROWS_DEPENDENCIES_CHANGED}\n`);
+        return 0;
       }
-      const identifyInstalled = row => installedLockfile && installedDependencyPath(row.file) ? { ...row, installedLockfile } : row;
-      const rows = rowsAt(tree, request.packages, request.sides[index] || tree.slice(0, 10), request);
-      return [tree, Object.fromEntries([...rows].map(([dir, value]) => {
-        const failure = rows.failures?.get(dir);
-        let detail = rows.failureDetails?.get(dir);
-        if (installedLockfile && detail) {
-          const diagnostics = declarationFailureDiagnostics([{ detail }]).map(identifyInstalled);
-          if (diagnostics.some(row => row.installedLockfile)) {
-            detail = `[typecheck-declaration-failure] ${JSON.stringify({ diagnostics })}`;
-          }
-        }
-        return [dir, failure ? { failure, detail } : value?.map(identifyInstalled) ?? value];
-      }))];
-    }));
-    process.stdout.write(`${WORKER_ROWS}${JSON.stringify(byTree)}\n`);
-    // A known environmental failure is a usable worker response. Passing it
-    // through keeps the failed scope out of the controller's diagnostic delta.
-    return !request.gate || request.trees.every(tree => request.packages.every(dir => {
-      const value = byTree[tree][dir];
-      return Array.isArray(value) || workspaceOutputFailure(value?.failure);
-    })) ? 0 : 2;
+      if (readFileSync(join(state, 'worktree-tree'), 'utf8').trim() !== tree) moveWorktree(options, tree);
+      return compilerWorkerRows({ ...request, worktreePrepared: true }, state);
+    }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null });
   }
   if (argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_ROLLING === '1') {
     const options = { repo: process.env.HAPPIER_COMMIT_TYPECHECK_REPO, scope: process.env.HAPPIER_COMMIT_TYPECHECK_SCOPE || 'packages' };
