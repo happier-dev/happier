@@ -38,7 +38,9 @@ export function buildSessionListQueryKey(serverIdRaw: string, query: SessionList
         ...(query.accountFollowCandidates ? [{ accountFollowCandidates: true }] : []),
         ...(query.coordinator === undefined ? [] : [{ coordinator: query.coordinator }]),
         ...(query.underSessionId === undefined ? [] : [query.underSessionId]),
-        ...(query.folderIds?.length ? [{ folderIds: [...new Set(query.folderIds)].sort() }] : []),
+        ...(query.folderIds?.length ? [{ folderIds: [...new Set(query.folderIds)].sort(),
+            ...(query.folderPlacement ? { folderPlacement: query.folderPlacement } : {}),
+        }] : []),
         ...(query.projectKeys && (query.projectKeys.include.length || query.projectKeys.exclude.length || query.projectKeys.none) ? [{ projectKeys: {
             include: [...new Set(query.projectKeys.include)].sort(), exclude: [...new Set(query.projectKeys.exclude)].sort(),
             ...(query.projectKeys.none ? { none: true } : {}),

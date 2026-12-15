@@ -254,7 +254,8 @@ export function useSessionListViewFilterController(
             // adapter serves the corpus and the qualified tag selection narrows its
             // loaded rows locally instead of producing an unanswerable request.
             tagFacet: queryEnabled || spaceMembership ? 'query' : 'local',
-            sectionFacet: queryEnabled || spaceMembership ? 'query' : 'local',
+            sectionFacet: library || queryEnabled || spaceMembership ? 'query' : 'local',
+            folderPlacement: library ? 'withLead' : undefined,
             spaceMembership,
             viewerAccountIdByServerId,
         }).map((home) => ({
@@ -266,7 +267,7 @@ export function useSessionListViewFilterController(
                     && resolveOrdinarySessionListHomeOwner(home.serverId) !== null),
         })),
         [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, homeSupportByServerId, retained.filters.show,
-            displayFilters, spaceMembership, viewerAccountIdByServerId, projectRefs],
+            displayFilters, library, spaceMembership, viewerAccountIdByServerId, projectRefs],
     );
     const useQuerySource = library || Boolean(spaceMembership) || shouldUseSessionListFilterQuerySource(displayFilters, {
         mountedHomeServerIds,

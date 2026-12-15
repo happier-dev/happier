@@ -17,7 +17,7 @@ import { fetchSessionOrganizationPinnedSessionIds, fetchSessionTagAssignmentsFor
 import { createApplicableAudienceWhere, resolveEffectiveSessionAccessWhere, resolveLegacySessionPageAccessQueryInTx } from "@/app/session/access/sessionAccessWhere";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { isSessionCollaborationEnabled } from "@/app/session/access/sessionAccess";
-import { hasSessionTranscriptPublicationLiveFacts } from "@/app/session/sessionTranscriptPublicationPolicy";
+import { createSessionTranscriptShareableWhere, hasSessionTranscriptPublicationLiveFacts } from "@/app/session/sessionTranscriptPublicationPolicy";
 import {
     createSessionPersonalAttentionQueryInTx,
     createSessionListScopeWhere,
@@ -50,6 +50,7 @@ import {
     conjoinSessionListWhereInputs,
     createFilteredSessionListWhere,
     createSessionListScopeQueryBranches,
+    createSessionListFolderWhereBranches,
     createLegacyActiveSessionListWhere,
     createSessionListStorageWhere,
     createSessionViewerTagWhere,
@@ -671,6 +672,12 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             } : outerRowAdmission;
         const admitAttentionCandidates: SessionListRowAdmission = admitMembershipRows
             ? async rows => outerAttentionAdmission(await admitMembershipRows(rows)) : outerAttentionAdmission;
+        const folderBranches = createSessionListFolderWhereBranches(params.userId, query,
+            query.folderPlacement === 'withLead' ? conjoinSessionListWhereInputs(accessWhere, {
+                OR: [{ accountId: params.userId }, createSessionTranscriptShareableWhere()],
+            }) : undefined,
+        );
+        const folderWhere = folderBranches.length > 1 ? { OR: [...folderBranches] } : folderBranches[0];
         const baseWhere = createFilteredSessionListWhere({
             accountId: params.userId,
             query,
@@ -678,6 +685,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             scopeWhere,
             audienceWhere,
             attentionWhere,
+            folderWhere,
         });
         const subtreeWhere: Prisma.SessionWhereInput = query.underSessionId
             ? { id: { in: await readSessionManagedSubtreeSessionIdsInTx(tx, {
@@ -691,11 +699,12 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             kind: "effective",
             reader: tx,
             baseWhere: conjoinSessionListWhereInputs(baseWhere, membershipWhere, subtreeWhere, params.rowRepresentabilityWhere),
-            baseWhereBranches: createSessionListScopeQueryBranches(scopeWhere).map(branch => conjoinSessionListWhereInputs(
-                createFilteredSessionListWhere({ accountId: params.userId, query, accessWhere,
-                    scopeWhere: branch, audienceWhere, attentionWhere }),
-                membershipWhere, subtreeWhere, params.rowRepresentabilityWhere,
-            )),
+            baseWhereBranches: createSessionListScopeQueryBranches(scopeWhere)
+                .flatMap(scopeBranch => (folderBranches.length ? folderBranches : [undefined]).map(folderWhere => conjoinSessionListWhereInputs(
+                    createFilteredSessionListWhere({ accountId: params.userId, query, accessWhere,
+                        scopeWhere: scopeBranch, audienceWhere, attentionWhere, folderWhere }),
+                    membershipWhere, subtreeWhere, params.rowRepresentabilityWhere,
+                ))),
             accessMode: "effective_access_v1",
             qualifiedTeamIds: accessResolution.qualifiedTeamIds,
             collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,

@@ -25,6 +25,7 @@ export function projectSessionListFilterAfterHomeQueryV1(filter: SessionListFilt
 export function projectSessionListFilterHomeQueriesV1(filters: SessionListFilterV1, options: Readonly<{
   storage: SessionListQueryV1['storage']; includeInactive: boolean; mountedHomeServerIds: readonly string[];
   limit?: number; tagFacet?: 'query' | 'local'; sectionFacet?: 'query' | 'local'; projectFacet?: 'query' | 'local'; includeAttention?: boolean;
+  folderPlacement?: SessionListQueryV1['folderPlacement'];
   /**
    * The Account's accepted checkouts: a selected Project asks the Home for every key its Sessions may carry
    * (`resolveSessionProjectScopeV1`, owner 11-08). Without them, the Project's anchor alone.
@@ -68,6 +69,7 @@ export function projectSessionListFilterHomeQueriesV1(filters: SessionListFilter
         include: tagFacetLocal ? [] : normalized.tagIds.include.filter(tag => tag.serverId === serverId).map(tag => tag.tagId),
         exclude: tagFacetLocal ? [] : normalized.tagIds.exclude.filter(tag => tag.serverId === serverId).map(tag => tag.tagId),
       },
+      ...(sectionFacetActive && options.folderPlacement ? { folderPlacement: options.folderPlacement } : {}),
       ...(sectionFacetActive ? { folderIds: [...new Set(normalized.sections!.include.filter(section => section.serverId === serverId).map(section => section.sectionId))] } : {}),
       ...(projectFacetActive ? { projectKeys: {
         include: [...new Set(normalized.projects!.include.filter(project => project.serverId === serverId).flatMap(scopeKeys))],

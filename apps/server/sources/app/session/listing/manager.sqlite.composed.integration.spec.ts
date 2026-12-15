@@ -9,6 +9,8 @@ import {
     SessionManagedSessionsV1Schema,
 } from '@happier-dev/protocol';
 
+import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+
 import { db } from "@/storage/db";
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -55,6 +57,61 @@ describe("Manager listing (SQLite)", () => {
             audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 50, underSessionId,
         } },
         rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
+    });
+
+    it('matches either an admitted lead folder or the report’s own assignment before paging', async () => {
+        const { owner, lead, create } = await fixture();
+        const report = await create();
+        const undisclosedLead = (await fixture()).lead;
+        const unrelated = await create();
+        await db.session.update({ where: { id: lead.id }, data: { meaningfulActivityAt: new Date(3_000) } });
+        await db.session.update({ where: { id: report.id }, data: { meaningfulActivityAt: new Date(1_000) } });
+        const [a, b] = await Promise.all([0, 1].map(() => db.sessionOrganizationFolder.create({ data: {
+            accountId: owner.id, folderKey: randomUUID(), folderHash: randomUUID(),
+        } })));
+        await db.sessionFolderAssignment.createMany({ data: [
+            { accountId: owner.id, sessionId: lead.id, folderId: a.id },
+            { accountId: owner.id, sessionId: report.id, folderId: b.id },
+            { accountId: owner.id, sessionId: undisclosedLead.id, folderId: a.id },
+        ] });
+        await db.sessionFollowEdge.createMany({ data: [managerEdgeData(report.id, lead.id), managerEdgeData(unrelated.id, undisclosedLead.id)] });
+
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+            async function page(
+                storage: 'active' | 'archived',
+                folderId: string,
+                folderPlacement?: 'withLead',
+                cursor?: string,
+            ) {
+                const response = await app.inject({ method: 'POST', url: '/v2/sessions/query',
+                    headers: { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' },
+                    payload: { v: 1, storage, includeInactive: true, scope: 'all_accessible', attention: 'any',
+                        audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, folderIds: [folderId],
+                        limit: 1, folderPlacement, cursor } });
+                expect(response.statusCode).toBe(200);
+                return SessionListQueryResponseV1Schema.parse(response.json());
+            }
+
+            for (const storage of ['active', 'archived'] as const) {
+                if (storage === 'archived') {
+                    await db.session.updateMany({ where: { id: { in: [lead.id, report.id, unrelated.id] } },
+                        data: { archivedAt: new Date(4_000) } });
+                }
+                const assignedOnly = await page(storage, a.id);
+                expect(assignedOnly.sessions.map(row => row.id)).toEqual([lead.id]);
+                expect(assignedOnly.hasNext).toBe(false);
+
+                const first = await page(storage, a.id, 'withLead');
+                expect(first.sessions.map(row => row.id)).toEqual([lead.id]);
+                expect(first.hasNext).toBe(true);
+                expect(first.nextCursor).toBeTruthy();
+                const next = await page(storage, a.id, 'withLead', first.nextCursor!);
+                const expectedReport = expect.objectContaining({ id: report.id, manager: { sessionId: lead.id } });
+                expect(next.sessions).toEqual([expectedReport]);
+                expect(next.hasNext).toBe(false);
+                expect((await page(storage, b.id, 'withLead')).sessions).toEqual([expectedReport]);
+            }
+        });
     });
 
     it('includes the same reported wake in a Session detail and its manager projection', async () => {

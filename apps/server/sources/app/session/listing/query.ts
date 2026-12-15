@@ -88,6 +88,26 @@ export function createSessionViewerTagWhere(params: Readonly<{
     );
 }
 
+/** Disjoint Folder membership arms so each assignment lookup can use its own index. */
+export function createSessionListFolderWhereBranches(
+    accountId: string,
+    query: SessionListQueryV1,
+    readableLeadWhere?: Prisma.SessionWhereInput,
+): readonly Prisma.SessionWhereInput[] {
+    if (!query.folderIds?.length) return [];
+    const assigned = {
+        sessionFolderAssignments: { some: { accountId, folderId: { in: [...query.folderIds] } } },
+    } satisfies Prisma.SessionWhereInput;
+    if (query.folderPlacement !== 'withLead' || !readableLeadWhere) return [assigned];
+    return [assigned, {
+        NOT: assigned,
+        followSourceEdges: { some: {
+            relation: 'manager',
+            destinationSession: conjoinSessionListWhereInputs(readableLeadWhere, assigned),
+        } },
+    }];
+}
+
 /**
  * A Project selection admits published members plus Sessions whose owner has not
  * classified them yet: those stay candidates for the client's canonical Workspace
@@ -124,6 +144,7 @@ export function createFilteredSessionListWhere(params: Readonly<{
     scopeWhere: Prisma.SessionWhereInput;
     audienceWhere: Prisma.SessionWhereInput;
     attentionWhere: Prisma.SessionWhereInput;
+    folderWhere?: Prisma.SessionWhereInput;
 }>): Prisma.SessionWhereInput {
     const { query } = params;
     return conjoinSessionListWhereInputs(
@@ -136,16 +157,7 @@ export function createFilteredSessionListWhere(params: Readonly<{
         query.projectKeys && (query.projectKeys.include.length || query.projectKeys.exclude.length || query.projectKeys.none)
             ? createSessionProjectSelectionWhere(query.projectKeys)
             : undefined,
-        query.folderIds?.length
-            ? {
-                sessionFolderAssignments: {
-                    some: {
-                        accountId: params.accountId,
-                        folderId: { in: [...query.folderIds] },
-                    },
-                },
-            }
-            : undefined,
+        params.folderWhere ?? createSessionListFolderWhereBranches(params.accountId, query)[0],
         query.attention === "needs_my_attention" ? params.attentionWhere : undefined,
         // "Hide inactive" must select the same liveness the row projection
         // publishes: a Session whose transcript is not hosted publishes

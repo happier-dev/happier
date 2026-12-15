@@ -365,6 +365,7 @@ export function buildSessionListFilterQueryHomes(
         projectFacet?: 'query' | 'local';
         /** Ordinary GET adapters do not prove Section membership before paging. */
         sectionFacet?: 'query' | 'local';
+        folderPlacement?: SessionListQueryV1['folderPlacement'];
         spaceMembership?: SessionListSpaceMembership;
         viewerAccountIdByServerId?: ReadonlyMap<string, string>;
         /** The Account's checkouts, so a selected Project asks for every key its Sessions may carry (owner 11-08). */

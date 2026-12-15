@@ -66,7 +66,7 @@ describe('Sessions library Project labels', () => {
         expect(child?.parentKey).toBe(release?.key);
         expect(filed?.parentKey).toBe(child?.key);
         expect(filed?.groupKey).toBe(project.groupKey);
-        expect(filed?.folder?.assignedFolder).toEqual({ serverId, folderId: other.id });
+        expect(filed?.folder).toMatchObject({ assignedFolder: { serverId, folderId: other.id }, withLead: true });
         expect(filed?.folder?.path.map(segment => segment.title)).toEqual(['Release', 'Hotfix']);
     });
 

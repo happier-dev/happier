@@ -98,6 +98,8 @@ export const SessionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   storage: z.enum(['active', 'archived']),
   includeInactive: z.boolean(),
   ...structuralFields(),
+  /** Match the stored assignment or the folder of a readable manager. */
+  folderPlacement: z.optional(z.literal('withLead')),
   /** Opaque exact checkout ID; null legacy rows remain candidates for safe client fallback. */
   workspaceId: z.optional(SelectorIdSchema),
   // The server returns the structural candidate corpus and its original cursors.
@@ -135,7 +137,7 @@ export type SessionListQueryV1 = Readonly<Omit<z.infer<typeof SessionListQueryV1
 export function sessionListMembershipFilterFromQuery(query: SessionListQueryV1): SessionListMembershipFilterV1 {
   const { v: _v, storage: _storage, includeInactive: _inactive, bot: _bot, membership: _membership,
     cursor: _cursor, attentionCursor: _attentionCursor, limit: _limit, includeAttention: _attention,
-    ordinaryPage: _ordinaryPage, accountFollowCandidates: _accountFollowCandidates, ...filter } = query;
+    ordinaryPage: _ordinaryPage, accountFollowCandidates: _accountFollowCandidates, folderPlacement: _folderPlacement, ...filter } = query;
   return filter;
 }
 
