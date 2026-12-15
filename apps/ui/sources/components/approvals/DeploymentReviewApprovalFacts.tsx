@@ -16,7 +16,7 @@ import { DeploymentVolumeRemovalFact } from '@/components/projects/deployments/D
 import { deploymentBindingSourceTitle } from '@/components/projects/deployments/deploymentBindingSource';
 import { useEnvironmentName, useEnvironmentRecord } from '@/components/projects/deployments/useEnvironmentName';
 import { useProjectSourceName, useProjectSourceNameReading } from '@/components/projects/sources/useProjectSources';
-import { deploymentEnvironmentSubject } from '@/components/projects/deployments/deploymentPresentation';
+import { deploymentEnvironmentSubject, deploymentVolumeLabel } from '@/components/projects/deployments/deploymentPresentation';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -164,9 +164,12 @@ function describeRemovalFields(removal: DeploymentRemovalReviewV1, names: Machin
   const { subject } = removal;
   const providerScope = describeRemovalProviderScope(removal.providerScope);
   const domains = subject.kind === 'domain' ? [subject.hostname] : removal.domains ?? [];
-  const describeVolume = ({ name, machineId }: NonNullable<DeploymentRemovalReviewV1['volumes']>[number]) =>
-    machineId && names[machineId] && (removal.placements?.length ?? 0) > 1
-      ? joinHappierFacts(name, names[machineId]) : name;
+  const describeVolume = (volume: NonNullable<DeploymentRemovalReviewV1['volumes']>[number]) => {
+    // The host already names a named volume for people; unnamed image data reads by its kind and short id.
+    const label = volume.anonymous ? deploymentVolumeLabel(volume) : volume.name;
+    return volume.machineId && names[volume.machineId] && (removal.placements?.length ?? 0) > 1
+      ? joinHappierFacts(label, names[volume.machineId]) : label;
+  };
   const volumes = removal.volumes ?? [];
   const deleted = volumes.filter(volume => volume.removed).map(describeVolume);
   const kept = volumes.filter(volume => !volume.removed).map(describeVolume);

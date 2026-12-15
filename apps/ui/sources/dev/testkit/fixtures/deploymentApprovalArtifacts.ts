@@ -29,7 +29,7 @@ export function createDeploymentApprovalArtifact(
   const summary = create
     ? 'Create service orders-api.'
     : input.kind === 'teardown'
-      ? 'Remove this Environment’s containers, owned networks, private image tags, and selected named volumes. Shared image tags and unselected volumes stay.'
+      ? 'Remove this Environment’s containers, owned networks, private image tags, and the data volumes you selected. Shared image tags and unselected volumes stay.'
       : 'Delete this linked resource at its provider. Also removes the Domain orders-api-production.up.railway.app.';
   const deploymentReview = input.kind === 'teardown'
     ? {

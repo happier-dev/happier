@@ -13,6 +13,31 @@ import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 import { readObservedDockerEngineIds } from './dockerEngineObservation';
 import { readNativeDockerSocketAccessFailure } from './nativeComposeFailure';
 
+/** Read exact project membership in a single engine observation even when the receipt history is long. */
+export async function readNativeComposeProjectContainers(input: Readonly<{
+    projects: ReadonlySet<string>;
+    run: (args: readonly string[]) => Promise<Readonly<{ exitCode: number | null; stdout: string }>>;
+    exitedOnly?: true;
+}>): Promise<Map<string, string[]> | null> {
+    const listed = await input.run(['ps', '--all', '--no-trunc',
+        ...(input.exitedOnly ? ['--filter', 'status=exited'] : []),
+        '--filter', 'label=com.docker.compose.project', '--format', '{{.ID}} {{.Label "com.docker.compose.project"}}']);
+    if (listed.exitCode !== 0) return null;
+    const containers = new Map<string, string[]>();
+    for (const line of listed.stdout.trim().split(/\r?\n/u)) {
+        const separator = line.indexOf(' ');
+        if (separator < 0) continue;
+        const project = line.slice(separator + 1).trim();
+        if (!input.projects.has(project)) continue;
+        const id = line.slice(0, separator);
+        if (!/^[a-f0-9]{64}$/u.test(id)) return null;
+        const ids = containers.get(project) ?? [];
+        ids.push(id);
+        containers.set(project, ids);
+    }
+    return containers;
+}
+
 type NormalizationProfile = Readonly<{
     command: string;
     prefix: readonly string[];

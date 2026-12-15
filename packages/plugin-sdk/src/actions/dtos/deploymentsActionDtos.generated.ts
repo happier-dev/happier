@@ -2024,6 +2024,7 @@ export type DeploymentsActionResultById = {
         volumes: {
             name: string;
             machineId: string;
+            anonymous?: true | undefined;
         }[];
     } | ActionDtoShape_128237f00cf05a62;
     readonly "deployments.environments.get": ActionDtoShape_69b7fa1372cc79a9 | ActionDtoShape_016da42fc1c0e751 | ActionDtoShape_6189e0784319daff | ActionDtoShape_fcb9352548c6e468 | ActionDtoShape_bc7f07146091ab32 | ActionDtoShape_8296fafb5979a7ed | {

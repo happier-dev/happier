@@ -5,7 +5,8 @@ import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironment
 import type { DeploymentTeardownResourceV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { DeploymentPreviewCleanupV1Schema, type DeploymentPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { NativeComposeActivatedProject, NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
-import { readNativeComposeProjectVolumeNames, selectNativeComposePreviewVolumeNames, settleNativeComposeVolumeRemoval } from '@/daemon/local/services/launch/nativeComposeVolumes';
+import { readNativeComposeProjectAnonymousVolumeNames, readNativeComposeProjectVolumeNames, selectNativeComposePreviewVolumeNames,
+    settleNativeComposeVolumeRemoval } from '@/daemon/local/services/launch/nativeComposeVolumes';
 
 export type TeardownNativeRun = Parameters<typeof readNativeComposeProjectVolumeNames>[0]['run'];
 
@@ -13,13 +14,22 @@ export function isOwnServerPreviewDataEnvironment(environment: DeploymentEnviron
     return environment.purpose === 'preview' || environment.previewCompanionOfEnvironmentId !== undefined;
 }
 
-/** Compose labels, rather than caller supplied names or prefixes, own native volume membership. */
+/** Teardown data: a person keeps or deletes each one; unselected data always stays. */
+export type OwnServerTeardownVolume = DeploymentTeardownResourceV1 & { anonymous?: true };
+
+/**
+ * Compose labels, rather than caller supplied names or prefixes, own named volume membership.
+ * Unnamed image data joins the inventory through the project's containers that mount it.
+ */
 export async function readOwnServerTeardownVolumes(input: Readonly<{
     projects: Iterable<string>; machineId: string; run: TeardownNativeRun;
     activatedVolumes?: readonly string[];
-}>): Promise<DeploymentTeardownResourceV1[]> {
-    const names = await readNativeComposeProjectVolumeNames(input);
-    return names.map(id => ({ id, kind: 'data', machineId: input.machineId, ownership: 'owned', disposition: 'retain' }));
+}>): Promise<OwnServerTeardownVolume[]> {
+    const projects = new Set(input.projects);
+    const [names, anonymous] = await Promise.all([readNativeComposeProjectVolumeNames({ ...input, projects }),
+        readNativeComposeProjectAnonymousVolumeNames({ projects, run: input.run })]);
+    const volume = (id: string) => ({ id, kind: 'data' as const, machineId: input.machineId, ownership: 'owned' as const, disposition: 'retain' as const });
+    return [...names.map(volume), ...anonymous.filter(id => !names.includes(id)).map(id => ({ ...volume(id), anonymous: true as const }))];
 }
 
 /** Capture only mounted named PostgreSQL data from this preview's admitted provision. */

@@ -30,7 +30,7 @@ import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import type { createDeploymentActions } from './deploymentActions';
 import { DeploymentActionFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTabState } from './DeploymentTabState';
-import { deploymentVolumeDisplayName as volumeDisplayName } from './deploymentPresentation';
+import { deploymentVolumeConfirmationText as volumeConfirmationText, deploymentVolumeLabel as volumeLabel } from './deploymentPresentation';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import type { DeploymentTeardownPreviewV1, DeploymentTeardownVolumesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -133,7 +133,7 @@ function DeploymentDispositionSheet(
   }, [choice, props.reviewVolumes, volumeReview, volumeError]);
   const volumesReady = !props.reviewVolumes || volumeReview !== null;
   const volumesConfirmed = volumeReview?.every(volume => volumeChoices[volume.name] !== 'delete'
-    || confirmations[volume.name] === volumeDisplayName(volume.name)) ?? true;
+    || confirmations[volume.name] === volumeConfirmationText(volume)) ?? true;
   const [refused, setRefused] = React.useState<Extract<DeploymentEnvironmentDeletionOutcome, { kind: 'refused' }> | null>(null);
   const blocked = DeploymentActionFailureV1Schema.safeParse(refused?.failure?.details);
   const blockedId = blocked.success && blocked.data.error === 'deployment_in_progress' ? blocked.data.deploymentId : null;
@@ -180,9 +180,9 @@ function DeploymentDispositionSheet(
           : t('projects.deployments.deleteConfirm', { name: props.name });
   // The volumes this removal deletes, by the names the person typed; said as a fact before and as the outcome after.
   const deletedVolumes = choice === 'remove' && volumeReview
-    ? volumeReview.filter(volume => volumeChoices[volume.name] === 'delete').map(volume => volumeDisplayName(volume.name)) : [];
+    ? volumeReview.filter(volume => volumeChoices[volume.name] === 'delete').map(volumeLabel) : [];
   const keptVolumes = choice === 'remove' && volumeReview
-    ? volumeReview.filter(volume => volumeChoices[volume.name] !== 'delete').map(volume => volumeDisplayName(volume.name)) : [];
+    ? volumeReview.filter(volume => volumeChoices[volume.name] !== 'delete').map(volumeLabel) : [];
   const { onClose, onApproval, onDone, run } = props;
   const confirm = async () => {
     if (busy || (choice === 'remove' && (!props.canRemove || !domainsReady || !volumesReady || !volumesConfirmed || !resourceConfirmed))) return;
@@ -449,16 +449,16 @@ function DeploymentDispositionSheet(
           action={volumeError ? { label: t('common.retry'), onPress: () => setVolumeError(null),
             testID: 'project-deployments.disposition.volumes.retry' } : undefined} /> : null}
         {volumeReview?.map(volume => <React.Fragment key={volume.name}>
-          <SegmentedChoiceItem title={volumeDisplayName(volume.name)} disabled={busy}
+          <SegmentedChoiceItem title={volumeLabel(volume)} disabled={busy}
             testIDPrefix={`project-deployments.disposition.volume.${volume.name}`}
             value={volumeChoices[volume.name] ?? 'keep'}
             options={[{ id: 'keep', label: t('common.keep') }, { id: 'delete', label: t('common.delete') }]}
             onChange={next => setVolumeChoices(previous => ({ ...previous, [volume.name]: next }))} />
-          {volumeChoices[volume.name] === 'delete' ? <Item title={t('projects.deployments.volumeConfirmation', { name: volumeDisplayName(volume.name) })}
+          {volumeChoices[volume.name] === 'delete' ? <Item title={t('projects.deployments.volumeConfirmation', { name: volumeConfirmationText(volume) })}
             accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput
               testID={`project-deployments.disposition.volume.${volume.name}.confirmation`}
-              accessibilityLabel={t('projects.deployments.volumeConfirmation', { name: volumeDisplayName(volume.name) })}
-              placeholder={volumeDisplayName(volume.name)} placeholderIsValue
+              accessibilityLabel={t('projects.deployments.volumeConfirmation', { name: volumeConfirmationText(volume) })}
+              placeholder={volumeConfirmationText(volume)} placeholderIsValue
               value={confirmations[volume.name] ?? ''} editable={!busy} autoCapitalize="none" autoComplete="off"
               onChangeText={text => setConfirmations(previous => ({ ...previous, [volume.name]: text }))} />} /> : null}
         </React.Fragment>)}

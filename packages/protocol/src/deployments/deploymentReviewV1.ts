@@ -200,7 +200,8 @@ const DeploymentRemovalReviewV1Schema = z.strictObject({
   placements: z.optional(z.array(z.strictObject({ machineId: id, services: z.optional(z.array(z.string())) }))),
   removeEnvironment: z.optional(z.boolean()),
   domains: z.optional(z.array(z.string())),
-  volumes: z.optional(z.array(z.strictObject({ name: z.string(), machineId: z.optional(id), removed: z.boolean() }))),
+  volumes: z.optional(z.array(z.strictObject({ name: z.string(), machineId: z.optional(id), removed: z.boolean(),
+    anonymous: z.optional(z.literal(true)) }))),
   providerScope: z.optional(DeploymentRemovalProviderScopeV1Schema),
   volumeRemoval: z.optional(DeploymentVolumeRemovalPreviewV1Schema),
 });

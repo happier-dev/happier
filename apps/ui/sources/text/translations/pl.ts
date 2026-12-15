@@ -21246,6 +21246,7 @@ settingsSession: {
         factData: "Dane",
         factDataValue: "Woluminy zostają, chyba że wybierzesz Usuń i potwierdzisz ich dokładną nazwę.",
         volumeConfirmation: ({ name }: { name: string }) => `Wpisz ${name}, aby usunąć ten wolumin`,
+        unnamedVolume: ({ id }: { id: string }) => `Wolumin bez nazwy ${id} (z obrazu)`,
         volumeReviewError: "Nie udało się wczytać woluminów. Zamknij ten przegląd i spróbuj ponownie.",
         noDataToKeep: "Brak danych do zachowania.",
         factKeeps: "Zachowuje",

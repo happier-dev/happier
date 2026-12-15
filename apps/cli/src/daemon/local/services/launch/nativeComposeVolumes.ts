@@ -1,6 +1,8 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isNativeDefinitionRecord as record } from '@/workspaces/projectSetup/nativePackageScripts';
 
+import { readNativeComposeProjectContainers } from './nativeComposeEngine';
+
 type NativeVolumeRun = (args: readonly string[]) => Promise<Readonly<{ exitCode: number | null; stdout: string }>>;
 
 function unavailable(): never {
@@ -30,6 +32,37 @@ export async function readNativeComposeProjectVolumeNames(input: Readonly<{
         if (activatedResult.exitCode !== 0) return unavailable();
         const owned = new Set(activatedResult.stdout.trim().split('\n').filter(Boolean));
         for (const name of input.activatedVolumes) if (owned.has(name)) names.add(name);
+    }
+    return [...names].sort();
+}
+
+/**
+ * Image VOLUME data Docker created without a name (label com.docker.volume.anonymous) that these
+ * projects' containers mount, including data a recreated container inherited. Compose labels never
+ * name it, so only the mounting containers place it in a project.
+ */
+export async function readNativeComposeProjectAnonymousVolumeNames(input: Readonly<{
+    projects: ReadonlySet<string>; run: NativeVolumeRun;
+}>): Promise<string[]> {
+    const [containers, anonymous] = await Promise.all([
+        readNativeComposeProjectContainers(input),
+        input.run(['volume', 'ls', '--filter', 'label=com.docker.volume.anonymous', '--format', '{{.Name}}']),
+    ]);
+    if (!containers || anonymous.exitCode !== 0) return unavailable();
+    const anonymousNames = new Set(anonymous.stdout.trim().split(/\r?\n/u).filter(Boolean));
+    const ids = [...new Set([...containers.values()].flat())];
+    if (!ids.length || !anonymousNames.size) return [];
+    const inspected = await input.run(['inspect', '--type', 'container', ...ids]);
+    if (inspected.exitCode !== 0) return unavailable();
+    let rows: unknown;
+    try { rows = JSON.parse(inspected.stdout); } catch { return unavailable(); }
+    if (!Array.isArray(rows)) return unavailable();
+    const names = new Set<string>();
+    for (const row of rows) {
+        if (!record(row) || !Array.isArray(row.Mounts)) return unavailable();
+        for (const mount of row.Mounts) {
+            if (record(mount) && mount.Type === 'volume' && typeof mount.Name === 'string' && anonymousNames.has(mount.Name)) names.add(mount.Name);
+        }
     }
     return [...names].sort();
 }

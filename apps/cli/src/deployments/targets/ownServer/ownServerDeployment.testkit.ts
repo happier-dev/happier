@@ -154,6 +154,19 @@ const storageRepoDigests = (image, defaultDigests) => {
         .map(tag => tag.slice(0, tag.lastIndexOf(':')) + '@' + image.nativeId)])];
 };
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+// Docker gives each image VOLUME that no service mount covers an anonymous
+// volume (label com.docker.volume.anonymous). Compose recreation re-mounts the
+// replaced container's volume by name, so it outlives that container.
+const imageVolumeMounts = (image, definition, id, replaced) => {
+    const covered = new Set((definition.volumes || []).map(mount => mount.target));
+    const declared = Object.keys((image.configuration && JSON.parse(image.configuration).config?.Volumes) || {});
+    return declared.filter(target => !covered.has(target)).map(target => {
+        const inherited = (replaced?.Mounts || []).find(mount => mount.Type === 'volume' && mount.Destination === target);
+        const name = inherited ? inherited.Name : hash('anonymous/' + id + target);
+        if (!inherited) state.volumes.push({ name, anonymous: true });
+        return { Type: 'volume', Name: name, Source: '/var/lib/docker/volumes/' + name + '/_data', Destination: target, RW: true };
+    });
+};
 // Genuine OS/Docker boundary substitute, pinned to compose-go2.9 native
 // include/ResolveEnvironment and config escapeDollarSign semantics. This is
 // not a host parser or an admission replacement; unsupported fixture syntax
@@ -610,6 +623,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 .map(mount => model.volumes[mount.source].name).join('/');
             const id = hash(project + '/' + service + '/' + definition.image + (replica ? '/'+replica : '') + volumeIdentity + incarnation);
             const previous = state.containers.find(row => row.Id === id);
+            const replaced = state.containers.find(row => row.Config.Labels['com.docker.compose.project'] === project
+                && row.Config.Labels['com.docker.compose.service'] === service
+                && row.Config.Labels['com.docker.compose.container-number'] === String(replica + 1));
             // Compose v5.6 retains a container when only the top-level volume
             // name changes, unless recreation is explicit.
             const retained = retainedVolumeMounts && (!args.includes('--force-recreate') || state.retainStaleVolumeBinding === volumeIdentity)
@@ -634,10 +650,10 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 ExitCode: state.imageExit?.[image.image.configDigest] ?? 0,
                 Health: definition.healthcheck?.disable ? undefined
                     : { Status: state.imageHealth[image.image.configDigest] || state.health[service] || 'healthy' } },
-            Mounts: retained ? retained.Mounts : (definition.volumes || []).filter(mount => mount.type === 'volume').map(mount => ({
+            Mounts: retained ? retained.Mounts : [...(definition.volumes || []).filter(mount => mount.type === 'volume').map(mount => ({
                 Type: 'volume', Name: model.volumes[mount.source].name,
                 Source: '/var/lib/docker/volumes/' + model.volumes[mount.source].name + '/_data',
-                Destination: mount.target, RW: mount.read_only !== true })),
+                Destination: mount.target, RW: mount.read_only !== true })), ...imageVolumeMounts(image, definition, id, replaced)],
             RestartCount: previous?.RestartCount ?? 0, NetworkSettings: { Ports: Object.fromEntries(
                 [...new Set((definition.ports || []).map(port => String(port.target) + '/' + (port.protocol || 'tcp')))]
                     .map(key => [key, definition.ports.filter(port => String(port.target) + '/' + (port.protocol || 'tcp') === key)
@@ -903,7 +919,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     state.volumes.push({ name, project: undefined }); save(); write(name);
 } else if (args[0] === 'volume' && args[1] === 'ls') {
     const project = args.find(arg => arg.startsWith('label=com.docker.compose.project='))?.slice('label=com.docker.compose.project='.length);
-    write(state.volumes.filter(row => !project || row.project === project).map(row => row.name).join('\n'));
+    const anonymous = args.includes('label=com.docker.volume.anonymous');
+    write(state.volumes.filter(row => (!project || row.project === project) && (!anonymous || row.anonymous))
+        .map(row => row.name).join('\n'));
 } else if (args[0] === 'volume' && args[1] === 'rm') {
     const names = args.slice(2);
     state.volumes = state.volumes.filter(row => !names.includes(row.name));
@@ -949,16 +967,18 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         save();
     }
 } else if (args[0] === 'network' && args[1] === 'rm') {
-    for (const id of args.slice(2)) {
-        const network = state.networks.find(row => row.Id === id);
-        // Docker also retains stopped container references omitted by network inspect.
-        if (!network || Object.keys(network.Containers).length || state.containers.some(row =>
-            Object.values(row.NetworkSettings.Networks).some(attachment => attachment.NetworkID === id))) {
-            process.exitCode = 1; continue;
+    // Docker's engine serializes concurrent removals; teardown issues them in parallel.
+    withStateLock(current => {
+        for (const id of args.slice(2)) {
+            const network = current.networks.find(row => row.Id === id);
+            // Docker also retains stopped container references omitted by network inspect.
+            if (!network || Object.keys(network.Containers).length || current.containers.some(row =>
+                Object.values(row.NetworkSettings.Networks).some(attachment => attachment.NetworkID === id))) {
+                process.exitCode = 1; continue;
+            }
+            current.networks = current.networks.filter(row => row.Id !== id);
         }
-        state.networks = state.networks.filter(row => row.Id !== id);
-    }
-    save();
+    });
 } else if (args[0] === 'stats') {
     for (const row of state.containers.filter(row => args.includes(row.Id) && row.State.Status === 'running')) {
         write(JSON.stringify({ ID: row.Id, CPUPerc: '--', MemUsage: state.accounting ? state.accounting.memoryBytes+'B / --' : '-- / --' })+'\n');
@@ -1264,8 +1284,12 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             await writeState(state);
         },
         async readVolumeNames() {
-            const state = JSON.parse(await readFile(statePath, 'utf8')) as { volumes: Array<{ name: string }> };
-            return state.volumes.map(volume => volume.name).sort();
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as { volumes: Array<{ name: string; anonymous?: true }> };
+            return state.volumes.filter(volume => !volume.anonymous).map(volume => volume.name).sort();
+        },
+        async readAnonymousVolumeNames() {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as { volumes: Array<{ name: string; anonymous?: true }> };
+            return state.volumes.filter(volume => volume.anonymous).map(volume => volume.name).sort();
         },
         async setVolumeMountSource(name: string, source: string) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as {
@@ -1357,11 +1381,16 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             state.holdCommandReplies = hold;
             await writeState(state);
         },
-        async seedComposeGeneration(projectName: string, health?: 'healthy') {
-            const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: unknown[] };
-            state.containers.push({ Id: '9'.repeat(64), RestartCount: 0,
+        /** `anonymousVolumes` are image VOLUME mounts Docker created for this container. */
+        async seedComposeGeneration(projectName: string, health?: 'healthy', anonymousVolumes: readonly string[] = []) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: unknown[];
+                volumes: Array<{ name: string; anonymous: true }> };
+            const id = '9'.repeat(64);
+            for (const name of anonymousVolumes) state.volumes.push({ name, anonymous: true });
+            state.containers.push({ Id: id, RestartCount: 0,
                 State: { Status: 'running', ...(health ? { Health: { Status: health } } : {}) },
-                Mounts: [], NetworkSettings: { Ports: {}, Networks: {} },
+                Mounts: anonymousVolumes.map(name => ({ Type: 'volume', Name: name, Source: `/var/lib/docker/volumes/${name}/_data`,
+                    Destination: '/var/lib/postgresql/data', RW: true })), NetworkSettings: { Ports: {}, Networks: {} },
                 Config: { Labels: { 'com.docker.compose.project': projectName, 'com.docker.compose.service': 'app' } } });
             await writeState(state);
         },

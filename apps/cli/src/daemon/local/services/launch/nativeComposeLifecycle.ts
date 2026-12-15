@@ -44,7 +44,7 @@ import { removeUnusedNativeComposeNetworks } from './nativeComposeNetworks';
 import { assertNativeComposeSharedDataPaths, createNativeComposeIncumbentBindReader, projectNativeComposeSharedData, seedNativeComposeSharedData,
     type NativeComposeSharedDataInput, type NativeComposeSharedDataPlan } from './nativeComposeSharedData';
 import { isDeploymentSourceUnchangedManifestInput } from '@/deployments/targets/ownServer/exactCommitRelease';
-import { readNativeComposeEngine, assertNativeComposeAvailable, retainNativeDockerContainerRemoval, type NativeComposeEngineFacts } from './nativeComposeEngine';
+import { readNativeComposeEngine, readNativeComposeProjectContainers, assertNativeComposeAvailable, retainNativeDockerContainerRemoval, type NativeComposeEngineFacts } from './nativeComposeEngine';
 import { createNativeComposeGenerationProof, nativeComposeCompletedServices } from './nativeComposeGeneration';
 import { observeDockerEngine, openDockerEngineEvents, type DockerEngineEventSource } from './dockerEngineObservation';
 import { openNativeDockerStream } from './nativeDockerStream';
@@ -293,18 +293,8 @@ export async function removeNativeComposeExitedDeploymentContainers(input: Reado
     projects: ReadonlySet<string>;
     run: Parameters<typeof removeWitnessedContainers>[0]['run'];
 }>): Promise<'container_observation_unavailable' | 'container_removal_failed' | null> {
-    const listed = await input.run(['ps', '--all', '--no-trunc', '--filter', 'status=exited', '--filter',
-        'label=com.docker.compose.project', '--format', '{{.ID}} {{.Label "com.docker.compose.project"}}']);
-    if (listed.exitCode !== 0) return 'container_observation_unavailable';
-    const witnessed = new Map<string, string[]>();
-    for (const line of listed.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
-        const [id, project] = line.split(' ');
-        if (!project || !input.projects.has(project)) continue;
-        if (!id || !/^[a-f0-9]{64}$/u.test(id)) return 'container_observation_unavailable';
-        const ids = witnessed.get(project) ?? [];
-        ids.push(id);
-        witnessed.set(project, ids);
-    }
+    const witnessed = await readNativeComposeProjectContainers({ ...input, exitedOnly: true });
+    if (!witnessed) return 'container_observation_unavailable';
     const outcomes = await settleAllOrThrowFirst(
         Array.from(witnessed, ([project, ids]) => removeWitnessedContainers({ project, ids, exitedOnly: true, run: input.run })),
     );

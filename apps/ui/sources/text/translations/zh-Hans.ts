@@ -21037,6 +21037,7 @@ settingsSession: {
         factData: "数据",
         factDataValue: "除非选择删除并确认确切名称，否则将保留卷。",
         volumeConfirmation: ({ name }: { name: string }) => `输入 ${name} 以删除此卷`,
+        unnamedVolume: ({ id }: { id: string }) => `未命名卷 ${id}（来自镜像）`,
         volumeReviewError: "无法加载命名卷。请关闭此确认页面后重试。",
         noDataToKeep: "没有需要保留的数据。",
         factKeeps: "保留",

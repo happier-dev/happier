@@ -19,6 +19,8 @@ export const DeploymentPreviewCleanupV1Schema = lazyZodSchema(() => z.strictObje
 export type DeploymentPreviewCleanupV1 = z.infer<typeof DeploymentPreviewCleanupV1Schema>;
 export const DeploymentTeardownPreviewV1Schema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(true), kind: z.literal('preview'),
-    volumes: z.array(z.strictObject({ name: DeploymentIdentifierV1Schema, machineId: DeploymentIdentifierV1Schema })),
+    /** `anonymous`: image VOLUME data Docker created without a name; kept unless the person selects it. */
+    volumes: z.array(z.strictObject({ name: DeploymentIdentifierV1Schema, machineId: DeploymentIdentifierV1Schema,
+        anonymous: z.optional(z.literal(true)) })),
 }));
 export type DeploymentTeardownPreviewV1 = z.infer<typeof DeploymentTeardownPreviewV1Schema>;

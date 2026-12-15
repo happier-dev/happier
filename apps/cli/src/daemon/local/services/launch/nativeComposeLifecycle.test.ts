@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,8 @@ import { MachineServiceNativeRuntimeFactsV1Schema } from '@happier-dev/protocol/
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createDeferred } from '@/testkit/async/deferred';
-import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
+import { createNativeComposeLifecycle, removeWitnessedContainers } from './nativeComposeLifecycle';
+import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { openDockerEngineEvents } from './dockerEngineObservation';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { canReadIncompleteSecretMaskingForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
@@ -1141,4 +1142,31 @@ describe('Compose exact native resource lifetime', () => {
             await rm(root, { recursive: true, force: true });
         }
     }, 120_000);
+});
+
+describe('witnessed generation removal', () => {
+    // Teardown and retirement stop first, retention removes exited rows and
+    // candidate cleanup forces. None of them has a person's selection, so
+    // image VOLUME data Docker created anonymously stays with named data.
+    it.skipIf(process.platform === 'win32').each(['stopWithNativeGrace', 'exitedOnly', 'force'] as const)(
+        'keeps the removed containers\' anonymous and named volumes (%s)', async shape => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-anonymous-volumes-'));
+        try {
+            const docker = await createOwnServerDockerBoundary(join(root, 'docker'));
+            const project = 'happier-volumes-database';
+            const id = '9'.repeat(64);
+            await docker.seedVolume(`${project}_data`, project);
+            await docker.seedComposeGeneration(project, undefined, ['a'.repeat(64)]);
+            const run = async (args: readonly string[]) => {
+                const output = spawnSync(process.execPath, [docker.executablePath, ...args], { encoding: 'utf8' });
+                if (output.error) throw output.error;
+                return { exitCode: output.status, stdout: output.stdout };
+            };
+            if (shape === 'exitedOnly') expect((await run(['container', 'stop', id])).exitCode).toBe(0);
+            expect(await removeWitnessedContainers({ ids: [id], project, run,
+                ...(shape === 'stopWithNativeGrace' ? { stopWithNativeGrace: true } : shape === 'exitedOnly' ? { exitedOnly: true } : {}) })).toBe(true);
+            expect(await docker.readAnonymousVolumeNames()).toEqual(['a'.repeat(64)]);
+            expect(await docker.readVolumeNames()).toEqual([`${project}_data`]);
+        } finally { await rm(root, { recursive: true, force: true }); }
+    }, 60_000);
 });

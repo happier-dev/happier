@@ -54,11 +54,22 @@ describe('native teardown volume disposition', () => {
         expect(await readOwnServerPreviewCleanup({ ...input, services: ['app'] })).toBeUndefined();
     });
     it('removes only the selected exact owned volume and proves retained volumes without deleting them', async () => {
-        const volumes = new Set(['app_data', 'app_logs', 'another_app_data']);
+        const imageVolume = 'a'.repeat(64);
+        const foreignImageVolume = 'b'.repeat(64);
+        const ownContainer = 'c'.repeat(64);
+        const foreignContainer = 'd'.repeat(64);
+        const volumes = new Set(['app_data', 'app_logs', 'another_app_data', imageVolume, foreignImageVolume]);
+        const mounts = new Map([[ownContainer, imageVolume], [foreignContainer, foreignImageVolume]]);
         const run = async (args: readonly string[]) => {
-            if (args[0] === 'volume' && args[1] === 'ls') return { exitCode: 0,
-                stdout: (args.includes('label=com.docker.compose.project=app')
-                    ? [...volumes].filter(name => name.startsWith('app_')) : [...volumes]).join('\n'), stderr: '' };
+            if (args[0] === 'ps') return { exitCode: 0, stdout: `${ownContainer} app\n${foreignContainer} app-other` };
+            if (args[0] === 'inspect') return { exitCode: 0, stdout: JSON.stringify(args.slice(3).map(id => ({
+                Mounts: [{ Type: 'volume', Name: mounts.get(id) }],
+            }))) };
+            if (args[0] === 'volume' && args[1] === 'ls') {
+                const names = args.includes('label=com.docker.volume.anonymous') ? [imageVolume, foreignImageVolume]
+                    : args.includes('label=com.docker.compose.project=app') ? ['app_data', 'app_logs'] : [...volumes];
+                return { exitCode: 0, stdout: names.filter(name => volumes.has(name)).join('\n') };
+            }
             if (args[0] === 'volume' && args[1] === 'rm') {
                 for (const name of args.slice(2)) volumes.delete(name);
                 return { exitCode: 0, stdout: '', stderr: '' };
@@ -69,16 +80,18 @@ describe('native teardown volume disposition', () => {
         expect(inventory).toEqual([
             { id: 'app_data', kind: 'data', machineId: 'machine', ownership: 'owned', disposition: 'retain' },
             { id: 'app_logs', kind: 'data', machineId: 'machine', ownership: 'owned', disposition: 'retain' },
+            { id: imageVolume, kind: 'data', machineId: 'machine', ownership: 'owned', disposition: 'retain', anonymous: true },
         ]);
         expect(await settleOwnServerTeardownVolumes({ resources: inventory.map(resource => resource.id === 'app_data'
             ? { ...resource, disposition: 'remove' as const } : resource), run })).toBeNull();
-        expect([...volumes]).toEqual(['app_logs', 'another_app_data']);
+        expect([...volumes]).toEqual(['app_logs', 'another_app_data', imageVolume, foreignImageVolume]);
         expect(await settleOwnServerTeardownVolumes({ resources: [{ id: 'app_data', kind: 'data',
             machineId: 'machine', ownership: 'owned', disposition: 'remove' }], run })).toBeNull();
     });
     it('inventories an activated restore volume as retained data without claiming an external binding', async () => {
         const resources = await readOwnServerTeardownVolumes({ projects: ['app'], machineId: 'machine',
             activatedVolumes: ['restore-stage', 'external-data'], async run(args) {
+                if (args[0] === 'ps') return { exitCode: 0, stdout: '' };
                 if (args[1] === 'ls') return { exitCode: 0,
                     stdout: args.includes('label=happier.operation') ? 'restore-stage\nunrelated-stage' : '', stderr: '' };
                 throw new Error('Unexpected native command');

@@ -269,6 +269,20 @@ export function deploymentVolumeDisplayName(name: string): string {
   return name.replace(/^happier-[0-9a-f]+_/, '');
 }
 
+/** Unnamed image data (Docker's anonymous volume) has only its engine id; its first 12 characters tell several apart. */
+const unnamedVolumeId = (name: string) => name.slice(0, 12);
+
+/** A reviewed volume as the person reads it: its own name, or unnamed image data with its short id. */
+export function deploymentVolumeLabel(volume: Readonly<{ name: string; anonymous?: true }>): string {
+  return volume.anonymous ? t('projects.deployments.unnamedVolume', { id: unnamedVolumeId(volume.name) })
+    : deploymentVolumeDisplayName(volume.name);
+}
+
+/** What the person types to delete a volume: its own name, or an unnamed volume's short id. */
+export function deploymentVolumeConfirmationText(volume: Readonly<{ name: string; anonymous?: true }>): string {
+  return volume.anonymous ? unnamedVolumeId(volume.name) : deploymentVolumeDisplayName(volume.name);
+}
+
 /**
  * What a removal did to each volume, by name: the signed proofs say what is gone or kept; a volume no proof mentions
  * reads by the disposition the person chose.

@@ -1026,11 +1026,19 @@ Action, using the receipt owner's cancellability and cancellation-consequence fa
 In 0.3 development, Stop and remove reviews native named volumes through the same
 `deployments.teardown` Action with `mode: 'preview'`. The controller observes
 Compose-labelled volume membership on the recorded target Machine, including a
-remote target through its existing read-only preparation child. Preview cannot
-dispatch removal. Each volume defaults to Keep; Delete carries its exact name and
+remote target through its existing read-only preparation child. The same
+inventory lists unnamed image data: anonymous volumes (Docker label
+`com.docker.volume.anonymous`) that the target's containers mount, such as a
+Postgres data directory with no named volume, including data a container
+inherited across an in-place redeploy. These rows carry `anonymous: true` and the
+review labels them "Unnamed volume … (from image)"; the person confirms one by
+its 12-character id. Preview cannot dispatch removal. Each volume defaults to Keep; Delete carries its exact name and
 matching confirmation in the Action input. Native admission binds those choices
 to the owned volume inventory once, and the existing receipt executor removes only
-the selected names. Omitted choices preserve every volume. Complete History for a
+the selected names. Omitted choices preserve every volume. Container removal
+never deletes data itself: teardown, generation retirement, release retention and
+failed-candidate cleanup remove containers without `--volumes`, so unselected
+unnamed image data stays on the Machine like an unselected named volume. Complete History for a
 never-deployed target proves there is no data to keep; optional native inventory
 does not block its removal. Retry consumes the
 retained receipt inventory, including volumes already removed by that operation.

@@ -21524,6 +21524,7 @@ settingsSession: {
         factData: "Dados",
         factDataValue: "Os volumes são mantidos, a menos que escolhas Eliminar e confirmes o nome exato.",
         volumeConfirmation: ({ name }: { name: string }) => `Escreve ${name} para eliminar este volume`,
+        unnamedVolume: ({ id }: { id: string }) => `Volume sem nome ${id} (da imagem)`,
         volumeReviewError: "Não foi possível carregar os volumes. Fecha esta revisão e tenta novamente.",
         noDataToKeep: "Não há dados para manter.",
         factKeeps: "Mantém",

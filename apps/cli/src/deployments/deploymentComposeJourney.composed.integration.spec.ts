@@ -1922,7 +1922,9 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             } });
             vi.stubEnv('PATH', `${s0DockerDirectory}${delimiter}${process.env.PATH ?? ''}`);
             // Both registrations mutate the one native image-store fixture.
-            const s0ImagesA = [await s0Docker.registerImage('web', 'A'), await s0Docker.registerImage('db', 'A')];
+            // web declares an image VOLUME (Postgres-style data with no named volume).
+            const webImageData = { volumes: ['/var/lib/web-data'] };
+            const s0ImagesA = [await s0Docker.registerImage('web', 'A', webImageData), await s0Docker.registerImage('db', 'A')];
             const p42Admissions = new Map<string, Readonly<{ grants: readonly MachineSecretGrantV1[];
                 runtimeHasAccountEncryptionMaterial: boolean }>>();
             const p42AdditionalObservations: { afterNameRetentionEdit?: P42RuntimeObservation } = {};
@@ -2351,6 +2353,9 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 return { deployment: read.deployment, content: DeploymentContentV1Schema.parse(JSON.parse(artifact.body)) };
             };
             const immutableA = await readReceipt(receiptA.deploymentId);
+            // Deploy A's compose up created web's unnamed image data.
+            const webDataFromA = await s0Docker.readAnonymousVolumeNames();
+            expect(webDataFromA).toHaveLength(1);
             expect(immutableA.content.sourceIntent).toMatchObject({ kind: 'repository', sha: commitA });
             const services = mounted.registry.projectManagedServices.listProjectServices()
                 .filter((service): service is Extract<ProjectManagedServiceHandle, { kind: 'environment' }> => service.kind === 'environment');
@@ -2600,7 +2605,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     expectedServiceLogText: 's0 deployment diagnostic' });
             } finally { publicationSpy.mockRestore(); }
             // P40/P41: restore/deploy B → rollback retained A; never rewrite A.
-            const s0ImagesB: typeof s0ImagesA = [await s0Docker.registerImage('web', 'B'), s0ImagesA[1]];
+            const s0ImagesB: typeof s0ImagesA = [await s0Docker.registerImage('web', 'B', webImageData), s0ImagesA[1]];
             await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesB));
             git('add', 'compose.yaml'); git('commit', '--quiet', '-m', 'B');
             const commitB = git('rev-parse', 'HEAD');
@@ -3291,9 +3296,17 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 reason: 'manual', mode: 'preview' });
             if (!teardownPreview.ok) throw new Error(`Teardown preview failed: ${teardownPreview.errorCode}`);
             const observedVolumes = DeploymentTeardownPreviewV1Schema.parse(teardownPreview.result);
+            // A's unnamed data survived the in-place B and rollback recreations; the inventory lists it as data.
+            expect(observedVolumes.volumes).toContainEqual({ name: webDataFromA[0], machineId: home.machineId, anonymous: true });
+            const namedBeforeTeardown = await s0Docker.readVolumeNames();
             const teardown = await invoke('deployments.teardown', { ...address, requestKey: randomUUID(), reason: 'manual',
-                volumes: observedVolumes.volumes.map(volume => ({ name: volume.name, disposition: 'keep' })) });
+                volumes: observedVolumes.volumes.map(volume => volume.anonymous
+                    ? { name: volume.name, disposition: 'delete', confirmation: volume.name }
+                    : { name: volume.name, disposition: 'keep' }) });
             expect(teardown).toMatchObject({ ok: true, result: { ok: true, state: 'succeeded' } });
+            // Selected unnamed data is deleted; kept named volumes stay.
+            expect(await s0Docker.readAnonymousVolumeNames()).not.toContain(webDataFromA[0]);
+            expect(await s0Docker.readVolumeNames()).toEqual(namedBeforeTeardown);
             const beforeUnlink = await readEnvironment();
             const unlinked = await invoke('deployments.targets.unlink', { serverId: home.serverId,
                 environmentId: environment.environmentId, expectedRevision: beforeUnlink.environment.revision,

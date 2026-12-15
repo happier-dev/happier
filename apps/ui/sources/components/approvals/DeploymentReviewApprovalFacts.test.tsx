@@ -17,8 +17,9 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   const { en } = await import('@/text/translations/en');
-  const { review, domainFieldHost } = en.projects.deployments;
+  const { review, domainFieldHost, unnamedVolume } = en.projects.deployments;
   return createTextModuleMock({ translate: (key, params) => key === 'projects.deployments.domainFieldHost' ? domainFieldHost
+    : key === 'projects.deployments.unnamedVolume' ? unnamedVolume({ id: String(params?.id) })
     : key === 'projects.deployments.review.removalDeletesProviderScope' ? review.removalDeletesProviderScope({ scope: String(params?.scope) })
     : key === 'projects.deployments.review.removalDomainStops' ? review.removalDomainStops
     : key === 'projects.deployments.review.removalStepService' ? review.removalStepService({ name: String(params?.name) })
@@ -220,6 +221,25 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(text).toContain('projects.deployments.review.removalKeptTitle');
     expect(text).toContain('bakery_data');
     expect(text).not.toContain(machine.id);
+  });
+
+  it('names unnamed image data by its kind and short id, deleted or kept like a named volume', async () => {
+    const deletedId = 'a'.repeat(64);
+    const keptId = 'b'.repeat(64);
+    const approval = readDeploymentReviewApproval({ preview: { deploymentReview: { removal: {
+      subject: { kind: 'ownServer' }, environment: 'Production',
+      volumes: [{ name: 'uploads', removed: false }, { name: deletedId, removed: true, anonymous: true },
+        { name: keptId, removed: false, anonymous: true }],
+    } } } });
+    if (!approval) throw new Error('Expected a typed native removal review');
+    const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="unnamed" />);
+    const textOf = (testID: string) => (screen.findByTestId(testID)?.findAll(node => typeof node.props?.children === 'string')
+      .map(node => node.props.children as string) ?? []).join(' ');
+    expect(textOf('unnamed.fields')).toContain('Unnamed volume aaaaaaaaaaaa (from image)');
+    expect(textOf('unnamed.fields')).not.toContain(deletedId);
+    expect(textOf('unnamed.kept')).toContain('Unnamed volume bbbbbbbbbbbb (from image)');
+    expect(textOf('unnamed.kept')).not.toContain(keptId);
+    expect(textOf('unnamed.kept')).toContain('uploads');
   });
 
   it('R22-D7: a teardown whose host listed no named volumes says nothing about keeping or deleting them', async () => {

@@ -21376,6 +21376,7 @@ settingsSession: {
         factData: "Данные",
         factDataValue: "Тома сохраняются, если не выбрать удаление и не подтвердить точное имя.",
         volumeConfirmation: ({ name }: { name: string }) => `Введите ${name}, чтобы удалить этот том`,
+        unnamedVolume: ({ id }: { id: string }) => `Безымянный том ${id} (из образа)`,
         volumeReviewError: "Не удалось загрузить тома. Закройте просмотр и повторите попытку.",
         noDataToKeep: "Нет данных для сохранения.",
         factKeeps: "Сохраняется",

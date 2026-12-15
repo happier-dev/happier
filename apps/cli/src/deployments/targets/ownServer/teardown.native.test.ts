@@ -67,9 +67,9 @@ it.each(['remote-refusal', 'fleet-refusal', 'remote-throw'] as const)(
         const result = await teardown.preview({ serverId: 'home', environmentId: environment.environment.id,
             targetLinkId: link.id, reason: 'manual', mode: 'preview' }, {});
         if (scenario !== 'remote-throw') expect(result).toEqual(refusal);
-        else if (scenario === 'remote-throw') expect(result).toMatchObject({ ok: false, errorCode: 'machine_unavailable',
+        else expect(result).toMatchObject({ ok: false, errorCode: 'machine_unavailable',
             effectAttempted: false, failureCause: { phase: 'deployment.teardown.preview', errorClass: 'Error',
-                errorCode: 'machine_unavailable', httpStatus: null } });
+                errorCode: null, httpStatus: null } });
     });
 
 it.each(['exact', 'changed-input'] as const)(
@@ -134,6 +134,7 @@ it.each(['exact', 'changed-input'] as const)(
 
 it('names the serving Project, installation, services and kept data in a native removal review', async () => {
     const environment = createDeploymentEnvironmentDetailV1();
+    environment.environment.controllerMachineId = 'controller-machine';
     const link = environment.targetLinks[0].targetLink;
     const serving = createDeploymentReceiptDetailV1();
     serving.deployment.id = 'serving-receipt';
@@ -154,10 +155,15 @@ it('names the serving Project, installation, services and kept data in a native 
             deploymentId: serving.deployment.id, manifestFingerprint: 'manifest',
             manifestEntries: [], rootFingerprint: 'root', sharedBinds: [], namedVolumes: [{ volume: 'postgres-data', physicalName: 'bakery_data' }] }],
     };
-    const teardown = createOwnServerTeardownForHost({ serverId: 'home', machineId: member.machineId,
+    const teardown = createOwnServerTeardownForHost({ serverId: 'home', machineId: 'controller-machine',
         credentials: { token: 'test-token', encryption: null }, serverHttpBaseUrl: 'https://unused-home.test',
         runtime: { async acquire() { throw new Error('Review cannot execute'); },
             async acquireTeardown() { throw new Error('Review cannot execute'); } },
+        async sendChild(job) {
+            expect(job).toMatchObject({ kind: 'prepare', actionId: 'deployments.teardown',
+                machineId: member.machineId, installationId: member.installationId });
+            return { ok: true, kind: 'preview', volumes: [{ name: 'bakery_data', machineId: member.machineId }] };
+        },
         async readEnvironment() { return environment; },
         async *readBuildHistory() { yield other; yield serving; },
         async *readHistoryHeaders() { yield other.deployment; yield serving.deployment; },
@@ -165,7 +171,9 @@ it('names the serving Project, installation, services and kept data in a native 
         async writeTransition() { throw new Error('Review cannot settle'); },
         async findReceipt() { return null; },
         async createCandidate(_environment, content) {
-            expect(content.teardown?.resources.every(resource => resource.kind !== 'data')).toBe(true);
+            expect(content.teardown?.resources.filter(resource => resource.kind === 'data')).toEqual([
+                { id: 'bakery_data', kind: 'data', machineId: member.machineId, ownership: 'owned', disposition: 'retain' },
+            ]);
             return { contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
         },
     });
@@ -318,7 +326,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
         // Substitute persisted Home/installation records and the OS process port only.
         // Tool lookup, native runtime, own-server boundary and receipt continuation are real.
         const settings = await persistence.readSettings();
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: {
+        vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { home: {
             id: 'home', name: 'Home', serverUrl: 'https://teardown-home.test', webappUrl: 'https://teardown-home.test',
             createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
             homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_teardown_home',
@@ -491,7 +499,9 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     if (imageInUse) await docker.setImageContainerReference(imageId, 'running', 'unrelated-project');
                 }
                 if (scenario !== 'remote-already-absent' && scenario !== 'remote-fleet-absent' && !reconcile && !afterTunnelRetirement) {
-                    await docker.seedComposeGeneration(identity.projectName);
+                    // Image VOLUME data (for example Postgres) that Docker created anonymously.
+                    await docker.seedComposeGeneration(identity.projectName, undefined,
+                        scenario === 'remote-native' ? ['a'.repeat(64)] : []);
                 }
                 if (scenario === 'local-native') {
                     await docker.seedNetwork('prior-lineage-network', resolveNativeComposeCandidateProjectName(identity.projectName, prior.deployment.id));
@@ -592,17 +602,20 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
             if (scenario === 'remote-native') {
                 expect(await teardown.preview({ serverId: 'home', environmentId: environment.environment.id,
                     targetLinkId: link.id, reason: 'manual', mode: 'preview' }, {})).toEqual({ ok: true, kind: 'preview',
-                    volumes: [{ name: 'app_data', machineId: 'machine-a' }, { name: 'app_logs', machineId: 'machine-a' }] });
+                    volumes: [{ name: 'app_data', machineId: 'machine-a' }, { name: 'app_logs', machineId: 'machine-a' },
+                        { name: 'a'.repeat(64), machineId: 'machine-a', anonymous: true }] });
                 expect(privateHistoryOpens).toBeGreaterThan(0);
                 expect(await docker!.readVolumeNames()).toEqual(['app_data', 'app_logs', 'foreign_data']);
+                expect(await docker!.readAnonymousVolumeNames()).toEqual(['a'.repeat(64)]);
                 expect(await docker!.readNetworkIds()).toEqual(['owned-network', 'foreign-network']);
                 const prepared = await teardown.prepare({ readWorkflowInvocation: async () => { throw new Error('This teardown must not read a Workflow invocation'); }, input: { serverId: 'home', environmentId: environment.environment.id,
                     targetLinkId: link.id, reason: 'manual', requestKey: receipt.deployment.requestKey,
                     volumes: [{ name: 'app_data', disposition: 'delete', confirmation: 'app_data' },
-                        { name: 'app_logs', disposition: 'keep' }] }, context: {} });
+                        { name: 'app_logs', disposition: 'keep' }, { name: 'a'.repeat(64), disposition: 'delete', confirmation: 'a'.repeat(64) }] }, context: {} });
                 expect(prepared).toMatchObject({ preview: { removal: { volumes: [
                     { name: 'postgres-data', machineId: 'machine-a', removed: true },
                     { name: 'logs', machineId: 'machine-a', removed: false },
+                    { name: 'a'.repeat(64), machineId: 'machine-a', removed: true, anonymous: true },
                 ] } } });
                 expect(mounted!.registry.projectManagedServices.listProjectServices()).toHaveLength(3);
                 if (!('input' in prepared) || 'nothingDeployed' in prepared.input) throw new Error('Expected native volume preparation');
@@ -620,7 +633,8 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 contentHeaderVersion: 1, contentBodyVersion: 1,
                 ...(removesEnvironment ? { removeEnvironment: true as const } : {}),
                 ...(scenario === 'remote-native' ? { volumes: [{ name: 'app_data', disposition: 'delete' as const, confirmation: 'app_data' },
-                    { name: 'app_logs', disposition: 'keep' as const }] } : {}) }, receipt: { ok: true,
+                    { name: 'app_logs', disposition: 'keep' as const },
+                    { name: 'a'.repeat(64), disposition: 'delete' as const, confirmation: 'a'.repeat(64) }] } : {}) }, receipt: { ok: true,
                 environmentId: environment.environment.id, revision: environment.environment.revision,
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state },
                 context: { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } });
@@ -639,7 +653,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     .toMatchObject({ state: 'succeeded', ...(imageInUse ? { reason: 'image_removal_failed' } : {}),
                         resources: [{ resourceId: environment.environment.id, disposition: 'absent' },
                         ...(scenario === 'remote-native' ? [{ resourceId: 'app_data', disposition: 'absent' },
-                            { resourceId: 'app_logs', disposition: 'retained' }] : [])] });
+                            { resourceId: 'app_logs', disposition: 'retained' }, { resourceId: 'a'.repeat(64), disposition: 'absent' }] : [])] });
                 if (telemetryRelay) expect(receipt.content.teardown?.proofs.find(proof => proof.step === 'verify')).toMatchObject({
                     state: 'succeeded', resources: [{ resourceId: environment.environment.id, disposition: 'absent' }],
                 });
@@ -687,7 +701,11 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     expect(await docker.readPruneReference(foreignEnvironmentTag)).toMatch(/^sha256:/);
                     expect(await docker.readPruneReference('nginx:alpine')).toMatch(/^sha256:/);
                 }
-                if (scenario === 'remote-native') expect(await docker.readVolumeNames()).toEqual(['app_logs', 'foreign_data']);
+                if (scenario === 'remote-native') {
+                    // The person selected the unnamed image data, so it is deleted with app_data; app_logs stays.
+                    expect(await docker.readVolumeNames()).toEqual(['app_logs', 'foreign_data']);
+                    expect(await docker.readAnonymousVolumeNames()).toEqual([]);
+                }
                 if (afterTunnelRetirement) expect(await docker.readVolumeNames()).toEqual([]);
                 expect(remoteJobs).toEqual(auditsImages || telemetryRelay ? [] : scenario === 'remote-already-absent' || reconcile || afterTunnelRetirement
                     ? ['removeTarget:observe', 'verify:observe'] : scenario === 'remote-fleet-absent'
@@ -727,13 +745,13 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
     link.members = [{ machineId: 'machine-a', installationId: 'installation-a', state: 'active' }];
     const activeDeploymentId = 'deploy-active';
     link.activeDeploymentId = activeDeploymentId;
-    const historicalHeaders = Array.from({ length: 20 }, (_, index) => {
+    const historicalReceipts = Array.from({ length: 20 }, (_, index) => {
         const row = createDeploymentReceiptDetailV1();
         row.deployment.id = `deploy-hist-${index}`;
         row.deployment.environmentId = environment.environment.id;
         row.deployment.targetLinkId = link.id;
         row.deployment.state = 'succeeded';
-        return row.deployment;
+        return row;
     });
     const receipt = createDeploymentReceiptDetailV1();
     receipt.deployment.id = 'teardown-bounded';
@@ -749,7 +767,7 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
         proofs: [],
     };
     const settings = await persistence.readSettings();
-    vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: { home: {
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { home: {
         id: 'home', name: 'Home', serverUrl: 'https://teardown-home.test', webappUrl: 'https://teardown-home.test',
         createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
         homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_teardown_home',
@@ -770,7 +788,8 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
             serverId: 'home', environmentId: environment.environment.id });
         await mkdir(identity.deploymentRoot, { recursive: true });
         const historicalProject = resolveNativeComposeCandidateProjectName(identity.projectName, 'deploy-hist-5');
-        await docker.seedComposeGeneration(identity.projectName);
+        const anonymousVolume = 'b'.repeat(64);
+        await docker.seedComposeGeneration(historicalProject, undefined, [anonymousVolume]);
         await docker.seedNetwork('owned-hist-net', historicalProject);
         await docker.seedNetwork('foreign-net', 'unrelated-foreign-project');
         const nativeRuntime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'test-token', encryption: null },
@@ -786,8 +805,8 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
             credentials: { token: 'test-token', encryption: null }, serverHttpBaseUrl: 'https://teardown-home.test',
             runtime: nativeRuntime,
             async readEnvironment() { return environment; },
-            async *readBuildHistory() {},
-            async *readHistoryHeaders() { for (const header of historicalHeaders) yield header; },
+            async *readBuildHistory() { yield* historicalReceipts; },
+            async *readHistoryHeaders() { for (const history of historicalReceipts) yield history.deployment; },
             async readReceipt() { return receipt; },
             async writeTransition() { return { ok: true as const, environmentId: environment.environment.id,
                 revision: environment.environment.revision, deploymentId: receipt.deployment.id,
@@ -795,6 +814,13 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
             async findReceipt() { return null; },
             async createCandidate() { throw new Error('Unused'); },
         });
+        const preview = await teardown.preview({ serverId: 'home', environmentId: environment.environment.id,
+            targetLinkId: link.id, reason: 'manual', mode: 'preview' }, {});
+        expect(preview).toEqual({ ok: true, kind: 'preview', volumes: [
+            { name: anonymousVolume, machineId: 'machine-a', anonymous: true },
+        ] });
+        const previewInvocations = await docker.readInvocations();
+        expect(previewInvocations.filter(call => call.args[0] === 'ps')).toHaveLength(1);
         const job = DeploymentChildRpcV1Schema.parse({
             v: 1, kind: 'teardown', actionId: 'deployments.teardown', mode: 'execute', step: 'removeTarget',
             machineId: 'machine-a', installationId: 'installation-a',
@@ -809,9 +835,10 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
         if (job.kind !== 'teardown') throw new Error('Expected teardown child job');
         const outcome = await teardown.executeNative(job, {});
         expect(outcome).toMatchObject({ kind: 'proved' });
-        expect(await docker.readContainerIds(identity.projectName)).toEqual([]);
+        expect(await docker.readContainerIds(historicalProject)).toEqual([]);
+        expect(await docker.readAnonymousVolumeNames()).toEqual([anonymousVolume]);
         expect(await docker.readNetworkIds()).toEqual(['foreign-net']);
-        const invocations = await docker.readInvocations();
+        const invocations = (await docker.readInvocations()).slice(previewInvocations.length);
         const listingSpawns = invocations.filter(call =>
             call.args[0] === 'ps' || (call.args[0] === 'network' && call.args[1] === 'ls'));
         // Bounded label-filtered queries must not scale O(H) with 20 historical deployments.

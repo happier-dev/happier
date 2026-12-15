@@ -15,7 +15,7 @@ import { createNativeComposeIncumbentBindReader } from '@/daemon/local/services/
 import { logger } from '@/ui/logger';
 import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
-import { readNativeComposeEngine } from '@/daemon/local/services/launch/nativeComposeEngine';
+import { readNativeComposeEngine, readNativeComposeProjectContainers } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { removeWitnessedContainers, resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { readNativeComposeDeploymentImageReferences, removeNativeComposeDeploymentImageReferences } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { removeUnusedNativeComposeNetworks } from '@/daemon/local/services/launch/nativeComposeNetworks';
@@ -31,7 +31,7 @@ import { createDeploymentLiveReferencesForHost } from '../../readReceiptForHost'
 import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { projectDeploymentException } from '../../deploymentFailure';
 import { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
-import { readOwnServerTeardownVolumes, observeOwnServerTeardownVolumes, settleOwnServerTeardownVolumes } from './teardownVolumes';
+import { readOwnServerTeardownVolumes, observeOwnServerTeardownVolumes, settleOwnServerTeardownVolumes, type OwnServerTeardownVolume } from './teardownVolumes';
 import { DeploymentTeardownPreviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentTeardownRequestInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 
@@ -72,7 +72,9 @@ function nativeRunner(runtime: NativeRuntime, context: ActionExecutorContext, re
 }
 
 /** Native workload and explicitly selected volume removal use the existing receipt and signed proof owner. */
-type ReviewedNativeVolume = DeploymentTeardownResourceV1 & { displayName?: string };
+type ReviewedNativeVolume = OwnServerTeardownVolume & { displayName?: string };
+const previewVolume = (resource: ReviewedNativeVolume) => ({ name: resource.id, machineId: resource.machineId,
+    ...(resource.anonymous ? { anonymous: true as const } : {}) });
 
 export function createOwnServerTeardownForHost(host: Host) {
     const selectMembers = (input: Readonly<{ machines?: readonly string[] }>,
@@ -135,7 +137,7 @@ export function createOwnServerTeardownForHost(host: Host) {
         const selectedMembers = selectMembers(input, link).filter(member => !localOnly || member.machineId === host.machineId);
         const memberResults = await mapWithConcurrency(selectedMembers, 4, async member => {
             const names = activatedVolumes.get(JSON.stringify([member.machineId, member.installationId]));
-            let memberVolumes: DeploymentTeardownResourceV1[];
+            let memberVolumes: OwnServerTeardownVolume[];
             if (member.machineId !== host.machineId) {
                 if (!host.sendChild) throw createActionExecuteFailureError({ ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' });
                 const response = await host.sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
@@ -145,7 +147,8 @@ export function createOwnServerTeardownForHost(host: Host) {
                 const failed = ActionExecuteFailureSchema.safeParse(response);
                 if (failed.success) return { ok: false as const, failure: failed.data };
                 memberVolumes = DeploymentTeardownPreviewV1Schema.parse(response).volumes.map(volume => ({ id: volume.name,
-                    kind: 'data', machineId: volume.machineId, ownership: 'owned', disposition: 'retain' }));
+                    kind: 'data', machineId: volume.machineId, ownership: 'owned', disposition: 'retain',
+                    ...(volume.anonymous ? { anonymous: true as const } : {}) }));
             } else {
                 if (!host.runtime.acquireTeardownReview) throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
                 const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
@@ -236,18 +239,12 @@ export function createOwnServerTeardownForHost(host: Host) {
                     // a missing Docker executable alone cannot prove absence.
                     if (!mayHaveWorkload) return proved();
                     const [containers, networks] = await Promise.all([
-                        run(['ps', '--all', '--no-trunc', '--filter', 'label=com.docker.compose.project',
-                            '--format', '{{.ID}} {{.Label "com.docker.compose.project"}}']),
+                        readNativeComposeProjectContainers({ projects, run }),
                         run(['network', 'ls', '--no-trunc', '--filter', 'label=com.docker.compose.project',
                             '--format', '{{.ID}}\t{{.Label "com.docker.compose.project"}}']),
                     ]);
-                    if (containers.exitCode !== 0) return { kind: 'unknown', reason: 'observation_unavailable' };
-                    for (const line of containers.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
-                        const separator = line.indexOf(' ');
-                        if (separator < 0) continue;
-                        const project = line.slice(separator + 1).trim();
-                        if (projects.has(project)) return { kind: 'needed' };
-                    }
+                    if (!containers) return { kind: 'unknown', reason: 'observation_unavailable' };
+                    if (containers.size) return { kind: 'needed' };
                     if (networks.exitCode !== 0) return { kind: 'unknown', reason: 'network_observation_unavailable' };
                     const networkIds = new Set<string>();
                     for (const line of networks.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
@@ -291,26 +288,13 @@ export function createOwnServerTeardownForHost(host: Host) {
                         keys, settleNative: runtime.settleNative }, async () => {
                         let undoExpectedStop: (() => void) | undefined;
                         try {
-                            const listed = await run(['ps', '--all', '--no-trunc', '--filter', 'label=com.docker.compose.project',
-                                '--format', '{{.ID}} {{.Label "com.docker.compose.project"}}']);
-                            if (listed.exitCode !== 0) return { kind: 'unknown' as const, reason: 'observation_unavailable' };
-                            const byProject = new Map<string, string[]>();
-                            for (const line of listed.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
-                                const separator = line.indexOf(' ');
-                                if (separator < 0) continue;
-                                const id = line.slice(0, separator);
-                                const project = line.slice(separator + 1).trim();
-                                if (!id || !projects.has(project)) continue;
-                                const ids = byProject.get(project) ?? [];
-                                ids.push(id);
-                                byProject.set(project, ids);
-                            }
-                            const withContainers = [...byProject.entries()].map(([project, ids]) => ({ project, ids }));
-                            if (withContainers.length) {
+                            const containers = await readNativeComposeProjectContainers({ projects, run });
+                            if (!containers) return { kind: 'unknown' as const, reason: 'observation_unavailable' };
+                            if (containers.size) {
                                 undoExpectedStop ??= await runtime.expectEnvironmentStop({
                                     homeServerIdentityId: identity.homeServerIdentityId, environmentId: operation.environmentId,
                                 });
-                                const removed = await Promise.all(withContainers.map(({ project, ids }) =>
+                                const removed = await Promise.all(Array.from(containers, ([project, ids]) =>
                                     removeWitnessedContainers({ ids, project, stopWithNativeGrace: true, run })));
                                 if (removed.some(ok => !ok)) {
                                     return { kind: 'unknown' as const, reason: 'removal_unproved' };
@@ -360,8 +344,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                         && member.installationId === job.installationId)) return failure('deployment_conflict');
                 const resources = await readVolumes(job.input, context, environment, true);
                 if ('errorCode' in resources) return resources;
-                return DeploymentTeardownPreviewV1Schema.parse({ ok: true, kind: 'preview', volumes: resources.map(resource => ({
-                    name: resource.id, machineId: resource.machineId })) });
+                return DeploymentTeardownPreviewV1Schema.parse({ ok: true, kind: 'preview', volumes: resources.map(previewVolume) });
             }
             const [receipt, environment] = await Promise.all([
                 host.readReceipt({ environmentId: job.input.environmentId, deploymentId: job.deploymentId, context }),
@@ -403,8 +386,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                 const environment = await host.readEnvironment({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, context });
                 const resources = await readVolumes(input, context, environment);
                 if ('errorCode' in resources) return resources;
-                return DeploymentTeardownPreviewV1Schema.parse({ ok: true, kind: 'preview', volumes: resources.map(resource => ({
-                    name: resource.id, machineId: resource.machineId })) });
+                return DeploymentTeardownPreviewV1Schema.parse({ ok: true, kind: 'preview', volumes: resources.map(previewVolume) });
             } catch (error) { return {
                 ...projectDeploymentException(error, { signal: context.signal, phase: 'deployment.teardown.preview' }),
                 effectAttempted: false }; }
@@ -516,7 +498,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                 const selected = new Map(volumesInput?.map(volume => [volume.name, volume.disposition]));
                 if (volumesInput?.some(volume => !volumes.some(resource => resource.id === volume.name))) return failure('deployment_conflict');
                 const resources = [...members.flatMap(member => inventory(input.environmentId, member.machineId)),
-                    ...volumes.map(({ displayName: _displayName, ...resource }) => ({
+                    ...volumes.map(({ displayName: _displayName, anonymous: _anonymous, ...resource }) => ({
                         ...resource, disposition: selected.get(resource.id) === 'delete' ? 'remove' as const : 'retain' as const,
                     }))];
                 if (prior && !isDeepStrictEqual(prior.content.teardown?.resources, resources)) return failure('deployment_conflict');
@@ -537,7 +519,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                         && projection.installationId === installationId)?.services ?? (servesOnlyHere ? basis?.services : undefined);
                     return { machineId, ...(services ? { services } : {}) };
                 });
-                const reviewedVolumes = new Map<string, { name: string; machineId?: string; removed: boolean }>();
+                const reviewedVolumes = new Map<string, { name: string; machineId?: string; removed: boolean; anonymous?: true }>();
                 for (const source of servingFacts?.sources ?? []) {
                     if (source.role !== 'runtime' || !members.some(member => member.machineId === source.machineId
                         && member.installationId === source.installationId)) continue;
@@ -552,6 +534,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                         name: reviewedVolumes.get(key)?.name ?? resource.displayName ?? resource.id,
                         ...(resource.machineId ? { machineId: resource.machineId } : {}),
                         removed: selected.get(resource.id) === 'delete',
+                        ...(resource.anonymous ? { anonymous: true as const } : {}),
                     });
                 }
                 return { input: buildDeploymentTeardownInputV1(input, { requestKey: input.requestKey,
@@ -559,8 +542,8 @@ export function createOwnServerTeardownForHost(host: Host) {
                     expectedTargetLinkRevision: input.expectedTargetLinkRevision, candidate: reference }),
                     preview: normalizeStrictJsonValue({
                         summary: removeEnvironment
-                            ? 'Remove this Environment’s containers, owned networks, private image tags, and selected named volumes. Shared image tags and unselected volumes stay.'
-                            : 'Remove this target’s containers, owned networks, and selected named volumes. Images and unselected volumes stay.',
+                            ? 'Remove this Environment’s containers, owned networks, private image tags, and the data volumes you selected. Shared image tags and unselected volumes stay.'
+                            : 'Remove this target’s containers, owned networks, and the data volumes you selected. Images and unselected volumes stay.',
                         removal: { subject: { kind: 'ownServer' }, environment: environment.content.name, removeEnvironment: removeEnvironment === true,
                             projectSourceId: environment.environment.projectSourceId, placements,
                             volumes: [...reviewedVolumes.values()] },

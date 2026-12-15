@@ -21,6 +21,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentEnvironmentV1, cre
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readAccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { attachDeploymentServiceHealthNotices } from './deploymentServiceHealthNotices';
+import { DeploymentTeardownPreviewV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownVolumesV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1, type DeploymentTeardownResourceV1, type DeploymentTeardownStepProofV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { OwnServerDeploymentInputBasisV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentSocketHome, type DeploymentSocketHomeFixture } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
@@ -315,14 +316,11 @@ describe('deployment teardown through the canonical Action front door', () => {
                       machineIdByAccountId: { ...registration.machineIdByAccountId, [home.accountId]: home.machineId },
                     }));
                     if (scenario === 'admitted-deployment') {
-                        const { reason: _reason, ...deployInput } = fixture.input;
-                        const draft = { ...createDeploymentReceiptDetailV1().content, sourceIntent: definition,
-                            machines: [home.machineId], buildMachineId: home.machineId, machineResults: [], images: image ? [image] : [],
-                            onFailure: 'rollbackAll' as const };
                         if (docker && image) await docker.failImageHealth(image.configDigest);
-                        expect(await fixture.invoke('deployments.deploy', { ...deployInput,
-                            ...await fixture.prepared('deployment-receipt.v1', draft), requestKey: randomUUID() }))
-                            .toMatchObject({ ok: false });
+                        // The daemon prepares and publishes this Deploy's candidate from its intent.
+                        expect(await fixture.invoke('deployments.deploy', { serverId: home.serverId,
+                            environmentId: fixture.environment.environmentId, targetLinkId: fixture.link.targetLinkId,
+                            requestKey: randomUUID(), onFailure: 'rollbackAll' })).toMatchObject({ ok: false });
                         const listed = await fixture.invoke('deployments.receipts.list', { serverId: home.serverId,
                             environmentId: fixture.environment.environmentId });
                         if (!listed.ok) throw new Error(listed.errorCode);
@@ -361,7 +359,7 @@ describe('deployment teardown through the canonical Action front door', () => {
                 }
             }, 180_000);
 
-        it.skipIf(process.platform === 'win32').each(['removed-environment', 'stop-and-remove-health', 'detached', 'manual', 'workflow', 'partial', 'healthy', 'network-in-use', 'reviewed-ingress-domains', 'reviewed-ingress-domain-retirement-fails', 'retained-retry-failed', 'retained-retry-network-refused', 'cancel-before-first-proof'] as const)('tears down the actual retained native generation through the Action without a supplied cleanup boundary (%s)', async caller => withSocketTempDir(async socketDirectory => {
+        it.skipIf(process.platform === 'win32').each(['removed-environment', 'stop-and-remove-health', 'teardown-only-anonymous-volume', 'redeployed-anonymous-volume', 'detached', 'manual', 'workflow', 'partial', 'healthy', 'network-in-use', 'reviewed-ingress-domains', 'reviewed-ingress-domain-retirement-fails', 'retained-retry-failed', 'retained-retry-network-refused', 'cancel-before-first-proof'] as const)('tears down the actual retained native generation through the Action without a supplied cleanup boundary (%s)', async caller => withSocketTempDir(async socketDirectory => {
             vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
             const root = await mkdtemp(join(tmpdir(), 'happier-teardown-native-'));
             const previousHome = configuration.happyHomeDir;
@@ -417,6 +415,8 @@ describe('deployment teardown through the canonical Action front door', () => {
                     await new Promise<void>((resolve, reject) => { caddy.once('error', reject); caddy.listen(socketPath, resolve); });
                     onTestFinished(() => new Promise<void>(resolve => caddy.close(() => resolve())));
                 }
+                const redeployedImageData = caller === 'redeployed-anonymous-volume';
+                const hasImageData = caller === 'teardown-only-anonymous-volume' || redeployedImageData;
                 const docker = await createOwnServerDockerBoundary(join(root, 'docker'), retainedDomain ? {
                     nativeCaddy: { Id: 'e'.repeat(64), Name: '/teardown-caddy', State: { Running: true },
                         Config: { Image: nativeCaddyImage, Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' },
@@ -427,7 +427,9 @@ describe('deployment teardown through the canonical Action front door', () => {
                         NetworkSettings: { Ports: {}, Networks: {} } },
                 } : undefined);
                 vi.stubEnv('PATH', `${join(root, 'docker')}${delimiter}${process.env.PATH ?? ''}`);
-                const image = await docker.registerImage('app', 'teardown');
+                // A Postgres-style image VOLUME: the real Deploy's compose up creates its anonymous volume.
+                const imageData = { volumes: ['/var/lib/postgresql/data'] };
+                const image = await docker.registerImage('app', 'teardown', hasImageData ? imageData : undefined);
                 const verifyHealth = caller === 'stop-and-remove-health';
                 const document = JSON.stringify({ services: { app: { image: image.registryReference,
                     ...(caller === 'healthy' || verifyHealth ? { healthcheck: { test: ['CMD', 'true'] } } : {}) } } });
@@ -489,11 +491,47 @@ describe('deployment teardown through the canonical Action front door', () => {
                         ...await fixture.prepared('deployment-receipt.v1', receiptContent) } });
                     retainedDeploymentId = retained.id;
                 } else {
-                    await docker.failImageHealth(image.configDigest);
-                    const { reason: _reason, ...deployInput } = fixture.input;
-                    const deployed = await fixture.invoke('deployments.deploy', { ...deployInput,
-                        ...await fixture.prepared('deployment-receipt.v1', draft), requestKey: randomUUID() });
-                    expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: false });
+                    if (!hasImageData) await docker.failImageHealth(image.configDigest);
+                    const deployed = await fixture.invoke('deployments.deploy', { serverId: home.serverId,
+                        environmentId, targetLinkId, requestKey: randomUUID(), onFailure: 'rollbackAll' });
+                    expect(deployed, JSON.stringify(deployed)).toMatchObject(hasImageData
+                        ? { ok: true, result: { ok: true, state: 'succeeded' } } : { ok: false });
+                    if (redeployedImageData) {
+                        const firstVolumes = await docker.readAnonymousVolumeNames();
+                        expect(firstVolumes).toHaveLength(1);
+                        const appContainer = () => execFileSync(docker.executablePath, ['ps', '--quiet', '--no-trunc',
+                            '--filter', 'label=com.docker.compose.service=app'], { encoding: 'utf8' }).trim();
+                        const firstContainer = appContainer();
+                        expect(firstContainer).toMatch(/^[a-f0-9]{64}$/u);
+                        const current = await fixture.invoke('deployments.environments.get', { serverId: home.serverId, environmentId });
+                        if (!current.ok) throw new Error(current.errorCode);
+                        const detail = DeploymentEnvironmentGetResultV1Schema.parse(current.result);
+                        if (!detail.ok) throw new Error(detail.error);
+                        const nextImage = await docker.registerImage('app', 'teardown-next', imageData);
+                        expect(nextImage.configDigest).not.toBe(image.configDigest);
+                        const document = JSON.stringify({ services: { app: { image: nextImage.registryReference } } });
+                        const updated = await fixture.invoke('deployments.environments.update', { serverId: home.serverId,
+                            environmentId, expectedRevision: detail.environment.revision,
+                            ...await fixture.prepared('deployment-environment.v1', { ...fixture.environmentContent,
+                                definition: { ...definition, contentRevision: 2, document,
+                                    composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}` },
+                            }) });
+                        expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true, result: { ok: true } });
+                        const redeployed = await fixture.invoke('deployments.deploy', { serverId: home.serverId,
+                            environmentId, targetLinkId, requestKey: randomUUID(), onFailure: 'rollbackAll' });
+                        expect(redeployed, JSON.stringify(redeployed)).toMatchObject({ ok: true,
+                            result: { ok: true, state: 'succeeded' } });
+                        const replacement = appContainer();
+                        expect(replacement).toMatch(/^[a-f0-9]{64}$/u);
+                        expect(replacement).not.toBe(firstContainer);
+                        expect(await docker.readRunningImageConfig('app')).toBe(nextImage.configDigest);
+                        const inspected = JSON.parse(execFileSync(docker.executablePath, ['inspect', '--type', 'container', replacement],
+                            { encoding: 'utf8' }));
+                        expect(inspected).toMatchObject([{ Id: replacement, Mounts: expect.arrayContaining([
+                            expect.objectContaining({ Type: 'volume', Name: firstVolumes[0], Destination: imageData.volumes[0], RW: true }),
+                        ]) }]);
+                        expect(await docker.readAnonymousVolumeNames()).toEqual(firstVolumes);
+                    }
                 }
                 if (monitoredIdentity && retainedDeploymentId) {
                     const identity = monitoredIdentity;
@@ -591,7 +629,8 @@ describe('deployment teardown through the canonical Action front door', () => {
                 const priorReceipts = DeploymentReceiptListResultV1Schema.parse(historyBeforeTeardown.result);
                 if (!priorReceipts.ok || !priorReceipts.items[0]) throw new Error('The prior deployment must retain its receipt');
                 const candidateProject = resolveNativeComposeCandidateProjectName(identity.projectName, priorReceipts.items[0].id);
-                if (caller !== 'partial') {
+                // The real Deploy already runs the workload that mounts image data.
+                if (caller !== 'partial' && !hasImageData) {
                     // Native Docker is the external boundary: retain a labelled workload
                     // after the real failed receipt, including an interrupted candidate.
                     await docker.seedComposeGeneration(caller === 'manual' || caller === 'healthy' || retainedDomain ? identity.projectName
@@ -603,8 +642,9 @@ describe('deployment teardown through the canonical Action front door', () => {
                 // exact workload endpoint before native network removal.
                 const ownedNetworks = ['a'.repeat(64), 'b'.repeat(64)];
                 const retainedNetworks = ['c'.repeat(64), 'd'.repeat(64)];
+                const workloadEndpoints = caller === 'partial' || hasImageData ? [] : ['9'.repeat(64)];
                 await docker.seedNetwork(ownedNetworks[0]!, identity.projectName,
-                    caller === 'network-in-use' || caller === 'retained-retry-network-refused' ? ['f'.repeat(64)] : caller === 'partial' ? [] : ['9'.repeat(64)]);
+                    caller === 'network-in-use' || caller === 'retained-retry-network-refused' ? ['f'.repeat(64)] : workloadEndpoints);
                 await docker.seedNetwork(ownedNetworks[1]!, candidateProject);
                 await docker.seedNetwork(retainedNetworks[0]!, `${identity.projectName}-other`);
                 await docker.seedNetwork(retainedNetworks[1]!); // external, without project ownership
@@ -614,7 +654,15 @@ describe('deployment teardown through the canonical Action front door', () => {
                     await docker.seedVolume(deletedVolume, identity.projectName);
                     await docker.seedVolume(keptVolume, identity.projectName);
                 }
+                if (hasImageData) await docker.seedVolume(keptVolume, identity.projectName);
                 const retainedImageIds = await docker.readPruneImageIds();
+                // The real prior Deploy issued its own native commands; assert teardown's only.
+                const setupInvocationCount = (await docker.readInvocations()).length;
+                const teardownInvocations = async () => (await docker.readInvocations()).slice(setupInvocationCount);
+                const namedVolumesBeforeTeardown = await docker.readVolumeNames();
+                // Only the real Deploy's compose up creates image VOLUME data here.
+                const anonymousBeforeTeardown = await docker.readAnonymousVolumeNames();
+                expect(anonymousBeforeTeardown).toHaveLength(hasImageData ? 1 : 0);
                 if (retainedDomain) {
                     // Persist the observed post-ingress/Domain shape at the real
                     // temporary Home database boundary. The failed add was unpublished;
@@ -651,6 +699,18 @@ describe('deployment teardown through the canonical Action front door', () => {
                             targetLinkContent: { contentArtifactId: target.contentArtifactId,
                                 contentHeaderVersion: target.contentHeaderVersion, contentBodyVersion: target.contentBodyVersion },
                         }] } });
+                }
+                let imageDataForDeletion: string | undefined;
+                if (hasImageData) {
+                    // The prepared native inventory names unnamed image data beside named volumes.
+                    const preview = await fixture.invoke('deployments.teardown', { mode: 'preview', serverId: home.serverId,
+                        environmentId: fixture.environment.environmentId, targetLinkId: fixture.link.targetLinkId, reason: 'manual' });
+                    if (!preview.ok) throw new Error(preview.errorCode);
+                    const { volumes } = DeploymentTeardownPreviewV1Schema.parse(preview.result);
+                    expect(volumes).toContainEqual({ name: keptVolume, machineId: home.machineId });
+                    const imageVolume = volumes.find(volume => volume.anonymous);
+                    expect(imageVolume).toEqual({ name: anonymousBeforeTeardown[0], machineId: home.machineId, anonymous: true });
+                    if (redeployedImageData) imageDataForDeletion = imageVolume?.name;
                 }
                 if (caller === 'detached') {
                     const beforeDetach = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: fixture.environment.environmentId } });
@@ -743,14 +803,18 @@ describe('deployment teardown through the canonical Action front door', () => {
                     return response;
                 });
                 onTestFinished(() => admissionObserver.mockRestore());
-                const teardownInput = caller === 'healthy' || retainedDomain || caller === 'detached'
+                // The first-deploy case leaves both rows at the defaults. The redeploy case explicitly deletes its inherited image data.
+                const teardownInput = caller === 'healthy' || retainedDomain || caller === 'detached' || hasImageData
                     ? { serverId: home.serverId, environmentId: detail.environment.id, reason: 'manual', requestKey: input.requestKey,
                             ...(retainedDomain || caller === 'detached' ? { removeEnvironment: true as const } : {}),
                             ...(caller === 'detached' ? { targetLinkId: link.id } : {}),
                             ...(retainedRetry || caller === 'detached' ? { volumes: [
                                 { name: deletedVolume, disposition: 'delete', confirmation: deletedVolume },
                                 { name: keptVolume, disposition: 'keep' },
-                            ] } : {}) }
+                            ] } : {}),
+                            ...(imageDataForDeletion ? { volumes: [{
+                                name: imageDataForDeletion, disposition: 'delete', confirmation: imageDataForDeletion,
+                            }] } : {}) }
                     : input;
                 if (caller !== 'workflow') {
                     if (caller === 'healthy') {
@@ -858,7 +922,7 @@ describe('deployment teardown through the canonical Action front door', () => {
                     }
                     if (retainedDomain) {
                         const outcome = JSON.stringify({ result: tornDown,
-                            nativeCommands: (await docker.readInvocations()).map(call => call.args.slice(0, 2)), caddyRequests,
+                            networks: await docker.readNetworkIds(), nativeCommands: (await docker.readInvocations()).map(call => call.args.slice(0, 2)), caddyRequests,
                             receipts: await db.deployment.findMany({ where: { environmentId: detail.environment.id },
                                 select: { operation: true, state: true } }),
                             domains: await db.deploymentDomain.findMany({ where: { environmentId: detail.environment.id },
@@ -1009,7 +1073,7 @@ describe('deployment teardown through the canonical Action front door', () => {
                                     workflowActionOrigin: { runId } });
                             expect(approval.request.executionOriginV1.externalActionExecutionAuthorization?.requesterAccountContext)
                                 .toBeDefined();
-                            expect((await docker.readInvocations()).some(call => call.args[0] === 'container' && call.args[1] === 'rm')).toBe(false);
+                            expect((await teardownInvocations()).some(call => call.args[0] === 'container' && call.args[1] === 'rm')).toBe(false);
                             const decided = await fixture.invoke('approval.request.decide', { artifactId: approvalArtifactId, decision: 'approve' });
                             expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
                             expect(await execution).toMatchObject({ state: 'succeeded' });
@@ -1025,16 +1089,20 @@ describe('deployment teardown through the canonical Action front door', () => {
                 expect(await docker.readRunningImageConfig('app')).toBeNull();
                 expect(await docker.readNetworkIds()).toEqual(retainedNetworks);
                 expect(await docker.readPruneImageIds()).toEqual(retainedImageIds);
-                const effects = await docker.readInvocations();
+                const effects = await teardownInvocations();
                 const removals = effects.filter(call => call.args[0] === 'container' && call.args[1] === 'rm').length;
                 if (caller === 'partial') expect(await docker.readRunningImageConfig('app')).toBeNull();
                 else expect(removals).toBeGreaterThanOrEqual(1);
-                expect(effects.some(call => call.args.includes('down') || call.args.includes('--volumes')
-                    || call.args.includes('prune') || call.args[0] === 'volume' || call.args[0] === 'image' && call.args[1] === 'rm')).toBe(false);
+                expect(await docker.readVolumeNames()).toEqual(namedVolumesBeforeTeardown);
+                expect(await docker.readAnonymousVolumeNames()).toEqual(redeployedImageData ? [] : anonymousBeforeTeardown);
+                expect(effects.filter(call => call.args.includes('down') || call.args.includes('--volumes') || call.args.includes('prune')
+                    || call.args[0] === 'image' && call.args[1] === 'rm')).toEqual([]);
+                expect(effects.filter(call => call.args[0] === 'volume' && call.args[1] === 'rm').map(call => call.args.slice(2)))
+                    .toEqual(imageDataForDeletion ? [[imageDataForDeletion]] : []);
                 const replayed = await fixture.invoke('deployments.teardown', teardownInput);
                 expect(replayed, JSON.stringify(replayed)).toMatchObject({ ok: true,
                     result: { ok: true, state: 'succeeded' } });
-                expect((await docker.readInvocations()).filter(call => call.args[0] === 'container' && call.args[1] === 'rm')).toHaveLength(removals);
+                expect((await teardownInvocations()).filter(call => call.args[0] === 'container' && call.args[1] === 'rm')).toHaveLength(removals);
                 const settled = await fixture.invoke('deployments.environments.get', { serverId: home.serverId,
                     environmentId: detail.environment.id });
                 if (!settled.ok) throw new Error(settled.errorCode);

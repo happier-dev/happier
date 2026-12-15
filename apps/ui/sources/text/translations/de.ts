@@ -21520,6 +21520,7 @@ settingsSession: {
             factData: "Daten",
             factDataValue: "Volumes bleiben erhalten, bis du „Löschen“ wählst und ihren genauen Namen bestätigst.",
             volumeConfirmation: ({ name }: { name: string }) => `Gib ${name} ein, um dieses Volume zu löschen`,
+            unnamedVolume: ({ id }: { id: string }) => `Unbenanntes Volume ${id} (aus dem Image)`,
             volumeReviewError: "Die benannten Volumes konnten nicht geladen werden. Schließe diese Übersicht und versuche es erneut.",
             noDataToKeep: "Keine Daten zum Behalten.",
             factKeeps: "Bleibt",

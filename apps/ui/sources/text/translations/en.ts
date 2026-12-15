@@ -24161,6 +24161,7 @@ const enProjects = {
       factData: "Data",
       factDataValue: "Volumes are kept unless you choose Delete and confirm their exact name.",
       volumeConfirmation: ({ name }: { name: string }) => `Type ${name} to delete this volume`,
+      unnamedVolume: ({ id }: { id: string }) => `Unnamed volume ${id} (from image)`,
       volumeReviewError: "Could not load the named volumes.",
       noDataToKeep: "No data to keep.",
       factKeeps: "Keeps",
