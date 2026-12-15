@@ -9,7 +9,7 @@ import { authorizePluginExecLaunchForHost, authorizeResolvedAgentNativeExecLaunc
     installManagedProcessCustodyForHost,
     type HostAgentNativeLaunchPreparation } from './exec';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import * as linuxProcessLaunch from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import * as linuxProcessLaunch from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';

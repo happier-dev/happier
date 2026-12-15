@@ -71,7 +71,7 @@ import { clonePluginPlainData } from '../../plainData';
 import { sanitizeExecDiagnosticText } from '../../exec/errors';
 import { createManagedServiceNativeLogs, MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES,
     type ManagedServiceNativeLogReadForHost, type ManagedServiceNativeLogReadOptionsForHost } from './managedServiceNativeLogs';
-import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag, type ProcessOwnerRef } from '@/processes/ownerTag';
 import { classifySpawnFailure, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';

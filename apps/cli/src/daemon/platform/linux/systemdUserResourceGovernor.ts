@@ -16,7 +16,7 @@ import {
 export { createHappierLinuxScopeName, parseHappierLinuxScopeName } from '@/processes/ownerTag';
 
 const SYSTEMD_USER_RESOURCE_GOVERNOR_PROBE_TIMEOUT_MS = 1_000;
-const HAPPIER_JOBS_SLICE_NAME = 'happier-jobs.slice';
+export const HAPPIER_JOBS_SLICE_NAME = 'happier-jobs.slice';
 
 const HAPPIER_JOBS_SLICE_EXPECTED_PROPERTIES = [
   ['CPUWeight', '50'],

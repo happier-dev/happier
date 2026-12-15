@@ -106,30 +106,6 @@ describe('buildSpawnChildProcessEnv', () => {
     expect(env.EMPTY).toBe('');
   });
 
-  it('enables cgroup self-migration for child runners spawned by a background-service daemon', () => {
-    const env = buildSpawnChildProcessEnv({
-      processEnv: {
-        PATH: '/bin',
-        HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
-      },
-      extraEnv: {},
-    });
-
-    expect(env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).toBe('1');
-  });
-
-  it('does not enable cgroup self-migration for child runners spawned outside a background-service daemon', () => {
-    const env = buildSpawnChildProcessEnv({
-      processEnv: {
-        PATH: '/bin',
-        HAPPIER_DAEMON_STARTUP_SOURCE: 'manual',
-      },
-      extraEnv: {},
-    });
-
-    expect(env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).toBeUndefined();
-  });
-
   it('does not leak daemon lifecycle ownership env into child runners', () => {
     const env = buildSpawnChildProcessEnv({
       processEnv: {
@@ -137,6 +113,7 @@ describe('buildSpawnChildProcessEnv', () => {
         HAPPIER_DAEMON_RUNTIME_ID: 'runtime-parent',
         HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
         HAPPIER_DAEMON_TAKEOVER: '1',
+        HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP: '1',
         HAPPIER_DAEMON_SERVICE_MANAGED_BY: 'desktop',
         HAPPIER_DAEMON_SERVICE_BUNDLE_ID: 'dev.happier.app',
       },
@@ -149,6 +126,7 @@ describe('buildSpawnChildProcessEnv', () => {
     expect(env.HAPPIER_DAEMON_RUNTIME_ID).toBeUndefined();
     expect(env.HAPPIER_DAEMON_STARTUP_SOURCE).toBeUndefined();
     expect(env.HAPPIER_DAEMON_TAKEOVER).toBeUndefined();
+    expect(env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).toBeUndefined();
   });
 
   it('strips obsolete daemon-incarnation authority from surviving runners', () => {

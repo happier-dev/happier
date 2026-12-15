@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ProcessCensusRow } from '@/processes/census/processCensus';
 import { listHappierProcessRoots } from './listHappierProcessRoots';
-import { buildCgroupProcessLaunchSpec } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildCgroupProcessLaunchSpec } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import { resolveProcessOwnership } from '../ownership/resolveProcessOwnership';
 import { createTerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
@@ -18,14 +18,13 @@ const row = (pid: number, ppid: number, tag?: string): ProcessCensusRow => ({
 const snapshot = (rows: readonly ProcessCensusRow[]) => ({ status: 'ok' as const, rows, logicalCpus: 4, capturedAtMs: 11000 });
 
 describe('listHappierProcessRoots', () => {
-    it.each(['systemd', 'cgroup'] as const)('joins a fresh %s launch unit to the canonical Session without inventing a Session launch identity', (kind) => {
+    it.each(['systemd', 'legacy unmanaged'] as const)('joins an observed %s launch unit to the canonical Session without inventing a Session launch identity', (kind) => {
         const unit = createHappierLinuxScopeName(`v1.${scope}.happier.daemon`)!;
-        const spec = buildCgroupProcessLaunchSpec({ unit,
-            scope: kind === 'systemd' ? { kind, systemdRunPath: '/usr/bin/systemd-run', transportEnvironment: {}, supportsEnvironmentExpansionOption: true }
-                : { kind, baseDir: '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service' },
-            launchSpec: { filePath: '/runtime/happier', args: ['opencode'] } });
-        const actualUnit = kind === 'systemd' ? spec.args.find(arg => arg.startsWith('--unit='))?.slice('--unit='.length)
-            : spec.env?.HAPPIER_DAEMON_PROCESS_CGROUP_UNIT;
+        const actualUnit = kind === 'systemd'
+            ? buildCgroupProcessLaunchSpec({ unit,
+                scope: { kind, systemdRunPath: '/usr/bin/systemd-run', transportEnvironment: {}, supportsEnvironmentExpansionOption: true },
+                launchSpec: { filePath: '/runtime/happier', args: ['opencode'] } }).linuxLaunchUnit
+            : unit;
         expect(actualUnit).toBe(unit);
         const prefix = `/user.slice/user-1000.slice/user@1000.service/${kind === 'systemd' ? 'happier-jobs.slice/' : ''}${actualUnit}`;
         // The first qualified webhook binds the incumbent launch record, not its physical unit's encoded owner.

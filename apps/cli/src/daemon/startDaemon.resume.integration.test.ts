@@ -276,17 +276,6 @@ const spawnHappyCLI = vi.hoisted(() => vi.fn((argv: string[], _opts?: unknown, _
   on: vi.fn(),
 })));
 
-const cgroupMigrationCapture = vi.hoisted(() => {
-  const capture = {
-    lastParams: null as null | { trackedSessions: Iterable<{ pid: number }> },
-    migrateTrackedSessionProcessesOutOfDaemonServiceCgroup: vi.fn(async (params: { trackedSessions: Iterable<{ pid: number }> }) => {
-      capture.lastParams = params;
-      return [];
-    }),
-  };
-  return capture;
-});
-
 const sessionRespawnManagerCapture = vi.hoisted(() => ({
   createSessionRunnerRespawnManager: vi.fn((params: { enabled: boolean }) => {
     const freshResumeCommits: Array<ReturnType<typeof vi.fn>> = [];
@@ -356,24 +345,6 @@ const buildHappyCliSubprocessLaunchSpecMock = vi.hoisted(
 
 const resolveWindowsRemoteSessionConsoleModeMock = vi.hoisted(() => vi.fn(() => 'hidden' as const));
 
-const buildCgroupSelfMigratingHappyCliLaunchSpec = vi.hoisted(() => vi.fn(async () => ({
-  filePath: '/bin/sh',
-  args: [
-    '-lc',
-    'target_dir="$HAPPIER_DAEMON_SESSION_CGROUP_BASE_DIR/happier-session-$$.scope" && mkdir -p "$target_dir" && printf "%s\\n" "$$" > "$target_dir/cgroup.procs" && exec "$@"',
-    'sh',
-    '/tmp/happier-runtime',
-    'codex',
-    '--happy-starting-mode',
-    'remote',
-    '--started-by',
-    'daemon',
-  ],
-  env: {
-    HAPPIER_DAEMON_SESSION_CGROUP_BASE_DIR: '/sys/fs/cgroup/user.slice/user-501.slice/user@501.service/app.slice',
-  },
-})));
-
 const dispatchDaemonSpawnHookEventMock = vi.hoisted(() => vi.fn(async ({ event }: { event: { eventId: string } }) => ({
   eventId: event.eventId,
   matchedHandlerCount: 0,
@@ -409,14 +380,6 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawn: spawnChildProcess,
   };
 });
-
-vi.mock('./platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec', () => ({
-  buildCgroupSelfMigratingHappyCliLaunchSpec,
-}));
-
-vi.mock('./platform/linux/migrateTrackedSessionsOutOfDaemonServiceCgroup', () => ({
-  migrateTrackedSessionProcessesOutOfDaemonServiceCgroup: cgroupMigrationCapture.migrateTrackedSessionProcessesOutOfDaemonServiceCgroup,
-}));
 
 vi.mock('./processSupervision/sessionRunnerRespawn', async importOriginal => {
   const actual = await importOriginal<typeof import('./processSupervision/sessionRunnerRespawn')>();
@@ -2039,125 +2002,6 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
       }
       exitSpy.mockRestore();
-    }
-  });
-
-  it.each(['background-service', 'self-restart'] as const)('spawns regular linux %s runners through a pre-exec cgroup self-migration wrapper before provider children start', async (startupSource) => {
-    if (!ORIGINAL_PLATFORM_DESCRIPTOR) {
-      throw new Error('Expected process.platform to be configurable for this test');
-    }
-    Object.defineProperty(process, 'platform', { ...ORIGINAL_PLATFORM_DESCRIPTOR, value: 'linux' });
-    process.env.HAPPIER_DAEMON_STARTUP_SOURCE = startupSource;
-
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
-    process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
-
-    try {
-      const { startDaemon } = await import('./startDaemon');
-
-      const run = startDaemon();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      const spawnSession = await waitForSpawnSession();
-
-      await spawnSession({
-        directory: '/tmp',
-        backendTarget: canonicalBuiltInBackendTarget,
-        token: 't',
-        runtimeDescriptorV1: canonicalCodexAcpRuntimeDescriptor,
-      });
-
-      expect(spawnHappyCLI).not.toHaveBeenCalled();
-      expect(spawnChildProcess).toHaveBeenCalledTimes(1);
-
-      const spawnCall = spawnChildProcess.mock.calls[0] as unknown as [string, string[], { env?: NodeJS.ProcessEnv } | undefined] | undefined;
-      const spawnFilePath = spawnCall?.[0];
-      const spawnArgs = spawnCall?.[1];
-      const spawnOptions = spawnCall?.[2];
-
-      expect(spawnFilePath).toBe('/bin/sh');
-      expect(spawnArgs).toEqual(expect.arrayContaining(['-lc']));
-      expect(spawnArgs?.join(' ')).toContain('happier-session-$$.scope');
-      expect(spawnArgs?.join(' ')).toContain('exec "$@"');
-      expect(spawnOptions?.env?.HAPPIER_DAEMON_SESSION_CGROUP_BASE_DIR).toContain('/sys/fs/cgroup/');
-      expect(spawnOptions?.env?.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).toBe('1');
-
-      harness.requestShutdown('happier-cli');
-      await run;
-    } finally {
-      delete process.env.HAPPIER_DAEMON_STARTUP_SOURCE;
-      if (refreshEnvOriginal === undefined) {
-        delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
-      } else {
-        process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
-      }
-      exitSpy.mockRestore();
-      if (ORIGINAL_PLATFORM_DESCRIPTOR) {
-        Object.defineProperty(process, 'platform', ORIGINAL_PLATFORM_DESCRIPTOR);
-      }
-    }
-  });
-
-  it.each(['background-service', 'self-restart'] as const)('migrates reattached linux %s session runners out of the daemon service cgroup during startup', async (startupSource) => {
-    if (!ORIGINAL_PLATFORM_DESCRIPTOR) {
-      throw new Error('Expected process.platform to be configurable for this test');
-    }
-    Object.defineProperty(process, 'platform', { ...ORIGINAL_PLATFORM_DESCRIPTOR, value: 'linux' });
-    process.env.HAPPIER_DAEMON_STARTUP_SOURCE = startupSource;
-
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
-    process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
-
-    try {
-      const reattachModule = await import('./sessions/reattachFromMarkers');
-      vi.mocked(reattachModule.reattachTrackedSessionsFromMarkers).mockImplementation(async ({ trackedSessionsByKey }) => {
-        trackedSessionsByKey.set(legacyPidSessionTrackingKey(6480), {
-          trackingKey: legacyPidSessionTrackingKey(6480), pid: 6480,
-          startedBy: 'daemon',
-          happySessionId: 'sess-6480',
-          reattachedFromDiskMarker: true,
-        });
-        return { inventoryReliable: true, orphanedDeadDaemonSessions: [], connectedServiceRestartIntents: [] };
-      });
-
-      const { startDaemon } = await import('./startDaemon');
-
-      const run = startDaemon();
-
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        if (cgroupMigrationCapture.migrateTrackedSessionProcessesOutOfDaemonServiceCgroup.mock.calls.length > 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-
-      expect(cgroupMigrationCapture.migrateTrackedSessionProcessesOutOfDaemonServiceCgroup).toHaveBeenCalledTimes(1);
-      const migrationParams = cgroupMigrationCapture.lastParams;
-      if (!migrationParams) {
-        throw new Error('Expected cgroup migration helper to be called');
-      }
-      const trackedSessionsArg = Array.from(migrationParams.trackedSessions as Iterable<{ pid: number }>);
-      expect(trackedSessionsArg).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            pid: 6480,
-          }),
-        ]),
-      );
-
-      harness.requestShutdown('happier-cli');
-      await run;
-    } finally {
-      delete process.env.HAPPIER_DAEMON_STARTUP_SOURCE;
-      if (refreshEnvOriginal === undefined) {
-        delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
-      } else {
-        process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
-      }
-      exitSpy.mockRestore();
-      if (ORIGINAL_PLATFORM_DESCRIPTOR) {
-        Object.defineProperty(process, 'platform', ORIGINAL_PLATFORM_DESCRIPTOR);
-      }
     }
   });
 

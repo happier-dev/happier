@@ -13,7 +13,7 @@ import type { FilesystemEffectConfiguration } from './filesystemEffectOperation'
 import { recordDirectoryPreflightRefusal } from '@/session/creation/directoryPreflightDiagnostic';
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
 import { readMemberAgentSharedManagedToolsRoot } from '@/capabilities/installJobs/memberResolveEffect';
-import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 
 const cleanupUnconfirmed = (cause?: unknown) => new PluginError({
   code: 'indeterminate', message: 'Native filesystem cleanup is unconfirmed',

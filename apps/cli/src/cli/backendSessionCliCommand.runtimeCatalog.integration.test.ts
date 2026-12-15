@@ -10,13 +10,6 @@ const { spawnSyncSpy } = vi.hoisted(() => ({
   spawnSyncSpy: vi.fn(),
 }));
 
-const { selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroupMock } = vi.hoisted(() => ({
-  selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroupMock: vi.fn(async () => {
-    delete process.env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP;
-    return null;
-  }),
-}));
-
 const { runSessionCommandSpy, runSessionCommandHostOptionsSpy } = vi.hoisted(() => ({
   runSessionCommandSpy: vi.fn(),
   runSessionCommandHostOptionsSpy: vi.fn(),
@@ -41,12 +34,6 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawnSync: spawnSyncSpy,
   };
 });
-
-vi.mock('@/daemon/platform/linux/daemonSpawnedSessionCgroupSelfMigration', () => ({
-  HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP_ENV_KEY: 'HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP',
-  selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup:
-    () => selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroupMock(),
-}));
 
 vi.mock('@/agent/runtime/bridges/session/SessionHostBridge', () => ({
   getSessionHostBridge: () => ({
@@ -186,8 +173,6 @@ afterEach(() => {
   delete process.env.HAPPIER_CODEX_PATH;
   delete process.env.HAPPIER_OPENCODE_PATH;
   delete process.env.PI_CODING_AGENT_DIR;
-  delete process.env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP;
-  selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroupMock.mockReset();
   ensureDaemonRunningForSessionCommandMock.mockReset();
   terminalPromptMocks.isInteractiveTerminal.mockReset();
   terminalPromptMocks.isInteractiveTerminal.mockReturnValue(false);
@@ -773,25 +758,6 @@ describe('runBackendSessionCliCommand', () => {
     expect(runSessionCommandSpy).toHaveBeenCalledWith('codex', expect.objectContaining({
       sessionCreationTag,
     }));
-  });
-
-  it('self-migrates daemon-spawned runners out of the daemon service cgroup when the env gate is set', async () => {
-    process.env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP = '1';
-
-    const credentials = { token: 'x' } as any;
-    vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
-    await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
-
-    runSessionCommandSpy.mockResolvedValue(undefined);
-
-    await runBackendSessionCliCommand({
-      context: { args: ['codex'], terminalRuntime: null } as any,
-      backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
-    });
-
-    expect(selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroupMock).toHaveBeenCalledTimes(1);
-    expect(process.env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).toBeUndefined();
   });
 
   it('uses the cached fast account settings snapshot without waiting for refresh', async () => {

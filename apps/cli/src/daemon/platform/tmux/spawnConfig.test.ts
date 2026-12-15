@@ -55,7 +55,7 @@ describe('tmux session resource policy', () => {
       happierHomeDir: '/tmp/happier-tmux-owner-test',
       directory: '/tmp',
       memoryHighBytes: 1048576,
-      extraEnv: { HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP: '1' },
+      extraEnv: { PATH: '', HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP: '1' },
       unsetEnvKeys: ['happier_process_owner'],
       launchOptions: { runtimeDecision: {
         runtime: 'node',
@@ -75,6 +75,7 @@ describe('tmux session resource policy', () => {
     expect(config.tmuxEnv.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/test/session-bus');
     expect(config.tmuxEnv.XDG_RUNTIME_DIR).toBe('/test/runtime');
     expect(config.tmuxEnv.HAPPIER_TEST_RUNNER_ENV).toBe('retained');
+    expect(config.tmuxEnv.PATH).toBe('');
     expect(parseProcessOwnerTag(config.tmuxEnv.HAPPIER_PROCESS_OWNER)?.owner).toEqual({ kind: 'session', sessionId: 'session-123' });
     expect(config.unsetEnvKeys).not.toContain('happier_process_owner');
     expect(config.tmuxEnv.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).not.toBe('1');

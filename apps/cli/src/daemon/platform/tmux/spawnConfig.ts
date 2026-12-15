@@ -2,10 +2,10 @@ import { buildHappyCliSubprocessLaunchSpec, type HappyCliSubprocessLaunchOptions
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { createAllowedEnvKeySet, isAllowedEnvKey } from '@/utils/env/envKeyAllowlist';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
-import { finalizeSessionChildEnvironment } from '@/session/runtime/control/finalizeSessionChildEnvironment';
+import { finalizeSessionChildEnvironment, LEGACY_CGROUP_SELF_MIGRATION_ENV_KEY } from '@/session/runtime/control/finalizeSessionChildEnvironment';
 import { selectTrustedSessionControlEnvironment } from '@/session/runtime/control/sessionControlEnvironment';
 import { resolveStackProcessKindOverrideForSessionSpawn } from '@/daemon/spawn/resolveStackProcessKindOverrideForSessionSpawn';
-import { buildCgroupSelfMigratingHappyCliLaunchSpec } from '../linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildSystemdScopedHappyCliLaunchSpec } from '../linux/linuxProcessLaunchScope';
 import { PROCESS_OWNER_ENV_KEY, readHostProcessOwnerTag, withHostProcessOwnerEnvironment, withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { createHappierLinuxScopeName } from '../linux/systemdUserResourceGovernor';
 
@@ -16,7 +16,6 @@ export function buildTmuxWindowEnv(
   extraEnv: Record<string, string>,
   platform: NodeJS.Platform = process.platform,
   unsetEnvKeys?: readonly string[],
-  enableCgroupSelfMigration = String(daemonEnv.HAPPIER_DAEMON_STARTUP_SOURCE ?? '').trim() === 'background-service',
 ): Record<string, string> {
   const essentialKeys = [
     'PATH',
@@ -53,7 +52,6 @@ export function buildTmuxWindowEnv(
   return finalizeSessionChildEnvironment({
     environment: merged,
     canonicalSessionControlEnvironment: selectTrustedSessionControlEnvironment(extraEnv),
-    enableCgroupSelfMigration,
     stackProcessKind:
       stackProcessKindOverride.HAPPIER_STACK_PROCESS_KIND === 'session' ? 'session' : null,
   }) as Record<string, string>;
@@ -94,30 +92,29 @@ export async function buildTmuxSpawnConfig(params: {
     : process.platform === 'linux'
       ? withHostProcessOwnerEnvironment(environment, readHostProcessOwnerTag(process.env))
       : environment;
-  const requestedUnsetEnvKeys = (params.unsetEnvKeys ?? []).filter(key =>
+  const unsetEnvKeys = [...new Set([...(params.unsetEnvKeys ?? []), LEGACY_CGROUP_SELF_MIGRATION_ENV_KEY])].filter(key =>
     !(params.sessionId || process.platform === 'linux') || key.toUpperCase() !== PROCESS_OWNER_ENV_KEY);
   const initialTmuxEnv = buildTmuxWindowEnv(
     process.env,
     stampOwner({ ...params.extraEnv, ...(launchSpec.env ?? {}) }),
     process.platform,
-    requestedUnsetEnvKeys,
+    unsetEnvKeys,
   );
   const scopedLaunchSpec = process.platform === 'linux'
-    ? await buildCgroupSelfMigratingHappyCliLaunchSpec({ launchSpec: { ...launchSpec, env: initialTmuxEnv }, environment: initialTmuxEnv,
-      unit: createHappierLinuxScopeName(initialTmuxEnv.HAPPIER_PROCESS_OWNER), memoryHighBytes: params.memoryHighBytes })
+    ? await buildSystemdScopedHappyCliLaunchSpec({
+      launchSpec: { ...launchSpec, env: initialTmuxEnv },
+      environment: { ...initialTmuxEnv, PATH: process.env.PATH },
+      unit: createHappierLinuxScopeName(initialTmuxEnv.HAPPIER_PROCESS_OWNER),
+      memoryHighBytes: params.memoryHighBytes,
+    })
     : null;
   const effectiveLaunchSpec = scopedLaunchSpec ?? launchSpec;
   const commandTokens = [effectiveLaunchSpec.filePath, ...effectiveLaunchSpec.args];
-  const ownsCgroupScope = scopedLaunchSpec?.env?.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP === '';
-  const unsetEnvKeys = ownsCgroupScope
-    ? [...new Set([...requestedUnsetEnvKeys, 'HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP'])]
-    : requestedUnsetEnvKeys;
   const tmuxEnv = buildTmuxWindowEnv(
     process.env,
     stampOwner({ ...params.extraEnv, ...(effectiveLaunchSpec.env ?? {}) }),
     process.platform,
     unsetEnvKeys,
-    ownsCgroupScope ? false : undefined,
   );
 
   const tmuxCommandEnv: Record<string, string> = { ...(params.tmuxCommandEnv ?? {}) };

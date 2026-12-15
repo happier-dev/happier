@@ -101,22 +101,6 @@ vi.mock('@/utils/spawnHappyCLI', async (importOriginal) => ({
   spawnHappyCLI: mocks.spawnHappyCLI,
 }));
 
-vi.mock('node:child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  return {
-    ...actual,
-    // Linux now uses its real cgroup launch composer even for manual daemons.
-    // Stub only that resulting OS child creation; real fixture children and
-    // process census still execute normally.
-    spawn: (...args: Parameters<typeof actual.spawn>) => {
-      if (args[0] === '/bin/sh' && args[2]?.env?.HAPPIER_DAEMON_SESSION_CGROUP_BASE_DIR) {
-        return mocks.spawnHappyCLI(args[1], args[2]);
-      }
-      return actual.spawn(...args);
-    },
-  };
-});
-
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:fs/promises')>(),
   writeFile: mocks.writeFile,
@@ -177,6 +161,8 @@ function createParams() {
     extraEnvForChildWithMessage: {},
     processEnv: {
       PATH: process.env.PATH,
+      DBUS_SESSION_BUS_ADDRESS: 'unix:path=/dev/null',
+      XDG_RUNTIME_DIR: '',
       HAPPIER_DAEMON_STARTUP_SOURCE: 'manual',
       HAPPIER_DAEMON_SPAWNED_CHILD_OOM_SCORE_ADJ: '321',
     },
@@ -2240,6 +2226,8 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
       ...createParams(),
       processEnv: {
         PATH: process.env.PATH,
+        DBUS_SESSION_BUS_ADDRESS: 'unix:path=/dev/null',
+        XDG_RUNTIME_DIR: '',
         HAPPIER_DAEMON_STARTUP_SOURCE: 'manual',
         HAPPIER_DAEMON_SPAWNED_CHILD_OOM_SCORE_ADJ: '321',
         HAPPIER_HOME_DIR: '/tmp/ambient-happier-home',

@@ -32,10 +32,7 @@ import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const osBoundary = vi.hoisted(() => ({
   ready: true, systemdRunPath: '', runnerPath: '',
-  rawScopeUsable: false,
   ceilingAvailable: true,
-  ceilingProbes: 0,
-  daemonCgroup: '0::/user.slice/user-1000.slice/user@1000.service/app.slice/happier-daemon.service\n',
   launches: [] as Array<{ file: string; args: readonly string[]; env: Readonly<Record<string, string | undefined>> }>,
   children: [] as ChildProcess[],
   tmuxLauncher: '',
@@ -48,7 +45,6 @@ vi.mock('@happier-dev/cli-common/process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@happier-dev/cli-common/process')>();
   return { ...actual, execFileWithDeadline: (...args: Parameters<typeof actual.execFileWithDeadline>) => {
     if (args[0] === 'systemctl' && args[1].includes('--property=ControlGroup')) {
-      osBoundary.ceilingProbes++;
       return Promise.resolve({ stdout: osBoundary.ceilingAvailable
         ? 'ControlGroup=/user.slice/user-1000.slice/user@1000.service\n' : '', stderr: '', exitCode: 0 });
     }
@@ -62,22 +58,32 @@ vi.mock('@happier-dev/cli-common/process', async (importOriginal) => {
   };
 });
 
+const jobsCgroup = '/user.slice/user-1000.slice/user@1000.service/happier.slice/happier-jobs.slice';
+
+function readFixtureCgroup(path: string): string | undefined {
+  if (path === '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.controllers') return 'cpu memory pids\n';
+  const pid = path.match(/^\/proc\/(\d+)\/cgroup$/)?.[1];
+  const unit = pid ? osBoundary.processUnits.get(Number(pid)) : undefined;
+  if (unit) return `0::${jobsCgroup}/${unit}\n`;
+  return undefined;
+}
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+    const cgroup = readFixtureCgroup(String(args[0]));
+    return cgroup === undefined ? actual.readFileSync(...args) : cgroup;
+  } };
+});
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const { procfsFileHandle } = await import('@/testkit/process/procfsFileHandle');
-  const readCgroup = (path: string) => {
-    if (path === '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.controllers') return 'cpu memory pids\n';
-    const pid = path.match(/^\/proc\/(\d+)\/cgroup$/)?.[1];
-    const unit = pid ? osBoundary.processUnits.get(Number(pid)) : undefined;
-    if (unit) return `0::/user.slice/user-1000.slice/user@1000.service/happier-jobs.slice/${unit}\n`;
-    if (path === `/proc/${process.pid}/cgroup`) return osBoundary.daemonCgroup;
-    return undefined;
-  };
   return { ...actual, open: (...args: Parameters<typeof actual.open>) => {
-    const cgroup = readCgroup(String(args[0]));
+    const cgroup = readFixtureCgroup(String(args[0]));
     return cgroup === undefined ? actual.open(...args) : Promise.resolve(procfsFileHandle(cgroup));
   }, readFile: (...args: Parameters<typeof actual.readFile>) => {
-    const cgroup = readCgroup(String(args[0]));
+    const cgroup = readFixtureCgroup(String(args[0]));
     return cgroup === undefined ? actual.readFile(...args) : Promise.resolve(cgroup);
   } };
 });
@@ -105,16 +111,15 @@ async function mockChildProcess(importOriginal: () => Promise<typeof import('nod
       return actual.spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(stdout)})`], args[2]);
     }
     const isFixtureRunner = args[0] === process.execPath && args[1]?.includes(osBoundary.runnerPath);
-    if (args[0] !== osBoundary.systemdRunPath && args[0] !== '/bin/sh' && !isFixtureRunner) return actual.spawn(...args);
+    if (args[0] !== osBoundary.systemdRunPath && !isFixtureRunner) return actual.spawn(...args);
     const options = args[2];
     osBoundary.launches.push({ file: String(args[0]), args: args[1] ?? [], env: options?.env ?? {} });
     // The real child and census/accepted marker remain live. Only the host's
-    // systemd/cgroup operation is replaced with an owned fixture executable.
+    // systemd operation is replaced with an owned fixture executable.
     const child = actual.spawn(process.execPath, [osBoundary.runnerPath], options);
     osBoundary.children.push(child);
-    const unit = args[0] === '/bin/sh' ? options?.env?.HAPPIER_DAEMON_PROCESS_CGROUP_UNIT
-      : args[1]?.find(argument => argument.startsWith('--unit='))?.slice('--unit='.length);
-    if (child.pid && unit && (args[0] !== '/bin/sh' || osBoundary.rawScopeUsable)) osBoundary.processUnits.set(child.pid, unit);
+    const unit = args[1]?.find(argument => argument.startsWith('--unit='))?.slice('--unit='.length);
+    if (child.pid && unit) osBoundary.processUnits.set(child.pid, unit);
     return child;
   } };
 }
@@ -145,13 +150,12 @@ describe('fresh Linux launch custody', () => {
     osBoundary.launches.length = 0;
     osBoundary.tmuxLauncher = '';
     osBoundary.processUnits.clear();
-    osBoundary.ceilingProbes = 0;
   });
 
   it.each([
     { kind: 'systemd', host: 'regular', ceiling: false, stopBeforeReady: true },
     { kind: 'systemd', host: 'regular', ceiling: false },
-    { kind: 'fallback', host: 'regular', ceiling: false },
+    { kind: 'no-manager', host: 'regular', ceiling: false },
     { kind: 'systemd', host: 'tmux', ceiling: false },
     { kind: 'systemd', host: 'herdr', ceiling: false },
     { kind: 'unprovisioned', host: 'regular', ceiling: false },
@@ -160,11 +164,10 @@ describe('fresh Linux launch custody', () => {
     { kind: 'unprovisioned', host: 'regular', ceiling: true },
     { kind: 'unprovisioned', host: 'tmux', ceiling: true },
     { kind: 'unprovisioned', host: 'herdr', ceiling: true },
-    { kind: 'fallback', host: 'regular', ceiling: true },
-    { kind: 'absent', host: 'regular', ceiling: true },
-    { kind: 'absent', host: 'tmux', ceiling: true },
-    { kind: 'absent', host: 'herdr', ceiling: true },
-  ] as const)('retains the exact $kind $host unit (ceiling=$ceiling) across canonical Session reporting ($stopBeforeReady)', async scenario => {
+    { kind: 'no-manager', host: 'regular', ceiling: true },
+    { kind: 'no-manager', host: 'tmux', ceiling: true },
+    { kind: 'no-manager', host: 'herdr', ceiling: true },
+  ] as const)('retains launch custody for $kind $host (ceiling=$ceiling) across canonical Session reporting ($stopBeforeReady)', async scenario => {
     const { kind, host, ceiling } = scenario;
     const stopBeforeReady = 'stopBeforeReady' in scenario;
     scratch = await mkdtemp(join(tmpdir(), 'happier-linux-launch-custody-'));
@@ -173,10 +176,7 @@ describe('fresh Linux launch custody', () => {
     reloadConfiguration();
     Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
     osBoundary.ready = kind === 'systemd';
-    osBoundary.rawScopeUsable = kind === 'fallback';
-    osBoundary.ceilingAvailable = kind !== 'fallback' && kind !== 'absent';
-    osBoundary.daemonCgroup = kind === 'absent' ? '0::/\n'
-      : '0::/user.slice/user-1000.slice/user@1000.service/app.slice/happier-daemon.service\n';
+    osBoundary.ceilingAvailable = kind !== 'no-manager';
     osBoundary.systemdRunPath = join(scratch, 'systemd-run');
     osBoundary.runnerPath = join(scratch, 'runner.mjs');
     await writeFile(osBoundary.systemdRunPath, '#!/bin/sh\n', { mode: 0o700 });
@@ -238,7 +238,7 @@ describe('fresh Linux launch custody', () => {
           effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
           sessionControlArgs: [], onUntrackedHostedChild: () => {},
         });
-      if (kind === 'absent') {
+      if (kind === 'no-manager' && ceiling) {
         const result = await Promise.race([
           pending.then(() => null, (failure: unknown) => failure),
           registration.then(async record => {
@@ -313,7 +313,7 @@ describe('fresh Linux launch custody', () => {
         expect(childRow.pgid).toBe(detachedPid);
         expect(childRow.ownerTag).toBeUndefined();
         // Model only kernel cgroup inheritance below the real launch boundary.
-        // A raw fallback/ambient login scope cannot supply this systemd unit.
+        // The systemd unit is the native containment witness.
         const inheritedUnit = osBoundary.processUnits.get(record.pid);
         if (inheritedUnit) osBoundary.processUnits.set(detachedPid, inheritedUnit);
         const owner = { kind: 'session', sessionId: 'canonical-session' } as const;
@@ -338,23 +338,23 @@ describe('fresh Linux launch custody', () => {
           await expect(waitForProcessExit(detachedPid)).resolves.toBe(true);
         };
       }
-      if (host !== 'tmux') expect(launch.file).toBe(kind !== 'fallback' ? osBoundary.systemdRunPath : '/bin/sh');
+      const scoped = kind !== 'no-manager';
+      if (host !== 'tmux') expect(launch.file).toBe(scoped ? osBoundary.systemdRunPath : process.execPath);
       const unit = host === 'tmux' ? osBoundary.tmuxLauncher.match(/--unit=(happier-[^']+\.scope)/)?.[1]
-        : kind !== 'fallback' ? launch.args.find(argument => argument.startsWith('--unit='))?.slice('--unit='.length)
-          : launch.env.HAPPIER_DAEMON_PROCESS_CGROUP_UNIT;
-      if (ceiling && kind !== 'fallback') {
+        : launch.args.find(argument => argument.startsWith('--unit='))?.slice('--unit='.length);
+      if (ceiling) {
         if (host === 'tmux') expect(osBoundary.tmuxLauncher).toContain('MemoryHigh=1073741824');
         else expect(launch.args).toEqual(expect.arrayContaining(['-p', 'MemoryAccounting=yes', 'MemoryHigh=1073741824']));
       }
-      if (ceiling && kind === 'fallback') expect(launch.env.HAPPIER_DAEMON_SESSION_MEMORY_HIGH_BYTES).toBe('1073741824');
-      // The jobs governor is policy, not scope capability. One manager probe
-      // per unprovisioned launch serves both ordinary and ceiling Sessions.
-      expect(osBoundary.ceilingProbes).toBe(!osBoundary.ready ? 1 : 0);
-      expect(unit).toEqual(expect.any(String));
-      expect(parseHappierLinuxScopeName(unit!)).toEqual(parseProcessOwnerTag(expectedOwner));
+      if (scoped) {
+        expect(unit).toEqual(expect.any(String));
+        expect(parseHappierLinuxScopeName(unit!)).toEqual(parseProcessOwnerTag(expectedOwner));
+      } else {
+        expect(unit).toBeUndefined();
+      }
       if (host !== 'tmux') expect(parseProcessOwnerTag(launch.env.HAPPIER_PROCESS_OWNER)).toEqual(parseProcessOwnerTag(expectedOwner));
       else expect(osBoundary.tmuxLauncher).toContain(expectedOwner);
-      expect(record).toMatchObject({ linuxLaunchUnit: unit });
+      expect(record.linuxLaunchUnit).toBe(unit);
       await vi.waitFor(async () => expect((await readSessionMarker(record.trackingKey))?.happySessionId).toBe('canonical-session'));
       const marker = await readSessionMarker(record.trackingKey);
       expect(marker).toMatchObject({ processStartTimeMs: record.processStartTimeMs, happySessionId: 'canonical-session' });
@@ -367,9 +367,12 @@ describe('fresh Linux launch custody', () => {
       if (snapshot.status !== 'ok') throw new Error('Real native census is required for launch custody');
       const root = listHappierProcessRoots({ snapshot, trackedSessions: tracked.values() })
         .find(candidate => candidate.owner.kind === 'session' && candidate.owner.sessionId === 'canonical-session');
-      expect(root).toMatchObject({ pid: record.pid, live: true,
-        containment: { kind: 'linux_unit', prefix: `/user.slice/user-1000.slice/user@1000.service/happier-jobs.slice/${unit}` },
-      });
+      expect(root).toMatchObject({ pid: record.pid, live: true });
+      if (scoped) {
+        expect(root?.containment).toEqual({ kind: 'linux_unit', prefix: `${jobsCgroup}/${unit}` });
+      } else {
+        expect(root?.containment).toBeUndefined();
+      }
       await stopDetached?.();
     };
     if (host !== 'herdr') await exercise();

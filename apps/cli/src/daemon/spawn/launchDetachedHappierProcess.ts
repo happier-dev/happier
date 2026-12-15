@@ -8,7 +8,7 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/sh
 import { buildHappyCliSubprocessLaunchSpec, spawnHappyCLI, type HappyCliSubprocessLaunchOptions } from '@/utils/spawnHappyCLI';
 
 import { applySpawnedChildOomScoreAdjustment } from '../platform/linux/applySpawnedChildOomScoreAdjustment';
-import { buildCgroupSelfMigratingHappyCliLaunchSpec } from '../platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildSystemdScopedHappyCliLaunchSpec } from '../platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName, shouldUseSystemdUserSessionResourceGovernor } from '../platform/linux/systemdUserResourceGovernor';
 import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
 import { appendBoundedChildStderr, type CapturedChildStderr } from './childStderrDiagnostic';
@@ -55,11 +55,11 @@ export async function launchDetachedHappierProcess(params: Readonly<{
 }>): Promise<DetachedHappierProcessLaunchResult> {
   const processExecStartedAt = performance.now();
   const sanitizeDiagnosticText = params.sanitizeDiagnosticText ?? ((value: string) => value);
-  const useLinuxCgroupSelfMigration = shouldUseSystemdUserSessionResourceGovernor({
+  const useLinuxSessionScope = shouldUseSystemdUserSessionResourceGovernor({
     platform: process.platform,
     startupSource: String(params.processEnv.HAPPIER_DAEMON_STARTUP_SOURCE ?? '').trim(),
   });
-  const runnerLaunchSpec = useLinuxCgroupSelfMigration
+  const runnerLaunchSpec = useLinuxSessionScope
     ? buildHappyCliSubprocessLaunchSpec(Array.from(params.args), params.runnerLaunchOptions ?? { preferWindowsPackagedBinary: true })
     : null;
   const childEnv = buildSpawnChildProcessEnv({
@@ -72,15 +72,14 @@ export async function launchDetachedHappierProcess(params: Readonly<{
     },
     unsetEnvKeys: params.unsetEnvKeys,
   });
-  const baseEnv = useLinuxCgroupSelfMigration && !params.sessionId
+  const baseEnv = useLinuxSessionScope && !params.sessionId
     ? withHostProcessOwnerEnvironment(childEnv, readHostProcessOwnerTag(params.processEnv))
     : childEnv;
-  const cgroupSelfMigratingLaunchSpec = runnerLaunchSpec
-    ? await buildCgroupSelfMigratingHappyCliLaunchSpec({
+  const scopedLaunchSpec = runnerLaunchSpec
+    ? await buildSystemdScopedHappyCliLaunchSpec({
       unit: createHappierLinuxScopeName(baseEnv.HAPPIER_PROCESS_OWNER),
       memoryHighBytes: params.memoryHighBytes,
       launchSpec: { ...runnerLaunchSpec, env: baseEnv },
-      daemonPid: process.pid,
       environment: params.processEnv,
     })
     : null;
@@ -88,15 +87,15 @@ export async function launchDetachedHappierProcess(params: Readonly<{
   if (commitRefusal) return { status: 'refused', result: commitRefusal };
   let child: ChildProcess;
   try {
-    child = cgroupSelfMigratingLaunchSpec
-      ? spawnChildProcess(cgroupSelfMigratingLaunchSpec.filePath, cgroupSelfMigratingLaunchSpec.args, {
+    child = scopedLaunchSpec
+      ? spawnChildProcess(scopedLaunchSpec.filePath, scopedLaunchSpec.args, {
         cwd: params.directory,
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         env: {
           ...baseEnv,
-          ...(cgroupSelfMigratingLaunchSpec.env ?? {}),
+          ...(scopedLaunchSpec.env ?? {}),
         },
       })
       : spawnHappyCLI(Array.from(params.args), {
@@ -178,7 +177,7 @@ export async function launchDetachedHappierProcess(params: Readonly<{
     launch: {
       child,
       pid,
-      ...(cgroupSelfMigratingLaunchSpec?.linuxLaunchUnit ? { linuxLaunchUnit: cgroupSelfMigratingLaunchSpec.linuxLaunchUnit } : {}),
+      ...(scopedLaunchSpec?.linuxLaunchUnit ? { linuxLaunchUnit: scopedLaunchSpec.linuxLaunchUnit } : {}),
       readStderr: () => capturedStderr,
       flushDiagnostics,
     },

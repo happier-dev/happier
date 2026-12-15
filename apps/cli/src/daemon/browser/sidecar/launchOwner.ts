@@ -3,7 +3,7 @@ import { observeProcessLaunch } from '@/processes/launchNotification';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
-import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, type LinuxProcessLaunchScope } from '../../platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, type LinuxProcessLaunchScope } from '../../platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '../../platform/linux/systemdUserResourceGovernor';
 import { BROWSER_SANDBOX_NEXT_ACTION, isAppArmorUserNamespaceRestriction } from './sandbox';
 import { readProcessCensus } from '@/processes/census/processCensus';

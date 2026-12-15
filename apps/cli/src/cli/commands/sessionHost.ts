@@ -13,19 +13,19 @@ import type { CommandContext, CommandHandler } from '../commandRegistry';
  */
 export const handleSessionHostCliCommand: CommandHandler = async (context) => {
   if (context.args.length !== 1) throw new Error('session-host takes no arguments');
-  const [
-    { startSessionHost, SESSION_HOST_READY_LINE, runWithRunnerHomeTransport, readPublishedDaemonProcessBirth, createSessionHostCredentialHold, createSessionHostAccountCurrentness, logger },
-    { selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup },
-  ] = await Promise.all([
-    import('./sessionHostReadiness'),
-    import('@/daemon/platform/linux/daemonSpawnedSessionCgroupSelfMigration'),
-  ]);
+  const {
+    startSessionHost,
+    SESSION_HOST_READY_LINE,
+    runWithRunnerHomeTransport,
+    readPublishedDaemonProcessBirth,
+    createSessionHostCredentialHold,
+    createSessionHostAccountCurrentness,
+    logger,
+  } = await import('./sessionHostReadiness');
   // Account credentials read once per (Home, Account) for this host, checked against each add.
   const credentialHold = createSessionHostCredentialHold();
   const accountCurrentness = createSessionHostAccountCurrentness();
   const homeFeatures = createSessionHostHomeFeatures();
-  // The host leaves the daemon service cgroup once, as a runner does.
-  await selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup();
   let stopFreezeWatch: (() => void) | undefined;
   await runWithRunnerHomeTransport(async () => {
     const host = await startSessionHost({

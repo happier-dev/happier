@@ -114,6 +114,7 @@ describe('sessionRegistry', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.doUnmock('node:fs/promises');
+    vi.doUnmock('node:fs');
     if (existsSync(happyHomeDir)) {
       rmSync(happyHomeDir, { recursive: true, force: true });
     }
@@ -766,7 +767,7 @@ describe('sessionRegistry', () => {
       return;
     }
     const { readFile, readdir, readlink } = await import('node:fs/promises');
-    const { buildCgroupSelfMigratingHappyCliLaunchSpec } = await import('./platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec');
+    const { buildSystemdScopedHappyCliLaunchSpec } = await import('./platform/linux/linuxProcessLaunchScope');
     const { readProcessIdentityByPid } = await import('./processIdentity');
     const { persistAcceptedSpawnMarker } = await import('./spawn/persistAcceptedSpawnMarker');
     const { createOnHappySessionWebhook } = await import('./sessions/onHappySessionWebhook');
@@ -774,7 +775,7 @@ describe('sessionRegistry', () => {
     const { configuration } = await import('@/configuration');
     const launchSpec = { runtime: 'node' as const, filePath: process.execPath,
       args: ['-e', 'console.log(process.pid);setInterval(()=>{},1000)'] };
-    const probeSpec = await buildCgroupSelfMigratingHappyCliLaunchSpec({ launchSpec });
+    const probeSpec = await buildSystemdScopedHappyCliLaunchSpec({ launchSpec });
     expect(probeSpec?.filePath).toMatch(/\/systemd-run$/);
     const launchProbe = spawnSync(probeSpec!.filePath, [...probeSpec!.args.slice(0, probeSpec!.args.indexOf('--') + 1), 'true']);
     if (launchProbe.status !== 0) {
@@ -783,7 +784,7 @@ describe('sessionRegistry', () => {
     }
     // A launch spec owns one physical scope identity. The completed probe may
     // still be loaded, so the real child needs its own canonical launch spec.
-    const spec = await buildCgroupSelfMigratingHappyCliLaunchSpec({ launchSpec });
+    const spec = await buildSystemdScopedHappyCliLaunchSpec({ launchSpec });
     expect(spec?.filePath).toMatch(/\/systemd-run$/);
     const child = spawn(spec!.filePath, spec!.args, { env: { ...process.env, ...spec!.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -1120,19 +1121,28 @@ describe('sessionRegistry', () => {
   });
 
   it.skipIf(process.platform !== 'linux')('observes this process generation once across durable turn writes', async () => {
-    let currentProcessStatReads = 0;
-    vi.doMock('node:fs/promises', async () => {
-      const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-      return { ...fs, open: (...args: Parameters<typeof fs.open>) => {
-        if (args[0] === `/proc/${process.pid}/stat`) currentProcessStatReads++;
-        return fs.open(...args);
+    const ownStatReads = { markerOwner: 0, reclaimGuard: 0 };
+    vi.doMock('node:fs', async () => {
+      const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+      return { ...fs, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
+        if (args[0] === `/proc/${process.pid}/stat`) {
+          // Releasing the lock publishes a separate reclaim guard. Both owners
+          // read the same procfs path, so attribute the read to its caller.
+          if (/\bpublishReclaimGuard\b/u.test(new Error().stack ?? '')) {
+            ownStatReads.reclaimGuard++;
+          } else {
+            ownStatReads.markerOwner++;
+          }
+        }
+        return fs.readFileSync(...args);
       } };
     });
     const { readSessionMarker, updateSessionMarkerActiveTurn, writeSessionMarker } = await import('./sessionRegistry');
     const trackingKey = legacyPidSessionTrackingKey(12348);
     const sessionId = 'sess-lock-owner-generation';
     await writeSessionMarker({ trackingKey, pid: 12348, happySessionId: sessionId, startedBy: 'daemon' });
-    expect(currentProcessStatReads).toBe(1);
+    expect(ownStatReads).toEqual({ markerOwner: 1, reclaimGuard: 1 });
+    const guardReadsAfterMarkerCreation = ownStatReads.reclaimGuard;
 
     const admission = { turnId: 'turn-a', inputId: 'input-a', userMessageSeq: 8, userMessageSeqs: [8] };
     await expect(updateSessionMarkerActiveTurn({ trackingKey, sessionId, activeTurnId: admission.turnId,
@@ -1140,7 +1150,7 @@ describe('sessionRegistry', () => {
     await expect(readSessionMarker(trackingKey)).resolves.toMatchObject({
       activeTurnId: admission.turnId, agentRuntimeDaemonServiceActiveAdmission: admission,
     });
-    expect(currentProcessStatReads).toBe(1);
+    expect(ownStatReads).toEqual({ markerOwner: 1, reclaimGuard: guardReadsAfterMarkerCreation + 1 });
   });
 
   it('persists and clears only the exact active turn and causal input custody for the matching session marker', async () => {

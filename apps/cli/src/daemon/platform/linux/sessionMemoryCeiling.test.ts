@@ -13,7 +13,7 @@ import type { LiveWorkInventoryV1 } from '../../lifecycle/managedActivity';
 import type { TrackedSession } from '../../types';
 import type { ProcessCensusRow } from '@/processes/census/processCensus';
 import { listHappierProcessRoots } from '../../processes/roots/listHappierProcessRoots';
-import { buildCgroupProcessLaunchSpec } from './buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildCgroupProcessLaunchSpec } from './linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from './systemdUserResourceGovernor';
 import { createSessionMemoryCeiling, type SessionMemoryCeilingTarget } from './sessionMemoryCeiling';
 import { createProcessOwnershipRuntime } from '../../processes/ownership/processOwnershipRuntime';
@@ -60,7 +60,6 @@ async function fixture() {
   let scopeGone = false;
   const watchers = new Map<string, () => void>();
   const properties: Array<{ unit: string; bytes: number | null }> = [];
-  const writes: Array<{ path: string; value: string }> = [];
   const stops: TrackedSession[] = [];
   const stopRecorded: TrackedSession[] = [];
   let stopSucceeds = true;
@@ -95,7 +94,6 @@ async function fixture() {
       if (usageReadFails && path.endsWith('memory.current')) throw new Error('Scope usage unreadable');
       return path.endsWith('memory.events') ? events : path.endsWith('memory.current') ? String(usage) : 'max';
     },
-    writeFile: async (path: string, value: string) => { writes.push({ path, value }); },
     setProperty: async (unit: string, bytes: number | null) => { properties.push({ unit, bytes }); },
     watch: (path: string, listener: () => void) => { watchers.set(path, listener); return { close: () => { watchers.delete(path); } }; },
   };
@@ -141,7 +139,7 @@ async function fixture() {
   const plan = () => owner.readPlan({ policy, now, signal: controller.signal });
   const run = async () => { for (;;) { const next = await plan(); if (!next.run) return; await next.run(); } };
   const edge = (high: number, oom = 0) => { events = `high ${high}\noom_kill ${oom}\n`; for (const listener of watchers.values()) listener(); };
-  return { owner, plan, run, edge, log, actions, properties, writes, stops, stopRecorded, notices, notifications, watchers, get policy() { return policy; }, unit, dir,
+  return { owner, plan, run, edge, log, actions, properties, stops, stopRecorded, notices, notifications, watchers, get policy() { return policy; }, unit, dir,
     advance: (ms: number) => { now += ms; },
     clearPolicy: () => { policy = MachineGuardPolicyV1Schema.parse({ ...policy, sessionMemoryCeiling: { ...policy.sessionMemoryCeiling, bytes: null } }); },
     setPolicyBytes: (bytes: number) => { policy = MachineGuardPolicyV1Schema.parse({ ...policy, sessionMemoryCeiling: { ...policy.sessionMemoryCeiling, bytes } }); },
@@ -196,7 +194,8 @@ describe('per-Session soft memory ceiling owner', () => {
       .toMatchObject({ memory: { usedBytes: 950, limitBytes: 1000 } });
     const content = buildActivityNotificationContent(notice, { readyIncludeMessageText: false });
     expect(content.data).toMatchObject({ memory: { usedBytes: 950, limitBytes: 1000 } });
-    expect(content.body).toContain('950 B'); expect(content.body).toContain('1,000 B');
+    expect(content.body).toMatch(/950\sB/u);
+    expect(content.body).toMatch(/1,000\sB/u);
   });
   it('withdraws unreadable current usage while preserving the applied limit and recovers on the next native observation', async () => {
     const f = await fixture(); const root = f.readTarget().root;
@@ -325,23 +324,19 @@ describe('per-Session soft memory ceiling owner', () => {
       { kind: 'system_oom_kill', note: 'This Session ran out of memory.' },
     ]);
   });
-  it.each(['systemd', 'cgroup'] as const)('enforces a fresh %s Session ceiling from canonical launch custody without a precommitted Session identity', async kind => {
+  it('enforces a fresh systemd Session ceiling from canonical launch custody without a precommitted Session identity', async () => {
     const f = await fixture();
     const daemonScopeKey = '0123456789ab';
     // The launch has no Session identity; the accepted runner binds it afterwards.
     const unit = createHappierLinuxScopeName(`v1.${daemonScopeKey}.happier.daemon`)!;
     const launch = buildCgroupProcessLaunchSpec({ unit, memoryHighBytes: 1000,
       launchSpec: { filePath: '/runtime/happier', args: ['codex'], env: {} },
-      scope: kind === 'systemd'
-        ? { kind, systemdRunPath: '/usr/bin/systemd-run', transportEnvironment: {}, supportsEnvironmentExpansionOption: true }
-        : { kind, baseDir: '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service' },
+      scope: { kind: 'systemd', systemdRunPath: '/usr/bin/systemd-run', transportEnvironment: {}, supportsEnvironmentExpansionOption: true },
     });
-    const physicalUnit = kind === 'systemd'
-      ? launch.args.find(arg => arg.startsWith('--unit='))?.slice('--unit='.length)
-      : launch.env?.HAPPIER_DAEMON_PROCESS_CGROUP_UNIT;
+    const physicalUnit = launch.args.find(arg => arg.startsWith('--unit='))?.slice('--unit='.length);
     expect(launch.linuxLaunchUnit).toBe(physicalUnit);
     const tracked = { ...f.readTarget().tracked, linuxLaunchUnit: launch.linuxLaunchUnit };
-    const prefix = `/user.slice/user-1000.slice/user@1000.service/${kind === 'systemd' ? 'happier-jobs.slice/' : ''}${physicalUnit}`;
+    const prefix = `/user.slice/user-1000.slice/user@1000.service/happier-jobs.slice/${physicalUnit}`;
     const principal = { kind: 'uid', value: '1000' } as const;
     const rows: ProcessCensusRow[] = [
       { pid: 10, ppid: 1, start: { startTimeMs: 10 }, principal, name: 'happier', memory: null, cpuTimeUs: null },
@@ -356,8 +351,7 @@ describe('per-Session soft memory ceiling owner', () => {
     f.target({ ...f.readTarget(), tracked, root });
     await f.run();
     expect(f.watchers.size).toBe(1);
-    if (kind === 'systemd') expect(f.properties).toEqual([{ unit: physicalUnit, bytes: 1000 }]);
-    else expect(f.writes).toContainEqual({ path: `/sys/fs/cgroup${prefix}/memory.high`, value: '1000\n' });
+    expect(f.properties).toEqual([{ unit: physicalUnit, bytes: 1000 }]);
     f.usage(950); f.owner.refreshOnTick(); await f.run();
     expect(f.notifications).toContainEqual(expect.objectContaining({ kind: 'ceiling_near', sessionId: tracked.happySessionId }));
     f.edge(1); await f.run();
@@ -511,8 +505,8 @@ describe('per-Session soft memory ceiling owner', () => {
     expect(f.properties.at(-1)).toEqual({ unit: f.unit, bytes: 2000 });
     const target = f.readTarget();
     f.target({ ...target, root: { ...target.root, containment: { kind: 'linux_unit', prefix: `/user.slice/${f.unit}` } } });
-    await f.owner.apply({ sessionId: 'session', bytes: 3000 });
-    expect(f.writes.at(-1)).toEqual({ path: `/sys/fs/cgroup/user.slice/${f.unit}/memory.high`, value: '3000\n' });
+    await expect(f.owner.apply({ sessionId: 'session', bytes: 3000 })).rejects.toThrow('memory scope unavailable');
+    expect(f.properties.at(-1)).toEqual({ unit: f.unit, bytes: 2000 });
   });
 
   it('uses the first kernel throttle edge to gently stop only fresh resumable eligible work and writes its durable way back', async () => {

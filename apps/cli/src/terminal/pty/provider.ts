@@ -13,7 +13,7 @@ import { createUtf8StreamDecoder } from './decode';
 import { createPythonPtyRelayProvider } from './pythonRelay';
 import { withWindowsFiniteCustody, withWindowsInteractiveCustody } from './windowsCustody';
 import { SpawnFailureError, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
-import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, type LinuxProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, type LinuxProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 

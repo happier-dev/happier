@@ -171,7 +171,7 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
       // Native systemctl/cgroup observation is the OS boundary. Admission,
       // containment parsing, ceiling state and Activity remain real owners.
       native: { readFile: async path => path.endsWith('memory.events') ? 'high 0\noom_kill 0\n' : '0',
-        writeFile: async () => {}, setProperty: async (unit, bytes) => { ceilingWrites.push({ unit, bytes }); },
+        setProperty: async (unit, bytes) => { ceilingWrites.push({ unit, bytes }); },
         watch: () => ({ close() {} }) } });
     routes = { ...routes, setSessionCeiling: (input, _requester, signal) => ceiling.apply(input, signal) };
     cleanup.push(() => ceiling.stop());

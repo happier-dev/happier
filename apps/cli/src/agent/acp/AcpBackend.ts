@@ -922,7 +922,6 @@ export class AcpBackend implements CatalogAcpBackend {
         unsetEnvKeys: this.options.unsetEnv,
       }),
       explicitEnvironment: this.options.env,
-      enableCgroupSelfMigration: false,
       stackProcessKind: null,
     });
     this.providerTurnSourceEnv = Object.freeze({ ...environment });

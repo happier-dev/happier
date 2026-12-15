@@ -144,7 +144,6 @@ export function createTerminalRuntimeProcessService(deps?: Readonly<{
                     unsetEnvKeys: request.unsetEnvKeys,
                 }),
                 explicitEnvironment: request.env,
-                enableCgroupSelfMigration: false,
                 stackProcessKind: null,
             });
             const authority = requireAgentNativeLaunchAuthorityForHost(deps?.readNativeLaunchAuthority?.(), 'terminal');

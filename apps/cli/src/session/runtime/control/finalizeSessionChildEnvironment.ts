@@ -6,6 +6,9 @@ import {
   stripSessionControlEnvOverrides,
 } from './sessionControlEnvironment';
 
+// Older runner snapshots still recognize this flag.
+export const LEGACY_CGROUP_SELF_MIGRATION_ENV_KEY = 'HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP';
+
 // Session behavior, rather than Stack command routing or daemon configuration.
 // Tool tracing is documented in docs/tool-normalization.md; rescue sessions
 // retain their priority adjustment through applyStackSessionPriority.
@@ -18,14 +21,12 @@ const SESSION_STACK_ENV_KEYS = new Set([
 
 /**
  * Canonical final sanitation for processes launched beneath a Happier session.
- * Callers provide the two launch-mode-specific controls explicitly so regular,
- * Windows, tmux, ACP, and plugin execution cannot independently re-derive them.
+ * Callers supply the Stack process kind explicitly for each launch mode.
  */
 type FinalizeSessionChildEnvironmentOptions = Readonly<{
   environment: NodeJS.ProcessEnv;
   explicitEnvironment?: Readonly<NodeJS.ProcessEnv>;
   canonicalSessionControlEnvironment?: Readonly<Record<string, string | undefined>>;
-  enableCgroupSelfMigration: boolean;
   stackProcessKind: 'session' | null;
 }>;
 
@@ -47,11 +48,7 @@ export function finalizeSessionChildEnvironment(params: FinalizeSessionChildEnvi
     }
   }
   delete env.HAPPIER_SESSION_AUTOSTART_DAEMON;
-  if (params.enableCgroupSelfMigration) {
-    env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP = '1';
-  } else {
-    delete env.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP;
-  }
+  delete env[LEGACY_CGROUP_SELF_MIGRATION_ENV_KEY];
   delete env.HAPPIER_DAEMON_RUNTIME_ID;
   delete env.HAPPIER_DAEMON_STARTUP_SOURCE;
   delete env.HAPPIER_DAEMON_TAKEOVER;

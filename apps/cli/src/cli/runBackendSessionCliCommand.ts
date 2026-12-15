@@ -47,7 +47,6 @@ import {
   type ProviderSessionArgPartitionResult,
 } from '@/cli/providerSessionArgPartition';
 import { resolveSessionStartBackendTarget, resolveSessionStartModelSelection } from '@/cli/resolveSessionStartModelSelection';
-import { selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup } from '@/daemon/platform/linux/daemonSpawnedSessionCgroupSelfMigration';
 import { resolveRequestedSessionDirectoryIntent } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
@@ -305,13 +304,6 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         ?? (params.context.args[0] === cliArgumentAgentId);
       const directoryIntent = parsed.directory ?? resolveRequestedSessionDirectoryIntent();
       const directory = parsed.directory ?? expandHomeDirPath(directoryIntent);
-
-      const selfMigration = await selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup();
-      if (selfMigration) {
-        logger.debug('[session] Self-migrated daemon-spawned runner out of daemon service cgroup', {
-          migration: selfMigration,
-        });
-      }
 
       const normalizedExistingSessionId = typeof existingSessionId === 'string' ? existingSessionId.trim() : '';
       if (normalizedExistingSessionId) {

@@ -21,7 +21,6 @@ describe('finalizeSessionChildEnvironment', () => {
     const output = finalizeSessionChildEnvironment({
       environment,
       explicitEnvironment: environment,
-      enableCgroupSelfMigration: false,
       stackProcessKind,
     });
 
@@ -44,7 +43,6 @@ describe('finalizeSessionChildEnvironment', () => {
     const output = finalizeSessionChildEnvironment({
       environment,
       explicitEnvironment: environment,
-      enableCgroupSelfMigration: false,
       stackProcessKind: null,
     });
     expect(output.CLAUDE_CODE_ENTRYPOINT).toBe('happier');
@@ -54,7 +52,6 @@ describe('finalizeSessionChildEnvironment', () => {
     expect(environment.CLAUDECODE).toBe('1');
     expect(finalizeSessionChildEnvironment({
       environment,
-      enableCgroupSelfMigration: false,
       stackProcessKind: null,
     }).CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
   });
@@ -62,7 +59,7 @@ describe('finalizeSessionChildEnvironment', () => {
   it('keeps host process ownership on agent and MCP children', () => {
     const tag = 'v1.0123456789ab.session.session-1';
     expect(finalizeSessionChildEnvironment({ environment: { HAPPIER_PROCESS_OWNER: tag },
-      enableCgroupSelfMigration: false, stackProcessKind: null }).HAPPIER_PROCESS_OWNER).toBe(tag);
+      stackProcessKind: null }).HAPPIER_PROCESS_OWNER).toBe(tag);
   });
   it('removes ambient session controls and restores only trusted canonical values', () => {
     const env = finalizeSessionChildEnvironment({
@@ -85,7 +82,6 @@ describe('finalizeSessionChildEnvironment', () => {
         HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE:
           '/tmp/canonical-runner-bootstrap.json',
       },
-      enableCgroupSelfMigration: false,
       stackProcessKind: 'session',
     });
 
@@ -108,14 +104,12 @@ describe('finalizeSessionChildEnvironment', () => {
     expect(() => finalizeSessionChildEnvironment({
       environment: { PATH: '/bin' },
       canonicalSessionControlEnvironment: { OPENAI_API_KEY: 'must-not-pass' },
-      enableCgroupSelfMigration: false,
       stackProcessKind: null,
     })).toThrow(/session-control environment key/u);
 
     expect(() => finalizeSessionChildEnvironment({
       environment: { PATH: '/bin' },
       canonicalSessionControlEnvironment: { happier_session_profile_id: 'wrong-case' },
-      enableCgroupSelfMigration: false,
       stackProcessKind: null,
     })).toThrow(/session-control environment key/u);
   });

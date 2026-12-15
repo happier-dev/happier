@@ -28,8 +28,6 @@ export function buildSpawnChildProcessEnv(params: {
   const finalized = finalizeSessionChildEnvironment({
     environment: env,
     canonicalSessionControlEnvironment: selectTrustedSessionControlEnvironment(params.extraEnv),
-    enableCgroupSelfMigration:
-      String(params.processEnv.HAPPIER_DAEMON_STARTUP_SOURCE ?? '').trim() === 'background-service',
     stackProcessKind:
       stackProcessKindOverride.HAPPIER_STACK_PROCESS_KIND === 'session' ? 'session' : null,
   });

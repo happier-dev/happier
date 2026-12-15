@@ -8525,8 +8525,9 @@ abort/timeout owns automatic cleanup, and people can use the normal process Acti
 ### Native containment
 
 Linux's existing launch-spec builder gives supported roots owner-encoded systemd user
-scope names under `happier-jobs.slice`; the self-migrating cgroup fallback consumes the
-same naming owner. Names include the Happier-home scope and a unique launch suffix.
+scope names under `happier-jobs.slice`. Names include the Happier-home scope and a
+unique launch suffix. systemd collects the scope when its last member exits,
+including when the target executable fails to start.
 Membership comes from the census cgroup path, not a persisted containment registry.
 Unavailable user-manager/cgroup support is an unavailable fence, not fabricated proof.
 macOS has no such fence and uses exact tree, marker and group/port evidence.
@@ -8566,10 +8567,9 @@ slice lacks the provisioned governor policy. Manager observation is shared with
 the ceiling capability; ordinary containment does not require its memory
 controller. Unbounded launches add no memory properties. An explicit ceiling
 adds `MemoryAccounting=yes` and the requested `MemoryHigh`, never `MemoryMax`,
-and must be enforced before the target runs. Without a usable user manager, the
-self-migration fallback remains. Ordinary launches can run uncontained when
-neither route succeeds; only observed containment, chain and marker evidence
-authorizes attribution. An explicit ceiling cannot silently become unbounded.
+and must be enforced before the target runs. Without a usable user manager,
+ordinary launches can run uncontained. Only observed containment, chain and marker
+evidence authorizes attribution. An explicit ceiling cannot silently become unbounded.
 Accepted-spawn persistence still requires a fresh PID and process-start witness
 before the launch can succeed.
 

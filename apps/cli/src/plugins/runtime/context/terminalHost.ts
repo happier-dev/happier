@@ -239,7 +239,6 @@ function mergeLaunchEnv(
         }),
         explicitEnvironment: pluginEnv,
         canonicalSessionControlEnvironment: selectTrustedSessionControlEnvironment(hostEnv ?? {}),
-        enableCgroupSelfMigration: false,
         stackProcessKind: null,
     }) as Record<string, string>);
 }

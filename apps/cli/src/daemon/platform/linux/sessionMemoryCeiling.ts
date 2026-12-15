@@ -10,10 +10,10 @@ import type { SessionEligibility } from '../../guard/sessionEligibility';
 import type { ActivityLog } from '../../guard/activityLog';
 import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
-import { readFile, writeFile, unlink } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { equalProcessStart } from '../../processes/ownership/types';
-import { setGuardSessionMemoryHigh, sessionScopeExitEvidencePath } from './systemdUserResourceGovernor';
+import { HAPPIER_JOBS_SLICE_NAME, setGuardSessionMemoryHigh, sessionScopeExitEvidencePath } from './systemdUserResourceGovernor';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readGuardSessionTitle } from '../../guard/readGuardSessionTitle';
@@ -41,7 +41,6 @@ export type SessionMemoryCeilingInput = Readonly<{
   nowMs?: () => number;
   native?: Readonly<{
     readFile(path: string, encoding: 'utf8'): Promise<string>;
-    writeFile(path: string, value: string): Promise<void>;
     watch(path: string, listener: () => void, onError: (error: Error) => void): Readonly<{ close(): void }>;
     setProperty(unit: string, bytes: number | null): Promise<void>;
     cgroupRoot?: string;
@@ -55,7 +54,7 @@ const ScopeExitStoredSchema = createStoredReadSchema(z.strictObject({
 }));
 const SESSION_OOM_EXPLANATION = 'This Session ran out of memory.';
 
-type Scope = Readonly<{ path: string; unit: string; systemd: boolean }>;
+type Scope = Readonly<{ path: string; unit: string }>;
 type Edge = 'high' | 'near' | 'oom';
 type PendingEdge = { kind: Edge; bytes: number | null; memory?: SessionGuardMemoryObservationV1; entry?: MachineGuardActivityEntryV1; recorded?: boolean; notified?: boolean; stopRecorded?: boolean; clearTracked?: TrackedSession };
 type Runner = {
@@ -91,7 +90,7 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
   const oomRecorded = new WeakSet<TrackedSession>();
   const exitObservations = new WeakMap<TrackedSession, Readonly<{ entry: MachineGuardActivityEntryV1; path: string }>>();
   const native = input.native ?? {
-    readFile, writeFile,
+    readFile,
     watch: (path: string, listener: () => void, onError: (error: Error) => void) => {
       const watcher = watch(path, { persistent: false }, listener);
       watcher.on('error', onError); return watcher;
@@ -147,17 +146,15 @@ export function createSessionMemoryCeiling(input: SessionMemoryCeilingInput) {
       || !prefix?.startsWith('/') || prefix.split('/').some(part => part === '..' || part === '.')) return null;
     // The root owner joins physical launch custody to this Session and runner generation.
     // A fresh launch unit need not encode the subsequently accepted Session identity.
-    const unit = posix.basename(prefix);
-    return { path: posix.join(native.cgroupRoot ?? '/sys/fs/cgroup', prefix), unit,
-      systemd: posix.basename(posix.dirname(prefix)) === 'happier-jobs.slice' };
+    if (posix.basename(posix.dirname(prefix)) !== HAPPIER_JOBS_SLICE_NAME) return null;
+    return { path: posix.join(native.cgroupRoot ?? '/sys/fs/cgroup', prefix), unit: posix.basename(prefix) };
   };
   const same = (a: SessionMemoryCeilingTarget, b: SessionMemoryCeilingTarget) => a.tracked === b.tracked
     && a.root.pid === b.root.pid && equalProcessStart(a.root.start, b.root.start)
     && scopeFor(a)?.path === scopeFor(b)?.path;
   const applyNative = async (scope: Scope, bytes: number | null, signal?: AbortSignal) => {
     signal?.throwIfAborted(); if (stopped) throw new Error('Session ceiling owner stopped');
-    if (scope.systemd) await native.setProperty(scope.unit, bytes);
-    else await native.writeFile(posix.join(scope.path, 'memory.high'), `${bytes ?? 'max'}\n`);
+    await native.setProperty(scope.unit, bytes);
   };
   const current = async (target: SessionMemoryCeilingTarget, signal: AbortSignal) => {
     signal.throwIfAborted();

@@ -447,7 +447,6 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
             }
             const childEnv = finalizeSessionChildEnvironment({
                 environment: env,
-                enableCgroupSelfMigration: false,
                 stackProcessKind: null,
             });
             const credentialEnvironmentKey =

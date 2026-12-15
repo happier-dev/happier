@@ -16,7 +16,7 @@ import { logger } from '@/ui/logger';
 import { createUnixAgentIdentityLaunch } from './unixAgentIdentityAdapter';
 import { isAgentIsolationMemberCliCurrent, resolveAgentIsolationSharedLaunchCli, type AgentIsolationMemberCliRuntime } from './memberCliRuntime';
 import { readAgentIsolationNativeIdentity, type AgentIsolationMemberNativeIdentity } from './agentIsolationNativeIdentity';
-import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 
 /** Explicit launch preparation may qualify a successor's unknown shared-user
  * fact. Reads never call this port, and classified failures remain terminal. */

@@ -379,7 +379,6 @@
     "src/daemon/peer/mediation/verifyDirectRouteGrant.ts",
     "src/daemon/peer/mediation/verifyRouteGrantSignature.ts",
     "src/daemon/platform/linux/readUnifiedProcessCgroupRelativePath.ts",
-    "src/daemon/platform/linux/resolveDaemonSessionScopeBaseRelativePath.ts",
     "src/daemon/platform/windows/visibleConsoleSpawn.ts",
     "src/daemon/platform/windows/windowsCommandLine.ts",
     "src/daemon/privateBearerFile.ts",

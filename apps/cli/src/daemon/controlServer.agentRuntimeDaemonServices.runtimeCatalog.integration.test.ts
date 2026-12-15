@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -29,8 +29,7 @@ import type { TrackedSession } from './types';
 import { clearTrackedRunnerAgentDaemonServiceAdmission } from './agentRuntime/clearTrackedRunnerAgentDaemonServiceAdmission';
 import { createDaemonAdmissionDrain } from './lifecycle/admissionDrain';
 import { MachineCarrierError } from './peer/iroh/machineCarrier';
-import { buildCgroupSelfMigratingHappyCliLaunchSpec } from './platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
-import { sessionScopeExitEvidencePath } from './platform/linux/systemdUserResourceGovernor';
+import { buildSystemdScopedHappyCliLaunchSpec } from './platform/linux/linuxProcessLaunchScope';
 import { adoptTrackedSessionRunnerIdentity } from './sessions/sessionReportCorrelation';
 import { readProcessIdentityByPid } from './processIdentity';
 import { hashProcessCommand } from './sessionRegistry';
@@ -470,25 +469,22 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     }
   });
 
-  it.skipIf(process.platform !== 'linux')('authorizes the witnessed child of a real launch even when optional cgroup migration fails', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-runner-auth-'));
-    const procfsRootDir = join(root, 'proc');
-    const cgroupRootDir = join(root, 'cgroup');
-    await mkdir(join(procfsRootDir, '111'), { recursive: true });
-    await mkdir(cgroupRootDir);
-    await writeFile(join(procfsRootDir, '111', 'cgroup'), '0::/user.slice/user-1000.slice/session-1.scope\n');
-    // A non-delegated cgroup filesystem cannot create the sibling scope.
-    await writeFile(join(cgroupRootDir, 'user.slice'), 'not delegated');
-    const unit = `happier-session-${randomUUID().replaceAll('-', '')}.scope`;
-    const spec = await buildCgroupSelfMigratingHappyCliLaunchSpec({
-      daemonPid: 111, procfsRootDir, cgroupRootDir,
-      unit,
+  it.skipIf(process.platform !== 'linux')('authorizes the witnessed child of a real launch without a user manager', async () => {
+    const wrapperSource = `
+      const { spawn } = require('node:child_process');
+      const runner = spawn(process.execPath, ['-e', 'console.log(process.pid); setInterval(() => {}, 1000)'], { stdio: 'inherit' });
+      process.once('SIGTERM', () => runner.kill('SIGTERM'));
+      runner.once('exit', code => { process.exitCode = code ?? 1; });
+    `;
+    const launchSpec = { runtime: 'node' as const, filePath: process.execPath, args: ['-e', wrapperSource] };
+    const scoped = await buildSystemdScopedHappyCliLaunchSpec({
       // systemd availability is an OS boundary; launch composition stays real.
       systemdUserResourceGovernorExecFile: async () => { throw new Error('No user manager'); },
-      launchSpec: { runtime: 'node', filePath: process.execPath,
-        args: ['-e', 'console.log(process.pid); setInterval(() => {}, 1000)'] },
+      launchSpec,
     });
-    if (!spec) throw new Error('Expected cgroup launch context');
+    expect(scoped).toBeNull();
+    const spec = scoped ?? { ...launchSpec, env: undefined };
+    const root = await mkdtemp(join(tmpdir(), 'happier-runner-auth-'));
     const child = spawn(spec.filePath, spec.args, { env: { ...process.env, ...spec.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     const closed = once(child, 'close');
     const lines = createInterface({ input: child.stdout });
@@ -513,7 +509,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         processCommandHash: hashProcessCommand(wrapperFact.command) };
       const runnerIdentity = { pid: runnerFact.pid, processStartTimeMs: runnerFact.processStartTimeMs,
         processCommandHash: hashProcessCommand(runnerFact.command) };
-      const sessionId = 'session-failed-cgroup-migration';
+      const sessionId = 'session-without-user-manager';
       const retainedAgent = createRetainedAgent();
       const tracked: TrackedSession = {
         trackingKey: legacyPidSessionTrackingKey(wrapperIdentity.pid), startedBy: 'daemon', pid: wrapperIdentity.pid, happySessionId: sessionId,
@@ -530,7 +526,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
         path: authorityPath, sessionId, runner: { pid: runnerIdentity.pid,
           processStartTimeMs: runnerIdentity.processStartTimeMs,
-          processCommandHash: runnerIdentity.processCommandHash, snapshotIdentity: 'snapshot:failed-cgroup' },
+          processCommandHash: runnerIdentity.processCommandHash, snapshotIdentity: 'snapshot:unscoped-launch' },
         retainedAgent, httpPort: 46_006, capability: capabilityA, readPluginHardRevocationRevision: async () => 0,
       });
       tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
@@ -575,7 +571,6 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         path: authorityPath, capabilityDigest: authority.capabilityDigest,
       });
       await rm(root, { recursive: true, force: true });
-      await rm(sessionScopeExitEvidencePath(configuration.activeServerDir, unit), { force: true });
     }
   });
 

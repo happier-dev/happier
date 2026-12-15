@@ -23,7 +23,7 @@ import {
 } from '@/subprocess/supervision/processCustody';
 import { logger } from '@/utils/logger';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
-import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope } from '../platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope } from '../platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '../platform/linux/systemdUserResourceGovernor';
 import type { LaunchWorkspaceSyncLocalAgent } from './createDaemonWorkspaceSyncRuntime';
 import type { SpawnWorkspaceSyncSidecar } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';

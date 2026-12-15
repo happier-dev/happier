@@ -22,7 +22,7 @@ import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
 import type { PersistedTakeoverAdmissionWaitRegistration } from './persistedTakeoverAdmission';
 import type { SpawnCommitRevalidation } from './spawnCommitRevalidation';
 import { waitForTerminalHostedSessionWebhook } from './waitForTerminalHostedSessionWebhook';
-import { buildCgroupSelfMigratingHappyCliLaunchSpec } from '../platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildSystemdScopedHappyCliLaunchSpec } from '../platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '../platform/linux/systemdUserResourceGovernor';
 import { PROCESS_OWNER_ENV_KEY, readHostProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { cleanupUnstartedLaunch } from './cleanupUnstartedLaunch';
@@ -122,7 +122,7 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
     ? withHostProcessOwnerEnvironment(childEnv, readHostProcessOwnerTag(params.processEnv))
     : childEnv;
   const scopedLaunchSpec = process.platform === 'linux'
-    ? await buildCgroupSelfMigratingHappyCliLaunchSpec({ launchSpec: { ...launchSpec, env: spawnEnv }, environment: params.processEnv,
+    ? await buildSystemdScopedHappyCliLaunchSpec({ launchSpec: { ...launchSpec, env: spawnEnv }, environment: params.processEnv,
       unit: createHappierLinuxScopeName(spawnEnv.HAPPIER_PROCESS_OWNER), memoryHighBytes: params.memoryHighBytes })
     : null;
   const effectiveLaunchSpec = scopedLaunchSpec ?? launchSpec;

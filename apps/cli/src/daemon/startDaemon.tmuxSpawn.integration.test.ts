@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/utils/spawnHappyCLI', () => {
   return {
@@ -37,7 +37,13 @@ describe('daemon tmux spawn config', () => {
   const originalRuntimeOverride = process.env.HAPPIER_CLI_SUBPROCESS_RUNTIME;
   const originalPath = process.env.PATH;
 
+  beforeEach(() => {
+    vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/dev/null');
+    vi.stubEnv('XDG_RUNTIME_DIR', '');
+  });
+
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalRuntimeOverride === undefined) {
       delete process.env.HAPPIER_CLI_SUBPROCESS_RUNTIME;
     } else {
@@ -138,7 +144,8 @@ describe('daemon tmux spawn config', () => {
       expect(cfg.tmuxEnv.HAPPIER_DAEMON_RUNTIME_ID).toBeUndefined();
       expect(cfg.tmuxEnv.HAPPIER_DAEMON_STARTUP_SOURCE).toBeUndefined();
       expect(cfg.tmuxEnv.HAPPIER_DAEMON_TAKEOVER).toBeUndefined();
-      expect(cfg.tmuxEnv.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).toBe('1');
+      expect(cfg.tmuxEnv.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).toBeUndefined();
+      expect(cfg.unsetEnvKeys).toContain('HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP');
       expect(cfg.tmuxEnv.HAPPIER_STACK_PROCESS_KIND).toBe('session');
     } finally {
       for (const [key, value] of originalValues) {

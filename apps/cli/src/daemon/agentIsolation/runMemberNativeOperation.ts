@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { spawnAuthorizedHostExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import type { SupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
-import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 
 /** A finite private pipe over the incumbent native launcher and process owner.
  * Cancellation is delivered to the member, which owns its installer descendants. */

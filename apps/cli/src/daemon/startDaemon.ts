@@ -156,8 +156,7 @@ import { notifyActiveAccountConnectedServicesProjection } from '@/settings/accou
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { warmDaemonAccountCatalogs } from './startup/warmDaemonAccountCatalogs';
 import { getActiveProjectAccountRowsSnapshot, readProjectAccountRows } from '@/workspaces/projectAccountRows';
-import { migrateTrackedSessionProcessesOutOfDaemonServiceCgroup } from './platform/linux/migrateTrackedSessionsOutOfDaemonServiceCgroup';
-import { readGuardCeilingCapability, shouldUseSystemdUserSessionResourceGovernor } from './platform/linux/systemdUserResourceGovernor';
+import { readGuardCeilingCapability } from './platform/linux/systemdUserResourceGovernor';
 import { resolveFilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import {
   isCurrentTrackedSession,
@@ -1535,17 +1534,6 @@ export async function startDaemon(
     pruneHappyCliRunnerSnapshots(
       resolveLiveRunnerSnapshotFingerprints(trackedSessionsByKey.values()),
     );
-    if (shouldUseSystemdUserSessionResourceGovernor({ platform: process.platform, startupSource })) {
-      const migratedTrackedSessionProcesses = await migrateTrackedSessionProcessesOutOfDaemonServiceCgroup({
-        trackedSessions: trackedSessionsByKey.values(),
-        daemonPid: process.pid,
-      });
-      if (migratedTrackedSessionProcesses.length > 0) {
-        logger.debug('[DAEMON RUN] Moved reattached session runner process(es) out of the daemon service cgroup', {
-          migrations: migratedTrackedSessionProcesses,
-        });
-      }
-    }
 
     const resolveGroupDeletionAuthority = async ({
       serviceId,

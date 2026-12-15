@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createNodePtyProvider, type PtyProcess } from './provider';
 import { formatProcessOwnerTag } from '@/processes/ownerTag';
 import { createHappierLinuxScopeName, parseHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
-import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
+import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { createWorkspaceSyncNativeProcessLaunchers } from '@/daemon/startup/workspaceSyncNativeProcessLaunchers';
 
 describe.runIf(process.platform === 'linux' && process.env.HAPPIER_LINUX_SCOPE_LIVE_TEST === '1')('Linux PTY containment native boundary', () => {
