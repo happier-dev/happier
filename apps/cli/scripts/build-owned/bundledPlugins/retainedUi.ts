@@ -4,7 +4,7 @@ import {
   isStringLiteral, isTypeAliasDeclaration, isVariableStatement, ScriptTarget,
 } from 'typescript';
 import type { Expression, ObjectLiteralExpression, PropertyAssignment, Statement } from 'typescript';
-import { toAgentConstPrefix } from './agentUi.ts';
+import { renderAgentNativeSandboxExpression, toAgentConstPrefix } from './agentUi.ts';
 import { renderJsonLiteral, renderTsStringArrayLiteral } from './literals.ts';
 import type { BundledPluginPackage } from './projectionFacts.ts';
 import {
@@ -84,7 +84,7 @@ export function renderRetainedUiBundledPluginEntriesTs(
     // Declarative catalog Agents without a bundled UI descriptor have no CORE.
     if (!core || !isObjectLiteralExpression(core)) continue;
     const nativeSandbox = property(core, 'nativeSandbox');
-    const nativeSandboxExpression = `getSharedAgentCore(${JSON.stringify(entry.agentId)})?.nativeSandbox`;
+    const nativeSandboxExpression = renderAgentNativeSandboxExpression(entry.agentId);
     if (nativeSandbox) {
       edits.push({ start: nativeSandbox.initializer.getStart(parsed), end: nativeSandbox.initializer.end,
         text: nativeSandboxExpression });
@@ -97,13 +97,13 @@ export function renderRetainedUiBundledPluginEntriesTs(
     const environmentKeys = property(core, 'providerOwnedEnvironmentKeys');
     if (!environmentKeys) throw new Error(`Missing bundled Agent environment keys for '${entry.agentId}': ${outPath}`);
     edits.push({ start: environmentKeys.initializer.getStart(parsed), end: environmentKeys.initializer.end,
-      text: renderTsStringArrayLiteral(readProviderOwnedEnvironmentKeys(entry, entry.agentId)) });
+      text: renderTsStringArrayLiteral(readProviderOwnedEnvironmentKeys(entry)) });
     const permissions = property(core, 'permissions');
     if (!permissions || !isObjectLiteralExpression(permissions.initializer)) {
       throw new Error(`Missing bundled Agent permissions for '${entry.agentId}': ${outPath}`);
     }
     const mapping = property(permissions.initializer, 'permissionModeMapping');
-    const nextMapping = readPermissionModeMapping(entry, entry.agentId);
+    const nextMapping = readPermissionModeMapping(entry);
     if (mapping && nextMapping !== undefined) {
       edits.push({ start: mapping.initializer.getStart(parsed), end: mapping.initializer.end, text: renderJsonLiteral(nextMapping) });
     } else if (mapping) {

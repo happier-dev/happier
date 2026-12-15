@@ -11,13 +11,18 @@ import type {
   ReleasedFlatSessionMetadataRuntimeDescriptorReaderContributionDescriptor,
 } from './projectionFacts.ts';
 
+/** A bundled package's primary Agent contribution supplies the local identity, independent of its routing ID. */
+export function readBundledAgentContribution(pluginPackage: BundledPluginPackage) {
+  return readManifestContributionArray(pluginPackage.manifest, 'agents')[0];
+}
+
 export function collectBundledAgentContributionIdentities(
   pluginPackages: readonly BundledPluginPackage[],
 ): Readonly<Record<string, Readonly<{ pluginId: string; localId: string }>>> {
   return Object.freeze(Object.fromEntries([
     ...pluginPackages.flatMap((pluginPackage) => {
       if (!pluginPackage.agentId) return [];
-      const manifestAgent = readManifestContributionArray(pluginPackage.manifest, 'agents')[0];
+      const manifestAgent = readBundledAgentContribution(pluginPackage);
       const localId = readRequiredContributionId(manifestAgent, 'agents', pluginPackage.pluginPackageId);
       return [[pluginPackage.agentId, Object.freeze({ pluginId: pluginPackage.pluginId, localId })] as const];
     }),

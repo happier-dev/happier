@@ -1,8 +1,8 @@
 /** Manifest-only UI facts shared by full and retained semantic publication. */
-import { collectBundledAgentContributionIdentities } from './agentFacts.ts';
+import { collectBundledAgentContributionIdentities, readBundledAgentContribution } from './agentFacts.ts';
 import {
-  readJsonObjectProperty, readManifestContributionArray, readRequiredContributionId,
-  renderJsonLiteral, renderTsStringLiteral,
+  readJsonObjectProperty,
+  renderCompactJsonLiteral, renderJsonLiteral, renderTsStringLiteral,
 } from './literals.ts';
 import type { BundledPluginPackage, JsonObject } from './projectionFacts.ts';
 
@@ -34,23 +34,21 @@ export function renderBundledAgentDeclarationTypeTs(): string {
   ].join('\n');
 }
 
-export function readProviderOwnedEnvironmentKeys(pluginPackage: BundledPluginPackage, agentId: string): readonly string[] {
-  const contribution = readManifestContributionArray(pluginPackage.manifest, 'agents')
-    .find(entry => readRequiredContributionId(entry, 'agents', pluginPackage.packageName) === agentId);
+export function readProviderOwnedEnvironmentKeys(pluginPackage: BundledPluginPackage): readonly string[] {
+  const contribution = readBundledAgentContribution(pluginPackage);
   if (!contribution) return [];
   const providerRequirements = readJsonObjectProperty(contribution, 'providerRequirements');
   const authIsolation = providerRequirements ? readJsonObjectProperty(providerRequirements, 'authIsolation') : undefined;
   const raw = authIsolation?.ownedEnvKeys;
   if (raw === undefined) return [];
   if (!Array.isArray(raw) || raw.some(value => typeof value !== 'string')) {
-    throw new Error(`${pluginPackage.packageName}.contributes.agents.${agentId}.providerRequirements.authIsolation.ownedEnvKeys must be a string array`);
+    throw new Error(`${pluginPackage.packageName}.contributes.agents[0].providerRequirements.authIsolation.ownedEnvKeys must be a string array`);
   }
   return raw;
 }
 
-export function readPermissionModeMapping(pluginPackage: BundledPluginPackage, agentId: string): JsonObject | undefined {
-  const contribution = readManifestContributionArray(pluginPackage.manifest, 'agents')
-    .find(entry => readRequiredContributionId(entry, 'agents', pluginPackage.packageName) === agentId);
+export function readPermissionModeMapping(pluginPackage: BundledPluginPackage): JsonObject | undefined {
+  const contribution = readBundledAgentContribution(pluginPackage);
   const runtime = contribution ? readJsonObjectProperty(contribution, 'runtime') : null;
   if (runtime?.kind === 'custom') return readJsonObjectProperty(runtime, 'permissionModeMapping') ?? undefined;
   if (runtime?.kind !== 'acp') return undefined;
@@ -89,7 +87,7 @@ export function renderBundledAgentDeclarationsTs(pluginPackages: readonly Bundle
       accountSettings,
       providerRequirements: agent.providerRequirements ?? null,
     };
-    lines.push(`    ${renderTsStringLiteral(entry.agentId)}: ${JSON.stringify(declaration)},`);
+    lines.push(`    ${renderTsStringLiteral(entry.agentId)}: ${renderCompactJsonLiteral(declaration)},`);
   }
   lines.push('});');
   return lines.join('\n');
@@ -101,7 +99,7 @@ export function renderBundledMachineProvisionerDeclarationsTs(pluginPackages: re
   for (const entry of pluginPackages) {
     for (const descriptor of entry.manifest.contributes.machineProvisioners ?? []) {
       const contribution = { pluginId: entry.pluginId, localId: descriptor.id };
-      lines.push(`    ${renderTsStringLiteral(`${contribution.pluginId}/${contribution.localId}`)}: ${JSON.stringify({ contribution, descriptor })},`);
+      lines.push(`    ${renderTsStringLiteral(`${contribution.pluginId}/${contribution.localId}`)}: ${renderCompactJsonLiteral({ contribution, descriptor })},`);
     }
   }
   lines.push('});');
@@ -114,7 +112,7 @@ export function renderBundledAccountProviderDeclarationsTs(pluginPackages: reado
   for (const entry of pluginPackages) {
     for (const definition of entry.manifest.contributes.providers ?? []) {
       const contributionKey = `${entry.pluginId}/${definition.id}`;
-      lines.push(`    ${renderTsStringLiteral(contributionKey)}: ${JSON.stringify({ contributionKey, definition, provenance: 'first_party' })},`);
+      lines.push(`    ${renderTsStringLiteral(contributionKey)}: ${renderCompactJsonLiteral({ contributionKey, definition, provenance: 'first_party' })},`);
     }
   }
   lines.push('});');
@@ -127,7 +125,7 @@ export function renderBundledAccountConnectedServiceDeclarationsTs(pluginPackage
   for (const entry of pluginPackages) {
     for (const descriptor of entry.manifest.contributes.connectedAccountDescriptors ?? []) {
       const service = { pluginId: entry.pluginId, localId: descriptor.id };
-      lines.push(`    ${renderTsStringLiteral(`${service.pluginId}/${service.localId}`)}: ${JSON.stringify({ service, descriptor })},`);
+      lines.push(`    ${renderTsStringLiteral(`${service.pluginId}/${service.localId}`)}: ${renderCompactJsonLiteral({ service, descriptor })},`);
     }
   }
   lines.push('});');

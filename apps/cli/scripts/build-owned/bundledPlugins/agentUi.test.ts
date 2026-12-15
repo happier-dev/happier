@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { ModuleKind, transpileModule } from 'typescript';
-import { ScriptKind, ScriptTarget, createSourceFile, isCallExpression, isIdentifier, isObjectLiteralExpression, isPropertyAssignment, isSatisfiesExpression, isVariableStatement } from 'typescript';
+import { ScriptKind, ScriptTarget, createSourceFile, isCallExpression, isIdentifier, isObjectLiteralExpression, isPropertyAccessExpression, isPropertyAssignment, isSatisfiesExpression, isStringLiteral, isVariableStatement } from 'typescript';
 
 import { renderBundledAgentPresentationTs, renderUiBundledPluginEntriesTs } from './agentUi.ts';
 import { renderRetainedUiBundledPluginEntriesTs } from './retainedUi.ts';
@@ -27,7 +27,7 @@ import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { collectBundledPluginUiTranslations } from '../generateBundledPluginEntries.ts';
 import { assertHostCanExcludeBundledPlugin } from '../../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
 
-function emittedMapKeys(source: string, name: string): string[] {
+function emittedMapEntries(source: string, name: string) {
     const file = createSourceFile('projection.ts', source, ScriptTarget.Latest, true, ScriptKind.TS);
     for (const statement of file.statements) {
         if (!isVariableStatement(statement)) continue;
@@ -38,19 +38,33 @@ function emittedMapKeys(source: string, name: string): string[] {
             const argument = declaration.initializer.arguments[0];
             const object = argument && isSatisfiesExpression(argument) ? argument.expression : argument;
             if (!object || !isObjectLiteralExpression(object)) throw new Error(`Missing ${name} map`);
-            return object.properties.filter(isPropertyAssignment).map((property) => property.name.getText(file).replace(/^['"]|['"]$/gu, ''));
+            return object.properties.filter(isPropertyAssignment).map(property => ({
+                key: property.name.getText(file).replace(/^['"]|['"]$/gu, ''),
+                value: property.initializer.getText(file),
+            }));
         }
     }
     throw new Error(`Missing ${name}`);
 }
 
+function emittedMapKeys(source: string, name: string): string[] {
+    return emittedMapEntries(source, name).map(entry => entry.key);
+}
+
+function emittedDeclaration(source: string, name: string, key: string): Record<string, unknown> {
+    const entry = emittedMapEntries(source, name).find(row => row.key === key);
+    if (!entry) throw new Error(`Missing ${name} declaration for ${key}`);
+    return JSON.parse(entry.value);
+}
+
 describe('bundled Agent exclusion projections', () => {
     it('publishes shared native sandbox support through fresh and retained UI core projections', () => {
+        const escapedRoutingId = `novel'"\\routing-id`;
         const pluginPackages: readonly BundledPluginPackage[] = [
             { agentId: 'claude', manifest: CLAUDE_MANIFEST, descriptor: CLAUDE_UI_DESCRIPTOR },
             { agentId: 'muse', manifest: MUSE_MANIFEST, descriptor: MUSE_UI_DESCRIPTOR },
-            { agentId: 'novel-routing-id', manifest: CLAUDE_MANIFEST,
-                descriptor: { ...CLAUDE_UI_DESCRIPTOR, agentId: 'novel-routing-id' } },
+            { agentId: escapedRoutingId, manifest: CLAUDE_MANIFEST,
+                descriptor: { ...CLAUDE_UI_DESCRIPTOR, agentId: escapedRoutingId } },
         ].map(({ agentId, manifest, descriptor }) => {
             // Retained declaration bytes can predate the shared runtime fact.
             const admitted = ingestPluginManifestV2({ ...manifest, contributes: { ...manifest.contributes,
@@ -64,7 +78,7 @@ describe('bundled Agent exclusion projections', () => {
                 packageName: `@happier-dev/plugins-${agentId}`, packageVersion: '0.0.0',
                 agentId, manifest: admitted.manifest, agentUiDescriptor: descriptor };
         });
-        const nativeSandbox = (source: string, coreName: string): unknown => {
+        const nativeSandbox = (source: string, coreName: string, agentId: string): unknown => {
             const file = createSourceFile('projection.ts', source, ScriptTarget.Latest, true, ScriptKind.TS);
             for (const statement of file.statements) {
                 if (!isVariableStatement(statement)) continue;
@@ -73,14 +87,19 @@ describe('bundled Agent exclusion projections', () => {
                     if (!declaration.initializer || !isObjectLiteralExpression(declaration.initializer)) throw new Error(`Missing ${coreName}`);
                     const property = declaration.initializer.properties.filter(isPropertyAssignment)
                         .find(entry => entry.name.getText(file) === 'nativeSandbox');
-                    if (!property) return undefined;
+                    const expression = property?.initializer;
+                    if (!expression || !isPropertyAccessExpression(expression) || !isCallExpression(expression.expression)) {
+                        throw new Error(`Missing shared native sandbox lookup in ${coreName}`);
+                    }
+                    const [argument] = expression.expression.arguments;
+                    expect(argument && isStringLiteral(argument) ? argument.text : undefined).toBe(agentId);
                     const exports: Record<string, unknown> = {};
                     const imports = file.statements.filter(statement => statement.getText(file).startsWith('import {')
                         && statement.getText(file).includes("'@happier-dev/agents'"));
                     // Resolve the emitted binding to the real shared owner; no capability decisions are stubbed.
                     runInNewContext(transpileModule([
                         ...imports.map(entry => entry.getText(file)),
-                        `export const nativeSandbox = ${property.initializer.getText(file)};`,
+                        `export const nativeSandbox = ${expression.getText(file)};`,
                     ].join('\n'), { compilerOptions: { module: ModuleKind.CommonJS } }).outputText, {
                         exports, require: () => sharedAgents,
                     });
@@ -91,18 +110,19 @@ describe('bundled Agent exclusion projections', () => {
         };
         const fresh = renderUiBundledPluginEntriesTs({ packageNames: [], pluginPackages });
         expect(sharedAgents.getAgentCore('claude').nativeSandbox).toEqual({ off: true });
-        expect(sharedAgents.getAgentCore('novel-routing-id')).toBeNull();
-        const cases = [['claude', 'CLAUDE_CORE'], ['muse', 'MUSE_CORE'], ['novel-routing-id', 'NOVEL_ROUTING_ID_CORE']] as const;
+        expect(sharedAgents.getAgentCore(escapedRoutingId)).toBeNull();
+        const cases = [['claude', 'CLAUDE_CORE'], ['muse', 'MUSE_CORE'], [escapedRoutingId, 'NOVEL_ROUTING_ID_CORE']] as const;
         for (const [agentId, coreName] of cases) {
-            expect(nativeSandbox(fresh, coreName)).toEqual(sharedAgents.getAgentCore(agentId)?.nativeSandbox);
+            expect(nativeSandbox(fresh, coreName, agentId)).toEqual(sharedAgents.getAgentCore(agentId)?.nativeSandbox);
         }
+        expect(renderRetainedUiBundledPluginEntriesTs(fresh, pluginPackages, 'projection.ts')).toBe(fresh);
         // Before this projection existed, published CORE constants had neither field nor getter import.
         const legacy = fresh.replace(/\s+nativeSandbox: [\s\S]*?,(?=\n    displayNameKey:)/gu, '')
             .replace('getAgentCore as getSharedAgentCore, ', '');
         const retained = renderRetainedUiBundledPluginEntriesTs(legacy, pluginPackages, 'projection.ts');
-        expect(renderRetainedUiBundledPluginEntriesTs(retained, pluginPackages, 'projection.ts')).toBe(retained);
+        expect(retained).toBe(fresh);
         for (const [agentId, coreName] of cases) {
-            expect(nativeSandbox(retained, coreName)).toEqual(sharedAgents.getAgentCore(agentId)?.nativeSandbox);
+            expect(nativeSandbox(retained, coreName, agentId)).toEqual(sharedAgents.getAgentCore(agentId)?.nativeSandbox);
         }
     });
 
@@ -194,12 +214,17 @@ describe('bundled Agent exclusion projections', () => {
                 renderBundledUiDeclarationImportsTs(),
                 renderBundledAgentDeclarationTypeTs(),
                 renderBundledAgentDeclarationsTs(pluginPackages),
+                "type AccountSetting = NonNullable<typeof BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude>['accountSettings'][number];",
+                '// @ts-expect-error A number is not a settings contribution.',
+                'const invalidSetting: AccountSetting = 42;',
             ].join('\n'));
             const configPath = join(fixtureDir, 'tsconfig.json');
             writeFileSync(configPath, JSON.stringify({
                 compilerOptions: {
                     strict: true, noEmit: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler',
                     skipLibCheck: true, types: ['node'], typeRoots: [join(repoRoot, 'node_modules/@types')],
+                    // This scratch consumer has no published workspace declarations.
+                    disableSourceOfProjectReferenceRedirect: true, resolveJsonModule: true,
                 },
                 files: [fixturePath],
             }));
@@ -241,7 +266,9 @@ describe('bundled Agent exclusion projections', () => {
         const ui = renderUiBundledPluginEntriesTs({ packageNames: [], pluginPackages });
         expect(emittedMapKeys(ui, 'BUNDLED_MACHINE_PROVISIONER_DECLARATIONS')).toEqual(
             parsed.manifest.contributes.machineProvisioners!.map(descriptor => `${parsed.manifest.id}/${descriptor.id}`));
-        expect(ui).toContain(`"descriptor":${JSON.stringify(parsed.manifest.contributes.machineProvisioners![0])}`);
+        const provisioner = parsed.manifest.contributes.machineProvisioners![0]!;
+        expect(emittedDeclaration(ui, 'BUNDLED_MACHINE_PROVISIONER_DECLARATIONS',
+            `${parsed.manifest.id}/${provisioner.id}`).descriptor).toEqual(provisioner);
         expect(ui).not.toContain('from "@happier-dev/plugins-machine-boat');
         const declaration = createSourceFile('projection.ts', ui, ScriptTarget.Latest, true, ScriptKind.TS).statements
             .find(statement => isVariableStatement(statement) && statement.declarationList.declarations
@@ -284,8 +311,9 @@ describe('bundled Agent exclusion projections', () => {
         }];
         const ui = renderUiBundledPluginEntriesTs({ packageNames: pluginPackages.map(entry => entry.packageName), pluginPackages });
         expect(emittedMapKeys(ui, 'BUNDLED_CANONICAL_AGENT_DECLARATIONS')).toEqual(['qwen']);
-        expect(ui).toContain('"identity":{"pluginId":"happier.agent.qwen","localId":"native-qwen"}');
-        expect(ui).toContain('"acpRegistryIds":["qwen-code"]');
+        const declaration = emittedDeclaration(ui, 'BUNDLED_CANONICAL_AGENT_DECLARATIONS', 'qwen');
+        expect(declaration.identity).toEqual({ pluginId: 'happier.agent.qwen', localId: 'native-qwen' });
+        expect(declaration.acpRegistryIds).toEqual(['qwen-code']);
     });
 
     it('publishes Provider definitions and Agent requirements as admitted data without executable adapters', () => {
@@ -307,13 +335,16 @@ describe('bundled Agent exclusion projections', () => {
             connectedAccountDescriptors: connected.manifest.contributes.connectedAccountDescriptors,
         } };
         const pluginPackages: readonly BundledPluginPackage[] = [{ pluginPackageId: 'qwen', pluginId: manifest.id,
-            packageName: '@happier-dev/plugins-qwen', packageVersion: '0.0.0', agentId: 'qwen', manifest }];
+            packageName: '@happier-dev/plugins-qwen', packageVersion: '0.0.0', agentId: 'qwen', manifest,
+            agentUiDescriptor: QWEN_UI_DESCRIPTOR }];
         const ui = renderUiBundledPluginEntriesTs({ packageNames: [], pluginPackages });
         expect(emittedMapKeys(ui, 'BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS')).toEqual([
             `${manifest.id}/${manifest.contributes.providers![0]!.id}`,
         ]);
-        expect(ui).toContain(`"providerRequirements":${JSON.stringify(requirements)}`);
-        expect(ui).toContain(`"definition":${JSON.stringify(manifest.contributes.providers![0])}`);
+        expect(emittedDeclaration(ui, 'BUNDLED_CANONICAL_AGENT_DECLARATIONS', 'qwen').providerRequirements).toEqual(requirements);
+        const provider = manifest.contributes.providers![0]!;
+        expect(emittedDeclaration(ui, 'BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS',
+            `${manifest.id}/${provider.id}`).definition).toEqual(provider);
         expect(ui).not.toContain('"adapterVersion"');
         expect(emittedMapKeys(ui, 'BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS')).toEqual(
             manifest.contributes.connectedAccountDescriptors!.map(descriptor => `${manifest.id}/${descriptor.id}`));

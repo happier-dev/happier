@@ -3162,21 +3162,32 @@ async function collectBundledPluginPackages(
   });
 }
 
+// Only retained publications use the last published routing catalog. Full and
+// compiler-input generation must derive their own facts without this dependency.
+async function loadPublishedAgentRoutingId() {
+  const { resolveBundledAgentIdFromContributionIdentity } = await importCanonicalWorkspaceModule(
+    '@happier-dev/agents', 'runtime/identity/routing',
+  ) as typeof import('@happier-dev/agents/runtime/identity/routing');
+  return (pluginId: string, localId: string) =>
+    resolveBundledAgentIdFromContributionIdentity({ pluginId, localId }) ?? localId;
+}
+
 /**
  * The aggregate publisher intentionally treats a plugin's serialized manifest
  * and package metadata as its input boundary. It never imports a plugin's
  * authored TypeScript merely to re-check a final artifact graph.
  */
-function readSerializedBundledPluginPackages(
+export async function readSerializedBundledPluginPackages(
   repoRoot: string,
   bundledPluginPackageNames: readonly string[],
   dependencies: Readonly<{ protocol: BundledPluginManifestParser }>,
-): Readonly<{
+): Promise<Readonly<{
   pluginPackages: readonly BundledPluginPackage[];
   failures: readonly BundledPluginPackageFailure[];
-}> {
+}>> {
   const pluginsRoot = resolve(repoRoot, 'packages', 'plugins');
   if (!existsSync(pluginsRoot)) return Object.freeze({ pluginPackages: [], failures: [] });
+  const publishedAgentId = await loadPublishedAgentRoutingId();
 
   const out: BundledPluginPackage[] = [];
   const failures: BundledPluginPackageFailure[] = [];
@@ -3213,7 +3224,7 @@ function readSerializedBundledPluginPackages(
         'agents',
         pluginPackageId,
       );
-      agentId ??= contributionAgentId;
+      agentId ??= publishedAgentId(manifest.id, contributionAgentId);
     }
 
     entry = Object.freeze({
@@ -3260,7 +3271,7 @@ function assertUniqueBundledPluginIdentities(pluginPackages: readonly BundledPlu
 }
 
 /** Read the last admitted catalog, without reopening foreign source or package artifacts. */
-async function readPublishedBundledPluginPackages(
+export async function readPublishedBundledPluginPackages(
   repoRoot: string,
   selectedPackageNames: ReadonlySet<string>,
   bundledPluginPackageNames: readonly string[],
@@ -3277,6 +3288,7 @@ async function readPublishedBundledPluginPackages(
   const metadata = metadataModule.BUNDLED_FIRST_PARTY_PLUGIN_METADATA;
   if (!Array.isArray(metadata)) throw new Error(`Missing published bundled plugin metadata: ${metadataPath}`);
   const currentPackageNames = new Set(bundledPluginPackageNames);
+  const publishedAgentId = await loadPublishedAgentRoutingId();
   return metadata.flatMap((value): BundledPluginPackage[] => {
     const row = readRequiredRecord(value, metadataPath);
     const packageName = readRequiredString(row, 'packageName', metadataPath);
@@ -3290,7 +3302,7 @@ async function readPublishedBundledPluginPackages(
     if (manifest.id !== pluginId) throw new Error(`Published bundled plugin identity mismatch: ${manifestPath}`);
     return [{ pluginPackageId, pluginId, packageName,
       packageVersion: readRequiredString(row, 'packageVersion', metadataPath), manifest,
-      ...(typeof row.agentId === 'string' ? { agentId: row.agentId } : {}),
+      ...(typeof row.agentId === 'string' ? { agentId: publishedAgentId(pluginId, row.agentId) } : {}),
     }];
   });
 }
@@ -3776,7 +3788,7 @@ export async function publishBundledPluginSemanticProjection(
     requireManifestSource: options.mode !== 'write',
   });
   const serialized = sourceResult
-    ?? readSerializedBundledPluginPackages(options.rootDir, bundledPluginPackageNames, dependencies);
+    ?? await readSerializedBundledPluginPackages(options.rootDir, bundledPluginPackageNames, dependencies);
   // Invalid declarations cannot supply complete membership. Optional runtime
   // preparation failures remain separate from this semantic input validation.
   if (serialized.failures.length > 0) throwBundledPluginPackageFailures(serialized.failures);

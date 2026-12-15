@@ -73,6 +73,10 @@ export function toAgentConstPrefix(agentId: string): string {
     .toUpperCase();
 }
 
+export function renderAgentNativeSandboxExpression(agentId: string): string {
+  return `getSharedAgentCore(${renderTsStringLiteral(agentId)})?.nativeSandbox`;
+}
+
 function renderAgentLogoSvgXmlExpression(svgIconKey: string | null): string {
   if (!svgIconKey) return 'null';
   if (/^[A-Za-z_$][\w$]*$/.test(svgIconKey)) {
@@ -216,13 +220,13 @@ function createDescriptorAgentUiProjectionSource(
   descriptor: AgentUiDescriptor,
 ): DescriptorAgentUiProjectionSource {
   const constPrefix = toAgentConstPrefix(descriptor.agentId);
-  const permissionModeMapping = readPermissionModeMapping(pluginPackage, descriptor.agentId);
+  const permissionModeMapping = readPermissionModeMapping(pluginPackage);
   return {
     agentId: descriptor.agentId,
     coreConst: `${constPrefix}_CORE`,
     uiConst: `${constPrefix}_UI`,
     descriptor,
-    providerOwnedEnvironmentKeys: readProviderOwnedEnvironmentKeys(pluginPackage, descriptor.agentId),
+    providerOwnedEnvironmentKeys: readProviderOwnedEnvironmentKeys(pluginPackage),
     ...(permissionModeMapping === undefined ? {} : { permissionModeMapping }),
   };
 }
@@ -234,7 +238,7 @@ function renderDescriptorGeneratedUiProjectionLines(source: DescriptorAgentUiPro
   const lines: string[] = [];
   lines.push(`const ${source.coreConst}: AgentCoreConfig = {`);
   lines.push(`    id: ${agentId},`);
-  lines.push(`    nativeSandbox: getSharedAgentCore(${agentId})?.nativeSandbox,`);
+  lines.push(`    nativeSandbox: ${renderAgentNativeSandboxExpression(descriptor.agentId)},`);
   lines.push(`    displayNameKey: ${renderTsStringLiteral(descriptor.display.nameKey)},`);
   lines.push(`    subtitleKey: ${renderTsStringLiteral(descriptor.display.subtitleKey)},`);
   lines.push(`    permissionModeI18nPrefix: ${renderTsStringLiteral(descriptor.display.permissionModeI18nPrefix)},`);

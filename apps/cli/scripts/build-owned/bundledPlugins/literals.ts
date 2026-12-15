@@ -1,6 +1,7 @@
 /** Pure projection rendering; filesystem, preparation and publication stay in the generator. */
 import type {
   JsonObject,
+  JsonPrimitive,
   JsonValue,
   PluginManifestJson,
 } from './projectionFacts.ts';
@@ -13,16 +14,18 @@ export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function deepSortJson(value: JsonValue): JsonValue {
+type JsonLiteralInput = JsonPrimitive | undefined | readonly JsonLiteralInput[] | Readonly<Record<string, JsonLiteralInput>>;
+
+function deepSortJson(value: JsonLiteralInput): JsonLiteralInput {
   if (Array.isArray(value)) {
-    return value.map((entry) => deepSortJson(entry)) as JsonValue;
+    return value.map(deepSortJson);
   }
   if (value === null || typeof value !== 'object') return value;
 
-  const entries = Object.entries(value).sort(([a], [b]) => a.localeCompare(b));
-  const out: Record<string, JsonValue> = {};
-  for (const [k, v] of entries) {
-    out[k] = deepSortJson(v);
+  const entries = Object.entries<JsonLiteralInput>(value).sort(([a], [b]) => a.localeCompare(b));
+  const out: Record<string, JsonLiteralInput> = {};
+  for (const [key, member] of entries) {
+    out[key] = deepSortJson(member);
   }
   return out;
 }
@@ -37,7 +40,7 @@ export function renderJsonLiteral(value: JsonValue, indent = 2): string {
  * manifest inflated this one projection from 1,208 to more than 169,000 lines
  * without changing the serialized data or its ingestion owner.
  */
-export function renderCompactJsonLiteral(value: JsonValue): string {
+export function renderCompactJsonLiteral(value: JsonLiteralInput): string {
   return JSON.stringify(deepSortJson(value)) ?? 'null';
 }
 
