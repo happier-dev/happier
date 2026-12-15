@@ -1688,14 +1688,14 @@ async function observedCpuRequests(root, workerCounts, history = {}) {
   return requests;
 }
 
-async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readSlotWorkingSetKiB = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
+async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
   // Unix socket metadata needs a short pathname, independent of the command's
   // potentially deep workspace/custody TMPDIR. This remains a private root.
   const root = await mkdtemp(join(scratchParent, 'happier-broker-test-'));
   const sampleResources = ({ slots }) => readAdmissionMemorySample({ slots,
     readMemory, readProcesses });
   const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources,
-    readCpuCapacity: () => cpuCores, readCpuPressure, readSlotWorkingSetKiB, readSlotCpuUsageUsec,
+    readCpuCapacity: () => cpuCores, readCpuPressure, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
     ...(admitDisk ? { admitDisk } : {}), ...(checkDisk ? { checkDisk } : {}) });
   await broker.start();
   t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
@@ -2235,6 +2235,8 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   assert.equal(snapshot.head.minimumFloorKiB, 80);
   assert.ok(snapshot.head.ageMs >= 5000);
   assert.equal(snapshot.head.reservationKiB, 80);
+  assert.deepEqual(snapshot.headWait, { className: 'compilation', check: 'slice', requiredKiB: 80,
+    availableKiB: 60, blockingSlot: { slotId: held.admitted.slotId, phase: 'running' } });
   assert.equal(snapshot.waitingByClassAndFloor.reduce((n, bucket) => n + bucket.count, 0), 4);
   assert.deepEqual(snapshot.waitingByClassAndFloor.find(bucket => bucket.className === 'compilation'), {
     className: 'compilation', floorKiB: 90, minimumFloorKiB: 80,
@@ -2247,10 +2249,19 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   await held.release();
 });
 
+test('a head outside achievable host memory still reports its host threshold and available memory', linux, async t => {
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 50, totalMemoryKiB: 100,
+    hostAvailableMemoryKiB: 38, hostTotalMemoryKiB: 100 }) });
+  await acquire(root, 20, t, { className: 'compilation', autoHostMemoryFloorKiB: 43 });
+  const snapshot = await requestAdmissionSample(root);
+  assert.equal(snapshot.head, null);
+  assert.deepEqual(snapshot.headWait, { className: 'compilation', check: 'host-floor', requiredKiB: 43, availableKiB: 38 });
+});
+
 test('completed slots retain sampled RSS peaks by class without extra process walks or status disclosure', linux, async t => {
   let rssKiB = 17;
   let reads = 0;
-  const { root, broker } = await fixture(t, { readProcesses: () => {
+  const { root, broker } = await fixture(t, { readSlotMemoryPeakBytes: pid => pid === process.pid ? 67 * 1024 : null, readProcesses: () => {
     reads += 1;
     return new Map([[process.pid, { pid: process.pid, parentPid: 1, rssKiB, pssKiB: 3 }]]);
   } });
@@ -2269,17 +2280,19 @@ test('completed slots retain sampled RSS peaks by class without extra process wa
     });
     t.after(() => watcher.close());
   });
+  await held.report({ kind: 'slot-completed', status: 137 });
   await held.release();
   await recorded;
   const rows = (await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].className, 'source-bundle');
   assert.equal(rows[0].peakRssKiB, 41);
+  assert.equal(rows[0].cgroupMemoryPeakBytes, 67 * 1024);
   assert.equal(rows[0].samples, 2);
   assert.equal(rows[0].method, 'broker-event-sampled-tree-rss');
   assert.ok(rows[0].maxGapMs >= 0);
   assert.ok(reads <= before + 1, 'completion reuses samples; only the existing release observation may walk processes');
-  assert.deepEqual(Object.keys(rows[0]).sort(), ['className', 'completedAt', 'floorKiB', 'maxGapMs', 'method', 'peakRssKiB', 'samples'].sort());
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['cgroupMemoryPeakBytes', 'className', 'completedAt', 'floorKiB', 'maxGapMs', 'method', 'peakRssKiB', 'samples'].sort());
 });
 
 test('identity keys on component and entry, never the argument list; unrecorded identities use typical related history', linux, async t => {
@@ -4321,6 +4334,10 @@ test('focused validation reserves disk scratch until its slot releases', linux, 
   const held = await requestAdmissionSample(root);
   assert.equal(held.activeCount, 1, 'there is room for only one validation scratch reservation');
   assert.equal(held.waitingCount, 1);
+  assert.equal(held.headWait.check, 'disk');
+  assert.ok(held.headWait.requiredBytes > held.headWait.availableBytes);
+  assert.deepEqual(held.headWait.blockingSlot, { slotId: first.admitted.slotId, phase: 'running' });
+  assert.equal(held.headWait.device, undefined);
   await first.release();
   await (await second.admit()).release();
 });

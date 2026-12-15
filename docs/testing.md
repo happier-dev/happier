@@ -799,6 +799,13 @@ remain after the compiler exits and the head starts. The broker keeps every
 other live grant charged at its envelope and checks the jobs slice, physical host floor,
 and CPU budget. Outside memory growth can consume that surplus. The same
 memory pressure gate and per-scope limits still apply.
+Broker status exposes `headWait` with the capacity check and its observed
+threshold. It identifies a blocking slot and its lifecycle phase when that
+slot alone accounts for the shortfall. `completed-slot-memory.jsonl` records
+the job cgroup's lifetime `memory.peak` as `cgroupMemoryPeakBytes`, including
+on failed completion when the scope is still readable. An unavailable peak
+is `null`. Existing sampled RSS and working-set fields keep their own units
+and sampling semantics.
 Shared source bundle workers release their own slots after all requested graphs
 are emitted and probed. Payload sharing and publication continue under the
 producer and fingerprint leases. An inherited slot stays with its admitting job.

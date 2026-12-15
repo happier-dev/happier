@@ -73,23 +73,27 @@ async function createSocketAdmissionFixture(t, totalSlots = 3) {
   const floorKiB = resolveHeavyweightMemoryFloorKiB('validation');
   let availableMemoryKiB = floorKiB * totalSlots;
   let physicalReads = 0;
-  const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: join(native.admissionRoot, 'old-admission.lock'), sampleResources: ({ slots }) => readAdmissionMemorySample({ slots,
+  const waiterReads = [];
+  const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: join(native.admissionRoot, 'old-admission.lock'), sampleResources: ({ slots, waiters }) => readAdmissionMemorySample({ slots, waiters,
     // OS memory and process observations are the only substituted boundary.
     readMemory: () => { physicalReads++; return { availableMemoryKiB, totalMemoryKiB: floorKiB * totalSlots }; },
     readProcesses: () => new Map(),
+    readWaitingResidentKiB: pid => { waiterReads.push(pid); return 0; },
+    readJobScope: () => undefined,
+    inJobsSlice: () => false,
   }) });
   await broker.start();
   t.after(() => broker.close());
   const clients = [];
   t.after(async () => { for (const client of clients) await client.release(); });
-  const acquire = (floor = floorKiB) => {
+  const acquire = (floor = floorKiB, pid = process.pid) => {
     const socket = createConnection(brokerAddress(native.admissionRoot));
     socket.on('error', () => {});
     const lines = createInterface({ input: socket });
     const messages = lines[Symbol.asyncIterator]();
     const peers = new Set();
     let witness;
-    socket.write(JSON.stringify({ kind: 'acquire', className: 'validation', floorKiB: floor, pid: process.pid,
+    socket.write(JSON.stringify({ kind: 'acquire', className: 'validation', floorKiB: floor, pid,
       repoDir: `${fixture.root}/native-owner`, cacheBaseDir: fixture.root, locks: [], env: buildNativeAdmissionFixtureEnv() }) + '\n');
     const admitted = (async () => {
       let reserved;
@@ -118,7 +122,7 @@ async function createSocketAdmissionFixture(t, totalSlots = 3) {
     return client;
   };
   return { ...fixture, ...native, broker, floorKiB, acquire,
-    physicalReads: () => physicalReads, setAvailable: value => { availableMemoryKiB = value; } };
+    physicalReads: () => physicalReads, waiterReads, setAvailable: value => { availableMemoryKiB = value; } };
 }
 
 test('broker shares capacity samples across queued arrivals, releases and recovery ticks at the observed scale', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
@@ -128,16 +132,20 @@ test('broker shares capacity samples across queued arrivals, releases and recove
   const holder = fixture.acquire(3 * fixture.floorKiB);
   assert.equal((await holder.admitted).kind, 'admitted');
   // LOAD-AUDIT E1 observed 273 waiters on nl3. Keep that actual queue scale.
-  const waiters = Array.from({ length: 273 }, () => fixture.acquire());
+  const waitingPids = Array.from({ length: 273 }, (_, index) => 100_000 + index);
+  const waiters = waitingPids.map(pid => fixture.acquire(fixture.floorKiB, pid));
   while (fixture.broker.status().waitingCount !== waiters.length) await new Promise(setImmediate);
   assert.equal(fixture.physicalReads(), 3, 'startup, holder and first waiting demand each sample once; queued arrivals share capacity');
   const before = fixture.physicalReads();
+  const beforeWaiterReads = fixture.waiterReads.length;
   t.mock.timers.tick(100);
   await new Promise(setImmediate);
   assert.equal(fixture.physicalReads(), before, 'queued demand performs no walks between recovery ticks');
   t.mock.timers.tick(DEFAULT_FILE_CHANGE_CATCH_UP_MS);
   while (fixture.broker.status().sampleCount === before) await new Promise(setImmediate);
   assert.equal(fixture.physicalReads(), before + 1, 'one shared recovery tick samples once for all 273 waiters');
+  assert.deepEqual(fixture.waiterReads.slice(beforeWaiterReads).sort((a, b) => a - b), waitingPids,
+    'each distinct uncovered waiter contributes one PSS read to this catch-up');
   await holder.release();
   assert.equal((await waiters[0].admitted).kind, 'admitted', 'closing the holder pushes the oldest fitting request forward');
   assert.equal(fixture.physicalReads(), before + 2, 'one release performs exactly one new sample');

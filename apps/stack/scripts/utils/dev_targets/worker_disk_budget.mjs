@@ -178,9 +178,14 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   const filesystems = [...observations.values()].map(fs => ({ ...fs, fitsWithoutReservations: fits(fs, 0) }));
   const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
   const fitsAlone = filesystems.every(fs => fs.fitsWithoutReservations);
-  const admitted = fitsAlone && (requiredAdditionalBytes === 0 || filesystems.every(fs => fits(fs, reservations.get(fs.device) ?? 0)));
+  const blockingFilesystem = fitsAlone && requiredAdditionalBytes > 0
+    ? filesystems.find(fs => !fits(fs, reservations.get(fs.device) ?? 0)) : undefined;
+  const admitted = fitsAlone && !blockingFilesystem;
   return { admitted, waitingForReservations: fitsAlone && !admitted, commandClass, filesystems,
     requiredAdditionalBytes,
+    ...(blockingFilesystem ? { reservedCapacity: { device: blockingFilesystem.device,
+      requiredBytes: minimumFreeBytes + requiredAdditionalBytes,
+      availableBytes: Math.max(0, blockingFilesystem.availableBytes - (reservations.get(blockingFilesystem.device) ?? 0)) } } : {}),
     ...(belowFloor ? { code: 'WORKER_DISK_FLOOR_NOT_MET', minimumFreeBytes } : {}),
     reason: admitted ? 'ready'
     : fitsAlone ? 'worker disk headroom reserved by live grants'
