@@ -3639,6 +3639,36 @@ test('base attribution falls back on a disconnected transport and reports a work
   assert.equal(logs.filter(line => line.includes('worker nl3 returned no rows')).length, 1);
 });
 
+test('a worker admission refusal survives a missing typecheck row envelope', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const project = 'packages/leaf';
+  const sha = await commit(`${project}/src/index.ts`, 'export const value = 42;');
+  const tree = execFileSync('git', ['rev-parse', `${sha}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
+  const refusal = '[preferred-execution] heavyweight admission refused (HSTACK_DISK_UNAVAILABLE: EIO)';
+  const transport = {
+    ssh: alias => ({ alias, config: '/dev/null', cliHomeDir: '/tmp/happier-test' }),
+    listRefs: () => '',
+    push: () => ({ status: 0 }),
+    dispatch: (worker, args, ssh) => runGitTypecheckWorker({ ssh, args, worker,
+      remoteRepo: 'repo.git', controllerTree: tree, entry: 'scripts/workspaces/commitPackageTypecheck.mjs', cwd: repo, env: {}, log: () => {},
+      spawnWorker: () => {
+        const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+        queueMicrotask(() => {
+          child.stderr.end(`${refusal}\n`);
+          child.stdout.end();
+          child.emit('close', 75, null);
+        });
+        return child;
+      } }),
+  };
+  const remote = workerTreeRows({ repo, state, env: {}, workers: ['nl1'], lane: 'attribution', transport, log: () => {} });
+  const rows = await remote(tree, [project], 'base');
+  assert.equal(rows.failures.get(project), 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal(rows.failureDetails.get(project), refusal);
+});
+
 test('an excluded fallback worker is never contacted for Git preparation', { skip: process.platform === 'win32' }, async t => {
   const { repo, commit } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');

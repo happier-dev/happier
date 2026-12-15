@@ -2250,27 +2250,29 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     const release = () => child.stdin.end();
     signal?.addEventListener('abort', release, { once: true });
     let diagnostic;
+    let refusal;
+    const observeRefusal = line => {
+      const detail = line.trim().replace(/^Error: /u, '');
+      const code = detail.startsWith(`${COMMIT_GATE_DISK_LOW}:`) ? COMMIT_GATE_DISK_LOW
+        : /^\[preferred-execution\] heavyweight admission refused \((HSTACK_[A-Z0-9_]+)(?=[:)])/u.exec(detail)?.[1]
+          ?? (/^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
+      if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
+      if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:'))) {
+        diagnostic ??= redactFailureDiagnostic(detail, env);
+      }
+    };
     const finishProgress = workerRows
       ? watchGitWorkerTransport(child, { label: `worker ${worker} ${scope}`, log,
         onDiagnostic: line => {
+          observeRefusal(line);
           if (/^(?:\w*Error(?: \[[^\]]+\])?|fatal): /u.test(line)) {
             diagnostic ??= redactFailureDiagnostic(line, env);
           }
         } })
       : undefined;
-    let refusal;
     if (capturesRefusal) {
       child.stderr.on('data', chunk => process.stderr.write(chunk));
-      createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', line => {
-        const detail = line.trim().replace(/^Error: /u, '');
-        const code = detail.startsWith(`${COMMIT_GATE_DISK_LOW}:`) ? COMMIT_GATE_DISK_LOW
-          : /^\[preferred-execution\] heavyweight admission refused \((HSTACK_[A-Z0-9_]+)(?=[:)])/u.exec(detail)?.[1]
-            ?? (/^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
-        if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
-        if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:'))) {
-          diagnostic ??= redactFailureDiagnostic(detail, env);
-        }
-      });
+      createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', observeRefusal);
     }
     const output = [];
     child.stdout?.setEncoding('utf8').on('data', chunk => output.push(chunk));
@@ -2714,6 +2716,7 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     if (run.failure?.code === WORKER_ROWS_STALLED) return unavailable(WORKER_ROWS_STALLED, run.failure.message);
     const line = rowLine(run);
     if (!line) {
+      if (run.refusal) return unavailable(run.refusal.code, run.refusal.detail);
       const reason = run.failure?.code ?? run.signal ?? run.status ?? 'unknown';
       const cause = run.diagnostic ? `: ${run.diagnostic}` : '';
       log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${reason})${cause}`);
