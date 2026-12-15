@@ -14613,6 +14613,7 @@ const zhHant: ProviderCollectionCopy = {
             needsAccountBody: '連線時選擇',
             needsLocal: '你某台機器上的模型伺服器',
             needsNothing: '無需設定',
+            rowNeeds: { apiKey: 'API 金鑰', apiKeyOptional: '選用 API 金鑰', connectedAccount: '已連線帳戶', localServer: '模型伺服器', nothing: '無需設定' },
             worksWithTitle: '適用於',
             worksWithAgent: '一個代理',
             worksWithUnknown: '選擇模型時檢查',

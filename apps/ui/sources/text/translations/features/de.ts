@@ -14721,6 +14721,7 @@ const de: ProviderCollectionCopy = {
             needsAccountBody: 'Du wählst es beim Verbinden',
             needsLocal: 'Ein Modellserver auf einem deiner Rechner',
             needsNothing: 'Nichts einzurichten',
+            rowNeeds: { apiKey: 'API-Schlüssel', apiKeyOptional: 'Optionaler API-Schlüssel', connectedAccount: 'Verbundenes Konto', localServer: 'Modellserver', nothing: 'Keine Einrichtung' },
             worksWithTitle: 'Funktioniert mit',
             worksWithAgent: 'Ein Agent',
             worksWithUnknown: 'Wird geprüft, wenn du ein Modell wählst',

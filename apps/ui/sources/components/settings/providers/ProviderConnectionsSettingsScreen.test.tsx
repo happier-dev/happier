@@ -598,6 +598,24 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
+    it('gives every catalog provider in Add a line that says what it needs and which agents use it', async () => {
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        const picker = await openProviderPicker(screen);
+        const catalog = picker.config().catalog;
+        const rows = catalog.items.filter((row: { kind: string }) => row.kind === 'contribution') as readonly Readonly<{
+            detail: { auth?: { required: boolean }; worksWith: readonly unknown[] };
+        }>[];
+        expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) {
+            const line = catalog.anatomy.description(row) as string | null;
+            expect(line, catalog.anatomy.title(row)).toBeTruthy();
+            if (row.detail.auth?.required) expect(line).toContain('settingsProvidersCollection.addDetail.rowNeeds.apiKey');
+            if (row.detail.worksWith.length > 0) expect(line).not.toBe('settingsProvidersCollection.addDetail.rowNeeds.apiKey');
+        }
+    });
+
     it('groups found Machine Providers before declared model providers in Add', async () => {
         const query = state.describeReply as { data: { discoveryCandidates: unknown[] } };
         query.data.discoveryCandidates = [{

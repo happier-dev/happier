@@ -14708,6 +14708,7 @@ const it: ProviderCollectionCopy = {
             needsAccountBody: 'Lo scegli quando ti colleghi',
             needsLocal: 'Un server di modelli su una delle tue macchine',
             needsNothing: 'Niente da configurare',
+            rowNeeds: { apiKey: 'Chiave API', apiKeyOptional: 'Chiave API facoltativa', connectedAccount: 'Account collegato', localServer: 'Server di modelli', nothing: 'Nessuna configurazione' },
             worksWithTitle: 'Funziona con',
             worksWithAgent: 'Un agente',
             worksWithUnknown: 'Verificato quando scegli un modello',

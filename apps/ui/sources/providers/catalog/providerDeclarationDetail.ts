@@ -25,7 +25,19 @@ export type ProviderDeclarationDetail = Readonly<{
         websiteUrl?: string;
     }>;
     nextStep?: Readonly<{ kind: 'apiKey' }>;
+    /** What connecting asks for, in the details' order; `nothing` alone when it asks for nothing. */
+    needs: readonly ProviderDeclarationNeed[];
 }>;
+
+export type ProviderDeclarationNeed = 'apiKey' | 'apiKeyOptional' | 'connectedAccount' | 'localServer' | 'nothing';
+
+function projectProviderDeclarationNeeds(definition: AccountProviderDeclarationV1['definition']): readonly ProviderDeclarationNeed[] {
+    const needs: ProviderDeclarationNeed[] = [];
+    if (definition.credential) needs.push(definition.credential.required ? 'apiKey' : 'apiKeyOptional');
+    if (definition.connectedAccounts && definition.connectedAccounts.length > 0) needs.push('connectedAccount');
+    if (definition.kind === 'local') needs.push('localServer');
+    return needs.length > 0 ? needs : ['nothing'];
+}
 
 /** One projection of admitted Provider/Agent declarations; all fit decisions stay in Protocol's resolver. */
 export function projectProviderDeclarationDetail(
@@ -59,6 +71,7 @@ export function projectProviderDeclarationDetail(
         source: { contributionKey: declaration.contributionKey, provenance: declaration.provenance,
             ...(definition.websiteUrl ? { websiteUrl: definition.websiteUrl } : {}) },
         ...(definition.credential?.required ? { nextStep: { kind: 'apiKey' } } : {}),
+        needs: projectProviderDeclarationNeeds(definition),
     };
 }
 

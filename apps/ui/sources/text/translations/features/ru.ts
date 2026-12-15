@@ -14743,6 +14743,7 @@ const ru: ProviderCollectionCopy = {
             needsAccountBody: 'Вы выберете его при подключении',
             needsLocal: 'Сервер моделей на одной из ваших машин',
             needsNothing: 'Ничего настраивать не нужно',
+            rowNeeds: { apiKey: 'Ключ API', apiKeyOptional: 'Ключ API (необязательно)', connectedAccount: 'Подключённый аккаунт', localServer: 'Сервер моделей', nothing: 'Без настройки' },
             worksWithTitle: 'Работает с',
             worksWithAgent: 'Агент',
             worksWithUnknown: 'Проверяется при выборе модели',

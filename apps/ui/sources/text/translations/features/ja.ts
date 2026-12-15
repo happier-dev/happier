@@ -14653,6 +14653,7 @@ const ja: ProviderCollectionCopy = {
             needsAccountBody: '接続時に選びます',
             needsLocal: 'いずれかのマシン上のモデルサーバー',
             needsNothing: '設定は不要です',
+            rowNeeds: { apiKey: 'API キー', apiKeyOptional: 'API キー（任意）', connectedAccount: '接続済みアカウント', localServer: 'モデルサーバー', nothing: '設定不要' },
             worksWithTitle: '対応するエージェント',
             worksWithAgent: 'エージェント',
             worksWithUnknown: 'モデルを選ぶときに確認されます',

@@ -14593,6 +14593,7 @@ const zhHans: ProviderCollectionCopy = {
             needsAccountBody: '连接时选择',
             needsLocal: '你某台机器上的模型服务器',
             needsNothing: '无需设置',
+            rowNeeds: { apiKey: 'API 密钥', apiKeyOptional: '可选 API 密钥', connectedAccount: '已连接账户', localServer: '模型服务器', nothing: '无需设置' },
             worksWithTitle: '适用于',
             worksWithAgent: '一个智能体',
             worksWithUnknown: '选择模型时检查',

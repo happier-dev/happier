@@ -49,6 +49,16 @@ describe('Provider declaration details', () => {
         expect(detail.worksWith).toEqual([]);
     });
 
+    it('projects what connecting needs once, in the order the details draw it', () => {
+        expect(projectProviderDeclarationDetail(sample, agents).needs).toEqual(['apiKey']);
+        const optional = { ...sample, definition: { ...sample.definition,
+            credential: { ...sample.definition.credential!, required: false } } };
+        expect(projectProviderDeclarationDetail(optional, agents).needs).toEqual(['apiKeyOptional']);
+        const { credential: _credential, ...keyless } = sample.definition;
+        expect(projectProviderDeclarationDetail({ ...sample, definition: { ...keyless, kind: 'local' } }, agents).needs).toEqual(['localServer']);
+        expect(projectProviderDeclarationDetail({ ...sample, definition: keyless }, agents).needs).toEqual(['nothing']);
+    });
+
     it('retains the declared credential authority for generic setup and review', () => {
         const authorityDescription = { key: 'credential.scope', fallback: 'This credential can run requests across the account.' };
         const declaration = { ...sample, definition: { ...sample.definition,

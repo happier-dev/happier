@@ -14733,6 +14733,7 @@ const pl: ProviderCollectionCopy = {
             needsAccountBody: 'Wybierasz je przy łączeniu',
             needsLocal: 'Serwer modeli na jednej z Twoich maszyn',
             needsNothing: 'Nic do skonfigurowania',
+            rowNeeds: { apiKey: 'Klucz API', apiKeyOptional: 'Opcjonalny klucz API', connectedAccount: 'Połączone konto', localServer: 'Serwer modeli', nothing: 'Bez konfiguracji' },
             worksWithTitle: 'Działa z',
             worksWithAgent: 'Agent',
             worksWithUnknown: 'Sprawdzane przy wyborze modelu',

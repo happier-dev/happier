@@ -18,7 +18,6 @@ import { t } from '@/text';
 export function ProviderAddDetailSections(
   props: Readonly<{
     name: string;
-    kind: 'frontier' | 'aggregator' | 'cloud' | 'local';
     detail: ProviderDeclarationDetail;
     testID: string;
   }>,
@@ -27,7 +26,7 @@ export function ProviderAddDetailSections(
   const glyph = (name: IconName) => (
     <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
   );
-  const { auth, connectedAccounts, worksWith, models, source } = props.detail;
+  const { auth, worksWith, models, source } = props.detail;
   const keyHost = auth?.keyUrl ? hostOf(auth.keyUrl) : null;
   const modelPresentation = presentProviderDeclarationModels(props.name, models);
 
@@ -37,50 +36,61 @@ export function ProviderAddDetailSections(
         title={t('settingsProvidersCollection.addDetail.needsTitle')}
         testID={`${props.testID}:needs`}
       >
-        {auth ? (
-          <Item
-            title={t(
-              auth.required
-                ? 'settingsProvidersCollection.addDetail.needsApiKey'
-                : 'settingsProvidersCollection.addDetail.needsApiKeyOptional',
-            )}
-            subtitle={
-              keyHost
-                ? t('settingsProvidersCollection.addDetail.needsKeyFrom', {
-                    host: keyHost,
-                  })
-                : t('settingsProvidersCollection.addDetail.needsKeySaved')
-            }
-            icon={glyph('key')}
-            showChevron={false}
-          />
-        ) : null}
-        {connectedAccounts && connectedAccounts.length > 0 ? (
-          <Item
-            title={t('settingsProvidersCollection.addDetail.needsAccount')}
-            subtitle={t(
-              'settingsProvidersCollection.addDetail.needsAccountBody',
-            )}
-            icon={glyph('user-circle')}
-            showChevron={false}
-          />
-        ) : null}
-        {props.kind === 'local' ? (
-          <Item
-            title={t('settingsProvidersCollection.addDetail.needsLocal')}
-            icon={glyph('desktop')}
-            showChevron={false}
-          />
-        ) : null}
-        {!auth &&
-        !(connectedAccounts && connectedAccounts.length > 0) &&
-        props.kind !== 'local' ? (
-          <Item
-            title={t('settingsProvidersCollection.addDetail.needsNothing')}
-            icon={glyph('check-circle')}
-            showChevron={false}
-          />
-        ) : null}
+        {props.detail.needs.map((need) => {
+          switch (need) {
+            case 'apiKey':
+            case 'apiKeyOptional':
+              return (
+                <Item
+                  key={need}
+                  title={t(
+                    need === 'apiKey'
+                      ? 'settingsProvidersCollection.addDetail.needsApiKey'
+                      : 'settingsProvidersCollection.addDetail.needsApiKeyOptional',
+                  )}
+                  subtitle={
+                    keyHost
+                      ? t('settingsProvidersCollection.addDetail.needsKeyFrom', {
+                          host: keyHost,
+                        })
+                      : t('settingsProvidersCollection.addDetail.needsKeySaved')
+                  }
+                  icon={glyph('key')}
+                  showChevron={false}
+                />
+              );
+            case 'connectedAccount':
+              return (
+                <Item
+                  key={need}
+                  title={t('settingsProvidersCollection.addDetail.needsAccount')}
+                  subtitle={t(
+                    'settingsProvidersCollection.addDetail.needsAccountBody',
+                  )}
+                  icon={glyph('user-circle')}
+                  showChevron={false}
+                />
+              );
+            case 'localServer':
+              return (
+                <Item
+                  key={need}
+                  title={t('settingsProvidersCollection.addDetail.needsLocal')}
+                  icon={glyph('desktop')}
+                  showChevron={false}
+                />
+              );
+            case 'nothing':
+              return (
+                <Item
+                  key={need}
+                  title={t('settingsProvidersCollection.addDetail.needsNothing')}
+                  icon={glyph('check-circle')}
+                  showChevron={false}
+                />
+              );
+          }
+        })}
       </ItemGroup>
 
       <ItemGroup

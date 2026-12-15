@@ -14701,6 +14701,7 @@ const ca: ProviderCollectionCopy = {
             needsAccountBody: 'El tries quan connectes',
             needsLocal: 'Un servidor de models en una de les teves màquines',
             needsNothing: 'No cal configurar res',
+            rowNeeds: { apiKey: 'Clau API', apiKeyOptional: 'Clau API opcional', connectedAccount: 'Compte connectat', localServer: 'Servidor de models', nothing: 'Sense configuració' },
             worksWithTitle: 'Funciona amb',
             worksWithAgent: 'Un agent',
             worksWithUnknown: 'Es comprova quan tries un model',

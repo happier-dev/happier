@@ -6,10 +6,11 @@ import { projectAvailableProviderContributionsV1 } from '@happier-dev/protocol/p
 import { CapabilityAddDetailAction, CapabilityAddModalBody, openCapabilityAddModalHost, type CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
+import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { readAccountAgentProviderDeclarations, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
-import { projectProviderDeclarationDetail, type ProviderDeclarationDetail } from '@/providers/catalog/providerDeclarationDetail';
+import { projectProviderDeclarationDetail, type ProviderDeclarationDetail, type ProviderDeclarationNeed } from '@/providers/catalog/providerDeclarationDetail';
 import { Text } from '@/components/ui/text/Text';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { presentDetectedProvider } from '@/providers/connection/detectedProviderPresentation';
@@ -110,9 +111,9 @@ function ProviderAddModal({ params, onClose, ...injected }: CustomModalInjectedP
                 })() : headerFacts(row)} testID={`${TEST_ID}:detail:${row.key}`} />
             <CapabilityAddDetailAction />
             {row.kind === 'contribution'
-                ? <ProviderAddDetailSections name={row.provider.name} kind={row.provider.kind} detail={row.detail} testID={`${TEST_ID}:detail:${row.key}`} />
+                ? <ProviderAddDetailSections name={row.provider.name} detail={row.detail} testID={`${TEST_ID}:detail:${row.key}`} />
                 : row.contribution
-                    ? <ProviderAddDetailSections name={row.contribution.provider.name} kind={row.contribution.provider.kind}
+                    ? <ProviderAddDetailSections name={row.contribution.provider.name}
                         detail={row.contribution.detail} testID={`${TEST_ID}:detail:${row.key}`} /> : null}
             {query.error || query.machineError || foundContinuation.mutation.error || foundContinuation.selectionError
                 ? <ProviderErrorItems size="line" error={foundContinuation.selectionError ?? foundContinuation.mutation.error ?? query.error ?? query.machineError}
@@ -158,12 +159,26 @@ function foundContributionKey(found: ProviderCollectionFoundRow): string {
     return found.kind === 'candidate' ? found.candidate.contributionKey : found.installation.contributionKey;
 }
 
+const ROW_NEED_COPY = {
+    apiKey: 'settingsProvidersCollection.addDetail.rowNeeds.apiKey',
+    connectedAccount: 'settingsProvidersCollection.addDetail.rowNeeds.connectedAccount',
+    localServer: 'settingsProvidersCollection.addDetail.rowNeeds.localServer',
+    apiKeyOptional: 'settingsProvidersCollection.addDetail.rowNeeds.apiKeyOptional',
+    nothing: 'settingsProvidersCollection.addDetail.rowNeeds.nothing',
+} as const satisfies Record<ProviderDeclarationNeed, string>;
+
 function title(row: ProviderAddRow): string { return row.kind === 'contribution' ? row.provider.name : row.found.title; }
 function description(row: ProviderAddRow): string | null {
     if (row.kind === 'found') return row.found.kind === 'candidate'
         ? t('settingsProvidersCollection.foundOnThisMachine')
         : t(row.found.installation.status === 'app_running_server_off' ? 'settingsProviders.local.appRunningServerOff' : 'settingsProviders.local.installedNotRunning');
-    // A catalog row is not a found one, so the local kind's "Runs on this machine" stays off it (found rows say where).
-    return [row.provider.kind === 'frontier' || row.provider.kind === 'local' ? null : t(`settingsProviders.kind.${row.provider.kind}`),
+    // A catalog row says what connecting asks for and which agents use it (lab `m:provider`), from the declaration only;
+    // the kind word moves to the details header. The local kind's "Runs on this machine" stays off: found rows say where.
+    const { needs: declared, worksWith } = row.detail;
+    // The row leads with the need that blocks most: a required key, an account, a server, then an optional key.
+    const lead = (['apiKey', 'connectedAccount', 'localServer', 'apiKeyOptional'] as const).find(need => declared.includes(need)) ?? 'nothing';
+    const needs = t(ROW_NEED_COPY[lead]);
+    const agents = [...new Set(worksWith.map(fit => fit.name ?? t('settingsProvidersCollection.addDetail.worksWithAgent')))];
+    return [needs, agents.length > 0 ? formatAgentNameListFolded(agents, 2) : null,
         row.provider.provenance === 'external' ? t('settingsProviders.compatibility.experimental') : null].filter(Boolean).join(' · ') || null;
 }

@@ -156,6 +156,7 @@ export const en = {
             needsAccountBody: 'You choose it when you connect',
             needsLocal: 'A model server on one of your machines',
             needsNothing: 'Nothing to set up',
+            rowNeeds: { apiKey: 'API key', apiKeyOptional: 'Optional API key', connectedAccount: 'Connected account', localServer: 'Model server', nothing: 'No setup' },
             worksWithTitle: 'Works with',
             worksWithAgent: 'An agent',
             worksWithUnknown: 'Checked when you choose a model',
