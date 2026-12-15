@@ -3346,6 +3346,60 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     );
   }
 
+  it('publishes the retained text result that a detached Agent produces on each input', async () => {
+    const replies = ['Previous reply', 'New reply'];
+    const observed: Promise<unknown>[] = [];
+    let runId: string | undefined;
+    const post = vi.spyOn(daemonControlHttp, 'daemonPost').mockImplementation(async (path, body) => {
+      if (path === '/session-activity-changed' && runId && (body as { executionRunId?: string })?.executionRunId === runId) {
+        observed.push(readRetainedExecutionRunRecord(runId).then(record => ({
+          body, result: record?.state.latestToolResult,
+        })));
+      }
+      return { ok: true };
+    });
+    let replyIndex = 0;
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptRuntime(runtime => {
+        runtime.emitMessage({ type: 'model-output', fullText: replies[replyIndex++]! });
+      }, { resumeSupported: true, providerSessionId: 'native-reply-session' }),
+      sendAcp: async () => {},
+    });
+
+    try {
+      const started = await manager.start({
+        sessionId: null,
+        intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_SECONDARY_BACKEND_ID },
+        instructions: '',
+        permissionMode: 'read_only',
+        retentionPolicy: 'resumable',
+        runClass: 'long_lived',
+        ioMode: 'streaming',
+        bootstrapMode: 'none',
+      });
+      runId = started.runId;
+      for (const [index, result] of replies.entries()) {
+        const inputId = `input-${index}`;
+        await expect(manager.send(runId, { message: `Question ${index}`, localInputId: inputId })).resolves.toMatchObject({ ok: true });
+        await vi.waitFor(async () => {
+          expect((await readRetainedExecutionRunRecord(started.runId))?.state).toMatchObject({
+            status: 'running', latestToolResult: result,
+            inputTurns: { last: { state: 'completed', inputIds: [inputId] } },
+          });
+        });
+        expect(await Promise.all(observed)).toEqual(replies.slice(0, index + 1).map(reply => ({
+          body: { sessionId: null, executionRunId: started.runId }, result: reply,
+        })));
+      }
+    } finally {
+      post.mockRestore();
+      await manager.dispose();
+    }
+  });
+
   it('keeps detached retained Runs run-rooted even when the manager owns a parent Session host', async () => {
     const seen: TestRuntimeFactoryInput[] = [];
     const sessionInteractionHost = {
