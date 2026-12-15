@@ -14,7 +14,7 @@ import { createCliActionDeps } from './createCliActionDeps';
 
 it('reaches the Store version transport through canonical CLI dependencies and preserves its refusal', async () => {
   const deps = createCliActionDeps({ token: 'fixture', credentials: { token: 'fixture', encryption: null },
-    sessionId: 'session', serverId: 'home', mode: 'plain', ctx: null,
+    sessionId: 'session', serverId: 'home', serverHttpBaseUrl: 'https://store-cli-home.invalid', mode: 'plain', ctx: null,
     // Authenticated feature snapshot is the host environment boundary, not a feature-decision mock.
     resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
       features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true }, automations: { enabled: true } }, capabilities: {} }) }),

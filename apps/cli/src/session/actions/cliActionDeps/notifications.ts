@@ -6,7 +6,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -235,7 +235,7 @@ function createCliNotificationActionDepsForHost(
       } else if (input.open?.kind === 'workflow_run') {
         if (!workflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         const visible = await workflowAction({ actionId: 'workflow.run.get', input: { runId: input.open.runId, includeUsage: false }, context });
-        if ('errorCode' in visible && visible.ok === false) return visible;
+        if (isActionExecuteFailure(visible)) return visible;
       }
       context.signal?.throwIfAborted();
       try {
