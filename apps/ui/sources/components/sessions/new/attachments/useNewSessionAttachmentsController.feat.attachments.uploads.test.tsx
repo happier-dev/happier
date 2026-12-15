@@ -1307,6 +1307,49 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(remounted.getCurrent().drafts).toHaveLength(0);
     });
 
+    it('names the Session from a first-line TITLE and follows up with only the body when attachments defer the first turn', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn();
+        uploadAttachmentDraftsToSessionSpy.mockResolvedValue({
+            success: true,
+            path: '.happier/uploads/note.txt', sizeBytes: 12, sha256: 'a'.repeat(64),
+            attachmentHandle: { v: 1, sessionId: 'session-1', id: 'issued-note' },
+        });
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            flowId: 'flow-title-attachment',
+            isCreating: false,
+            promptStore: createNewSessionPromptStore('TITLE: Bug hunt\nInvestigate this bug'),
+            handleCreateSession,
+            selectedProfileId: null,
+            targetServerId: 'server-b',
+            baseActionChips: [],
+        }));
+        await act(async () => {
+            hook.getCurrent().addPickedAttachments([{
+                kind: 'native', uri: 'file:///tmp/note.txt', name: 'note.txt', sizeBytes: 12, mimeType: 'text/plain',
+            }]);
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        await act(async () => {
+            hook.getCurrent().handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+
+        const createOptions = handleCreateSession.mock.calls[0]?.[0];
+        expect(createOptions).toMatchObject({ initialMessage: 'skip', initialTitle: 'Bug hunt' });
+        await act(async () => {
+            await createOptions.afterCreated({
+                sessionId: 'session-1',
+                effectiveSpawnServerId: 'server-a',
+                sessionTarget: { serverId: 'server-a', accountId: 'account-created', sessionId: 'session-1' },
+                launchAttempt: { attachmentMessageLocalId: 'new-session-attachment-local-1' },
+            });
+        });
+        expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith(expect.objectContaining({
+            initialMessageText: 'Investigate this bug',
+        }));
+    });
+
     it('uses the persisted Temporary Computer first-turn id with Runner-verified attachments', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
@@ -1479,6 +1522,48 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(deleteWorkspaceReviewCommentDraftSpy).toHaveBeenCalledWith('draft-1');
         expect(deleteWorkspaceReviewCommentDraftSpy).not.toHaveBeenCalledWith('draft-2');
         expect(clearWorkspaceReviewCommentDraftsSpy).not.toHaveBeenCalled();
+    });
+
+    it('reads a first-line TITLE before review comments wrap the daemon first turn', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn();
+        const { composerDocument } = createComposerDocument({
+            attachments: [],
+            snapshot: createComposerSnapshot({ text: 'TITLE: Review fix\nFocus on correctness', attachments: [] }),
+        });
+        featureEnabledSpy.mockImplementation((featureId: string) => featureId === 'files.reviewComments');
+        workspaceReviewDraftsState.draftsByRootPath.set('/repo/worktree-a', [{
+            id: 'draft-1',
+            filePath: 'src/a.ts',
+            source: 'diff',
+            anchor: { kind: 'diffLine', startLine: 1, side: 'after', oldLine: 1, newLine: 1 },
+            snapshot: { selectedLines: ['+export const a = 2;'], beforeContext: [], afterContext: [] },
+            body: 'Please verify this project change.',
+            createdAt: 1,
+        }]);
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            flowId: 'flow-review-comments-title',
+            isCreating: false,
+            promptStore: createNewSessionPromptStore('TITLE: Review fix\nFocus on correctness'),
+            handleCreateSession,
+            selectedProfileId: null,
+            selectedMachineId: 'machine-1',
+            selectedPath: '/repo/worktree-a',
+            targetServerId: 'server-b',
+            baseActionChips: [],
+            composerDocument,
+        }));
+
+        await act(async () => {
+            hook.getCurrent().handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+
+        const createOptions = handleCreateSession.mock.calls[0]?.[0];
+        expect(createOptions.initialTitle).toBe('Review fix');
+        expect(createOptions.inputTextOverride).toContain('Review comments and findings');
+        expect(createOptions.inputTextOverride).toContain('Focus on correctness');
+        expect(createOptions.inputTextOverride).not.toContain('TITLE:');
     });
 
     it('freezes included review comments into the serializable Temporary-computer submission before materialization', async () => {

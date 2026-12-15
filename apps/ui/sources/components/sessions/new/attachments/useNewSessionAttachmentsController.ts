@@ -5,6 +5,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createReviewCommentsActionChip } from '@/components/sessions/agentInput/definitions/createReviewCommentsActionChip';
 import { resolveReviewCommentDraftAnchorsForPrompt } from '@/components/sessions/reviews/comments/resolveReviewCommentDraftAnchorsForPrompt';
 import { createAttachmentActionChip } from '@/components/sessions/agentInput/sessionActions/createAttachmentActionChip';
+import { readFirstMessageTitle } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ReviewCommentDraftMessageV1Schema } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
@@ -397,13 +398,18 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 comments: z.array(ReviewCommentDraftMessageV1Schema).parse(includedReviewCommentDrafts),
             }
             : null;
-        const submitAfterCreated = async (input: Readonly<{
+        const submitAfterCreated = async (submission: Readonly<{
             initialPrompt: string;
             structuredInputMetaOverrides?: Record<string, unknown>;
             onAfterCreatedSettled?: HandleCreateSessionOptions['onAfterCreatedSettled'];
             deferAcceptedDraftClearToDocument?: boolean;
             composerSnapshot?: import('@happier-dev/protocol/plugins/ui/composer').ComposerSnapshotV1;
         }>) => {
+            // Review comments and a post-create first turn wrap or defer the prompt, which hides a
+            // first-line TITLE from Session admission. Read it here, before either, and carry the title.
+            const titleDirective = readFirstMessageTitle(submission.initialPrompt);
+            const input = titleDirective ? { ...submission, initialPrompt: titleDirective.body } : submission;
+            const initialTitle = titleDirective ? { initialTitle: titleDirective.title } : {};
             const temporaryComputerSubmission = input.composerSnapshot ? {
                 composer: input.composerSnapshot,
                 reviewComments: frozenReviewComments,
@@ -439,11 +445,11 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         drafts: resolvedReviewCommentDrafts,
                         additionalMessage: input.initialPrompt,
                     })
-                    : input.initialPrompt;
+                    : submission.initialPrompt;
                 submit({
                     inputTextOverride: initialPrompt,
                     ...(structuredInput ? { initialInputStructuredInput: structuredInput } : {}),
-                    ...(reviewComments ? { initialInputReviewComments: reviewComments } : {}),
+                    ...(reviewComments ? { initialInputReviewComments: reviewComments, ...initialTitle } : {}),
                     ...(input.onAfterCreatedSettled || reviewComments ? {
                         onAfterCreatedSettled: (settlement: import('@/components/sessions/new/hooks/useCreateNewSession').NewSessionAfterCreatedSettlement) => {
                             if (settlement.status === 'accepted' && reviewComments) clearReviewCommentsForFlow();
@@ -456,6 +462,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             }
             submit({
                 initialMessage: 'skip',
+                ...initialTitle,
                 ...(input.onAfterCreatedSettled
                     ? { onAfterCreatedSettled: input.onAfterCreatedSettled }
                     : {}),

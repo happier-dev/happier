@@ -2176,6 +2176,23 @@ describe('useCreateNewSession (projection currentness admission)', () => {
     });
 
     it.each([
+        { sessionName: undefined, title: 'Bug hunt' },
+        { sessionName: 'Chosen name', title: 'Chosen name' },
+    ])('names the Session from a TITLE read before its prompt was wrapped unless the person named it ($sessionName)', async ({ sessionName, title }) => {
+        const hook = await mount(await readCurrentProjection(), false, sessionName ? { getSessionName: () => sessionName } : {});
+        let pending: void | Promise<void> = undefined;
+        try {
+            await act(async () => { pending = hook.getCurrent().handleCreateSession({ initialMessage: 'skip', initialTitle: 'Bug hunt' }); });
+            await vi.waitFor(() => expect(spawnRequests).toHaveLength(1));
+            expect(spawnRequests[0]?.title).toBe(title);
+        } finally {
+            spawnResult.resolve({ type: 'error', code: 'machine_offline', retryable: true });
+            await act(async () => { await pending; });
+            await hook.unmount();
+        }
+    });
+
+    it.each([
         { reportedPath: '/tmp', confirm: false, warning: true, admitted: false },
         { reportedPath: '/tmp', confirm: true, warning: true, admitted: true },
         { reportedPath: '/different-checkout', confirm: false, warning: false, admitted: true },

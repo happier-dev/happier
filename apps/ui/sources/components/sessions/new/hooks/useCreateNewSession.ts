@@ -265,6 +265,8 @@ export type HandleCreateSessionOptions = Readonly<{
     inputTextOverride?: string;
     initialInputStructuredInput?: RawIngressStructuredInputV1;
     initialInputReviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
+    /** A first-line TITLE directive the caller read before wrapping or deferring the first turn. */
+    initialTitle?: string;
     afterCreated?: (context: CreatedSessionFollowUpContext) => void | Promise<void>;
     /**
      * Optional projection of this call's incumbent post-create follow-up terminal result.
@@ -834,7 +836,9 @@ export function useCreateNewSession(params: Readonly<{
             agentInstallConsent = { vendorRecipe: true };
             return true;
         };
-        const submittedSessionName = current.getSessionName?.() ?? current.authoringDraft?.sessionName;
+        // A name the person typed wins over a TITLE directive, as in Session admission.
+        const typedSessionName = current.getSessionName?.() ?? current.authoringDraft?.sessionName;
+        const submittedSessionName = typedSessionName || (opts?.initialTitle ?? typedSessionName);
         const submittedInstructionsDraft = current.getInstructionsDraft
             ? current.getInstructionsDraft() : current.authoringDraft?.instructionsDraft;
         let submittedPromptStack = current.getInstructionsPromptStack
