@@ -15,7 +15,8 @@ import { decodePluginUiManagedMachineInventory } from '@happier-dev/plugin-sdk/u
 import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import { PluginHostApiProviderInternal } from '../../../../../../packages/plugin-ui/src/hostApi/context';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
-import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storageStore';
 import { connectHostedWebActionClient } from '@/dev/testkit/connectHostedWebActionClient';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
@@ -75,6 +76,17 @@ async function mount(route: Parameters<typeof serveAccountHomes>[0]['route'], en
     await sync.refreshSessions();
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing captured test Account');
+    const ownedMachine = createMachineFixture({
+        id: 'machine-1',
+        isShared: false,
+        access: { role: 'manage', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'account-a', displayName: 'Owner' } },
+    });
+    storage.setState({
+        machines: { [ownedMachine.id]: ownedMachine },
+        machineListByServerId: { [lifetime.scope.serverId]: [ownedMachine] },
+        machineRecordsByServerId: { [lifetime.scope.serverId]: { [ownedMachine.id]: ownedMachine } },
+        machineListStatusByServerId: { [lifetime.scope.serverId]: 'idle' },
+    });
     if (resource.hostRead === 'deployments.environments.list') {
         resource = { ...resource, input: { ...resource.input, serverId: lifetime.scope.serverId } };
     }
@@ -845,9 +857,9 @@ describe('mounted native and hosted host reads', () => {
             const payload = hostedExport.payload as { result: unknown };
             expect(bytes(payload.result)).toEqual(bytes(exported));
             enabled = false;
-            await expect(native.api.executeAction('usage.export', input)).rejects.toMatchObject({ code: 'unavailable' });
+            await expect(native.api.executeAction('usage.export', input)).rejects.toMatchObject({ code: 'action_disabled' });
             expect((await frame.send({ kind: 'request', method: 'executeAction', requestId: 'denied-export',
-                payload: { action: 'usage.export', input: wireInput } })).payload).toMatchObject({ kind: 'error', error: { code: 'unavailable' } });
+                payload: { action: 'usage.export', input: wireInput } })).payload).toMatchObject({ kind: 'error', error: { code: 'action_disabled' } });
             controller.dispose();
             await expect(native.api.executeAction('usage.export', input)).rejects.toMatchObject({ code: 'stale_surface' });
             expect(await frame.send({ kind: 'request', method: 'executeAction', requestId: 'retired-export',
