@@ -42,6 +42,8 @@ import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceCo
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { SpeechOptions } from 'expo-speech';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { NotificationChannelCatalogRecordV1Schema, NotificationChannelCatalogMutationV1Schema,
@@ -257,7 +259,13 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
         return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId });
       },
     });
-    actionHttp.push(sessionSendHttp);
+    const sessionSendSchemaHttp = await createExternalActionAccountHttpBoundary({ ...voiceHome,
+      machineId: 'machine-1', actionId: 'action.spec.get', tokenEpoch: 0,
+      execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
+        surface: 'voice', includeOutputSchema: false,
+      }) }),
+    });
+    actionHttp.push(sessionSendHttp, sessionSendSchemaHttp);
     account = await serveAccountHomes({ homes: [
       { key: 'other', serverUrl: 'https://transcript-other.test', accountId: 'account-b' },
       { key: 'voice', ...voiceHome, currentAccount: true, settings: buildAccountSettings() },
@@ -880,6 +888,45 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       .toMatchObject([{ home: 'voice', accountId: 'account-a' }]);
     expectNoSyntheticTranscript();
   });
+
+  it.each([
+    { carrier: 'realtime', turnOrigin: 'synthetic', ceiling: 'account_automation' },
+    { carrier: 'realtime', turnOrigin: 'person', ceiling: null },
+    { carrier: 'realtime', turnOrigin: undefined, ceiling: null },
+    { carrier: 'admitted Run', turnOrigin: 'synthetic', ceiling: 'account_automation' },
+    { carrier: 'admitted Run', turnOrigin: 'person', ceiling: null },
+    { carrier: 'admitted Run', turnOrigin: undefined, ceiling: null },
+  ] as const)(
+    'keeps the active turn’s authority ($carrier, $turnOrigin)',
+    async ({ carrier, turnOrigin, ceiling }) => {
+      const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+      const serverId = account.homes.voice!.id;
+      if (carrier === 'admitted Run') {
+        await loadSendVoiceTextTurnWithProductionBinding();
+        expect(voiceAgentSessions.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID)?.actionInvocation?.authority)
+          .toBe('present_user');
+      }
+      const handlers = createVoiceToolHandlers({
+        currentServerId: serverId,
+        currentSessionAddress: { sessionId: 's1', serverId },
+        resolveSessionId: () => 's1',
+        ...(carrier === 'admitted Run'
+          ? { readVoiceAgentHandle: () => voiceAgentSessions.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID) }
+          : {}),
+      });
+      const result = await handlers.action_execute!({
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        input: { sessionId: 's1', message: 'hello' },
+      }, { serverId, effectId: 'voice-send', ...(turnOrigin ? { turnOrigin } : {}) });
+
+      expect(JSON.parse(result), result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(sessionSends, result).toMatchObject([{ sessionId: 's1', message: 'hello' }]);
+      const sends = account.requests.filter(request => request.method === 'POST'
+        && request.path === `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}`);
+      expect(sends.map(request => request.headers.get(AUTHORITY_CEILING_HEADER_V1)),
+        'Home must receive the admitted authority ceiling').toEqual([ceiling]);
+    },
+  );
 
   it('continues admitted tool work to its terminal answer without a guessed-limit status', async () => {
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();

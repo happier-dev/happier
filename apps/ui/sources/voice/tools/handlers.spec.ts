@@ -2656,20 +2656,61 @@ describe('voice tool handlers', () => {
     }
   });
 
+  it('keeps the active turn’s authority through a named tool', async () => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
+    state = storage.getState();
+    state.sessions.s1.agentState.requests = {
+      currentRequest: { id: 'currentRequest', tool: 'Bash', kind: 'permission', arguments: { command: 'true' } },
+    };
+    sessionDetailReplies.set('s1', createSessionFixture({ ...state.sessions.s1, agentState: state.sessions.s1.agentState }));
+    daemonRpc.mockImplementation(async request => {
+      if (request.method === RPC_METHODS.SESSION_PERMISSION_RESPOND) return { ok: true };
+      throw new Error(`Unexpected Voice RPC: ${request.method}`);
+    });
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1',
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
+    const input = { sessionId: 's1', requestId: 'currentRequest', decision: 'deny' };
+    const effect = { actionId: 'session.permission.respond', input };
+    for (const turnOrigin of ['synthetic', 'before_person_input'] as const) {
+      const refusal = JSON.parse(await tools.action_execute!(effect, {
+        serverId: homeA, callId: turnOrigin, turnOrigin,
+      }));
+      expect(refusal, 'Voice must preserve the turn refusal').toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(daemonRpc).not.toHaveBeenCalled();
+      expect(state.sessions.s1.agentState.requests.currentRequest).toBeDefined();
+      const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
+      const { t } = await import('@/text');
+      expect(resolveVoiceToolResultHumanSummary({
+        toolName: 'session_permission_respond', toolInput: input, toolResult: refusal,
+        shareFilePaths: false, shareSessionSummary: false,
+      })).toBe(t('voiceSurface.approvalTapRequired'));
+    }
+    const response = JSON.parse(await tools.action_execute!(effect, {
+      serverId: homeA, callId: 'person-turn', turnOrigin: 'person',
+    }));
+    expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+    expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([
+      expect.objectContaining({ sessionId: 's1', method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
+        payload: expect.objectContaining({ id: 'currentRequest' }) }),
+    ]);
+  });
+
   it.each([
     { name: 'person answer', tool: 'named', decision: 'reject', enabled: true, origin: 'person', playback: 'completed', expected: 'done' },
     { name: 'consequential complete', tool: 'generic', decision: 'approve', enabled: true, origin: 'person', playback: 'completed', expected: 'done' },
     { name: 'consequential cancel', tool: 'named', decision: 'approve', enabled: true, origin: 'person', playback: 'cancelled', expected: 'cancelled' },
     { name: 'OFF', tool: 'generic', decision: 'approve', enabled: false, origin: 'person', playback: 'completed', expected: 'approval' },
-    { name: 'synthetic', tool: 'named', decision: 'approve', enabled: true, origin: 'synthetic', playback: 'completed', expected: 'approval' },
+    { name: 'app turn', tool: 'named', decision: 'approve', enabled: true, origin: 'synthetic', playback: 'completed', expected: 'approval' },
+    { name: 'initial turn', tool: 'named', decision: 'approve', enabled: true, origin: 'before_person_input', playback: 'completed', expected: 'approval' },
     { name: 'End', tool: 'generic', decision: 'approve', enabled: true, origin: 'person', playback: 'end', expected: 'cancelled' },
   ] as const)('uses shared spoken confirmation for a question answer ($name)', async scenario => {
     account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: scenario.enabled });
     account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
     state = storage.getState();
     state.sessions.s1.agentState.requests = {
-      req_plan: { id: 'req_plan', tool: 'ExitPlanMode', kind: 'user_action' },
+      req_plan: { id: 'req_plan', tool: 'ExitPlanMode', kind: 'user_action', arguments: {} },
     };
+    sessionDetailReplies.set('s1', createSessionFixture({ ...state.sessions.s1, agentState: state.sessions.s1.agentState }));
     daemonRpc.mockImplementation(async request => {
       if (request.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) return { ok: true };
       throw new Error(`Unexpected Voice daemon RPC: ${request.method}`);
@@ -2692,18 +2733,19 @@ describe('voice tool handlers', () => {
         ? tools.answerUserActionRequest(input, context)
         : tools.action_execute!({ actionId: 'session.user_action.answer', input }, context)));
       const result = scenario.tool === 'generic' && response.ok ? { ok: true, ...response.result } : response;
-      expect(readBack).toBe(scenario.enabled && scenario.origin === 'person' && scenario.decision === 'approve');
+      expect(readBack, JSON.stringify(response)).toBe(scenario.enabled && scenario.origin === 'person' && scenario.decision === 'approve');
       if (scenario.expected === 'done') {
-        expect(result).toMatchObject({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_plan' });
+        expect(result, JSON.stringify(response)).toMatchObject({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_plan' });
         expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{
           serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
           payload: { id: 'req_plan', approved: scenario.decision === 'approve', answeringClientCategory: undefined },
         }]);
         expect(artifactCreateRequests).not.toHaveBeenCalled();
       } else {
-        expect(result).toMatchObject(scenario.expected === 'approval'
+        expect(result, JSON.stringify(response)).toMatchObject(scenario.expected === 'approval'
           ? { ok: true, kind: 'approval_request_created', actionId: 'session.user_action.answer' }
           : { ok: false, errorCode: 'cancelled' });
+        if (scenario.expected === 'approval') expect(artifactCreateRequests).toHaveBeenCalledOnce();
         expect(daemonRpc).not.toHaveBeenCalled();
         expect(state.sessions.s1.agentState.requests.req_plan).toBeDefined();
       }

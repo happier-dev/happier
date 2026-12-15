@@ -59,12 +59,12 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   const memoryOff = resolveSessionMemoryOffSpokenOutcome(entry.result);
   if (memoryOff) return memoryOff;
   const envelope = record(entry.result);
-  const owner = readSpokenActionOutcomeOwner(entry.t, entry.args);
-  if (!owner) return null;
-  const unknown = t('errors.scmOutcomeUnknown');
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'present_user_required') {
     return t('voiceSurface.approvalTapRequired');
   }
+  const owner = readSpokenActionOutcomeOwner(entry.t, entry.args);
+  if (!owner) return null;
+  const unknown = t('errors.scmOutcomeUnknown');
   if (parseActionExecuteFailure(entry.result)?.errorCode === 'cancelled') {
     return t('voiceSurface.actionCanceled');
   }

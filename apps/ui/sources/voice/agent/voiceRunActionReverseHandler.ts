@@ -53,7 +53,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
       resolveSessionId: explicitSessionId => resolveToolSessionId({ explicitSessionId,
         currentSessionId: target?.sessionId ?? null, currentServerId: target?.serverId ?? serverId }),
     });
-    const turnOrigin = turn?.turnOrigin;
+    const turnOrigin = turn?.turnOrigin ?? 'synthetic';
     const spec = getActionSpec(request.actionId);
     const dismissal = new AbortController();
     const cancellation = mergeAbortSignals([context.signal, handle.signal, dismissal.signal]);

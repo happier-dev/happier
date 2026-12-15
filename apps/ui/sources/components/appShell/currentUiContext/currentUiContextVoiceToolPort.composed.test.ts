@@ -473,6 +473,7 @@ function createCurrentUiClientActionFixture(input: Readonly<{
     serverId?: string;
     dangerLevel?: PluginProjectedActionV2['dangerLevel'];
     readOnly?: PluginProjectedActionV2['readOnly'];
+    personOnly?: true;
     confirmation?: PluginProjectedActionV2['confirmation'];
     placementBindings?: PluginProjectedActionV2['placementBindings'];
 }>) {
@@ -502,6 +503,7 @@ function createCurrentUiClientActionFixture(input: Readonly<{
         },
         ...(accountOrigin ? {} : { executionOrigin: CLIENT_ACTION_EXECUTION_ORIGIN }),
         dangerLevel: input.dangerLevel ?? 'safe',
+        ...(input.personOnly ? { personOnly: true as const } : {}),
         ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
         ...(input.dangerLevel && input.dangerLevel !== 'safe' ? { confirmation: input.confirmation ?? { title: 'Confirm client mutation' } } : {}),
         available: true,
@@ -734,10 +736,22 @@ describe('current UI context Voice tool port', () => {
         }
     });
 
-    it('executes all mounted UI Actions through the admitted shared MCP Voice handle', async () => {
+    it.each([
+        { turnOrigin: 'person', policy: 'confirmation' },
+        { turnOrigin: 'synthetic', policy: 'confirmation' },
+        { turnOrigin: 'before_person_input', policy: 'confirmation' },
+        { turnOrigin: 'person', policy: 'fixed' },
+        { turnOrigin: 'synthetic', policy: 'fixed' },
+        { turnOrigin: 'before_person_input', policy: 'fixed' },
+    ] as const)(
+        'uses the current turn for mounted Actions through the shared Voice handle ($turnOrigin, $policy)', async ({ turnOrigin, policy }) => {
         const handler = vi.fn(async (value: unknown) => ({ applied: value }));
-        const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['voice'], dangerLevel: 'writesRemote',
-            confirmation: { title: 'Confirm client mutation', inputFields: [{ path: 'ticket', title: 'Ticket' }] } });
+        const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['voice'],
+            ...(policy === 'fixed' ? { personOnly: true } : {
+                dangerLevel: 'writesRemote',
+                confirmation: { title: 'Confirm client mutation', inputFields: [{ path: 'ticket', title: 'Ticket' }] },
+            }),
+        });
         await fixture.composition.reconcile([fixture.activation]);
         const store = await startSpokenConfirmation(clientHomeId, 'shared-mounted');
         const command: CurrentUiContextResolvedCommand = { id: COMMAND_ID,
@@ -759,7 +773,7 @@ describe('current UI context Voice tool port', () => {
             voiceAgentId: 'mounted-voice-run', rpcSessionId: 'mounted-voice-carrier', backend: 'daemon',
             transcriptEpoch: 0, metadataSessionId: null, agentBackendId: 'codex',
             actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
-            toolTurnContext: { current: { turnOrigin: 'person', playHostText } },
+            toolTurnContext: { current: { turnOrigin, playHostText } },
         };
         const controller = new AbortController();
         const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
@@ -770,19 +784,67 @@ describe('current UI context Voice tool port', () => {
         try {
             expect(await invoke('ui.current_context.read', {}, 'mounted-read')).toMatchObject({ v: 1,
                 execution: { ok: true, result: snapshot } });
-            expect(await invoke('ui.current_context.command.invoke', { commandId: COMMAND_ID }, 'mounted-command'))
+            if (policy === 'fixed') {
+                const expected = turnOrigin === 'person' ? { ok: true, result: { ok: true } }
+                    : { ok: false, errorCode: 'present_user_required' };
+                const outcome = await invoke('action.invoke', { action: CLIENT_ACTION_ID, input: { ticket: 'direct' } }, 'mounted-action');
+                if (turnOrigin === 'person') {
+                    expect(handler).toHaveBeenCalledOnce();
+                } else {
+                    expect(handler).not.toHaveBeenCalled();
+                }
+                expect(outcome, JSON.stringify(outcome)).toMatchObject({ v: 1, execution: expected });
+
+                const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+                const handlers = createVoiceToolHandlers({
+                    currentServerId: clientHomeId,
+                    resolveSessionId: () => null,
+                    readVoiceAgentHandle: () => handle,
+                });
+                const named = JSON.parse(await handlers.invokeAction!({
+                    action: CLIENT_ACTION_ID, input: { ticket: 'named' },
+                }, { serverId: clientHomeId, turnOrigin, effectId: 'mounted-named-action', signal: controller.signal }));
+                if (turnOrigin === 'person') {
+                    expect(named).toMatchObject({ ok: true, result: { applied: { ticket: 'named' } } });
+                    expect(handler).toHaveBeenCalledTimes(2);
+                } else {
+                    expect(named).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+                    expect(handler).not.toHaveBeenCalled();
+                }
+                return;
+            }
+            const runMountedAction = async (start: () => ReturnType<typeof invoke>) => {
+                if (turnOrigin === 'person') return start();
+                const opened = new Promise<'tap'>(resolve => { onVisibleVoiceConfirmation = () => resolve('tap'); });
+                const callsBefore = handler.mock.calls.length;
+                let pending!: ReturnType<typeof invoke>;
+                await act(async () => { pending = start(); });
+                try {
+                    expect(await Promise.race([pending, opened])).toBe('tap');
+                    expect(handler).toHaveBeenCalledTimes(callsBefore);
+                    await modalScreen.pressByTestIdAsync('app-shell-confirmation-confirm');
+                    return await pending;
+                } finally {
+                    onVisibleVoiceConfirmation = undefined;
+                }
+            };
+            expect(await runMountedAction(() => invoke('ui.current_context.command.invoke', { commandId: COMMAND_ID }, 'mounted-command')))
                 .toMatchObject({ v: 1, execution: { ok: true, result: { ok: true } } });
-            expect(await invoke('action.invoke', { action: CLIENT_ACTION_ID, input: { ticket: 'direct' } }, 'mounted-action'))
+            expect(await runMountedAction(() => invoke('action.invoke', { action: CLIENT_ACTION_ID, input: { ticket: 'direct' } }, 'mounted-action')))
                 .toMatchObject({ v: 1, execution: { ok: true, result: { ok: true } } });
             expect(handler.mock.calls.map(([input]) => input)).toEqual([{ ticket: 'command' }, { ticket: 'direct' }]);
-            expect(playHostText).toHaveBeenCalledTimes(2);
-            expect(visibleModalCount).toBe(0);
+            if (turnOrigin === 'person') {
+                expect(playHostText).toHaveBeenCalledTimes(2);
+                expect(visibleModalCount).toBe(0);
+            } else {
+                expect(playHostText).not.toHaveBeenCalled();
+            }
         } finally {
             controller.abort(); account.dispose(); unregister(); unpublish(); store.resetVoiceSessionStoreForTests();
             await fixture.composition.unload();
         }
     });
-    it.each(['native', 'command', 'generic', 'tap', 'unavailable', 'synthetic', 'missing'] as const)('binds spoken confirmation to the prepared contributed inner effect (%s)', async runtimeShape => {
+    it.each(['native', 'command', 'generic', 'tap', 'unavailable', 'synthetic', 'initial', 'missing'] as const)('binds spoken confirmation to the prepared contributed inner effect (%s)', async runtimeShape => {
         const handler = vi.fn(async (value: unknown) => ({ applied: value }));
         const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['voice'], dangerLevel: 'writesRemote',
             confirmation: { title: 'Confirm client mutation', inputFields: [{ path: 'ticket', title: 'Ticket' }] } });
@@ -815,11 +877,12 @@ describe('current UI context Voice tool port', () => {
                 ? { actionId: 'action.invoke', input: { action: CLIENT_ACTION_ID, input: { ticket } } }
                 : runtimeShape === 'command' ? { commandId: COMMAND_ID } : { action: CLIENT_ACTION_ID, input: { ticket } },
             { serverId: clientHomeId, effectId: 'contributed-person-request', signal: controller.signal,
-                ...(runtimeShape === 'missing' ? {} : { turnOrigin: runtimeShape === 'synthetic' ? 'synthetic' as const : 'person' as const }) });
+                ...(runtimeShape === 'missing' ? {} : { turnOrigin: runtimeShape === 'synthetic' ? 'synthetic' as const
+                    : runtimeShape === 'initial' ? 'before_person_input' as const : 'person' as const }) });
         await act(async () => { pending = invoke(); });
         try {
             const result = await Promise.race([pending.then(JSON.parse), tappedConfirmation]);
-            if (runtimeShape === 'tap' || runtimeShape === 'unavailable' || runtimeShape === 'synthetic' || runtimeShape === 'missing') {
+            if (runtimeShape === 'tap' || runtimeShape === 'unavailable' || runtimeShape === 'synthetic' || runtimeShape === 'initial' || runtimeShape === 'missing') {
                 expect(result).toBe('tap');
                 expect(handler).not.toHaveBeenCalled();
                 if (runtimeShape !== 'unavailable') expect(playHostText).not.toHaveBeenCalled();

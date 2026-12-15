@@ -48,6 +48,7 @@ import { registerCurrentUiContextActionPort } from './currentUiContextActionRunt
 import { useCurrentUiContextCommandBridge } from './CurrentUiContextCommands';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { withSpokenActionAuthority } from '@/voice/tools/executeSpokenAction';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { PluginActionSurfaceV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { unavailable } from './currentUiContextVoiceToolBinding';
@@ -393,10 +394,11 @@ export function createCurrentUiContextVoiceToolPort(
                 ...(origin.success && origin.data !== 'plugin' ? { originSurface: origin.data } : {}),
                 hostAction: {
                     execute: input.hostAction?.execute ?? createFrontDoorActionExecute(),
-                    context: { ...input.hostAction?.context,
+                    context: withSpokenActionAuthority({
+                        ...input.hostAction?.context,
                         ...(input.hostAction?.context?.sessionTargetsV1 ? {} : serverId ? { serverId } : {}),
                         ...(sessionId ? { defaultSessionId: sessionId } : {}),
-                    },
+                    }, request.spokenActionRequest?.turnOrigin),
                 },
                 pluginUiProjection: input.readProjection(),
                 clientAction: retainedInvocation?.clientAction ?? {
@@ -521,8 +523,10 @@ export function createCurrentUiContextVoiceToolPort(
                 // The local update may itself republish this mount. Preserve
                 // its known settlement; the callback fences its effect boundary.
                 return await resolved.command.invoke({ signal: mergedSignal.signal,
-                    context: { ...(request.context ?? input.hostAction?.context ?? { surface: input.invocationSurface ?? 'voice' }),
-                        signal: mergedSignal.signal },
+                    context: withSpokenActionAuthority({
+                        ...(request.context ?? input.hostAction?.context ?? { surface: input.invocationSurface ?? 'voice' }),
+                        signal: mergedSignal.signal,
+                    }, request.spokenActionRequest?.turnOrigin),
                     ...(request.input === undefined ? {} : { input: request.input }) });
             } catch {
                 return isCurrent() ? internalError() : stale();

@@ -142,6 +142,7 @@ const ACTION_RESULT_HANDLER_ERROR_CODES: ReadonlySet<string> = new Set([
   'invalid_parameters',
   'tool_cancelled',
   'outcome_unknown',
+  'present_user_required',
 ]);
 
 /**

@@ -6012,7 +6012,8 @@ function deferActionPort<T>(create: () => T): () => T {
     // Account's current Voice preference. Prepared Actions retain their decision.
     const authority = opts?.admittedVoiceBinding?.readInvocation
       ? credential === 'account'
-        ? mayVoiceApproveBySpokenConsent(credentialAuthority === 'present_user', voiceInvocation?.authority)
+        ? mayVoiceApproveBySpokenConsent(credentialAuthority === 'present_user' && context?.authority !== 'account_automation',
+            voiceInvocation?.authority)
           ? 'present_user' : 'account_automation'
         : credentialAuthority
       : opts?.admittedClientActionId

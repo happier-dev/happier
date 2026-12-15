@@ -55,7 +55,7 @@ import {
   isVoiceActionAvailableInState,
 } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
-import { announceVoiceApprovalTap, executeSpokenAction, type SpokenActionTurnOrigin } from './executeSpokenAction';
+import { announceVoiceApprovalTap, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
 import { readVoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
 import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -670,12 +670,13 @@ export function createVoiceToolHandlers(
     const handle = deps.readVoiceAgentHandle();
     const invocation = handle?.actionInvocation;
     if (!handle || !invocation) return undefined;
-    const actionContext = { surface: invocation.surface, authority: invocation.authority,
+    const actionContext = withSpokenActionAuthority({
+      surface: invocation.surface, authority: invocation.authority,
       actionCaller: invocation.caller, serverId: handle.accountLifetime.scope.serverId,
       expectedAccountId: handle.accountLifetime.scope.accountId,
       ...(resolveVoiceActionRequestId(context) ? { actionRequestId: resolveVoiceActionRequestId(context)! } : {}),
       ...(context?.signal ? { signal: context.signal } : {}),
-    };
+    }, context?.turnOrigin);
     return readCurrentUiContextActionReader(actionContext, { execute: actionExecute, context: actionContext }) ?? undefined;
   };
 
@@ -770,9 +771,9 @@ export function createVoiceToolHandlers(
     // The shared dispatcher owns identity, policy, confirmation, target and
     // settlement. Voice projects only its bounded result, never a target
     // binding, raw Action input, or plugin/host diagnostic.
-    return outcome.ok
-      ? jsonOk(outcome.result === undefined ? undefined : { result: outcome.result })
-      : jsonError(outcome.code, outcome.code);
+    if (outcome.ok) return jsonOk(outcome.result === undefined ? undefined : { result: outcome.result });
+    const errorCode = outcome.errorCode ?? outcome.code;
+    return jsonError(errorCode, errorCode);
   };
 
   const handlers: Record<string, VoiceToolHandler> = {};

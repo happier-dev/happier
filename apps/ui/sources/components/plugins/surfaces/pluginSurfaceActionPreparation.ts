@@ -75,8 +75,8 @@ export async function executePreparedPluginSurfaceAction(args: Readonly<{
             actionRequestId: confirmedContext?.actionRequestId, defaultSessionId: confirmedContext?.defaultSessionId,
             sessionTargetsV1: confirmedContext?.sessionTargetsV1,
         }) : stale();
-    const prepare: FrontDoorActionExecute['prepare'] = async () => {
-        const prepared = await shared.prepare('action.invoke', wrapper, context, { reviewOnly: true });
+    const prepare: FrontDoorActionExecute['prepare'] = async (_actionId, _input, invocationContext) => {
+        const prepared = await shared.prepare('action.invoke', wrapper, invocationContext, { reviewOnly: true });
         if (prepared.kind === 'settled' || !prepared.operation) return prepared;
         if (!sameStrictJsonValue(prepared.operation.normalizedInput, wrapper)) return { kind: 'settled' as const, result: stale() };
         return { ...prepared, operation: { ...prepared.operation, normalizedInput: exact,
@@ -87,7 +87,9 @@ export async function executePreparedPluginSurfaceAction(args: Readonly<{
                 : `${presentation.title}\n\n${presentation.message}`, safety: definition.safety, irreversible: action.irreversible === true,
         } };
     };
-    const execute: FrontDoorActionExecute = Object.assign(async () => shared('action.invoke', wrapper, context), { confirmed, prepare });
+    const run: FrontDoorActionExecute['confirmed'] = async (_actionId, _input, invocationContext) =>
+        shared('action.invoke', wrapper, invocationContext);
+    const execute: FrontDoorActionExecute = Object.assign(run, { confirmed, prepare });
     const result = await executeSpokenAction(execute, 'action.invoke', exact, context, spoken.turnOrigin, spoken.playHostText);
     if (settledOutcome) return settledOutcome;
     if (!result.ok) {

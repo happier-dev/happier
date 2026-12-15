@@ -722,13 +722,10 @@ describe('Voice Action reference catalog', () => {
     expect(JSON.parse(await handlers.action_execute!({ actionId: 'session.presentation.apply', input }, { serverId })))
       .toMatchObject({ ok: false, errorCode: 'session_not_selected' });
   });
-  it.each(['ui', 'voice', 'voice-disabled'] as const)('discovers a displayed Voice preference and settles its approval through %s', async decisionPath => {
+  it.each(['ui', 'voice', 'voice-between-turns', 'voice-disabled'] as const)('discovers a displayed Voice preference and settles its approval through %s', async decisionPath => {
     expect(isActionDiscoverableOnToolSurface(getActionSpec('settings.list'), 'agent')).toBe(true);
     const serverId = await home.addHome({ name: 'Global Voice settings', serverUrl: 'https://global-voice-settings.test',
-      accountId: 'alice', currentAccount: true });
-    const features = createRootLayoutFeaturesResponse();
-    expect(tryWriteServerEnabledBitInPlace(features, 'voice', true)).toBe(true);
-    home.answer(serverId, '/v1/features', { body: features });
+      accountId: 'alice', currentAccount: true, hostedVoiceEnabled: false });
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
       t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: decisionPath !== 'voice-disabled' }, favoriteMachines: ['keep-neighbor'] },
     };
@@ -746,7 +743,7 @@ describe('Voice Action reference catalog', () => {
     expect(listed.ok).toBe(true);
     const declaration = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse({ items: listed.items }).items
       .find(item => item.title === 'Ignore sounds shorter than');
-    expect(declaration).toMatchObject({ anchor: 'voiceConversations.minSpeechMs', readable: true, writable: true });
+    expect(declaration, JSON.stringify(declaration)).toMatchObject({ anchor: 'voiceConversations.minSpeechMs', readable: true, writable: true });
     if (!declaration) throw new Error('The displayed Voice preference was not discoverable');
     const input = { anchor: declaration.anchor };
     const before = JSON.parse(await handlers.settings_get!(input));
@@ -755,7 +752,7 @@ describe('Voice Action reference catalog', () => {
     const askCreated = new Promise<void>(resolve => { created = resolve; });
     home.artifacts(serverId).afterNextCreate(async () => { created(); });
     const pending = handlers.settings_set!({ ...input, value: 1100 }, { effectId: 'global-voice-settings-write' });
-    await askCreated;
+    expect(await Promise.race([askCreated.then(() => 'created'), pending])).toBe('created');
     const ask = home.artifacts(serverId).list().find(row => {
       const parsed = ApprovalRequestSchema.safeParse(JSON.parse(home.artifacts(serverId).readPlainBody(row.id) ?? 'null'));
       return parsed.success && parsed.data.actionId === 'settings.set';
@@ -813,8 +810,44 @@ describe('Voice Action reference catalog', () => {
       expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(ask.id) ?? 'null')).status).toBe('open');
       expect(version).toBe(1);
     }
+    if (decisionPath === 'voice') {
+      for (const turnOrigin of ['synthetic', 'before_person_input'] as const) {
+        const refusal = JSON.parse(await handlers.action_execute!({
+          actionId: 'approval.request.decide', input: { artifactId: ask.id, decision: 'approve' },
+        }, { turnOrigin }));
+        expect(refusal, 'Voice must preserve the turn refusal').toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(ask.id) ?? 'null')).status)
+          .toBe('open');
+        expect(version).toBe(1);
+      }
+    }
+    if (decisionPath === 'voice-between-turns') {
+      const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+      const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
+      const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
+      const mountedAccount = await captureLazyActionAccountContext(serverId);
+      try {
+        const handle: import('@/voice/agent/types').VoiceAgentHandle = {
+          client: new DaemonVoiceAgentClient(mountedAccount.accountLifetime.scope),
+          accountLifetime: mountedAccount.accountLifetime, voiceAgentId: 'voice-run', rpcSessionId: 'voice-session',
+          backend: 'daemon', transcriptEpoch: 0, metadataSessionId: null, agentBackendId: 'codex',
+          actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
+          toolTurnContext: {},
+        };
+        const receive = createVoiceRunActionReverseHandler(handle, 'voice-control');
+        const result = await receive({ v: 1, actionId: 'approval.request.decide',
+          input: { artifactId: ask.id, decision: 'approve' },
+          voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId,
+            occurrenceId: 'voice-occurrence', turnId: 'voice-turn', actionRequestId: 'voice-request' },
+        }, { signal: new AbortController().signal });
+        expect(result, 'Voice must preserve the turn refusal').toMatchObject({ v: 1, execution: { ok: false, errorCode: 'present_user_required' } });
+        expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(ask.id) ?? 'null')).status)
+          .toBe('open');
+        expect(version).toBe(1);
+      } finally { mountedAccount.dispose(); }
+    }
     const decided = decisionPath === 'voice'
-      ? JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' }))
+      ? JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' }, { turnOrigin: 'person' }))
       : await createDefaultActionExecutor().execute('approval.request.decide', {
         artifactId: ask.id, decision: 'approve',
       }, { surface: 'ui', serverId, authority: 'present_user', actionCaller: { kind: 'host' } });

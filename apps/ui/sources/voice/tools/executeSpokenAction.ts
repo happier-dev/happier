@@ -11,6 +11,14 @@ import { getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSe
 
 export type SpokenActionTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
 
+export function withSpokenActionAuthority(
+  context: UiActionExecutorContext,
+  turnOrigin?: SpokenActionTurnOrigin,
+): UiActionExecutorContext {
+  if (turnOrigin === undefined || turnOrigin === 'person') return context;
+  return { ...context, authority: 'account_automation' };
+}
+
 /** The Action owner supplies guidance while the tool still owes its settled result. */
 export function announceVoiceApprovalTap(
   guidance: VoiceApprovalGuidance | undefined,
@@ -34,10 +42,11 @@ export async function executeSpokenAction(
   if (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
   }
+  const invocationContext = withSpokenActionAuthority(context, turnOrigin);
   const carrier = getVoiceSessionSpokenActionConfirmation();
-  if (!carrier) return execute(actionId, input, context);
+  if (!carrier) return execute(actionId, input, invocationContext);
 
-  const prepared = await execute.prepare(actionId, input, context, { reviewOnly: true });
+  const prepared = await execute.prepare(actionId, input, invocationContext, { reviewOnly: true });
   if (prepared.kind === 'settled') return prepared.result;
   if (carrier !== getVoiceSessionSpokenActionConfirmation()) {
     return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
