@@ -274,6 +274,25 @@ describe('created machine resource rows (UIR5)', () => {
     screen.tree.findAll(node => typeof node.type === 'string' && node.props.testID === id);
 
   it.each([
+    ['stopped', true],
+    ['running', true],
+    ['stopped', false],
+  ] as const)('shows the stopped-disk deadline only while stopped with a known date (%s, deadline=%s)', async (power, deadline) => {
+    const { formatCalendarDate } = await import('@/utils/datetime/cachedIntlFormatters');
+    const { getPreferredLanguage } = await import('@/text');
+    const at = new Date(2027, 0, 19, 12).getTime();
+    const machine = await boundMachine({ desired: power === 'stopped' ? 'stop' : 'start', observation: {
+      observedAt: 5, availability: 'present', power, storage: 'retained',
+      deletionNotices: [{ kind: 'stopped-storage', ...(deadline ? { at } : {}),
+        rule: { kind: 'after-stop', afterMs: 14 * 24 * 60 * 60 * 1000 }, consequence: 'disk-deleted' }],
+    } });
+    const screen = await renderScreen(<ManagedCreationProgress machine={machine} />);
+    const copy = `Disk kept until ${formatCalendarDate(at, getPreferredLanguage())} · Start to keep it`;
+    if (power === 'stopped' && deadline) expect(screen.getTextContent()).toContain(copy);
+    else expect(screen.getTextContent()).not.toContain('Disk kept until');
+  });
+
+  it.each([
     ['running', 'bootstrap.incomplete'],
     ['failed', 'bootstrap.incomplete'],
     ['failed', 'bootstrap.native_command_failed'],

@@ -1,6 +1,6 @@
 import { classifyManagedMachineAllocationV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
-import type { RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { t } from '@/text';
 import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -155,9 +155,14 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     if (pendingIntent) {
         return { kind: 'powerPending', provider: context.provider ?? t('common.machine'), state: t(`managedMachines.actions.${pendingIntent}`) };
     }
-    if (machine.observation?.power === 'stopped') return machine.observation.storage === 'retained'
-        ? { kind: 'stoppedStorage', ...(context.asleepWake ? { wake: context.asleepWake } : {}),
-            ...(context.startWaiting ? { startWaiting: true } : {}) } : { kind: 'storageUnknown' };
+    if (machine.observation?.power === 'stopped') {
+        const diskDeletionAt = resolveProviderDeletionNoticeV1({ observation: machine.observation,
+            retentionCapabilities: machine.reviewedFacts?.retentionCapabilities })?.at;
+        return machine.observation.storage === 'retained'
+            ? { kind: 'stoppedStorage', ...(context.asleepWake ? { wake: context.asleepWake } : {}),
+                ...(context.startWaiting ? { startWaiting: true } : {}),
+                ...(diskDeletionAt === undefined ? {} : { diskDeletionAt }) } : { kind: 'storageUnknown' };
+    }
     if (machine.allocation !== 'unsubmitted') return { kind: 'resourceReady' };
     // Provider calls run where the account lives: an offline controller is what nothing waits on but the user.
     return context.controller && !context.controller.online && context.provider
@@ -191,10 +196,10 @@ export function managedMachineEnrolledDetailId(machine: ManagedMachineReadSnapsh
  */
 export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineReadSnapshotV1, 'enrolledMachineId'>, state: ManagedLifecycleState,
     options?: Readonly<{ offersStart?: boolean }>): boolean {
-    // The header says "Asleep" for a joined machine; the row earns its place only by carrying Start.
+    // The header says "Asleep" for a joined machine; the row carries Start or its disk's known deletion deadline.
     // So does one whose wake waits for its offline controller: nothing else on the page says why it can't start.
     // A Start already waiting for the person is said here with its Review: it is what will wake the machine.
-    if (state.kind === 'stoppedStorage' && (options?.offersStart === true || state.startWaiting === true
+    if (state.kind === 'stoppedStorage' && (state.diskDeletionAt !== undefined || options?.offersStart === true || state.startWaiting === true
         || state.wake?.kind === 'waitsForController')) return true;
     return !machine.enrolledMachineId || state.kind !== 'resourceReady' && state.kind !== 'stoppedStorage'
         && state.kind !== 'powerPending' && state.kind !== 'stopPending';

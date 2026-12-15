@@ -905,6 +905,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
     },
     managedPower: {
+        stoppedDiskDeadline: ({ date }: { date: string }) => `Disco conservato fino al ${date} · Avvia la macchina per conservarlo`,
         asleep: "In sospensione",
         unsupported: ({ provider, effect }: { provider: string; effect: string }) => `${provider} non supporta ${effect} per questa risorsa.`,
         stopPending: "Arresto richiesto. L’arresto non è ancora stato confermato.",

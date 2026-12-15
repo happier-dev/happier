@@ -905,6 +905,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
     },
     managedPower: {
+        stoppedDiskDeadline: ({ date }: { date: string }) => `Disc conservat fins al ${date} · Inicia la màquina per conservar-lo`,
         asleep: "En repòs",
         unsupported: ({ provider, effect }: { provider: string; effect: string }) => `${provider} no admet ${effect} per a aquest recurs.`,
         stopPending: "S’ha sol·licitat l’aturada. Encara no s’ha confirmat.",

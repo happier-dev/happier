@@ -1,4 +1,5 @@
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ManagedCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ProviderNativeOptionFactsV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -37,7 +38,7 @@ export type ManagedLifecycleState =
    * Asleep with its storage kept; `wake` says what starts it again, from the wake owner. `startWaiting`: a Start is
    * already waiting for the person (the approval owner's open Start Ask), so the row opens it instead of asking again.
    */
-  | Readonly<{ kind: 'stoppedStorage'; wake?: ManagedAsleepWake; startWaiting?: boolean }>
+  | Readonly<{ kind: 'stoppedStorage'; wake?: ManagedAsleepWake; startWaiting?: boolean; diskDeletionAt?: number }>
   | Readonly<{ kind: 'storageUnknown' }>
   | Readonly<{ kind: 'absent' }>
   | Readonly<{ kind: 'expired' }>
@@ -226,7 +227,10 @@ export function describeManagedLifecycleState(
     case 'stoppedStorage':
       return { ...present(
         'neutral',
-        { detail: state.startWaiting ? t('managedPower.asleepStartWaiting') : describeAsleepLine(state.wake) },
+        { detail: [state.startWaiting ? t('managedPower.asleepStartWaiting') : describeAsleepLine(state.wake),
+          state.diskDeletionAt === undefined ? undefined : t('managedPower.stoppedDiskDeadline', {
+            date: formatCalendarDate(state.diskDeletionAt, getPreferredLanguage()),
+          })].filter(Boolean).join(' · ') },
         state.startWaiting ? ['review'] : ['start'],
       ), word: t('managedPower.asleep') };
     case 'storageUnknown':

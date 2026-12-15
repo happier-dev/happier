@@ -905,6 +905,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
     },
     managedPower: {
+        stoppedDiskDeadline: ({ date }: { date: string }) => `Disco conservado hasta el ${date} · Inicia la máquina para conservarlo`,
         asleep: "En reposo",
         unsupported: ({ provider, effect }: { provider: string; effect: string }) => `${provider} no admite ${effect} para este recurso.`,
         stopPending: "Detención solicitada. Aún no se ha confirmado.",

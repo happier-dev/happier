@@ -905,6 +905,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
     },
     managedPower: {
+        stoppedDiskDeadline: ({ date }: { date: string }) => `Disque conservé jusqu’au ${date} · Démarrez la machine pour le conserver`,
         asleep: "En veille",
         unsupported: ({ provider, effect }: { provider: string; effect: string }) => `${provider} ne prend pas en charge ${effect} pour cette ressource.`,
         stopPending: "Arrêt demandé. L’arrêt n’a pas encore été confirmé.",

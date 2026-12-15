@@ -905,6 +905,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         },
     },
     managedPower: {
+        stoppedDiskDeadline: ({ date }: { date: string }) => `磁盘保留至${date} · 启动机器以继续保留`,
         asleep: "休眠",
         unsupported: ({ provider, effect }: { provider: string; effect: string }) => `${provider} 不支持对此资源执行${effect}。`,
         stopPending: "已请求停止。停止尚未确认。",

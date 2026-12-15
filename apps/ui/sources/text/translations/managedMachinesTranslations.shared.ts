@@ -920,6 +920,7 @@ export const managedMachinesEn = {
         },
     },
     managedPower: {
+        stoppedDiskDeadline: ({ date }: { date: string }) => `Disk kept until ${date} · Start to keep it`,
         asleep: "Asleep",
         unsupported: ({ provider, effect }: { provider: string; effect: string }) => `${provider} doesn’t support ${effect} for this resource.`,
         stopPending: "Stop requested. Stopping hasn’t been confirmed.",
