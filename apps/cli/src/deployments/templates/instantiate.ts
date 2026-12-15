@@ -229,9 +229,15 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             if (input.machineId !== host.machineId || input.serverId !== host.serverId
                 || readInstallationIdentityIfExistsSync()?.installationId !== input.installationId) return refuse('target_mismatch');
             await host.assertCurrent(context);
-            const source = input.projectSourceId ? await readProjectSource(input.projectSourceId, context) : undefined;
+            const [sourceOutcome, templateOutcome] = await Promise.allSettled([
+                input.projectSourceId ? readProjectSource(input.projectSourceId, context) : Promise.resolve(undefined),
+                readPinnedTemplate(input, context),
+            ]);
+            if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
+            const source = sourceOutcome.value;
             if (source && source.source.revision !== input.sourceRevision) return refuse('source_changed');
-            const template = await readPinnedTemplate(input, context);
+            if (templateOutcome.status === 'rejected') throw templateOutcome.reason;
+            const template = templateOutcome.value;
             const projectOwner = input.newProject?.owner ?? source?.source.owner ?? refuse('invalid_parameters');
             const defaultInputs = await host.readCreationDefaultInputs({ projectSourceId: input.projectSourceId,
                 sourceRevision: input.sourceRevision, projectOwner, context, actionId: 'deployments.publish.prepare' });

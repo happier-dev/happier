@@ -166,15 +166,21 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
                 const settled = DeploymentReceiptAcceptedResultV1Schema.parse(deployed.result);
                 if ('kind' in settled || settled.state !== 'succeeded' && settled.state !== 'running_unverified')
                     return refuse('deployment_in_progress');
-                const current = await host.readEnvironment({ environmentId: created.environmentId, context: admittedContext });
+                const [currentOutcome, inventoryOutcome] = await Promise.allSettled([
+                    host.readEnvironment({ environmentId: created.environmentId, context: admittedContext }),
+                    readDeploymentDomainInventoryForHost({ serverId: prepared.serverId,
+                        environmentId: created.environmentId, signal: admittedContext.signal,
+                        list: async query => {
+                            const loaded = await host.storage('deployments.domains.list', query, admittedContext);
+                            if ('ok' in loaded && loaded.ok === false && 'errorCode' in loaded) return refuse(loaded.errorCode);
+                            return DeploymentDomainListResultV1Schema.parse(loaded);
+                        } }),
+                ]);
+                if (currentOutcome.status === 'rejected') throw currentOutcome.reason;
+                const current = currentOutcome.value;
                 const link = current.targetLinks.find(link => link.id === created.runtimeTargetLinkId) ?? refuse('target_mismatch');
-                const inventory = await readDeploymentDomainInventoryForHost({ serverId: prepared.serverId,
-                    environmentId: created.environmentId, signal: admittedContext.signal,
-                    list: async query => {
-                        const loaded = await host.storage('deployments.domains.list', query, admittedContext);
-                        if ('ok' in loaded && loaded.ok === false && 'errorCode' in loaded) return refuse(loaded.errorCode);
-                        return DeploymentDomainListResultV1Schema.parse(loaded);
-                    } });
+                if (inventoryOutcome.status === 'rejected') throw inventoryOutcome.reason;
+                const inventory = inventoryOutcome.value;
                 if (inventory.kind !== 'ready') return refuse(inventory.reason);
                 const previous = inventory.domains.find(domain => domain.id === created.environmentId);
                 const domain = await admittedContext.hostReviewedChild!.invoke({ action: DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,

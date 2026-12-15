@@ -335,3 +335,180 @@ it('deletes an empty preview directly with header revision and valid requestKey'
     });
     expect(resolvedDelete.teardownDeploymentIds).toBeUndefined();
 });
+
+it('shares one paginated creation-run invocation traversal across a preview and its native data companion', async () => {
+    const app = createDeploymentEnvironmentDetailV1();
+    app.environment.id = 'preview-app';
+    app.environment.purpose = 'preview';
+    app.environment.revision = 3;
+    app.content.previewCreationRunId = 'shared-creation-run';
+
+    const companion = createDeploymentEnvironmentDetailV1();
+    companion.environment.id = 'preview-db-companion';
+    companion.environment.purpose = 'preview';
+    companion.environment.revision = 2;
+    companion.environment.runtimeTargetLinkId = undefined;
+    companion.content.previewCreationRunId = 'shared-creation-run';
+
+    const source = { pluginId: 'happier.deploy.supabase', localId: 'database' };
+    const dataLink = createDeploymentTargetLinkHeaderV1({
+        id: 'companion-data-link',
+        environmentId: companion.environment.id,
+        role: 'data',
+        source: { kind: 'plugin', contribution: source },
+        targetKind: 'supabase',
+        machines: [],
+        members: [],
+    });
+    companion.targetLinks = [{ targetLink: dataLink, content: {} }];
+
+    const deployIndex = {
+        id: 'deploy-invocation',
+        runId: 'shared-creation-run',
+        sequence: '0',
+        parentRecordId: null,
+        memberOrdinal: '0',
+        attempt: '0',
+        contentRevision: '0',
+        lifecycle: 'completed' as const,
+        createdAt: '2026-11-10T00:00:00.000Z',
+        updatedAt: '2026-11-10T00:00:01.000Z',
+    };
+    const dataIndex = {
+        id: 'data-invocation',
+        runId: 'shared-creation-run',
+        sequence: '1',
+        parentRecordId: null,
+        memberOrdinal: '0',
+        attempt: '0',
+        contentRevision: '0',
+        lifecycle: 'completed' as const,
+        createdAt: '2026-11-10T00:00:01.000Z',
+        updatedAt: '2026-11-10T00:00:02.000Z',
+    };
+    const credentialRef = { service: { pluginId: source.pluginId, localId: 'supabase' }, accountId: 'connected-A' };
+    const dataInput = {
+        v: 1,
+        serverId: companion.environment.serverId,
+        environmentId: companion.environment.id,
+        expectedRevision: 1,
+        targetLinkId: dataLink.id,
+        expectedTargetLinkRevision: 1,
+        credentialRef,
+        credentialPrincipal: {
+            kind: 'account',
+            accountId: 'account-A',
+            purpose: { consumer: { pluginId: source.pluginId, localId: 'projects-link' }, purpose: 'deploy-manage' },
+            target: { kind: 'account', account: credentialRef },
+        },
+        providerIdentity: { providerAccountId: 'organization-A', providerResourceId: 'parent', providerEnvironment: 'parent' },
+        providerEnvironment: { kind: 'native', selection: { branchId: 'parent' } },
+        name: 'pr-17',
+        withData: false,
+    };
+
+    const page1 = WorkflowInvocationListResultV1Schema.parse({
+        invocations: [deployIndex],
+        parentRevision: 1,
+        nextCursor: 'page-2',
+        invocationDetails: [{
+            index: deployIndex,
+            parentRevision: 1,
+            progress: {
+                kind: 'happier.workflow-progress.v1',
+                blockKind: 'action',
+                invocationPath: { blockId: 'deploy', scope: [] },
+                attempt: '0',
+                logicalInvocationRecordId: deployIndex.id,
+                execution: {
+                    kind: 'action',
+                    actionId: 'deployments.deploy',
+                    actionRequestId: 'deploy-req',
+                    localInputId: 'deploy-local',
+                    input: {
+                        serverId: app.environment.serverId,
+                        environmentId: app.environment.id,
+                        targetLinkId: app.environment.runtimeTargetLinkId,
+                        requestKey: 'deploy-req-key',
+                    },
+                    output: {
+                        ok: true,
+                        environmentId: app.environment.id,
+                        revision: 3,
+                        deploymentId: 'dep-1',
+                        deploymentRevision: 2,
+                        state: 'succeeded',
+                        previewCleanup: {
+                            volumes: [{ name: 'preview_app_vol', disposition: 'delete', confirmation: 'preview_app_vol' }],
+                            machines: ['machine-a'],
+                        },
+                    },
+                },
+            },
+        }],
+    });
+    const page2 = WorkflowInvocationListResultV1Schema.parse({
+        invocations: [dataIndex],
+        parentRevision: 1,
+        invocationDetails: [{
+            index: dataIndex,
+            parentRevision: 1,
+            progress: {
+                kind: 'happier.workflow-progress.v1',
+                blockKind: 'action',
+                invocationPath: { blockId: 'data', scope: [] },
+                attempt: '0',
+                logicalInvocationRecordId: dataIndex.id,
+                execution: {
+                    kind: 'action',
+                    actionId: `${source.pluginId}/actions/branches-create`,
+                    actionRequestId: 'data-req',
+                    localInputId: 'data-local',
+                    input: dataInput,
+                    output: {
+                        kind: 'deployment_data_created',
+                        v: 1,
+                        source,
+                        deleteAction: { pluginId: source.pluginId, localId: 'branches-delete' },
+                        operands: {},
+                        providerIdentity: { ...dataInput.providerIdentity, providerEnvironment: 'child' },
+                        providerEnvironment: { kind: 'native', selection: { branchId: 'child' } },
+                    },
+                },
+            },
+        }],
+    });
+
+    const invocationRequests: Array<{ runId: string; cursor?: string }> = [];
+    const definition = await readPreviewCloseWorkflowForHost({
+        readEnvironments: async () => [app.environment],
+        readCompanions: async envId => (envId === app.environment.id ? [companion.environment] : []),
+        readEnvironment: async id => (id === app.environment.id ? app : companion),
+        readInvocations: async req => {
+            invocationRequests.push(req);
+            return req.cursor === 'page-2' ? page2 : page1;
+        },
+    });
+
+    // 2 pages walked once for shared-creation-run (instead of 2 pages x 2 candidates = 4 calls).
+    expect(invocationRequests).toEqual([
+        { runId: 'shared-creation-run' },
+        { runId: 'shared-creation-run', cursor: 'page-2' },
+    ]);
+    const actions = definition?.blocks.filter(block => block.kind === 'action') ?? [];
+    expect(actions.map(block => [block.actionId, block.input.environmentId])).toEqual([
+        ['deployments.teardown', { kind: 'literal', value: app.environment.id }],
+        ['deployments.environments.delete', { kind: 'literal', value: app.environment.id }],
+        ['deployments.teardown', { kind: 'literal', value: companion.environment.id }],
+        ['deployments.environments.delete', { kind: 'literal', value: companion.environment.id }],
+    ]);
+    // Both targets preserved their exact proofs from pages 1 and 2.
+    expect(actions[0]!.input.volumes).toEqual({
+        kind: 'literal',
+        value: [{ name: 'preview_app_vol', disposition: 'delete', confirmation: 'preview_app_vol' }],
+    });
+    expect(actions[2]!.input.dataCreation).toEqual({
+        kind: 'literal',
+        value: { runId: 'shared-creation-run', invocationId: 'data-invocation' },
+    });
+});

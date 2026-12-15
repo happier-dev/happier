@@ -488,12 +488,16 @@ async function mapWithConcurrency<TInput, TOutput>(
                         state.observing.set(receipt.id, time);
                         if ('state' in result && !inProgressStates.has(result.state)) {
                             state.observing.delete(receipt.id);
-                            const read = await context.services.actions.execute('deployments.receipts.get', {
-                                serverId: source.serverId, environmentId: source.environmentId, deploymentId: receipt.id,
-                            }, { signal: context.signal });
-                            if (!('ok' in read) || !read.ok) throw withActionFailureDiagnostic(new PluginError({ code: 'ok' in read ? read.error : 'deployment_unavailable' }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: read });
-                            receipts[index] = projectReadReceipt(read);
-                            pending.get(receipt.id)!.receipt = receipts[index];
+                            if (result.state === outcomes[event].state) {
+                                const read = await context.services.actions.execute('deployments.receipts.get', {
+                                    serverId: source.serverId, environmentId: source.environmentId, deploymentId: receipt.id,
+                                }, { signal: context.signal });
+                                if (!('ok' in read) || !read.ok) throw withActionFailureDiagnostic(new PluginError({ code: 'ok' in read ? read.error : 'deployment_unavailable' }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: read });
+                                receipts[index] = projectReadReceipt(read);
+                                pending.get(receipt.id)!.receipt = receipts[index];
+                            } else {
+                                receipts[index] = { ...receipt, revision: result.deploymentRevision, state: result.state };
+                            }
                         }
                     });
                 }

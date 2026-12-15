@@ -655,3 +655,35 @@ it('memoizes deployments.domains.list per environment within one observe pass ac
         expect(domainsListCalls).toBe(1);
     } finally { sub.dispose(); }
 });
+
+it.each(['succeeded', 'cancelled', 'outcome_unknown'] as const)(
+    'skips post-observe deployments.receipts.get when observe settles to non-failed terminal state (%s)', async terminalState => {
+        const periodMs = 7300;
+        const h = fixture(periodMs);
+        let time = 1200;
+        const sleep = vi.fn(async (delay: number) => {
+            expect(delay).toBe(periodMs);
+            time += delay;
+            h.settleOnNextObserve(terminalState);
+            h.reads.length = 0;
+        });
+        const running = runCheckpointedPluginEventObserverV1({
+            context: h.context,
+            source: createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => time),
+            now: () => time,
+            sleep,
+        });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(sleep).toHaveBeenCalledOnce();
+            expect(h.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe')).toHaveLength(2);
+            expect(h.admissions).toHaveLength(0);
+            // Only the pre-observe pending read runs on the settle tick; no second post-observe get when state !== 'failed'.
+            expect(h.reads).toEqual(['receipt-a']);
+            const idleCalls = h.execute.mock.calls.length;
+            time += periodMs * 10;
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(h.execute).toHaveBeenCalledTimes(idleCalls);
+        } finally { h.controller.abort(); await running; }
+    },
+);

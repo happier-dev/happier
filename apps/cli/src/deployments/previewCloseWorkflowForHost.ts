@@ -40,6 +40,25 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
         // Relation lookup keeps failed or partially provisioned companions reachable on close.
         candidates.push(...(companionLists[index] ?? []));
     }
+    type InvocationDetail = NonNullable<Awaited<ReturnType<PreviewCloseWorkflowHost['readInvocations']>>['invocationDetails']>[number];
+    const runInvocations = new Map<string, Promise<readonly InvocationDetail[]>>();
+    const readRunInvocations = (runId: string) => {
+        let inflight = runInvocations.get(runId);
+        if (!inflight) {
+            inflight = (async () => {
+                const details: InvocationDetail[] = [];
+                let cursor: string | undefined;
+                do {
+                    const page = await host.readInvocations({ runId, ...(cursor ? { cursor } : {}) });
+                    if (page.invocationDetails?.length) details.push(...page.invocationDetails);
+                    cursor = page.nextCursor ?? undefined;
+                } while (cursor);
+                return details;
+            })();
+            runInvocations.set(runId, inflight);
+        }
+        return inflight;
+    };
     const candidateReads = await mapWithConcurrency(candidates, 6, async candidate => {
         const child = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment(candidate.id));
         const header = child.environment;
@@ -47,41 +66,36 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
         let nativeCleanup: DeploymentPreviewCleanupV1 | undefined;
         const captures: { runId: string; invocationId: string; targetLinkId: string }[] = [];
         if (runId) {
-            let cursor: string | undefined;
-            do {
-                const page = await host.readInvocations({ runId, ...(cursor ? { cursor } : {}) });
-                for (const invocation of page.invocationDetails ?? []) {
-                    const execution = invocation.progress.execution;
-                    const output = execution?.kind === 'action' ? execution.output : undefined;
-                    if (execution?.kind === 'action' && execution.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && output !== undefined) {
-                        if (invocation.index.runId !== runId) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
-                        const input = DeploymentDeployActionInputV1Schema.parse(execution.input);
-                        if (input.serverId !== header.serverId || input.environmentId !== header.id
-                            || input.targetLinkId !== header.runtimeTargetLinkId) continue;
-                        // Settlement retains the approval request unless the Deploy captured preview cleanup.
-                        if (invocation.index.lifecycle === 'waiting_for_approval'
-                            || ActionApprovalRequestCreatedResultSchema.safeParse(output).success) continue;
-                        if (invocation.index.lifecycle === 'failed') {
-                            const refusal = ActionExecuteFailureSchema.safeParse(output);
-                            if (refusal.success && refusal.data.effectAttempted === false) continue;
-                        }
-                        const result = DeploymentReceiptResultV1Schema.parse(output);
-                        if (result.ok && 'state' in result && result.state === 'succeeded'
-                            && result.environmentId === header.id && result.previewCleanup) nativeCleanup = result.previewCleanup;
-                        continue;
+            for (const invocation of await readRunInvocations(runId)) {
+                const execution = invocation.progress.execution;
+                const output = execution?.kind === 'action' ? execution.output : undefined;
+                if (execution?.kind === 'action' && execution.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && output !== undefined) {
+                    if (invocation.index.runId !== runId) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+                    const input = DeploymentDeployActionInputV1Schema.parse(execution.input);
+                    if (input.serverId !== header.serverId || input.environmentId !== header.id
+                        || input.targetLinkId !== header.runtimeTargetLinkId) continue;
+                    // Settlement retains the approval request unless the Deploy captured preview cleanup.
+                    if (invocation.index.lifecycle === 'waiting_for_approval'
+                        || ActionApprovalRequestCreatedResultSchema.safeParse(output).success) continue;
+                    if (invocation.index.lifecycle === 'failed') {
+                        const refusal = ActionExecuteFailureSchema.safeParse(output);
+                        if (refusal.success && refusal.data.effectAttempted === false) continue;
                     }
-                    if (!isRecord(output) || output.kind !== 'deployment_data_created') continue;
-                    const captured = readWorkflowDataCreationResult({ invocation }, { runId, invocationId: invocation.index.id });
-                    // The Run may contain other effects; choose only this child's captured DATA creation.
-                    if (captured.input.serverId !== header.serverId || captured.input.environmentId !== header.id) continue;
-                    const row = child.targetLinks.find(row => row.targetLink.id === captured.input.targetLinkId);
-                    if (!row) {
-                        throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
-                    }
-                    captures.push({ runId, invocationId: invocation.index.id, targetLinkId: row.targetLink.id });
+                    const result = DeploymentReceiptResultV1Schema.parse(output);
+                    if (result.ok && 'state' in result && result.state === 'succeeded'
+                        && result.environmentId === header.id && result.previewCleanup) nativeCleanup = result.previewCleanup;
+                    continue;
                 }
-                cursor = page.nextCursor;
-            } while (cursor);
+                if (!isRecord(output) || output.kind !== 'deployment_data_created') continue;
+                const captured = readWorkflowDataCreationResult({ invocation }, { runId, invocationId: invocation.index.id });
+                // The Run may contain other effects; choose only this child's captured DATA creation.
+                if (captured.input.serverId !== header.serverId || captured.input.environmentId !== header.id) continue;
+                const row = child.targetLinks.find(row => row.targetLink.id === captured.input.targetLinkId);
+                if (!row) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+                }
+                captures.push({ runId, invocationId: invocation.index.id, targetLinkId: row.targetLink.id });
+            }
         }
         return { child, header, nativeCleanup, captures };
     });

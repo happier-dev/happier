@@ -1,6 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
-import { DeploymentDeployInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol';
+import {
+    accountSettingsParse,
+    DeploymentDeployInputV1Schema,
+    DeploymentEnvironmentCreateInputV1Schema,
+    DeploymentEnvironmentCreateIntentInputV1Schema,
+    DeploymentPublishPrepareInputV1Schema,
+} from '@happier-dev/protocol';
+import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
+    type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { prepareForkPreviewCreateForHost } from './forkPreviewCreateForHost';
+import { createDeploymentTemplateInstantiationForHost } from './templates/instantiate';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import {
     createDeploymentEnvironmentDetailV1,
@@ -1025,5 +1042,374 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         expect(observeInvocations, 'overlapping wakes must coalesce to one provider observation').toBe(1);
         expect(readEnvironmentCalls, 'admitted pending wake must not re-read environment').toBe(0);
         expect(leaseAcquisitions, 'admitted pending wake must not re-acquire plugin registry lease').toBe(0);
+    });
+
+    it('FLOW-DEPLOY-1215 F3a: prepareForkPreviewCreateForHost overlaps post-deploy readEnvironment and deployments.domains.list concurrently', async () => {
+        const createdEnv = createDeploymentEnvironmentDetailV1();
+        createdEnv.environment.id = 'fork-env-1';
+        createdEnv.environment.protection = 'nonProduction';
+        createdEnv.environment.purpose = 'preview';
+        createdEnv.environment.runtimeTargetLinkId = createdEnv.targetLinks[0]!.targetLink.id;
+        const sha = 'a'.repeat(40);
+        const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'happier/app' };
+        const provenance = {
+            v: 1 as const,
+            templateEnvironmentId: 'template-env-1',
+            runtimeTargetLinkId: createdEnv.environment.runtimeTargetLinkId!,
+            repository,
+            headRepository: { ...repository, repository: 'contributor/app' },
+            pullRequestId: '17',
+            pullRequestNumber: 17,
+            author: { id: 'contributor', login: 'contributor' },
+        };
+        const enrollment = {
+            automationId: 'automation-1',
+            triggerId: 'pr-preview',
+            triggerRevision: 7,
+            sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+        };
+        const prepared = DeploymentEnvironmentCreateInputV1Schema.parse({
+            serverId: createdEnv.environment.serverId,
+            projectSourceId: createdEnv.environment.projectSourceId,
+            requestKey: 'fork-create-domain',
+            protection: 'nonProduction',
+            purpose: 'preview',
+            deployerMode: 'managers',
+            controllerMachineId: 'machine-a',
+            buildMachineId: 'machine-a',
+            contentArtifactId: 'artifact-fork-1',
+            contentHeaderVersion: 1,
+            contentBodyVersion: 1,
+            preview: {
+                templateEnvironmentId: 'template-env-1',
+                expectedTemplateRevision: 1,
+                runtimeTargetLinkId: createdEnv.environment.runtimeTargetLinkId!,
+                pullRequestId: '17',
+            },
+            firstTargetLink: {
+                contentArtifactId: 'link-art-1',
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+                machines: [{ machineId: 'machine-a', installationId: 'install-a' }],
+            },
+        });
+        const content = DeploymentEnvironmentContentV1Schema.parse({
+            ...createdEnv.content,
+            previewTemplate: undefined,
+            bindings: [],
+            definition: { kind: 'repository', ref: sha, compose: { path: 'compose.yaml', profiles: [], services: [] } },
+            previewProvenance: provenance,
+            previewSourceEnrollment: enrollment,
+        });
+
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const envGate = createDeferred<void>();
+        const domainsGate = createDeferred<void>();
+        let envStarted = false;
+        let domainsStarted = false;
+        const releaseIfBothStarted = () => {
+            if (envStarted && domainsStarted) {
+                envGate.resolve();
+                domainsGate.resolve();
+            }
+        };
+
+        const plan = await prepareForkPreviewCreateForHost({
+            prepared,
+            content,
+            context: { surface: 'cli', authority: 'present_user' },
+            domain: {
+                domainId: createdEnv.environment.id,
+                url: 'https://pr-17.preview.test/',
+                content: {
+                    v: 1,
+                    host: 'pr-17.preview.test',
+                    service: 'web',
+                    containerPort: 3000,
+                    tls: { mode: 'automatic' },
+                } as never,
+            },
+            checkCurrentBeforeReview: false,
+        }, {
+            storage: async (actionId, _input) => {
+                if (actionId === 'deployments.environments.list') {
+                    return { ok: true, items: [], nextCursor: null, coverage: 'complete' };
+                }
+                if (actionId === 'deployments.environments.create') {
+                    return {
+                        ok: true,
+                        environmentId: createdEnv.environment.id,
+                        revision: createdEnv.environment.revision,
+                        runtimeTargetLinkId: createdEnv.environment.runtimeTargetLinkId,
+                    };
+                }
+                if (actionId === 'deployments.domains.list') {
+                    domainsStarted = true;
+                    inFlight += 1;
+                    maxInFlight = Math.max(maxInFlight, inFlight);
+                    releaseIfBothStarted();
+                    await Promise.race([domainsGate.promise, new Promise(resolve => setTimeout(resolve, 30))]);
+                    inFlight -= 1;
+                    return {
+                        ok: true,
+                        environmentId: createdEnv.environment.id,
+                        revision: createdEnv.environment.revision,
+                        domains: [],
+                        nextCursor: null,
+                    };
+                }
+                throw new Error(`Unexpected storage action ${actionId}`);
+            },
+            readEnvironment: async () => {
+                envStarted = true;
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                releaseIfBothStarted();
+                await Promise.race([envGate.promise, new Promise(resolve => setTimeout(resolve, 30))]);
+                inFlight -= 1;
+                return {
+                    environment: createdEnv.environment,
+                    content: createdEnv.content,
+                    targetLinks: createdEnv.targetLinks.map(row => row.targetLink),
+                };
+            },
+            readCurrentPullRequest: async () => ({
+                enrollment,
+                current: {
+                    id: '17',
+                    number: 17,
+                    action: 'synchronize',
+                    headSha: sha,
+                    baseRepository: repository,
+                    headRepository: provenance.headRepository,
+                    author: { ...provenance.author, kind: 'human' as const },
+                },
+            }),
+        });
+
+        const domainAddCalls: unknown[] = [];
+        const baseAdmittedContext = { surface: 'cli' as const, authority: 'present_user' as const };
+        const hostReviewedChild = createHostReviewedChildPortV1({
+            actionId: 'deployments.environments.create',
+            input: prepared,
+            context: baseAdmittedContext,
+            plan,
+            reviewAdmitted: true,
+            execute: async (input, _ctx, actionId) => {
+                if (actionId === 'deployments.deploy') {
+                    return {
+                        ok: true,
+                        result: {
+                            ok: true,
+                            environmentId: createdEnv.environment.id,
+                            revision: createdEnv.environment.revision,
+                            deploymentId: 'dep-fork-1',
+                            deploymentRevision: 2,
+                            state: 'succeeded',
+                        },
+                    };
+                }
+                domainAddCalls.push(input);
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: createdEnv.environment.id,
+                        revision: createdEnv.environment.revision + 1,
+                        domain: {
+                            v: 1,
+                            id: createdEnv.environment.id,
+                            environmentId: createdEnv.environment.id,
+                            targetLinkId: createdEnv.environment.runtimeTargetLinkId,
+                            revision: 1,
+                            state: 'active',
+                            contentArtifactId: 'domain-art-1',
+                            contentHeaderVersion: 1,
+                            contentBodyVersion: 1,
+                            createdByAccountId: 'owner',
+                            createdAtMs: 1,
+                            updatedAtMs: 1,
+                        },
+                    },
+                };
+            },
+        });
+        const result = await plan.executeAdmittedAction!({
+            context: { ...baseAdmittedContext, hostReviewedChild },
+            actionId: 'deployments.environments.create',
+            input: prepared,
+            execute: async () => ({ ok: false, errorCode: 'unexpected', error: 'unexpected' }),
+        });
+
+        expect(result).toMatchObject({ ok: true, result: { environmentId: createdEnv.environment.id, revision: createdEnv.environment.revision + 1 } });
+        expect(domainAddCalls).toHaveLength(1);
+        expect(maxInFlight, 'post-deploy readEnvironment and deployments.domains.list must overlap concurrently').toBe(2);
+    });
+
+    it('FLOW-DEPLOY-1215 F3b: preparePublishEntry overlaps readProjectSource and readPinnedTemplate concurrently while preserving source_changed precedence', async () => {
+        const identity = await readOrCreateInstallationIdentity();
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const credentials = { token, encryption: null };
+        const scopeKey = runWithServerHttpBaseUrl('https://home.test', () => resolveAccountSettingsScopeKey(credentials));
+        const operation = createInvocationSavedSecretOperationContextV1({
+            credentials,
+            serverHttpBaseUrl: 'https://home.test',
+            snapshot: {
+                source: 'network',
+                settings: accountSettingsParse({ deploymentDefaultsV1: { retainPreviousDeployments: 3 } }),
+                settingsVersion: 1,
+                loadedAtMs: 1,
+                scopeKey,
+                settingsSecretsReadKeys: [],
+            },
+            isCurrent: async () => true,
+        });
+        const descriptor = DeploymentTemplateV1Schema.parse({
+            schemaVersion: 1,
+            title: 'App',
+            compose: { document: 'services:\n  web:\n    image: nginx:1\n', profiles: [], services: ['web'] },
+            variables: [],
+            generatedSecrets: [],
+            domains: [],
+            volumes: [],
+            firstRunSetup: true,
+        });
+        const source: RegistrySourceDescriptorV1 = {
+            id: 'apps',
+            title: 'Apps',
+            format: 'happier-catalog',
+            kinds: ['app'],
+            url: 'https://apps.test/catalog.json',
+            enabled: true,
+            addedAt: 1,
+            origin: { kind: 'user' },
+            removable: true,
+        };
+        const catalog = { schemaVersion: 1, apps: [{ itemId: 'app', app: descriptor }] };
+        const registry = createRegistryHostV1({
+            host: 'node',
+            readSources: async () => [source],
+            http: {
+                getJson: async () => ({ ok: true, value: catalog, fetchedAt: 1 }),
+                getText: async () => { throw new Error('No text fetch'); },
+                getBytes: async () => { throw new Error('No binary fetch'); },
+            },
+        });
+        const selected = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
+            await registry.execute('registries.items.read', { sourceId: source.id, kind: 'app', itemId: 'app' }),
+        ).item;
+        if (selected.payload.kind !== 'app') throw new Error('Expected App');
+        const { origin: _origin, removable: _removable, ...sourceRow } = source;
+
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let sourceStarted = false;
+        let templateStarted = false;
+        const gate = createDeferred<void>();
+        const releaseIfBothStarted = () => {
+            if (sourceStarted && templateStarted) gate.resolve();
+        };
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(catalog));
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            if (String(url).endsWith('/v1/account/entity-rows/prompt-library')) {
+                templateStarted = true;
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                releaseIfBothStarted();
+                await Promise.race([gate.promise, new Promise(resolve => setTimeout(resolve, 30))]);
+                inFlight -= 1;
+                return {
+                    status: 200,
+                    data: PromptLibraryRowsListResponseV1Schema.parse({
+                        status: 'listed',
+                        rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+                            key,
+                            revision: 1,
+                            content: key === 'registry-sources'
+                                ? { t: 'plain', v: { key, value: { v: 2, sources: [sourceRow], disabledSourceIds: [] } } }
+                                : null,
+                        })),
+                    }),
+                };
+            }
+            throw new Error(`Unexpected GET ${String(url)}`);
+        });
+        vi.spyOn(axios, 'request').mockImplementation(async request => {
+            if (request.url?.includes('/v1/projects/sources/project')) {
+                sourceStarted = true;
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                releaseIfBothStarted();
+                await Promise.race([gate.promise, new Promise(resolve => setTimeout(resolve, 30))]);
+                inFlight -= 1;
+                return {
+                    status: 200,
+                    data: {
+                        ok: true,
+                        canManage: true,
+                        source: {
+                            id: 'project',
+                            revision: 2,
+                            name: 'Project',
+                            owner: { kind: 'account', accountId: 'owner' },
+                            audience: [],
+                            createdByAccountId: 'owner',
+                        },
+                    },
+                };
+            }
+            throw new Error(`Unexpected request ${String(request.url)}`);
+        });
+
+        const templates = createDeploymentTemplateInstantiationForHost({
+            credentials,
+            serverId: 'home',
+            machineId: 'target',
+            readInstallation: async () => identity.installationId,
+            serverHttpBaseUrl: 'https://home.test',
+            savedSecretOperationContext: operation,
+            assertCurrent: async () => {},
+            headers: async () => ({ Authorization: `Bearer ${token}` }),
+            storage: async () => { throw new Error('Preview cannot write'); },
+            createContent: async () => { throw new Error('Preview cannot write content'); },
+            readEnvironment: async () => { throw new Error('No Environment'); },
+            readCreationDefaultInputs: async () => ({
+                accountDefaults: undefined,
+                projectDefaults: undefined,
+            }),
+        });
+
+        const templateRef = {
+            sourceId: source.id,
+            itemId: 'app',
+            version: selected.summary.version!,
+            ref: selected.payload.ref,
+        };
+        const prepared = await templates.preparePublishEntry(DeploymentPublishPrepareInputV1Schema.parse({
+            serverId: 'home',
+            machineId: 'target',
+            installationId: identity.installationId,
+            projectSourceId: 'project',
+            sourceRevision: 2,
+            templateRef,
+        }), { runtimeAccountId: 'owner' });
+
+        expect(prepared).toMatchObject({ kind: 'prepared' });
+        expect(maxInFlight, 'preparePublishEntry must overlap readProjectSource and readPinnedTemplate concurrently').toBe(2);
+
+        // Validation precedence preserved: source_changed still wins over template_changed.
+        const staleSourceAndTemplate = await templates.preparePublishEntry(DeploymentPublishPrepareInputV1Schema.parse({
+            serverId: 'home',
+            machineId: 'target',
+            installationId: identity.installationId,
+            projectSourceId: 'project',
+            sourceRevision: 99,
+            templateRef: { ...templateRef, ref: { kind: 'content', digest: `sha256:${'b'.repeat(64)}` } },
+        }), { runtimeAccountId: 'owner' });
+        expect(staleSourceAndTemplate).toMatchObject({ ok: false, errorCode: 'source_changed' });
     });
 });
