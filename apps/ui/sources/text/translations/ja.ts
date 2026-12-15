@@ -5428,6 +5428,8 @@ localTailscale: {
       large: "大",
       xlarge: "特大",
       xxlarge: "超特大",
+      huge: "巨大",
+      giant: "最大",
     },
     itemDensity: "項目密度",
     itemDensityDescription: "アプリ全体でリスト行や設定項目の大きさを選択します",

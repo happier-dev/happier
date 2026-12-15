@@ -56,6 +56,8 @@ const UI_FONT_SCALE_PRESETS = {
     large: 1.1,
     xlarge: 1.2,
     xxlarge: 1.3,
+    huge: 1.5,
+    giant: 1.7,
 } as const;
 
 type UiFontScalePresetId = keyof typeof UI_FONT_SCALE_PRESETS;
@@ -160,6 +162,8 @@ export default React.memo(function AppearanceSettingsScreen() {
             { id: 'large', title: t('settingsAppearance.textSizeOptions.large') },
             { id: 'xlarge', title: t('settingsAppearance.textSizeOptions.xlarge') },
             { id: 'xxlarge', title: t('settingsAppearance.textSizeOptions.xxlarge') },
+            { id: 'huge', title: t('settingsAppearance.textSizeOptions.huge') },
+            { id: 'giant', title: t('settingsAppearance.textSizeOptions.giant') },
         ];
     }, []);
 

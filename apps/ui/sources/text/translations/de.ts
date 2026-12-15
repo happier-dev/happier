@@ -4835,6 +4835,8 @@ export const de: TranslationStructure = {
             large: 'Groß',
             xlarge: 'Sehr groß',
             xxlarge: 'Sehr sehr groß',
+            huge: 'Riesig',
+            giant: 'Gigantisch',
         },
         itemDensity: 'Dichte der Einträge',
         itemDensityDescription: 'Lege fest, wie groß Listenzeilen und Einstellungseinträge in der App erscheinen',
