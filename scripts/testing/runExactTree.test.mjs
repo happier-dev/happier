@@ -5,7 +5,9 @@ import { registerHooks } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
+import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
+import { createAdmissionBroker } from '../../apps/stack/scripts/utils/proc/admission_broker.mjs';
 import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { runExactTreeValidation, runGitTypecheckWorker } from '../workspaces/commitPackageTypecheck.mjs';
 import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
@@ -295,11 +297,14 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
     { cwd: toolingRoot, encoding: 'utf8' }).trim();
   writeFileSync(join(remote, 'objects/info/alternates'), `${localObjects}\n`);
   const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: storage };
-  const start = (testCommand, signal, onData = () => {}) => runGitTypecheckWorker({
+  const workerOptions = testCommand => ({
     ssh: { alias: 'linux-fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'), hostMemoryFloorKiB: 0 },
     remoteRepo: relative(homedir(), remote), controllerTree: toolingTree, entry: 'scripts/testing/runExactTree.mjs',
     args: ['--worker', `--ref=${ref}`], cwd: toolingRoot, env, request: { ...request, command: testCommand, tests },
-    streamOutput: true, signal,
+    streamOutput: true,
+  });
+  const start = (testCommand, signal, onData = () => {}) => runGitTypecheckWorker({
+    ...workerOptions(testCommand), signal,
     // Substitute the SSH connection. The real worker shell, Git checkout,
     // dependency view, admission launcher, and scratch owner still run.
     spawnWorker(_command, sshArgs, options) {
@@ -309,7 +314,7 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
       return child;
     },
   });
-  return { start, ref, repo, remote, git, request };
+  return { start, workerOptions, green, ref, repo, remote, git, request };
 }
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
@@ -331,19 +336,210 @@ workerTest('exact worker refuses a missing declared executable before admitting 
   assert.match(result.stderr, /HSTACK_COMMAND_REQUIREMENTS_MISSING.*happier-fixture-missing-tool/);
 });
 
+function privateAdmissionToolingTree({ repo, remote, toolingTree, admissionRoot }) {
+  const env = { ...process.env, GIT_INDEX_FILE: join(repo, 'private-worker-tooling.index') };
+  const git = (args, input) => execFileSync('git', ['--git-dir', remote, ...args],
+    { env, input, encoding: 'utf8' }).trim();
+  const statePath = 'apps/stack/scripts/utils/proc/native_host_admission_state.sh';
+  const state = git(['show', `${toolingTree}:${statePath}`]);
+  // Remap the physical worker's host state only. The launcher, broker and
+  // worker use their real admission and custody protocol.
+  const rootAssignment = /^native_host_admission_root=.*$/mu;
+  assert.match(state, rootAssignment);
+  const blob = git(['hash-object', '-w', '--stdin'],
+    state.replace(rootAssignment, `native_host_admission_root='${admissionRoot}'`) + '\n');
+  git(['read-tree', toolingTree]);
+  git(['update-index', '--cacheinfo', '100644', blob, statePath]);
+  return git(['write-tree']);
+}
+
+workerTest('reconnects a waiting exact phase and never replays running or cancelled work', async t => {
+  const { createServer } = await import('node:net');
+  const { createInterface } = await import('node:readline');
+  const { readdirSync } = await import('node:fs');
+  for (const [mode, expectedStatus, expectedPhases, queuedDisconnects] of [
+    ['waiting GREEN', 0, 'RED\nGREEN\n', 1],
+    ['waiting GREEN loses both connections', 1, 'RED\n', 2],
+    ['running RED', 1, 'RED\n', 0],
+    ['cancelled waiting RED', 130, '', 0],
+  ]) await t.test(mode, { timeout: 60_000 }, async t => {
+    const { workerOptions, green, ref, repo, remote, git } = await workerFixture(t);
+    const keepLifeline = queuedDisconnects > 0;
+    const losses = queuedDisconnects || 1;
+    // Keep the private Linux socket names within sun_path even if TMPDIR is long.
+    const admissionRoot = mkdtempSync('/tmp/ha-exact-');
+    const held = join(repo, 'held');
+    const phases = join(repo, 'phases');
+    const dropped = join(repo, 'dropped');
+    const transfers = [];
+    const workers = [];
+    const disconnected = [];
+    let output = '';
+    let interruptions = 0;
+    writeFileSync(phases, '');
+    if (mode === 'cancelled waiting RED') writeFileSync(held, '');
+    const memoryKiB = 64 * 1024 * 1024;
+    const broker = createAdmissionBroker({
+      root: admissionRoot,
+      readCpuCapacity: () => 4,
+      readCpuPressure: () => 0,
+      sampleResources: () => ({ totalMemoryKiB: memoryKiB, availableMemoryKiB: existsSync(held) ? 0 : memoryKiB }),
+      admitDisk: () => ({ admitted: true }),
+      checkDisk: () => ({ admitted: true }),
+    });
+    // Keep the fake server's worker pipe independent of the fake SSH client's
+    // socket. For queued disconnects we return 255 and leave the old worker's
+    // input open so only routed custody cancellation can release it.
+    const address = join(admissionRoot, 'ssh.sock');
+    const server = createServer({ allowHalfOpen: true }, socket => {
+      const send = (kind, value) => socket.write(JSON.stringify({ kind, value }) + '\n');
+      const finish = status => socket.end(JSON.stringify({ kind: 'status', value: status }) + '\n');
+      const input = createInterface({ input: socket });
+      input.once('line', command => {
+        let worker;
+        let interrupted = 0;
+        let workerOutput = '';
+        const start = frame => {
+          if (frame && frame !== 'recover') transfers.push(frame);
+          worker = spawn('bash', ['-c', JSON.parse(command)], { stdio: ['pipe', 'pipe', 'pipe'], env: workerEnv });
+          worker.stdin.on('error', () => {});
+          const execution = { worker, closed: new Promise(resolve => worker.once('close', resolve)) };
+          workers.push(execution);
+          if (frame) worker.stdin.write(frame + '\n');
+          else worker.stdin.end();
+          const observe = chunk => {
+            workerOutput += chunk;
+            const event = mode === 'running RED' ? 'PAYLOAD_RUNNING' : 'waiting for admission';
+            if (interrupted || interruptions === losses || !workerOutput.includes(event)) return;
+            writeFileSync(dropped, '');
+            interrupted = ++interruptions;
+            if (mode === 'cancelled waiting RED') send('cancel');
+            else if (keepLifeline) {
+              disconnected.push(execution);
+              finish(255);
+            } else worker.stdin.end();
+          };
+          worker.stdout.on('data', chunk => {
+            if (!socket.writableEnded) send('stdout', chunk.toString());
+            observe(chunk);
+          });
+          worker.stderr.on('data', chunk => {
+            output += chunk;
+            observe(chunk);
+          });
+          worker.on('close', status => {
+            if (interrupted === losses) rmSync(held, { force: true });
+            if (!socket.writableEnded) finish(interrupted && mode === 'running RED' ? 255 : status ?? 1);
+          });
+        };
+        input.once('line', start);
+        input.once('close', () => {
+          if (!worker) start();
+          else if (!(interrupted && keepLifeline)) worker.stdin.end();
+        });
+      });
+    });
+    t.after(async () => {
+      for (const { worker } of workers) worker.stdin.end();
+      await Promise.all(workers.map(({ closed }) => closed));
+      await new Promise(resolve => server.close(resolve));
+      await broker.close();
+      rmSync(admissionRoot, { recursive: true, force: true });
+    });
+    await broker.start();
+    await new Promise((resolve, reject) => server.once('error', reject).listen(address, resolve));
+    writeFileSync(join(repo, 'ssh'), `#!${process.execPath}
+const socket = require('node:net').createConnection(${JSON.stringify(address)});
+socket.write(JSON.stringify(process.argv.at(-1)) + '\\n');
+process.stdin.pipe(socket);
+require('node:readline').createInterface({ input: socket }).on('line', line => {
+  const { kind, value } = JSON.parse(line);
+  if (kind === 'stdout') process.stdout.write(value);
+  if (kind === 'cancel') process.kill(process.ppid, 'SIGTERM');
+  if (kind === 'status') {
+    process.exitCode = value;
+    process.stdin.destroy();
+  }
+});
+`, { mode: 0o700 });
+    writeFileSync(join(repo, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o700 });
+    const options = workerOptions([process.execPath, '-e', `
+      const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
+      const red = readFileSync('value', 'utf8') === 'red\\n';
+      appendFileSync(${JSON.stringify(phases)}, red ? 'RED\\n' : 'GREEN\\n');
+      if (red && ${keepLifeline} && !existsSync(${JSON.stringify(dropped)})) {
+        writeFileSync(${JSON.stringify(held)}, '');
+      }
+      if (${mode === 'running RED'} && !existsSync(${JSON.stringify(dropped)})) {
+        console.log('PAYLOAD_RUNNING');
+        setInterval(() => {}, 1000);
+      }
+      process.exitCode = red ? 1 : 0;
+    `]);
+    const workerEnv = buildNativeAdmissionFixtureEnv(options.env);
+    delete workerEnv.HAPPIER_EXACT_WAIT;
+    delete workerEnv.HAPPIER_EXACT_RESUME;
+    const controllerTree = privateAdmissionToolingTree({ repo, remote, toolingTree: options.controllerTree, admissionRoot });
+    const worker = new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url).href;
+    const client = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { runGitTypecheckWorker } from ${JSON.stringify(worker)};
+      const result = await runGitTypecheckWorker({
+        ...${JSON.stringify({ ...options, env: undefined, controllerTree })},
+        env: process.env, exactWait: { expected: ${JSON.stringify(green)} },
+      });
+      process.exitCode = result.status;
+    `], { cwd: options.cwd,
+      env: { ...workerEnv, PATH: repo + ':' + workerEnv.PATH } });
+    client.stdout.on('data', chunk => { output += chunk; });
+    client.stderr.on('data', chunk => { output += chunk; });
+    const closed = new Promise((resolve, reject) => client.once('error', reject).once('close', resolve));
+    t.after(async () => {
+      if (client.exitCode === null && client.signalCode === null) client.kill('SIGTERM');
+      await closed;
+    });
+    assert.equal(await closed, expectedStatus, output);
+    assert.equal(interruptions, losses, output);
+    assert.equal(transfers.length, keepLifeline ? 2 : 1, output);
+    if (keepLifeline) {
+      assert.equal(transfers[1], 'GREEN ' + transfers[0], output);
+      assert.equal(disconnected.length, losses, output);
+      for (const { worker, closed } of disconnected) {
+        assert.equal(await closed, 130, output);
+        assert.equal(worker.stdin.writableEnded, false, output);
+      }
+    }
+    if (expectedStatus === 1) assert.match(output, /Lost the SSH connection to linux-fixture/u);
+    await Promise.all(workers.map(({ closed }) => closed));
+    assert.equal(readFileSync(phases, 'utf8'), expectedPhases, output);
+    const { waitingCount, activeCount } = broker.status();
+    assert.deepEqual({ waitingCount, activeCount }, { waitingCount: 0, activeCount: 0 }, output);
+    assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '', output);
+    assert.deepEqual(readdirSync(remote).filter(path => path.endsWith('.waiting')), [], output);
+  });
+});
+
 workerTest('exact CLI wait releases Node, streams one large request, and retains cancellation and lost-worker cleanup', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'exact-client-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const worker = new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url).href;
   writeFileSync(join(dir, 'ssh'), `#!/bin/bash
-if [[ $1 == retire ]]; then
+if ! IFS= read -r frame || [[ $frame == recover ]]; then
+  if [[ $frame == recover ]]; then
+    if [[ $CASE == waiting ]]; then echo GREEN; exit 0; fi
+    if [[ $CASE == proof_lost ]]; then echo GREEN; exit 255; fi
+    if [[ $CASE == during_retire ]]; then exit 255; fi
+  fi
   echo retired >> "$TMPDIR/$CASE"
   if [[ $CASE == during_retire ]]; then kill -TERM "$PPID"; fi
   if [[ $CASE == TERM || $CASE == INT ]]; then exit 0; fi
   echo 'private cleanup detail' >&2
   exit 1
 fi
-IFS= read -r frame || exit 91
+if [[ $CASE == waiting && $frame == "GREEN "* ]]; then
+  [[ \${frame#GREEN } == "$(cat "$TMPDIR/first")" ]] || exit 92
+  echo resumed
+  exit 0
+fi
 echo "parent=$(readlink /proc/$PPID/exe) bytes=\${#frame}"
 awk '/^Pss:/ {print $2}' "/proc/$PPID/smaps_rollup" >&2
 case "$CASE" in
@@ -353,7 +549,8 @@ case "$CASE" in
     echo released
     if [[ $CASE == cancel_lost ]]; then exit 255; fi
     exit 130 ;;
-  lost|during_retire) exit 255 ;;
+  lost|during_retire|proof_lost) exit 255 ;;
+  waiting) echo "$frame" > "$TMPDIR/first"; exit 255 ;;
   failed) exit 1 ;;
 esac
 exit 0
@@ -363,12 +560,13 @@ exit 0
     const result = await runGitTypecheckWorker({
       ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
       remoteRepo: 'repo.git', controllerTree: 'HEAD', entry: 'scripts/testing/runExactTree.mjs',
-      args: ['--worker'], cwd: process.cwd(), env: process.env, streamOutput: true,
-      request: { tests: ['x'.repeat(160000)] }, exactWait: { retireArgs: ['retire'] },
+      args: ['--worker', '--ref=rolling-exact-tests-turn/a7ce26a8-88eb-4875-90e8-615b90ba54b5'], cwd: process.cwd(), env: process.env, streamOutput: true,
+      request: { tests: ['x'.repeat(160000)] }, exactWait: { expected: 'a'.repeat(40) },
     });
     process.exitCode = result.status;
   `;
-  for (const [mode, status] of [['success', 0], ['during_retire', 130], ['TERM', 130], ['INT', 130], ['cancel_lost', 130], ['lost', 1], ['failed', 1]]) {
+  writeFileSync(join(dir, 'sleep'), '#!/bin/bash\nexit 0\n', { mode: 0o700 });
+  for (const [mode, status] of [['waiting', 0], ['success', 0], ['during_retire', 130], ['TERM', 130], ['INT', 130], ['cancel_lost', 130], ['lost', 1], ['proof_lost', 1], ['failed', 1]]) {
     const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
       cwd: dir, env: { ...process.env, TMPDIR: dir, PATH: dir + ':' + process.env.PATH, CASE: mode },
     });
@@ -379,8 +577,9 @@ exit 0
     assert.equal(exit, status, mode + ' ' + stderr);
     assert.match(stdout, /^parent=\S+\/bash bytes=160014\n/u);
     assert.equal(stdout.match(/parent=/gu)?.length, 1);
+    assert.equal(stdout.includes('resumed'), mode === 'waiting');
     assert.equal(stdout.includes('released'), status === 130 && mode !== 'during_retire');
-    if (mode === 'lost' || status === 130) {
+    if (mode === 'lost' || mode === 'proof_lost' || status === 130) {
       assert.equal(readFileSync(join(dir, mode), 'utf8'), 'retired\n');
       assert.equal(stderr.includes('could not retire'), mode !== 'TERM' && mode !== 'INT');
     } else assert.equal(existsSync(join(dir, mode)), false);

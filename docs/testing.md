@@ -2295,6 +2295,14 @@ command. With `KillMode=process`, stopping a wrapper can leave the launcher
 and SSH client holding a worker slot for hours. Before replacing a cancelled
 run, confirm its ticket or slot has cleared on the worker.
 
+On Linux the standalone exact runner can recover once from SSH loss while
+waiting for admission. It spreads reconnects over one minute, keeping the
+original arrival, priority, worker and transferred trees. Recovery needs the
+worker's unconsumed waiting phase after the old job exits. A waiting GREEN
+resumes without repeating RED. Cancellation, missing evidence, a lost result
+after a phase starts and a second disconnect never trigger another dispatch.
+Check the terminal log before considering a manual replacement.
+
 ```bash
 node "$coordinating_checkout/scripts/testing/runExactTree.mjs" --base "$base" --component apps/ui \
   --red-patch /tmp/tests.patch --patch /tmp/tests-and-fix.patch \

@@ -369,6 +369,12 @@ if [ "$mode" = test-temp-users ]; then
 fi
 
 if [ "$mode" = cancel ]; then
+  # A reconnect has already observed this execution waiting. Its PID can
+  # retire in transit. An early-cancel claim would cancel the replacement.
+  if [ "${1-}" = --existing-only ]; then
+    cancel_record
+    exit $?
+  fi
   initiating_execution_id=${2:-$execution_id}
   if [ ! -f "$pid_file" ]; then
     mkdir -p -- "${pid_file%/*}" || exit 1

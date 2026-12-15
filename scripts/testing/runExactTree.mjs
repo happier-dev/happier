@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { constants } from 'node:fs';
-import { open, readFile, realpath } from 'node:fs/promises';
+import { open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
@@ -103,7 +103,10 @@ async function reportCoreSlowPreparationFailure(source, cwd, phase, env) {
   }
 }
 
+const waitingPhase = process.env.HAPPIER_EXACT_WAIT === '1' ? process.env.HAPPIER_GIT_WORKER_REQUEST + '.waiting' : undefined;
+
 async function runAdmittedPhase([name, tree, revision, expected, requestedAt, selection], signal) {
+  if (waitingPhase) await unlink(waitingPhase);
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools,
     serverSource, command, tests } = await readWorkerRequest();
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
@@ -197,7 +200,9 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
     }
   }
   for (const { name, tree, expected } of phases) {
+    if (name === 'RED' && process.env.HAPPIER_EXACT_RESUME === 'GREEN') continue;
     signal.throwIfAborted();
+    if (waitingPhase) await writeFile(waitingPhase, name + '\n');
     const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [
       '--heavyweight-admission', `--class=${resourceClass}`, '--machine=worker', '--exec-admitted',
       ...(requiredTools ? [`--required-tools=${requiredTools}`] : []),

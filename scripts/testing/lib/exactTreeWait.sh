@@ -5,15 +5,15 @@ frame=$1 worker=$2 count=$3
 shift 3
 transport=( "${@:1:count}" )
 shift "$count"
-cancelled=0 write_failed=0 status=126
+cancelled=0 status=126 phase= retire=1
 trap 'cancelled=1; exec 3>&-' HUP INT TERM
 trap 'rm -f -- "$frame"' EXIT
-if IFS= read -r request < "$frame" && (( !cancelled )); then
-  rm -f -- "$frame" && trap - EXIT
+while (( !cancelled )) && IFS= read -r request < "$frame"; do
+  write_failed=0
   exec 3> >(exec ssh "${transport[@]}")
   pid=$!
   trap '' PIPE
-  if (( !cancelled )); then printf '%s\n' "$request" >&3 || write_failed=1; fi
+  if (( !cancelled )); then printf '%s%s\n' "${phase:+$phase }" "$request" >&3 || write_failed=1; fi
   unset request
   if (( cancelled )); then exec 3>&-; fi
   wait "$pid"
@@ -21,9 +21,35 @@ if IFS= read -r request < "$frame" && (( !cancelled )); then
   exec 3>&-
   # A trapped signal interrupts wait. Reap SSH before retiring the isolated ref.
   if (( cancelled )); then wait "$pid" 2>/dev/null; fi
-fi
-if (( write_failed && !status )); then status=126; fi
-if (( cancelled || status >= 126 )); then
+  if (( write_failed && !status )); then status=126; fi
+  if (( cancelled || status != 255 )) || [[ -n $phase ]]; then break; fi
+  # Stagger the single recovery over the fleet's one-minute resubmission window.
+  sleep "$((1 + RANDOM % 60))" &
+  delay=$!
+  wait "$delay"
+  if (( cancelled )); then kill "$delay" 2>/dev/null; break; fi
+  # Only the worker can distinguish a queued phase from a lost result.
+  exec 4< <(exec ssh "$@" <<<recover 2>/dev/null)
+  probe=$!
+  if (( !cancelled )); then wait "$probe"; probe_status=$?; fi
+  if (( cancelled )); then
+    kill "$probe" 2>/dev/null
+    wait "$probe" 2>/dev/null
+    break
+  fi
+  IFS= read -r phase <&4
+  exec 4<&-
+  if (( probe_status == 255 )); then break; fi
+  retire=0
+  if (( probe_status != 0 )); then
+    echo "[exact-tree] could not retire isolated turn on $worker" >&2
+    break
+  fi
+  [[ $phase == RED || $phase == GREEN ]] || break
+  retire=1
+  echo "[exact-tree] resuming waiting $phase on $worker at original arrival" >&2
+done
+if (( retire && (cancelled || status >= 126) )); then
   ssh "$@" </dev/null >/dev/null 2>&1 || echo "[exact-tree] could not retire isolated turn on $worker" >&2
 fi
 if (( cancelled )); then exit 130; fi

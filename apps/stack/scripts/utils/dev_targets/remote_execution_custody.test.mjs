@@ -14,6 +14,17 @@ const custody = new URL('./remote_execution_custody.sh', import.meta.url).pathna
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const tempHelper = new URL('../../../../../scripts/testing/process/temporaryDirectories.mjs', import.meta.url).href;
 
+test('cancelling an already retired wait leaves the same execution available for recovery', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'cancel-retired-' });
+  const execution = 'native-retired-fixture';
+  const record = join(root, 'remote-exec', `${execution}.pid`);
+  const cancel = spawnSync('/bin/bash', [custody, 'cancel', record, execution, '--existing-only']);
+  assert.equal(cancel.status, 0, String(cancel.stderr));
+  await assert.rejects(access(record), { code: 'ENOENT' });
+});
+
 test('a cancel transport that overtakes PID publication prevents the delayed payload from starting', {
   skip: process.platform === 'win32',
 }, async t => {

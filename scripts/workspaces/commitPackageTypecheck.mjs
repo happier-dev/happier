@@ -2188,6 +2188,13 @@ export const GIT_WORKER_TOOL_PATHS = [
   'scripts/plugins/publishable.mjs',
 ];
 
+function retireWorkerRef(remoteRepo, ref, expected, quote) {
+  const git = `git --git-dir "$HOME/${remoteRepo}"`;
+  const name = quote(ref);
+  // The worker's EXIT trap may already have removed the ref. Never delete a replacement tip.
+  return `${git} update-ref -d ${name} ${expected} || { ${git} show-ref --verify --quiet ${name}; test $? = 1; }`;
+}
+
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
   log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, streamOutput = false, exactWait }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
@@ -2199,17 +2206,32 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const compiler = env.HAPPIER_TYPESCRIPT_COMPILER;
   const ref = args.find(arg => arg.startsWith('--ref='))?.slice('--ref='.length);
   const cleanupRef = exactWorkerTurnRef(ref) ? `git --git-dir "$repository" update-ref -d ${posixQuote(`refs/heads/${ref}`)}; ` : '';
+  const waiting = `"$repository/${execution}.waiting"`;
+  // The client can reconnect before the worker sees EOF. Keep the existing
+  // proof file locked until custody exits. Only an unadmitted phase survives.
+  const cleanup = exactWait ? [
+    `if [[ $? == 130 && ! -e ${posixQuote(pidFile)} && -f "$runner/worker-request.json.waiting" ]] &&`,
+    '   mv "$runner/worker-request.json.waiting" "$runner/recovery-phase" && cat "$runner/recovery-phase" >&9; then :',
+    `else rm -f -- ${waiting}; ${cleanupRef}fi`,
+  ].join('\n') : cleanupRef;
   const command = wrapRemoteScript(target, [
     'set -euo pipefail',
     `repository="$HOME/"${posixQuote(remoteRepo)}`,
     'runner=',
-    `trap ${posixQuote(`${cleanupRef}rm -rf -- "$runner"`)} EXIT`,
+    `trap ${posixQuote(`${cleanup}\nrm -rf -- "$runner"`)} EXIT`,
     ...(streamOutput ? ["trap 'exit 130' HUP INT TERM"] : []),
     'runner=$(mktemp -d "${repository%/*}/git-worker.XXXXXXXX")',
     `git --git-dir "$repository" archive ${posixQuote(controllerTree)} -- ${toolPaths.map(posixQuote).join(' ')} | tar -xf - -C "$runner"`,
     'cd "$runner"',
     // Consume the request frame before custody starts reading the lifetime pipe.
     ...(request === undefined ? [] : ['IFS= read -r worker_request',
+      ...(exactWait ? [
+        `exec 9> ${waiting}; flock -x 9; echo "$runner" >&9`,
+        'export HAPPIER_EXACT_WAIT=1',
+        'case "$worker_request" in',
+        '  "GREEN "*|"RED "*) export HAPPIER_EXACT_RESUME="${worker_request%% *}"; worker_request=${worker_request#* } ;;',
+        'esac',
+      ] : []),
       'printf "%s\\n" "$worker_request" > "$runner/worker-request.json"', 'unset worker_request',
       'export HAPPIER_GIT_WORKER_REQUEST="$runner/worker-request.json"']),
     'export HAPPIER_DEV_TARGET_EXECUTION=1',
@@ -2221,11 +2243,12 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     ...(gateArrival ? [`export HAPPIER_COMMIT_GATE_ARRIVED_AT=${posixQuote(gateArrival)}`] : []),
     ...(compiler ? [`export HAPPIER_TYPESCRIPT_COMPILER=${posixQuote(compiler)}`] : []),
     `export HAPPIER_STACK_PM_CACHE_BASE_DIR=${posixQuote(`${ssh.cliHomeDir}/cache`)}`,
-    `HAPPIER_REMOTE_EXEC_LIFELINE=1 bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh run ${[pidFile, execution].map(posixQuote).join(' ')} node "$runner/"${posixQuote(entry)} ${args.map(posixQuote).join(' ')}`,
+    `HAPPIER_REMOTE_EXEC_LIFELINE=1 bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh run ${[pidFile, execution].map(posixQuote).join(' ')} node "$runner/"${posixQuote(entry)} ${args.map(posixQuote).join(' ')}${exactWait ? ' 9>&-' : ''}`,
   ].join('\n'));
-  const sshArgs = buildSshWorkerArgs(target, {
-    remoteCommand: command, sshArgs: ['-F', ssh.config, '-o', 'ConnectTimeout=20'], tty: false,
+  const sshCommand = remoteCommand => buildSshWorkerArgs(target, {
+    remoteCommand, sshArgs: ['-F', ssh.config, '-o', 'ConnectTimeout=20'], tty: false,
   });
+  const sshArgs = sshCommand(command);
   const workerRows = args.includes('--worker-rows');
   const workerRuntimeEntries = args.includes('--worker-runtime-entry-loads');
   const capturesRefusal = workerRuntimeEntries || args.includes('--worker-changed-tests');
@@ -2234,13 +2257,33 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   // The standalone exact runner has one terminal SSH dispatch and no result
   // consumer left in JS. Drop the compiler/tooling heap for the whole queue wait.
   if (exactWait) {
+    const name = `refs/heads/${ref}`;
+    const retire = wrapRemoteScript(target, [
+      `repository="$HOME/"${posixQuote(remoteRepo)}`,
+      'IFS= read -r action || action=',
+      // An SSH server may still have the original lifeline open. Stop that
+      // waiting job through its own custody before joining the wrapper.
+      `if exec 9< ${waiting} && IFS= read -r runner <&9; then`,
+      '  if [[ -f "$runner/worker-request.json.waiting" ]]; then',
+      `    bash "$runner/apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh" cancel ${[pidFile, execution].map(posixQuote).join(' ')} --existing-only >&2`,
+      '  fi',
+      'fi',
+      'if [[ $action == recover ]] && flock -x 9 &&',
+      `   [[ $(git --git-dir "$repository" rev-parse ${posixQuote(name)}) == ${posixQuote(exactWait.expected)} ]] &&`,
+      `   IFS= read -r phase <&9 && [[ $phase == RED || $phase == GREEN ]] && rm -- ${waiting}; then`,
+      '  echo "$phase"',
+      'else',
+      `  rm -f -- ${waiting}`,
+      `  ${retireWorkerRef(remoteRepo, name, exactWait.expected, posixQuote)}`,
+      'fi',
+    ].join('\n'));
     const script = readFileSync(new URL('../testing/lib/exactTreeWait.sh', import.meta.url), 'utf8');
     const frame = join(tmpdir(), execution + '.json');
     const fd = openSync(frame, 'wx', 0o600);
     try {
       try { writeFileSync(fd, JSON.stringify(request) + '\n'); } finally { closeSync(fd); }
       process.execve('/bin/bash', ['/bin/bash', '-c', script, 'exact-tree-wait', frame, worker, String(sshArgs.length),
-        ...sshArgs, ...exactWait.retireArgs], env);
+        ...sshArgs, ...sshCommand(retire)], env);
     } finally {
       rmSync(frame, { force: true });
     }
@@ -2342,12 +2385,6 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     cwd: repo, signal, ownedProcessGroup: true,
     env: { ...gitEnv(), GIT_SSH_COMMAND: ['ssh', ...sshArgs(ssh, '').slice(0, -2)].map(workerSsh.posixQuote).join(' ') },
   });
-  const retireCommand = (ref, expected) => {
-    const git = `git --git-dir "$HOME/${remoteRepo}"`;
-    const name = workerSsh.posixQuote(ref);
-    // The worker's EXIT trap may already have removed the ref. Never delete a replacement tip.
-    return `${git} update-ref -d ${name} ${expected} || { ${git} show-ref --verify --quiet ${name}; test $? = 1; }`;
-  };
   const io = transport ?? {
     listRefs: async (ssh, refs, signal) => {
       const listed = await gitWire(ssh, ['ls-remote', `${ssh.alias}:${remoteRepo}`, ...refs], signal);
@@ -2355,7 +2392,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       return listed.ok ? listed.out : '';
     },
     retire: async (ssh, ref, expected) => {
-      const cleanup = await control(ssh, retireCommand(ref, expected));
+      const cleanup = await control(ssh, retireWorkerRef(remoteRepo, ref, expected, workerSsh.posixQuote));
       if (!cleanup.ok) log(`[exact-tree] could not retire ${ref} on ${ssh.alias}: ${redactFailureDiagnostic(cleanup.err, env)}`);
     },
     // A worker whose system git sets core.sharedRepository makes init write receive.denyNonFastForwards=true, which
@@ -2519,7 +2556,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
         { env, request, streamOutput: exactTests,
           exactWait: replaceExactClient && isolated && exactTests && !transport
-            ? { retireArgs: sshArgs(ssh, retireCommand(`refs/heads/${turnRef}`, commit)) } : undefined });
+            ? { expected: commit } : undefined });
         try {
           const result = !lane && publicationScope
             ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
