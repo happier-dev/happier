@@ -1,8 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
+import { toByteArray } from 'base64-js';
 
 import { findSha256, findSignedArtifactArchiveMetadataV1, type SignedArtifactArchiveMetadataV1 } from './checksums.js';
-import { verifyMinisign } from './minisign.js';
+import { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } from './minisign.js';
 
 export { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } from './minisign.js';
 export { lookupSha256 } from './checksums.js';
@@ -48,6 +49,44 @@ export function sha256HexOfBytes(bytes: Uint8Array): string {
   return bytesToHex(sha256(bytes));
 }
 
+export type RunnerArtifactTrustRoots = Readonly<{
+  /** The fixed release key, then the source key when this build carries one. */
+  minisignPublicKeyFiles: readonly string[];
+  /** A minisign public key file, present only when a source builder compiled one in. */
+  sourcePublicKeyFile: string | null;
+}>;
+
+const MINISIGN_ED25519_PUBLIC_KEY_LINE = /^[A-Za-z0-9+/]{56}$/u;
+
+function normalizeMinisignPublicKey(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const lines = value.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  const keyLine = lines.at(-1) ?? '';
+  const comment = lines.length === 2 ? lines[0]! : null;
+  if (lines.length > 2 || (lines.length === 2 && !comment?.startsWith('untrusted comment:'))) return null;
+  if (comment && /secret/iu.test(comment)) return null;
+  // A minisign public key is exactly 'Ed' + 8-byte key id + 32-byte key; a
+  // secret key line is far longer and never matches.
+  if (!MINISIGN_ED25519_PUBLIC_KEY_LINE.test(keyLine)) return null;
+  const bytes = toByteArray(keyLine);
+  if (bytes.length !== 42 || bytes[0] !== 0x45 || bytes[1] !== 0x64) return null;
+  return `untrusted comment: happier source runner public key\n${keyLine}\n`;
+}
+
+/**
+ * The one decision for which keys may sign a Runner publication. The fixed
+ * release key is always trusted; a source build adds the public key its builder
+ * compiled in. The host passes that build-time value: this package is bundled
+ * into release Node builds, so it never reads the environment or a setting, and
+ * anything that is not exactly one minisign public key adds nothing.
+ */
+export function resolveRunnerArtifactTrustRoots(compiledSourcePublicKey: unknown): RunnerArtifactTrustRoots {
+  const sourcePublicKeyFile = normalizeMinisignPublicKey(compiledSourcePublicKey);
+  return sourcePublicKeyFile
+    ? { minisignPublicKeyFiles: [DEFAULT_MINISIGN_PUBLIC_KEY, sourcePublicKeyFile], sourcePublicKeyFile }
+    : { minisignPublicKeyFiles: [DEFAULT_MINISIGN_PUBLIC_KEY], sourcePublicKeyFile: null };
+}
+
 /**
  * Establish the trusted SHA-256 for one artifact from a signed checksums file.
  * Callers that stream or download the artifact separately run this first so
@@ -57,15 +96,19 @@ export function resolveVerifiedReleaseArtifactDigest(params: Readonly<{
   artifactName: string;
   checksumsText: string;
   checksumsSignatureFile: string;
-  minisignPublicKeyFile: string;
+  /** One trusted key, or every key this caller trusts (see `resolveRunnerArtifactTrustRoots`). */
+  minisignPublicKeyFile: string | readonly string[];
 }>): ReleaseArtifactDigestResolution {
   const artifactName = String(params.artifactName ?? '').trim();
 
-  const signatureOk = verifyMinisign({
+  const trustedKeys: readonly string[] = typeof params.minisignPublicKeyFile === 'string'
+    ? [params.minisignPublicKeyFile]
+    : params.minisignPublicKeyFile;
+  const signatureOk = trustedKeys.some((pubkeyFile) => verifyMinisign({
     message: params.checksumsText,
-    pubkeyFile: params.minisignPublicKeyFile,
+    pubkeyFile,
     sigFile: params.checksumsSignatureFile,
-  });
+  }));
   if (!signatureOk) {
     return { ok: false, reason: 'checksums_signature_invalid' };
   }
@@ -113,7 +156,7 @@ export function verifyReleaseArtifactBytes(params: Readonly<{
   artifactBytes: Uint8Array;
   checksumsText: string;
   checksumsSignatureFile: string;
-  minisignPublicKeyFile: string;
+  minisignPublicKeyFile: string | readonly string[];
   computeSha256Hex?: ComputeSha256Hex;
 }>): ReleaseArtifactVerification {
   const resolved = resolveVerifiedReleaseArtifactDigest(params);

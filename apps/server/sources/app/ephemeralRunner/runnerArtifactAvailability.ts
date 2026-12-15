@@ -13,7 +13,8 @@ import { resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
 import { fetchGitHubReleaseByTag, readGitHubReleaseHttpStatus, readGitHubReleaseFailure, resolveGitHubReleaseToken } from '@happier-dev/release-runtime/github';
 import type { RunnerArtifactPublicationFailureV1 } from '@happier-dev/protocol/ephemeralRunner/errors';
 import { parseReleaseManifestV1 } from '@happier-dev/release-runtime/releaseManifest';
-import { DEFAULT_MINISIGN_PUBLIC_KEY, resolveVerifiedReleaseArtifactDigest } from '@happier-dev/release-runtime/releaseArtifactVerification';
+import { resolveVerifiedReleaseArtifactDigest } from '@happier-dev/release-runtime/releaseArtifactVerification';
+import { readRunnerArtifactTrustRoots, readSourceRunnerPublication } from './sourceRunnerPublication';
 import { z } from 'zod/mini';
 
 export type RunnerArtifactUnavailableReasonV1 =
@@ -51,6 +52,8 @@ export type RunnerArtifactSourceOptions = Readonly<{
     fetchImpl?: typeof fetch;
     minisignPublicKeyFile?: string;
     publicationSnapshots?: RunnerArtifactPublicationSnapshotStore;
+    /** This Home's origin as its caller reached it; source publication URLs point here. */
+    sourcePublicationBaseUrl?: string;
 }>;
 
 export type RunnerArtifactPublicationSnapshotStore = Readonly<{
@@ -101,6 +104,12 @@ async function readRunnerArtifactPublication(options: RunnerArtifactSourceOption
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { artifacts: [], invalidTargets: NO_INVALID_TARGETS };
     const ring = getReleaseRingCatalogEntry(options.channel ?? 'stable');
     if (options.version !== undefined && !RELEASE_VERSION.test(options.version)) return { artifacts: [], invalidTargets: NO_INVALID_TARGETS };
+    // A source build reads its own signed publication in place of the release.
+    if (ring.manifestChannel !== null) {
+        const source = await readSourceRunnerPublication({ version: options.version, channel: ring.manifestChannel,
+            baseUrl: options.sourcePublicationBaseUrl ?? '' });
+        if (source) return source;
+    }
     const retained = options.version === undefined
         ? undefined
         : options.publicationSnapshots?.read(`${repo}\u0000${ring.id}\u0000${options.version}`);
@@ -199,7 +208,7 @@ async function readRunnerArtifactPublication(options: RunnerArtifactSourceOption
             const authenticated = authenticateRunnerArtifactAgainstSignedChecksumsV1({
                 verified: resolveVerifiedReleaseArtifactDigest({
                     artifactName: bundle.archive.name, checksumsText, checksumsSignatureFile,
-                    minisignPublicKeyFile: options.minisignPublicKeyFile ?? DEFAULT_MINISIGN_PUBLIC_KEY,
+                    minisignPublicKeyFile: options.minisignPublicKeyFile ?? readRunnerArtifactTrustRoots().minisignPublicKeyFiles,
                 }),
                 expected: { sha256: record.sha256, sizeBytes: record.sizeBytes, entries: record.entries },
             });

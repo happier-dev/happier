@@ -46,6 +46,7 @@ import { materializeEphemeralRunner } from './materializeEphemeralRunner';
 import { readEphemeralRunnerEndpointProjection } from './endpointProjection';
 import { declineEphemeralRunnerActivationByEndpoint } from './endpointDecline';
 import { readPublishedRunnerArtifacts, readRunnerArtifactPublicationFailure, runnerArtifactPublicationSnapshots } from './runnerArtifactAvailability';
+import { registerSourceRunnerPublicationRoutes } from './sourceRunnerPublication';
 import { resolveGitHubReleaseToken } from '@happier-dev/release-runtime/github';
 import { readRunnerCreatorRecipient } from './activationCurrentness';
 import { resolveRunnerCredentialSelection } from './credentialSelection';
@@ -86,6 +87,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
                 artifacts: await readPublishedRunnerArtifacts({
                     ...runnerArtifactSource,
                     version: request.query.version,
+                    sourcePublicationBaseUrl: `${request.protocol}://${request.host}`,
                 }),
             });
         } catch (error) {
@@ -96,6 +98,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
                 publicationFailure });
         }
     });
+    registerSourceRunnerPublicationRoutes(rawApp);
     app.get(EPHEMERAL_RUNNER_CREATOR_RECIPIENT_PATH_V1, {
         preHandler: [app.authenticate, requirePresentUser],
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, 'auth.pairing.status') },

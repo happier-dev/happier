@@ -184,12 +184,10 @@ This makes it easy to distinguish which version you're testing!
    pnpm run ios:preview
    ```
 
-2. **Test OTA updates:**
-   ```bash
-   pnpm run ota  # Publishes to preview branch
-   ```
+2. **Verify** the preview build locally.
 
-3. **Verify** the preview build works as expected
+The Preview release channel is retired. See the [release process](../../docs/release-process.md)
+for the current release channels.
 
 ### Production Release
 

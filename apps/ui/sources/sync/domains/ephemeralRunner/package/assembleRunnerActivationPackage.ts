@@ -3,7 +3,6 @@ import { parseHappierRunnerActivationFileV1 } from '@happier-dev/protocol/epheme
 import { resolveRunnerPackageLayout } from '@happier-dev/protocol/ephemeralRunner/runnerPackageLayout';
 import { RunnerArtifactArchiveMetadataV1Schema, type RunnerArtifactArchiveMetadataV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import {
-    DEFAULT_MINISIGN_PUBLIC_KEY,
     resolveVerifiedReleaseArtifactDigest,
     verifyReleaseArtifactDigest,
 } from '@happier-dev/release-runtime/releaseArtifactVerification';
@@ -12,6 +11,7 @@ import { resolveArchiveSymlinkTargets } from '@happier-dev/release-runtime/archi
 import { openLocalUploadSourceReader, type LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
 import type { BulkTransferFileDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { createTransferManifestHasher } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher';
+import { readRunnerArtifactTrustedPublicKeys } from './runnerArtifactTrustRoots';
 
 const FILE_TYPE = 0o170000;
 const REGULAR_FILE = 0o100000;
@@ -153,7 +153,7 @@ export async function assembleRunnerActivationPackage(input: RunnerPackageAssemb
         artifactName: input.artifactName,
         checksumsText: input.checksumsText,
         checksumsSignatureFile: input.checksumsSignatureFile,
-        minisignPublicKeyFile: input.minisignPublicKeyFile ?? DEFAULT_MINISIGN_PUBLIC_KEY,
+        minisignPublicKeyFile: input.minisignPublicKeyFile ?? readRunnerArtifactTrustedPublicKeys(),
     });
     if (!verified.ok) fail(verified.reason);
     if (verified.sha256 !== activationFile.activation.artifact.sha256) fail('runner_package_artifact_identity_mismatch');

@@ -1,6 +1,7 @@
 export { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } from './minisign.js';
 export { lookupSha256 } from './checksums.js';
 export {
+  resolveRunnerArtifactTrustRoots,
   resolveVerifiedReleaseArtifactDigest,
   sha256HexOfBytes,
   verifyReleaseArtifactBytes,
@@ -10,6 +11,7 @@ export type {
   ReleaseArtifactDigestResolution,
   ReleaseArtifactDigestVerification,
   ReleaseArtifactVerification,
+  RunnerArtifactTrustRoots,
 } from './releaseArtifactVerification.js';
 export { parseReleaseManifestV1 } from './releaseManifest.js';
 export type { ReleaseManifestRecordV1, ReleaseManifestV1 } from './releaseManifest.js';

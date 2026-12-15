@@ -155,6 +155,8 @@ ENV EXPO_PUBLIC_SENTRY_RELEASE=$SENTRY_RELEASE
 ENV EXPO_UNSTABLE_WEB_MODAL=1
 ENV EXPO_PUBLIC_REVENUE_CAT_STRIPE=$REVENUE_CAT_STRIPE
 ENV HAPPIER_EMBEDDED_POLICY_ENV=$HAPPIER_EMBEDDED_POLICY_ENV
+# A release image never carries a source Runner key (an empty value also stops apps/ui/.env* supplying one).
+ENV EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY=""
 
 COPY .github/feature-policy ./.github/feature-policy
 COPY apps/ui ./apps/ui

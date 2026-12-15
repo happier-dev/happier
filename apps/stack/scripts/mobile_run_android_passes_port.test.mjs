@@ -115,6 +115,7 @@ console.log('RCT_METRO_PORT=' + (process.env.RCT_METRO_PORT ?? ''));
 console.log('EXPO_PACKAGER_PORT=' + (process.env.EXPO_PACKAGER_PORT ?? ''));
 console.log('EXPO_APP_BUNDLE_ID=' + (process.env.EXPO_APP_BUNDLE_ID ?? ''));
 console.log('EXPO_ANDROID_PACKAGE=' + (process.env.EXPO_ANDROID_PACKAGE ?? ''));
+console.log('SOURCE_RUNNER_KEY=' + JSON.stringify(process.env.EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY ?? null));
 process.exit(0);
 `,
       'utf-8'
@@ -136,6 +137,8 @@ process.exit(0);
       HAPPIER_STACK_TAILSCALE_SERVE: '0',
       HAPPIER_STACK_ENV_FILE: join(tmp, 'nonexistent-env'),
       HAPPIER_STACK_CLEAR_ANDROID_NATIVE_BUILD_STATE: '1',
+      // A native build bundles the app; only the source web builder may compile in a source Runner key.
+      EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY: 'inherited-from-caller',
     };
 
     const res = await runNodeCapture([mobileScript, '--run-android', '--no-metro', '--port=14362'], { cwd: rootDir, env });
@@ -167,6 +170,7 @@ process.exit(0);
       'dev.happier.app.internaldev',
       `expected Android package to stay on a Firebase-configured app id\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`
     );
+    assert.equal(kv.SOURCE_RUNNER_KEY, '""', `expected the native build to blank an inherited source Runner key\nstdout:\n${res.stdout}`);
     assert.equal(
       existsSync(staleAutolinkingEntryPoint),
       false,

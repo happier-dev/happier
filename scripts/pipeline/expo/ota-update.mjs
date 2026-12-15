@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { maybeUploadSentryExpoSourceMaps } from './sentry-upload-sourcemaps.mjs';
 import { withEasGitCaseSensitiveEnv } from './eas-git-case-sensitive-env.mjs';
 import { applyExpoNodeHeapEnv } from '../../expo/expoNodeHeapEnv.mjs';
+import { withoutSourceRunnerPublicKey } from '../release/lib/source-runner-trust-root.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
 import { generateProjectFingerprintHash } from './project-fingerprint.mjs';
@@ -242,6 +243,27 @@ function resolveOtaFingerprintEnv(uiDir, environment) {
   return resolved;
 }
 
+/**
+ * The environment of every OTA export and publish child. An update never
+ * carries a source Runner key from its caller's environment or apps/ui/.env.
+ *
+ * @param {{ baseEnv?: NodeJS.ProcessEnv; isAlpha: boolean; appEnvironment: string; nodeEnvironment: string; updateLane: string; injectedEnv: Record<string, string> }} input
+ */
+export function resolveOtaEasCommandEnv({ baseEnv = process.env, isAlpha, appEnvironment, nodeEnvironment, updateLane, injectedEnv }) {
+  return withoutSourceRunnerPublicKey(withEasGitCaseSensitiveEnv(
+    applyExpoNodeHeapEnv({
+      ...baseEnv,
+      APP_ENV: isAlpha ? appEnvironment : baseEnv.APP_ENV ?? appEnvironment,
+      NODE_ENV: baseEnv.NODE_ENV ?? nodeEnvironment,
+      EXPO_UPDATES_CHANNEL: isAlpha ? updateLane : baseEnv.EXPO_UPDATES_CHANNEL ?? updateLane,
+      ...injectedEnv,
+      EXPO_UNSTABLE_WEB_MODAL: '1',
+    }, {
+      envKey: 'HAPPIER_PIPELINE_EXPO_MAX_OLD_SPACE_SIZE_MB',
+    }),
+  ));
+}
+
 async function main() {
   const repoRoot = path.resolve(process.cwd());
   const { values } = parseArgs({
@@ -327,18 +349,7 @@ async function main() {
     }
   }
 
-  const easCommandEnv = withEasGitCaseSensitiveEnv(
-    applyExpoNodeHeapEnv({
-      ...process.env,
-      APP_ENV: isAlpha ? appEnvironment : process.env.APP_ENV ?? appEnvironment,
-      NODE_ENV: process.env.NODE_ENV ?? nodeEnvironment,
-      EXPO_UPDATES_CHANNEL: isAlpha ? updateLane : process.env.EXPO_UPDATES_CHANNEL ?? updateLane,
-      ...injectedEnv,
-      EXPO_UNSTABLE_WEB_MODAL: '1',
-    }, {
-      envKey: 'HAPPIER_PIPELINE_EXPO_MAX_OLD_SPACE_SIZE_MB',
-    }),
-  );
+  const easCommandEnv = resolveOtaEasCommandEnv({ isAlpha, appEnvironment, nodeEnvironment, updateLane, injectedEnv });
   let runtimeVersion = explicitRuntimeVersion || resolveMobileRuntimeVersion(
     normalizedEnvironment,
     phase !== 'publish' && usesMobileFingerprintRuntime(normalizedEnvironment) && platform !== 'all'
@@ -465,4 +476,6 @@ async function main() {
   }
 }
 
-main().catch((error) => { console.error(error); process.exitCode = 1; });
+if (process.argv[1]?.endsWith('ota-update.mjs')) {
+  main().catch((error) => { console.error(error); process.exitCode = 1; });
+}

@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import vector from '../../../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
 
 import { acquireRunnerArtifact } from './acquireRunnerArtifact';
@@ -41,6 +41,45 @@ describe('acquireRunnerArtifact', () => {
                 custody: { kind: 'native_cache_file', fileUri: 'file:///fixture' } }) }))
             .rejects.toThrow('artifact_digest_mismatch');
         expect(written).toHaveLength(1);
+    });
+
+    it('follows a source-signed publication only when this build carries the source public key', async () => {
+        const artifactBytes = new TextEncoder().encode('runner fixture bytes');
+        const signed = signedPublication(artifactBytes.byteLength);
+        const base = 'https://home.example/v1/ephemeral-runners/source-publication';
+        const artifact = {
+            identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: vector.artifactSha256 },
+            channel: 'stable', url: `${base}/${vector.artifactName}`,
+            checksumsUrl: `${base}/checksums-happier-runner-v0.3.0.txt`,
+            checksumsSignatureUrl: `${base}/checksums-happier-runner-v0.3.0.txt.minisig`, ...signed.metadata,
+        } as const;
+        const downloads: string[] = [];
+        // Genuine network/file boundaries; the trust roots come from the build, never from the Home.
+        const fetchImpl: typeof fetch = async (input) => {
+            const url = String(input);
+            if (url === artifact.checksumsUrl) return new Response(signed.checksumsText);
+            if (url === artifact.checksumsSignatureUrl) return new Response(signed.signatureFile);
+            downloads.push(url);
+            return new Response(artifactBytes);
+        };
+        const sink = async () => ({ writeBytes: async () => {}, close: async () => {}, cleanup: async () => {},
+            source: async () => ({ kind: 'memory' as const, bytes: artifactBytes }),
+            custody: { kind: 'native_cache_file' as const, fileUri: 'file:///fixture' } });
+        try {
+            await expect(acquireRunnerArtifact({ artifact, fetchImpl, createSink: sink }))
+                .rejects.toThrow('runner_artifact_identity_mismatch');
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY', signedPublication(1).publicKeyFile);
+            await expect(acquireRunnerArtifact({ artifact, fetchImpl, createSink: sink }))
+                .rejects.toThrow('runner_artifact_identity_mismatch');
+            expect(downloads).toEqual([]);
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY', signed.publicKeyFile);
+            // Signature accepted: the download proceeds to the unchanged digest check.
+            await expect(acquireRunnerArtifact({ artifact, fetchImpl, createSink: sink }))
+                .rejects.toThrow('artifact_digest_mismatch');
+            expect(downloads).toEqual([artifact.url]);
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it('rejects an overrun or underrun before closing or exposing downloaded custody', async () => {

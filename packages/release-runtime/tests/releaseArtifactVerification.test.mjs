@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_MINISIGN_PUBLIC_KEY,
   lookupSha256,
+  resolveRunnerArtifactTrustRoots,
   resolveVerifiedReleaseArtifactDigest,
   sha256HexOfBytes,
   verifyMinisign,
@@ -189,6 +190,8 @@ test('the cross-runtime verification closure never imports a Node builtin', () =
       `${relative} must not import a Node builtin`,
     );
     assert.equal(/\bBuffer\b/u.test(source), false, `${relative} must not depend on the Node Buffer global`);
+    // Bundled into the CLI and the server: a host passes its build-time value in.
+    assert.equal(/process\.env/u.test(source), false, `${relative} must not read the process environment`);
     for (const match of source.matchAll(/from\s*['"](\.[^'"]+)['"]/gu)) {
       pending.push(match[1].replace(/^\.\//u, ''));
     }
@@ -212,4 +215,80 @@ test('empty or malformed platform hashes cannot verify', () => {
       artifactName: 'runner.zip', expectedSha256: invalidDigest, actualSha256: invalidDigest,
     }).ok, false);
   }
+});
+
+function sourceSignedRunnerChecksums() {
+  const metadata = { sizeBytes: 17, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 11, mode: 0o755 }] };
+  const checksumsText = `${RELEASE_ARTIFACT_SHA256}  ${RELEASE_ARTIFACT_NAME}\n# happier-artifact-v1 ${JSON.stringify({ name: RELEASE_ARTIFACT_NAME, ...metadata })}\n`;
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const keyId = Buffer.alloc(8, 9);
+  const signature = sign(null, Buffer.from(checksumsText), privateKey);
+  const trustedComment = Buffer.from('source runner fixture');
+  const checksumsSignatureFile = [
+    'untrusted comment: source fixture',
+    Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
+    `trusted comment: ${trustedComment.toString()}`,
+    sign(null, Buffer.concat([signature, trustedComment]), privateKey).toString('base64'),
+  ].join('\n');
+  const publicKeyLine = Buffer.concat([
+    Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32),
+  ]).toString('base64');
+  return { checksumsText, checksumsSignatureFile, publicKeyLine, metadata };
+}
+
+test('a build without a valid compiled source public key trusts the fixed release key alone', () => {
+  const { publicKeyLine } = sourceSignedRunnerChecksums();
+  const secretKeyLine = Buffer.concat([Buffer.from('EdScB2'), Buffer.alloc(152, 7)]).toString('base64');
+  for (const compiled of [
+    undefined, null, '', '   ', 42, { key: publicKeyLine }, 'not a key',
+    // A public-key-sized line that is not an Ed25519 minisign key.
+    Buffer.concat([Buffer.from('Xx'), Buffer.alloc(40, 1)]).toString('base64'),
+    `untrusted comment: minisign encrypted secret key\n${secretKeyLine}\n`,
+    secretKeyLine,
+    // A secret-key comment never vouches for the line under it.
+    `untrusted comment: minisign encrypted secret key\n${publicKeyLine}\n`,
+    `untrusted comment: a\nuntrusted comment: b\n${publicKeyLine}\n`,
+    `${publicKeyLine}\n${publicKeyLine}\n`,
+  ]) {
+    assert.deepEqual(resolveRunnerArtifactTrustRoots(compiled), {
+      minisignPublicKeyFiles: [DEFAULT_MINISIGN_PUBLIC_KEY],
+      sourcePublicKeyFile: null,
+    }, `compiled value ${JSON.stringify(compiled)?.slice(0, 40)}`);
+  }
+});
+
+test('a valid compiled source public key is trusted beside the fixed release key', () => {
+  const { publicKeyLine } = sourceSignedRunnerChecksums();
+  for (const compiled of [
+    publicKeyLine,
+    `untrusted comment: minisign public key 0909090909090909\r\n${publicKeyLine}\r\n`,
+  ]) {
+    const roots = resolveRunnerArtifactTrustRoots(compiled);
+    assert.equal(roots.minisignPublicKeyFiles.length, 2);
+    assert.equal(roots.minisignPublicKeyFiles[0], DEFAULT_MINISIGN_PUBLIC_KEY);
+    assert.equal(roots.minisignPublicKeyFiles[1], roots.sourcePublicKeyFile);
+    const [comment, keyLine, end, ...rest] = roots.sourcePublicKeyFile.split('\n');
+    assert.match(comment, /^untrusted comment: /u);
+    assert.deepEqual([keyLine, end, rest], [publicKeyLine, '', []]);
+  }
+});
+
+test('checksums signed by the source key verify only when the source key is a trust root', () => {
+  const { checksumsText, checksumsSignatureFile, publicKeyLine, metadata } = sourceSignedRunnerChecksums();
+  const params = { artifactName: RELEASE_ARTIFACT_NAME, checksumsText, checksumsSignatureFile };
+  assert.deepEqual(resolveVerifiedReleaseArtifactDigest({
+    ...params, minisignPublicKeyFile: resolveRunnerArtifactTrustRoots(undefined).minisignPublicKeyFiles,
+  }), { ok: false, reason: 'checksums_signature_invalid' });
+  assert.deepEqual(resolveVerifiedReleaseArtifactDigest({
+    ...params, minisignPublicKeyFile: resolveRunnerArtifactTrustRoots(publicKeyLine).minisignPublicKeyFiles,
+  }), { ok: true, artifactName: RELEASE_ARTIFACT_NAME, sha256: RELEASE_ARTIFACT_SHA256, archiveMetadata: metadata });
+  // An unknown key (neither fixed nor compiled) still fails closed.
+  const unknown = sourceSignedRunnerChecksums();
+  assert.deepEqual(resolveVerifiedReleaseArtifactDigest({
+    ...params, minisignPublicKeyFile: resolveRunnerArtifactTrustRoots(unknown.publicKeyLine).minisignPublicKeyFiles,
+  }), { ok: false, reason: 'checksums_signature_invalid' });
+  // The fixed release key keeps verifying its own publications with a source key present.
+  assert.deepEqual(verifyReleaseArtifactBytes({
+    ...baseParams, minisignPublicKeyFile: [UNRELATED_PUBLIC_KEY_FILE, PUBLIC_KEY_FILE],
+  }), { ok: true, artifactName: RELEASE_ARTIFACT_NAME, sha256: RELEASE_ARTIFACT_SHA256 });
 });

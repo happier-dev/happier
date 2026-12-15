@@ -349,6 +349,24 @@ describe('creator-local Runner package assembly', () => {
         await reader.close();
     });
 
+    it('trusts a source-signed Runner only when this build carries the source public key', async () => {
+        const sourceKeyLine = (f: Awaited<ReturnType<typeof fixture>>) => f.input.minisignPublicKeyFile.split('\n').at(-1)!;
+        try {
+            const signedBySource = await fixture();
+            const { minisignPublicKeyFile: _sourceKey, ...withBuildTrustRoots } = signedBySource.input;
+            // A release build: no compiled source key, so only the fixed release key is trusted.
+            await expect(assembleRunnerActivationPackage(withBuildTrustRoots)).rejects.toThrow('checksums_signature_invalid');
+            expect(signedBySource.closed()).toBe(false);
+            // A key the builder never compiled in is not a trust root either.
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY', sourceKeyLine(await fixture()));
+            await expect(assembleRunnerActivationPackage(withBuildTrustRoots)).rejects.toThrow('checksums_signature_invalid');
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY', sourceKeyLine(signedBySource));
+            await assembleRunnerActivationPackage(withBuildTrustRoots);
+            expect(signedBySource.closed()).toBe(true);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
     it('rejects altered bytes, substituted identity and unknown activation fields before producing a package', async () => {
         for (const change of ['bytes', 'identity', 'schema', 'signature']) {
             const f = await fixture();

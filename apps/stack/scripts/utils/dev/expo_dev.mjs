@@ -51,6 +51,7 @@ import {
   EXPO_HEAP_RECYCLE_PREFIX,
   createPluginUiRetirement,
 } from './expo_dev_supervision.mjs';
+import { withoutSourceRunnerPublicKey } from '../../../../../scripts/pipeline/release/lib/source-runner-trust-root.mjs';
 
 export { resolveExpoTailscaleEnabled, startExpoTailscaleForwarder } from './expo_dev_tailscale.mjs';
 
@@ -272,7 +273,8 @@ export function buildExpoDevEnv({
   env.EXPO_NO_BROWSER = '1';
   env.BROWSER = 'none';
 
-  return env;
+  // Metro bundles on request; only the source web builder may compile in a source Runner key.
+  return withoutSourceRunnerPublicKey(env);
 }
 
 export async function prepareDevExpoRestartWorkspace({ uiDir, stackBaseDir, env: baseEnv, signal }) {

@@ -15,11 +15,27 @@ import {
   resolvePnpmCommand,
 } from './lib/binary-release.mjs';
 import { createUiWebReleaseArtifacts } from './lib/ui-web-bundle.mjs';
+import { withoutSourceRunnerPublicKey } from './lib/source-runner-trust-root.mjs';
 import webVadAssets from '../../../apps/ui/tools/voice/webVadAssets.cjs';
 import {
   formatBrowserIrohAssetVerification,
   verifyBrowserIrohAssets,
 } from '../../../apps/ui/tools/iroh/browserIrohAssetPackaging.mjs';
+
+/**
+ * The release web export's environment. A release bundle never carries a
+ * source Runner key, whatever its caller's environment or apps/ui/.env holds.
+ *
+ * @param {{ baseEnv?: NodeJS.ProcessEnv; channel: string }} input
+ */
+export function resolveUiWebExportEnv({ baseEnv = process.env, channel }) {
+  return withoutSourceRunnerPublicKey({
+    ...baseEnv,
+    CI: baseEnv.CI ?? '1',
+    EXPO_UNSTABLE_WEB_MODAL: '1',
+    EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: channel,
+  });
+}
 
 async function main() {
   const repoRoot = resolveRepoRoot();
@@ -67,12 +83,7 @@ async function main() {
         [...pnpm.args, '--dir', 'apps/ui', 'exec', 'expo', 'export', '--platform', 'web', '--output-dir', distDir],
         {
           cwd: repoRoot,
-          env: {
-            ...process.env,
-            CI: process.env.CI ?? '1',
-            EXPO_UNSTABLE_WEB_MODAL: '1',
-            EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: channel,
-          },
+          env: resolveUiWebExportEnv({ channel }),
         },
       );
 
@@ -123,7 +134,9 @@ async function main() {
   console.log(JSON.stringify({ ...result, channel }, null, 2));
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
-});
+if (process.argv[1]?.endsWith('build-ui-web-bundle.mjs')) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

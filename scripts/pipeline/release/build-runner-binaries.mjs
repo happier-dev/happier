@@ -24,6 +24,7 @@ import {
   resolveRunnerShellPayload,
   runnerTargetId,
 } from './lib/runner-packaging.mjs';
+import { resolveRunnerReleaseAssetsDir } from './lib/source-runner-trust-root.mjs';
 
 /**
  * Targets whose native shell the release owner knows how to compose — every
@@ -190,7 +191,8 @@ async function main() {
   if (targets.some(isWindowsTarget) && process.platform !== 'win32') {
     throw new Error('[release] Windows Runner artifacts must be built and Authenticode-signed on Windows');
   }
-  const outDir = join(repoRoot, 'dist', 'release-assets', 'runner');
+  // A source Home reads this directory as its publication once the operator signs the checksums.
+  const outDir = resolveRunnerReleaseAssetsDir(repoRoot);
   const tempDir = join(repoRoot, 'dist', 'release-assets', '.tmp-runner-binaries', `build-${process.pid}-${randomUUID()}`);
   await mkdir(tempDir, { recursive: true }); await mkdir(outDir, { recursive: true });
   const restorePackageVersion = await patchRunnerPackageVersion(repoRoot, version);

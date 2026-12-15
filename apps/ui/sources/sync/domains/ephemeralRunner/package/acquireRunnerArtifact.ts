@@ -5,13 +5,13 @@ import {
 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { resolveReleaseArtifactArchiveName } from '@happier-dev/release-runtime/assets';
 import {
-    DEFAULT_MINISIGN_PUBLIC_KEY,
     resolveVerifiedReleaseArtifactDigest,
     verifyReleaseArtifactDigest,
 } from '@happier-dev/release-runtime/releaseArtifactVerification';
 
 import type { LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
 import { createTransferManifestHasher } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher';
+import { readRunnerArtifactTrustedPublicKeys } from './runnerArtifactTrustRoots';
 import {
     createRunnerArtifactAcquisitionSink,
     type RunnerArtifactAcquisitionSink,
@@ -63,7 +63,7 @@ export async function acquireRunnerArtifact(input: Readonly<{
     // able to drift from the Home's.
     const trusted = authenticateRunnerArtifactAgainstSignedChecksumsV1({
         verified: resolveVerifiedReleaseArtifactDigest({ artifactName, checksumsText, checksumsSignatureFile,
-            minisignPublicKeyFile: input.minisignPublicKeyFile ?? DEFAULT_MINISIGN_PUBLIC_KEY }),
+            minisignPublicKeyFile: input.minisignPublicKeyFile ?? readRunnerArtifactTrustedPublicKeys() }),
         expected: {
             sha256: input.artifact.identity.sha256,
             sizeBytes: input.artifact.sizeBytes,

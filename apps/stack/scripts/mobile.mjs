@@ -27,6 +27,7 @@ import {
   clearAndroidGeneratedBuildState,
   shouldClearAndroidNativeBuildState,
 } from './utils/mobile/android_generated_build_state.mjs';
+import { withoutSourceRunnerPublicKey } from '../../../scripts/pipeline/release/lib/source-runner-trust-root.mjs';
 
 /**
  * Mobile dev helper for the Happier UI Expo app (typically `apps/ui`).
@@ -141,10 +142,11 @@ async function main() {
     (!flags.has('--no-metro') && !flags.has('--run-ios') && !flags.has('--run-android') && !flags.has('--prebuild'));
   const profilingRuntime = flags.has('--profiling-runtime') || flags.has('--profiling');
 
-  const env = {
+  // A native build bundles the app; only the source web builder may compile in a source Runner key.
+  const env = withoutSourceRunnerPublicKey({
     ...dependencyInstallEnv,
     APP_ENV: appEnv,
-  };
+  });
 
   const cfgBase = resolveMobileExpoConfig({ env });
   const iosAppName = (kv.get('--ios-app-name') ?? cfgBase.iosAppName ?? '').toString();

@@ -1,3 +1,5 @@
+import { withoutSourceRunnerPublicKey } from '../../../../../scripts/pipeline/release/lib/source-runner-trust-root.mjs';
+
 export function buildStackWebExportEnv({ baseEnv, enableDebugRoutes = false } = {}) {
   const env = { ...(baseEnv || process.env) };
 
@@ -13,7 +15,8 @@ export function buildStackWebExportEnv({ baseEnv, enableDebugRoutes = false } = 
   env.EXPO_PUBLIC_HAPPY_SERVER_URL = '';
   env.EXPO_PUBLIC_SERVER_URL = env.EXPO_PUBLIC_HAPPIER_SERVER_URL;
 
-  return env;
+  // Only the source web builder may add a source Runner key, from its explicit option.
+  return withoutSourceRunnerPublicKey(env);
 }
 
 export function buildStackTauriExportEnv({ baseEnv, tauriServerUrl } = {}) {
@@ -28,5 +31,5 @@ export function buildStackTauriExportEnv({ baseEnv, tauriServerUrl } = {}) {
   env.EXPO_PUBLIC_HAPPY_SERVER_URL = env.EXPO_PUBLIC_HAPPIER_SERVER_URL;
   env.EXPO_PUBLIC_SERVER_URL = env.EXPO_PUBLIC_HAPPIER_SERVER_URL;
 
-  return env;
+  return withoutSourceRunnerPublicKey(env);
 }

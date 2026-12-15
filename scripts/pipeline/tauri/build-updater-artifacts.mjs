@@ -10,6 +10,7 @@ import { ensureTauriSigningKeyFile } from './ensure-signing-key-file.mjs';
 import { resolveTauriSigningPrivateKeyPassword } from './resolve-signing-key-password.mjs';
 import { resolvePnpmInvocation } from '../../workspaces/execPnpmCommand.mjs';
 import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
+import { withoutSourceRunnerPublicKey } from '../release/lib/source-runner-trust-root.mjs';
 import { execFileSyncPortable } from '../lib/exec-file-sync-portable.mjs';
 import { createTauriActoolEnvironment } from '../../../apps/ui/scripts/tauriActoolEnvironment.mjs';
 import { readTauriMainBinaryName, resolveTauriChannelConfigFile } from './channel-config.mjs';
@@ -365,6 +366,27 @@ function tempFile(dir, filename) {
  *
  * @param {{ platform: NodeJS.Platform; nodeExecPath: string; npmExecPath?: string }} opts
  */
+/**
+ * The environment every Tauri build child runs with, over `process.env`. A
+ * release desktop app never carries a source Runner key from its caller's
+ * environment or apps/ui/.env.
+ *
+ * @param {{ environment: string; tauriTarget?: string; signingKeyPath?: string; signingKeyPassword?: string; baseEnv?: NodeJS.ProcessEnv }} input
+ */
+export function resolveBaseTauriEnv({ environment, tauriTarget = '', signingKeyPath = '', signingKeyPassword = '', baseEnv = process.env }) {
+  return withoutSourceRunnerPublicKey({
+    CI: 'true',
+    APP_ENV: environment,
+    EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: environment,
+    // Preparation runs outside Tauri's hook, so forward the same target to hsetup.
+    ...(tauriTarget ? { TAURI_ENV_TARGET_TRIPLE: tauriTarget } : {}),
+    EXPO_UNSTABLE_WEB_MODAL: '1',
+    ...(process.platform === 'linux' ? resolveLinuxTauriBundlerEnvOverrides(baseEnv) : {}),
+    ...(signingKeyPath ? { TAURI_SIGNING_PRIVATE_KEY: signingKeyPath } : {}),
+    ...(signingKeyPassword ? { TAURI_SIGNING_PRIVATE_KEY_PASSWORD: signingKeyPassword } : {}),
+  });
+}
+
 export function resolveTauriPrepareBuildInvocation(opts) {
   if (opts.platform !== 'win32') {
     throw new Error('resolveTauriPrepareBuildInvocation is Windows-only');
@@ -545,17 +567,7 @@ function main() {
 
   const featureArgs = resolveTauriFeatureArgs({ environment });
 
-  const baseTauriEnv = {
-    CI: 'true',
-    APP_ENV: environment,
-    EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: environment,
-    // Preparation runs outside Tauri's hook, so forward the same target to hsetup.
-    ...(tauriTarget ? { TAURI_ENV_TARGET_TRIPLE: tauriTarget } : {}),
-    EXPO_UNSTABLE_WEB_MODAL: '1',
-    ...(process.platform === 'linux' ? resolveLinuxTauriBundlerEnvOverrides(process.env) : {}),
-    ...(signingKeyPath ? { TAURI_SIGNING_PRIVATE_KEY: signingKeyPath } : {}),
-    ...(signingKeyPassword ? { TAURI_SIGNING_PRIVATE_KEY_PASSWORD: signingKeyPassword } : {}),
-  };
+  const baseTauriEnv = resolveBaseTauriEnv({ environment, tauriTarget, signingKeyPath, signingKeyPassword });
 
   // The candidate builder reaches this through `tauri:prepare:build`, but the
   // trusted finalizer deliberately uses `--bundle-only` on a fresh checkout.

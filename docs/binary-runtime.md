@@ -1052,6 +1052,36 @@ deadline includes artifact resolution. Transfer admission, handoff input reads a
 ingress await that same private recovery before consuming captured execution state;
 stop drains the same startup work before releasing runtime resources.
 
+## Source-built Runner packages (0.3 development)
+
+Released Homes and apps trust only the fixed release minisign key for temporary-computer Runner
+packages. A source QA Stack can add one extra **public** key, fixed when its server and web app are
+built; nothing at runtime (environment, setting, Home projection) can add or change a trust root.
+`resolveRunnerArtifactTrustRoots` in `packages/release-runtime/src/releaseArtifactVerification.ts`
+owns the decision: a missing, empty, malformed or secret-key-shaped value yields the fixed key alone.
+The checksum, size and archive-entry checks are unchanged.
+
+1. Generate a key for this Stack on a trusted machine: `minisign -G -p runner.pub -s runner.key`.
+   Keep `runner.key` off the Stack, out of the repository, its environment and any log.
+2. Build the package on the Stack's checkout: `node scripts/pipeline/release/build-runner-binaries.mjs`
+   (Linux x64; no `MINISIGN_SECRET_KEY`). It writes the archive and
+   `checksums-happier-runner-v<version>.txt` to `dist/release-assets/runner/`.
+3. Sign that checksums file where `runner.key` lives:
+   `minisign -S -s runner.key -m checksums-happier-runner-v<version>.txt`, and copy only the
+   resulting `.minisig` back beside it.
+4. Prepare the Stack with `HAPPIER_BUILD_SOURCE_RUNNER_PUBLIC_KEY_FILE=/path/to/runner.pub`. The source
+   server builder compiles the key and that publication directory in; the source web builder
+   (`build_source_web_ui.mjs`) compiles the key into the app as
+   `EXPO_PUBLIC_HAPPIER_SOURCE_RUNNER_PUBLIC_KEY`. A file that is not a public key fails the build
+   without echoing it.
+
+With a source key compiled in, the Home reads that directory in place of the GitHub release and
+serves exactly the verified files at `/v1/ephemeral-runners/source-publication/<name>`; without
+one, the route does not exist. Every other UI builder (release web bundle, Tauri, EAS, OTA, Docker,
+Stack web and Tauri exports, the Stack Metro dev server and `hstack mobile`) blanks the variable, which also stops `apps/ui/.env*` supplying it;
+the shared owner is `scripts/pipeline/release/lib/source-runner-trust-root.mjs`. A source-built app
+trusts the key for every Home it talks to; a release app never does.
+
 ## Internal workspace packages
 
 In 0.3 development, `apps/stack/scripts/provision/.bun-version` is the single

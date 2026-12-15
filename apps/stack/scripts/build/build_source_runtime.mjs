@@ -40,6 +40,7 @@ import { shareSourceImmutablePayload } from './source_immutable_payload.mjs';
 import { emitSourceAuthorPackages, isFirstPartyBuiltInput } from './source_author_packages.mjs';
 import { readSourceRuntimeDependencyIdentity } from './source_author_inputs.mjs';
 import { buildSourceGuestPayload, readSourceGuestPayloadArchiveImports, readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment } from './source_guest_payload.mjs';
+import { readSourceRunnerPublicKey, resolveSourceRunnerServerDefine } from '../../../../scripts/pipeline/release/lib/source-runner-trust-root.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
 import { readGreenSourceRuntimeCandidateGroups, sourceRuntimeCaptureUnavailable } from './source_runtime_last_green.mjs';
 import { assertSourceReloadBundledPluginFailures } from '../runtime/launch/sourceReloadPluginFailures.mjs';
@@ -284,6 +285,8 @@ async function sourceBundleFingerprint({ repoDir, identityRepoDir = repoDir, com
   const consumed = consumedPaths && new Set(consumedPaths);
   const guestPayloadTargets = component === 'daemon' || component === 'server' && exportGuestPayload ? readSourceGuestPayloadTargets(env) : null;
   const fingerprintFiles = consumed && !guestPayloadTargets ? files.filter(path => !isCompilerTracedSource(path) || consumed.has(path)) : files;
+  // The compiled source Runner key is bundle content; absent, fingerprints are unchanged.
+  const sourceRunnerPublicKey = component === 'server' ? await readSourceRunnerPublicKey(env) : null;
   const options = [identityRepoDir, component, serverComponent, dbProvider, process.version, process.platform, process.arch, esbuild.version, files,
     guestPayloadTargets?.map(({ target, relativeDir }) => [target.bunTarget, relativeDir]) ?? null,
     exportGuestPayload,
@@ -291,7 +294,8 @@ async function sourceBundleFingerprint({ repoDir, identityRepoDir = repoDir, com
     component === 'server' ? env.HAPPIER_BUILD_GUEST_CLI_SOURCE ?? 'home-payload' : null,
     component === 'server' ? env.HAPPIER_BUILD_GUEST_CLI_CHANNEL ?? 'publicdev' : null,
     // A revision's own installation is part of what its graph links and captures.
-    ...(sharedManifest?.dependencyRootDir ? [sharedManifest.dependencyRootDir] : [])];
+    ...(sharedManifest?.dependencyRootDir ? [sharedManifest.dependencyRootDir] : []),
+    ...(sourceRunnerPublicKey ? [sourceRunnerPublicKey] : [])];
   return await readBuildInputIdentity({ sourceDir: sharedSourceInputs?.repoDir ?? repoDir,
     files: fingerprintFiles, options });
 }
@@ -406,6 +410,8 @@ async function readReusableSourceBundle({ outputDir, record, repoDir, component,
   }
   if (component === 'server'
       && (record.serverComponent !== serverComponent || record.dbProvider !== (dbProvider ?? (serverComponent === 'happier-server-light' ? 'sqlite' : 'postgres')))) return null;
+  // A bundle carries the source Runner key it was built with; adopting it must not widen or drop trust.
+  if (component === 'server' && (record.sourceRunnerPublicKey ?? null) !== await readSourceRunnerPublicKey(env)) return null;
   // A capture older than an explicit boundary is adopted only when its consumed inputs are still
   // byte-identical (checked below): identical bytes already satisfy the boundary. A future boundary waits.
   const predatesBoundary = sourceCapturedAfter != null && !(Date.parse(record.sourceCapture?.capturedAt) >= sourceCapturedAfter);
@@ -1869,7 +1875,8 @@ async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, 
     const captureFingerprint = await sourceBundleFingerprint({ repoDir, identityRepoDir: sourceRepoDir,
       component, serverComponent, dbProvider, sharedSourceInputs, env });
     logSourceRuntimePhase(component, 'input-identity', identityStarted);
-    return { ...built, inputIdentity, captureFingerprint,
+    const sourceRunnerPublicKey = component === 'server' ? await readSourceRunnerPublicKey(env) : null;
+    return { ...built, inputIdentity, captureFingerprint, ...(sourceRunnerPublicKey ? { sourceRunnerPublicKey } : {}),
       // Retains a revision's own installation while this graph links into it.
       ...(captured.dependencyRootDir ? { dependencyRootDir } : {}),
       sourceCapture, ...(component === 'server'
@@ -2104,7 +2111,9 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     define: { ...SOURCE_RUNTIME_COMMONJS_DEFINE,
       ...(component === 'server' ? { __HAPPIER_GUEST_CLI_SOURCE__: JSON.stringify(env.HAPPIER_BUILD_GUEST_CLI_SOURCE ?? 'home-payload'),
         __HAPPIER_GUEST_CLI_CHANNEL__: JSON.stringify(env.HAPPIER_BUILD_GUEST_CLI_CHANNEL ?? 'publicdev'),
-        __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__: JSON.stringify((env.HAPPIER_BUILD_GUEST_CLI_SOURCE ?? 'home-payload') === 'home-payload') } : {}) },
+        __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__: JSON.stringify((env.HAPPIER_BUILD_GUEST_CLI_SOURCE ?? 'home-payload') === 'home-payload'),
+        // Source-only Runner trust root; the release builder (buildRuntime.ts) never sets it.
+        ...await resolveSourceRunnerServerDefine({ env, repoDir: sourceRepoDir }) } : {}) },
     metafile: true, logLevel: 'silent', plugins: [
       ...(derivesDaemonProjections ? [createCliSourceProjectionResolver({projectionRoot: daemonProjectionRoot})] : []),
       ...(privatePluginEntryResolver ? [privatePluginEntryResolver] : []),

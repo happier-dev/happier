@@ -15,6 +15,7 @@ import { applyExpoNodeHeapEnv } from '../utils/expo/expoNodeHeapEnv.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { runSourceBuildCommand } from '../utils/proc/runSourceBuildCommand.mjs';
 import { buildStackWebExportEnv } from '../utils/ui/ui_export_env.mjs';
+import { SOURCE_RUNNER_PUBLIC_KEY_EXPO_ENV, readSourceRunnerPublicKey } from '../../../../scripts/pipeline/release/lib/source-runner-trust-root.mjs';
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 import { precompressUiWebAssets } from './precompress_ui_web_assets.mjs';
 import { listBundledPluginUiArtifactExports } from '../../../ui/scripts/generateBundledPluginUiArtifacts.mjs';
@@ -116,13 +117,17 @@ export async function publishSourceWebUi({ built, uiDir, pending }) {
   });
 }
 
-function sourceWebExportEnv(env) {
+async function sourceWebExportEnv(env) {
+  // The one UI builder that may compile in a source Runner key: only from the
+  // public-key file its explicit option names, never inherited from `env`.
+  const sourceRunnerPublicKey = await readSourceRunnerPublicKey(env);
   return { ...buildStackWebExportEnv({ baseEnv: env,
-    enableDebugRoutes: env.EXPO_PUBLIC_DEBUG === undefined || env.EXPO_PUBLIC_DEBUG === '1' }), CI: '1' };
+    enableDebugRoutes: env.EXPO_PUBLIC_DEBUG === undefined || env.EXPO_PUBLIC_DEBUG === '1' }), CI: '1',
+    ...(sourceRunnerPublicKey ? { [SOURCE_RUNNER_PUBLIC_KEY_EXPO_ENV]: sourceRunnerPublicKey } : {}) };
 }
 
 async function sourceWebBuildOptions({ repoDir, env }) {
-  const effective = sourceWebExportEnv(env);
+  const effective = await sourceWebExportEnv(env);
   const options = Object.entries(effective).filter(([key]) =>
     /^(?:EXPO_|HAPPIER_UI_|HAPPIER_APP_|HAPPIER_EXPO_|HAPPIER_TERMINAL_NATIVE_|HAPPIER_ANDROID_|HAPPY_STACKS_|EAS_)/.test(key)
     || ['APP_ENV', 'NODE_ENV', 'BABEL_ENV', 'CI', 'EX_UPDATES_NATIVE_DEBUG', 'HAPPIER_ENABLE_TERMINAL_NATIVE', 'HAPPIER_SYNC_TUNING_JSON'].includes(key))
@@ -568,7 +573,7 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
   const { resolveExpoBin, prepareExpoCommandEnv } = await import('../utils/expo/command.mjs');
   const { env: isolatedEnv } = await prepareExpoCommandEnv({
     baseDir, kind: 'source-web-export', projectDir: join(repoDir, 'apps/ui'),
-    baseEnv: sourceWebExportEnv(env),
+    baseEnv: await sourceWebExportEnv(env),
   });
   await reclaimScratchBeforeAllocation(isolatedEnv.TMPDIR);
   const scratch = allocateRegisteredScratch('export-scratch', isolatedEnv.TMPDIR, 'export-');
