@@ -50,6 +50,7 @@ import type { SessionModelTransitionProviderTargetAuthorizer } from '@/providers
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import { createSessionModelIntentCandidate, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { codexNativeStartupAuthFailureCases, withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import * as daemonControl from '@/daemon/controlClient';
@@ -10836,7 +10837,7 @@ describe('runHostSessionRuntime', () => {
     expect(publishOwnerRuntimeFacts).toHaveBeenCalled();
   });
 
-  it('sends a protected Session model choice to its daemon, which runs the owner compare-and-set', async () => {
+  it('applies a protected Session model choice after the owner compare-and-set accepts it', async () => {
     const harness = createHarness('protected-model-intent');
     const opened = { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'opened-model' } as const;
     const selection = { ...opened, modelId: 'chosen-model' };
@@ -10860,9 +10861,18 @@ describe('runHostSessionRuntime', () => {
       currentModelId = config.modelId!;
       return { status: 'applied', timing: 'current_window' };
     });
-    // The daemon boundary: it seals the intent with the person's key and reports only the outcome.
-    const publishOwnerRuntimeFacts = vi.fn(async (facts: { modelIntent?: unknown }) =>
-      facts.modelIntent ? { modelIntent: { accepted: true, updatedAt: 50 } } : undefined);
+    // Stub the process transport and backing record. The daemon uses this same
+    // compare-and-set; its encrypted Home write is covered by openAttestation.
+    let ownerMetadata = metadata;
+    const publishOwnerRuntimeFacts = vi.fn<PublishSessionOwnerRuntimeFacts>(async facts => {
+      if (!facts.modelIntent) return;
+      const write = createSessionModelIntentCandidate(facts.modelIntent, {
+        serverId: 'session-home', accountId: 'requester', sessionId: harness.session.sessionId,
+      });
+      ownerMetadata = write.update(ownerMetadata);
+      const { accepted, updatedAt } = write.readState();
+      return { modelIntent: { accepted, updatedAt } };
+    });
     harness.config.createSessionRuntime = () => ({ operations: harness.runtime, nativeRuntime: harness.runtime,
       publishOwnerRuntimeFacts });
 
@@ -10872,6 +10882,7 @@ describe('runHostSessionRuntime', () => {
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect(publishOwnerRuntimeFacts).toHaveBeenCalledWith({ modelIntent: { selection, notBefore: expect.any(Number) } });
+    expect(ownerMetadata.modelSelectionIntentV1).toMatchObject({ selection });
   });
 
   it.each(['runtime_apply', 'runtime_readback'] as const)('keeps the real model and typed failure when active publication is unavailable (%s)', async evidence => {
