@@ -1,5 +1,5 @@
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
@@ -15,12 +15,16 @@ import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type {
@@ -794,4 +798,83 @@ it.each([{ accountMode: 'plain', recipientReady: false }, { accountMode: 'e2ee',
     });
     expect(posted).toMatchObject({ initialAccess, primaryTeamId: 'team', organizationPlacement, teamCredentialBindings: [], manager: { sessionId: 'lead' } });
     expect(calls).toEqual(accountMode === 'plain' ? ['/v1/sessions'] : ['/v2/sessions/access-grants/prepare-initial-recipient', '/v1/sessions']);
+});
+
+describe('hosted system Session key format', () => {
+    const HISTORY_METADATA = { systemSessionV1: { v: 1 as const, key: 'voice_transcript_history', hidden: true } };
+
+    /** Ensures the Voice history Session through the real owner-content resolver; Home's HTTP is the boundary. */
+    async function ensureHistorySession(input: Readonly<{
+        credentials: AuthCredentials;
+        encryption: Awaited<ReturnType<typeof createEncryptionFromAuthCredentials>>;
+        currentness: Pick<AccountEncryptionIdentity, 'mode'> & Partial<AccountEncryptionIdentity>;
+    }>): Promise<Readonly<{ dataEncryptionKey: string; launchHeader: string | null }>> {
+        let posted: Readonly<{ dataEncryptionKey: string; launchHeader: string | null }> | undefined;
+        const ensurer = createHostedSystemSessionEnsurer({
+            fetchAccountEncryptionCurrentness: async () => input.currentness,
+            randomBytes: tweetnacl.randomBytes,
+            request: async (_path, init) => {
+                const body = JSON.parse(String(init.body));
+                posted = { dataEncryptionKey: body.dataEncryptionKey,
+                    launchHeader: new Headers(init.headers).get(SESSION_LAUNCH_HEADER_V1) };
+                return sessionResponse({ id: 'voice-history', metadata: body.sharedMetadata.ciphertext,
+                    ownerMetadata: body.ownerMetadata, encryptionMode: 'e2ee', dataEncryptionKey: body.dataEncryptionKey });
+            },
+            hydrate: async sessionId => ({ kind: 'available' as const, sessionId }),
+            isScopeCurrent: () => true,
+        });
+        await expect(ensurer.ensure({ scopeKey: 'server-a/account-a', credentials: input.credentials, encryption: input.encryption,
+            serverBasis: SERVER_BASIS, authority: ACCOUNT_A_AUTHORITY, tag: 'system:voice-transcript-history:v1',
+            metadata: HISTORY_METADATA })).resolves.toEqual({ sessionId: 'voice-history' });
+        if (!posted) throw new Error('Expected one Session birth request');
+        return posted;
+    }
+
+    it('writes the current format after the recovery key was replaced, which the owner\'s other device opens', async () => {
+        const secret = new Uint8Array(32).fill(17);
+        const locator = new Uint8Array(32).fill(29);
+        const rotatedRoot = deriveAccountContentRootV2(secret);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(rotatedRoot));
+        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey);
+        const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+        const admission = { signingKeyFingerprint, contentKeyFingerprint: rotatedContentKeyFingerprint,
+            readHistory: { readContent: async () => { throw new Error('A new Session needs no recovery history'); } } };
+        const token = createServedHomeAccountToken('rotated-account', true);
+        const credentials = { token, secret: encodeBase64(secret, 'base64url'), recoveryLocator: encodeBase64(locator, 'base64url') };
+        const encryption = await createEncryptionFromAuthCredentials(credentials, admission);
+        const pairedKeys = tweetnacl.box.keyPair();
+        const otherDevice = await createEncryptionFromAuthCredentials({ token, encryption: {
+            publicKey: encodeBase64(pairedKeys.publicKey), machineKey: encodeBase64(pairedKeys.secretKey),
+            contentRoot: encodeBase64(rotatedRoot) } }, admission);
+        try {
+            const posted = await ensureHistorySession({ credentials, encryption, currentness: {
+                mode: 'e2ee', updatedAt: 1, signingKeyFingerprint,
+                contentKeyFingerprint: signingKeyFingerprint, rotatedContentKeyFingerprint, accountScopedWriteV2At: 12,
+            } });
+            expect(posted.launchHeader).toBeNull();
+            const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(posted.dataEncryptionKey);
+            expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+            const creatorKey = await encryption.decryptEncryptionKey(posted.dataEncryptionKey, { dataKeyPurpose: 'session' });
+            const otherDeviceKey = await otherDevice.decryptEncryptionKey(posted.dataEncryptionKey, { dataKeyPurpose: 'session' });
+            // Booleans only: a failing matcher must never print key bytes.
+            expect(creatorKey instanceof Uint8Array && otherDeviceKey instanceof Uint8Array
+                && encodeBase64(creatorKey) === encodeBase64(otherDeviceKey)).toBe(true);
+        } finally {
+            encryption.retireAccountMaterial();
+            otherDevice.retireAccountMaterial();
+        }
+    });
+
+    it('keeps the older format while the recovery key is still current', async () => {
+        const credentials = createDataKeyCredentials();
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        try {
+            const posted = await ensureHistorySession({ credentials, encryption, currentness: { mode: 'e2ee' } });
+            expect(posted.launchHeader).toBeNull();
+            const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(posted.dataEncryptionKey);
+            expect(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_LEGACY_TAG);
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
 });

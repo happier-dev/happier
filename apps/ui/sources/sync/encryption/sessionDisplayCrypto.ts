@@ -28,6 +28,8 @@ import type { Encryption } from './encryption';
 export type SessionOwnerWriteContent = Readonly<{
     material: AccountScopedContentCryptoMaterial | null;
     writePolicy: AdmittedAccountWritePolicy;
+    /** The Account's recovery key was replaced: only the current root opens a new Session key. */
+    recoveryRotated?: true;
 }>;
 
 export async function resolveSessionOwnerContentForWrite(params: Readonly<{
@@ -56,7 +58,8 @@ export async function resolveSessionOwnerContentForWrite(params: Readonly<{
             accountCurrentness: { mode: identity.mode, contentKeyFingerprint: identity.contentKeyFingerprint ?? null },
             serverId: params.serverId, includeContentRoot: true })?.material.contentRoot?.slice();
     if (!root) throw new AccountScopedContentRootRequiredError();
-    return { material: { type: 'contentRoot', contentRoot: root }, writePolicy, release: () => root.fill(0) };
+    return { material: { type: 'contentRoot', contentRoot: root }, writePolicy, release: () => root.fill(0),
+        ...(identity.rotatedContentKeyFingerprint ? { recoveryRotated: true as const } : {}) };
 }
 
 export type SessionDisplayCipher = Readonly<{

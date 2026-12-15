@@ -4,6 +4,7 @@ import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountSco
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { resolveExternalSessionsSourceKey, resolveExternalSessionsSourceKeysForPersistedTagLookup } from "@happier-dev/protocol";
+import { SESSION_LAUNCH_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
 import { sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -35,6 +36,31 @@ import { fetchSessionByIdCompat } from "../../../../../cli/src/session/transport
 
 const CODEX_TARGET = { kind: "backend", backendId: "codex", sourceKind: "built_in" } as const;
 const CODEX_SOURCE = { kind: "codexHome", home: "user" } as const;
+
+type TestApp = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
+
+/** The app's layout-1 birth with a current-format Session key sealed to `contentRoot`; Home is the boundary. */
+async function postCurrentFormatBirth(app: TestApp, input: Readonly<{
+    accountId: string;
+    contentRoot: Uint8Array;
+    dataKey: Uint8Array;
+    tag: string;
+    launch?: Readonly<{ machineId: string; installationId: string }>;
+}>) {
+    const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: input.accountId } });
+    const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null });
+    return await app.inject({ method: "POST", url: "/v1/sessions", headers: {
+        "x-test-user-id": input.accountId,
+        ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+        ...(input.launch ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(input.launch) } : {}),
+    }, payload: {
+        tag: input.tag, encryptionMode: "e2ee", metadataLayoutVersion: 1, sharedMetadata: { ciphertext: "opaque" },
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: "contentRoot", contentRoot: input.contentRoot },
+            ownerMetadata: { v: 1 }, randomBytes, writePolicy }),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "session",
+            dataKey: input.dataKey, contentRoot: input.contentRoot, randomBytes })),
+    } });
+}
 
 describe("Session starts after the Account's recovery key was rotated", () => {
     let harness: LightSqliteHarness;
@@ -210,6 +236,52 @@ describe("Session starts after the Account's recovery key was rotated", () => {
             const rejoined = await create({ tag: olderTag, metadata: "opaque", dataEncryptionKey: retiredKey }, false);
             expect(rejoined.statusCode).toBe(200);
             expect(await db.session.count({ where: { accountId: account.accountId } })).toBe(1);
+        });
+    });
+
+    it("starts a Session that names no computer in the current format after the rotation, and not before it", async () => {
+        const seed = ++accountSeed;
+        const dataKey = new Uint8Array(randomBytes(32));
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const account = await createRotatedE2eeAccount({ seed, beforeRotation: async (accountId) => {
+                // The same request while the older recovery key is current still needs a ready launch Machine.
+                const refused = await postCurrentFormatBirth(app, { accountId, dataKey, tag: "before-rotation",
+                    contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(seed)) });
+                expect(refused.statusCode).toBe(400);
+                expect(refused.json()).toEqual({ error: "invalid-params" });
+                expect(await db.session.count({ where: { accountId } })).toBe(0);
+            } });
+            const created = await postCurrentFormatBirth(app, { accountId: account.accountId, dataKey, tag: "voice-history",
+                contentRoot: account.rotatedRoot });
+            expect(created.statusCode).toBe(200);
+            expect(created.json()).toMatchObject({ created: true });
+            const recoveryLocator = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seed)).publicKey;
+            const opened = openSessionDataEncryptionKey({
+                credential: { token: "other-device", encryption: { type: "rotatedContent", contentRoot: account.rotatedRoot, recoveryLocator } },
+                encryptedDataEncryptionKeyBase64: created.json().session.dataEncryptionKey,
+            });
+            // Booleans only: a failing matcher must never print key bytes.
+            expect(opened !== null && Buffer.compare(opened, dataKey) === 0).toBe(true);
+        });
+    });
+
+    it("still refuses a current-format Session key when the named computer is not admitted or not ready", async () => {
+        const account = await createRotatedE2eeAccount({ seed: ++accountSeed });
+        const installation = tweetnacl.sign.keyPair();
+        const unreadyMachineId = randomUUID();
+        await db.machine.create({ data: { id: unreadyMachineId, accountId: account.accountId, metadata: "{}",
+            installationId: "unready-installation", installationPublicKey: Buffer.from(installation.publicKey) } });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const birth = (launch: Readonly<{ machineId: string; installationId: string }>) => postCurrentFormatBirth(app, {
+                accountId: account.accountId, contentRoot: account.rotatedRoot, dataKey: new Uint8Array(randomBytes(32)),
+                tag: randomUUID(), launch });
+            const notReady = await birth({ machineId: unreadyMachineId, installationId: "unready-installation" });
+            expect(notReady.statusCode).toBe(409);
+            expect(notReady.json()).toEqual({ error: "session-content-root-upgrade-pending" });
+            const notAdmitted = await birth({ machineId: randomUUID(), installationId: "unknown-installation" });
+            expect(notAdmitted.statusCode).toBe(400);
+            expect(notAdmitted.json()).toEqual({ error: "invalid-params" });
+            expect(await db.session.count({ where: { accountId: account.accountId } })).toBe(0);
         });
     });
 });

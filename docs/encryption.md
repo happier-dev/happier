@@ -9113,6 +9113,19 @@ with a missing or predecessor owner envelope is refused with
 `metadata_privacy_upgrade_required`, and no Session is written. Sessions created
 before the rotation keep their envelope and can still be rejoined and read.
 
+A Session that names no computer, such as Voice history or another hosted system
+Session, is opened only by the owner's own devices. After the rotation the app
+seals its DEK as SELF under the current Account content root. The app reads the
+rotation from `rotatedContentKeyFingerprint` in `resolveSessionOwnerContentForWrite`,
+the same owner that selects the current root. Home admits that SELF envelope
+without a launch Machine only when the request names no computer at all: no
+launch header, no signed, restricted, managed or Cloud Machine birth, and no
+discussion launch. The Account row read behind the birth transaction's owner
+fence must also carry the rotation proof. A request that names a computer keeps
+the launch-Machine rules above, so an unadmitted Machine is refused and an
+unready one returns `session-content-root-upgrade-pending`. Before a rotation,
+these Sessions keep the predecessor envelope.
+
 For browser-prepared onboarding, the existing private Pending admission has an
 `own_content_root_v1` descriptor carrying only the installation id. The admitted
 own Machine opens the Session DEK with its local content root. The descriptor

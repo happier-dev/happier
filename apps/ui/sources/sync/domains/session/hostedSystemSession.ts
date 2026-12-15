@@ -224,10 +224,13 @@ async function buildCreateBody(
     if (!encryption || !material) {
         throw new Error('Account encryption material is required to create an E2EE hosted system session');
     }
+    // After a recovery rotation a Session that names no computer is for the owner's own devices, which
+    // open only the current format. A named computer keeps its own launch rules at Home.
+    const ownDevicesOnly = input.accountOwnerContent.recoveryRotated === true && typeof input.metadata.machineId !== 'string';
+    const suite = input.selfBirthTarget || ownDevicesOnly ? 'self' : 'legacy';
     const resourceKey = await createResourceDataKey({
         mode: 'e2ee',
-        encryptDataEncryptionKey: (dataKey) =>
-            encryption.encryptEncryptionKey(dataKey, { suite: input.selfBirthTarget ? 'self' : 'legacy', purpose: 'session' }),
+        encryptDataEncryptionKey: (dataKey) => encryption.encryptEncryptionKey(dataKey, { suite, purpose: 'session' }),
     });
     if (!resourceKey || resourceKey.mode !== 'e2ee') {
         throw new Error('Account encryption material is required to create an E2EE hosted system session');

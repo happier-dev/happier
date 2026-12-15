@@ -306,11 +306,17 @@ export async function insertLayout1SessionRowInTx(
     }
     const writesSelfEnvelope = prepared.dataEncryptionKey !== null
         && readEncryptedDataKeyEnvelopeV1Tag(prepared.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
-    if (writesSelfEnvelope) {
+    // After a recovery rotation only the current root opens a new Session key, so a Session that names no
+    // computer is written for the owner's own devices alone. `ownerAccount` was read behind this
+    // transaction's owner fence. Any named computer still has to be admitted and ready.
+    const namesComputer = Boolean(birthMachineId || prepared.launch || authorization || prepared.managedCreation
+        || prepared.enrolledManagedBirth || prepared.restrictedSpawnBirth || runnerBirth || prepared.discussionParticipantLaunch);
+    if (writesSelfEnvelope && (params.ownerAccountMode !== 'e2ee' || effectiveEncryptionMode !== 'e2ee')) {
+        throw new SessionOwnerEnvelopeError();
+    }
+    if (writesSelfEnvelope && (namesComputer || !isAccountClassicalSealRetired(params.ownerAccount))) {
         const launch = prepared.launch;
-        if (!birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId
-            || params.ownerAccountMode !== 'e2ee'
-            || effectiveEncryptionMode !== 'e2ee') throw new SessionOwnerEnvelopeError();
+        if (!birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId) throw new SessionOwnerEnvelopeError();
         await lockMachinePublicationInTx(tx, birthMachineId);
         const target = await readOwnSessionContentRootTargetInTx(tx, {
             accountId: prepared.accountId, machineId: birthMachineId, installationId: launch.installationId,
