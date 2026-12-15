@@ -48,7 +48,7 @@ function assertAnalyticsKey(mode: string) {
             throw new Error(
                 'VITE_POSTHOG_KEY is not set. happier.dev has never recorded a $pageview; ' +
                     'shipping another unmeasured build is not an accident worth repeating. ' +
-                    'Set it as the VITE_POSTHOG_KEY repository variable the release workflow passes in, ' +
+                    'Set the POSTHOG_API_KEY repository variable the release workflow passes in as VITE_POSTHOG_KEY, ' +
                     'or export VITE_POSTHOG_KEY="" to build an intentionally blind bundle.',
             );
         },

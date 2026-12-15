@@ -481,6 +481,29 @@ test('build-tauri workflow sets Happier Cloud as explicit default server for des
   assert.equal(profile.personalHome.value, 'offer');
 });
 
+test('production desktop builds carry the PostHog project key and refuse to ship without it', async () => {
+  const parsed = parse(await readFile(workflowPath, 'utf8'));
+  const buildJob = parsed?.jobs?.build;
+  // The pipeline env normalizer turns POSTHOG_API_KEY into the EXPO_PUBLIC_POSTHOG_KEY that
+  // apps/ui/app.config.js reads for the production identity.
+  assert.equal(buildJob?.env?.POSTHOG_API_KEY, '${{ vars.POSTHOG_API_KEY }}');
+
+  const steps = buildJob?.steps ?? [];
+  const guardIndex = steps.findIndex((step) => step?.name === 'Require the analytics key for production');
+  const buildIndex = steps.findIndex((step) => step?.name === 'Build desktop candidate binary');
+  assert.ok(guardIndex >= 0 && guardIndex < buildIndex, 'the key check must run before the desktop build');
+
+  const runGuard = (environment, key) => spawnSync('bash', ['-c', String(steps[guardIndex].run ?? '')], {
+    env: { ...process.env, APP_ENV: environment, POSTHOG_API_KEY: key },
+    encoding: 'utf8',
+  });
+  const blind = runGuard('production', '');
+  assert.notEqual(blind.status, 0, 'a production desktop build without the key would send no analytics');
+  assert.match(blind.stderr, /POSTHOG_API_KEY/);
+  assert.equal(runGuard('production', 'phc_test').status, 0);
+  assert.equal(runGuard('dev', '').status, 0, 'dev desktop builds send to no project by design');
+});
+
 test('candidate code is isolated from Tauri and Apple private signing authority', async () => {
   const workflow = await readFile(workflowPath, 'utf8');
   const parsed = parse(workflow);

@@ -1273,11 +1273,11 @@ only for the production build identity; a dev or preview identity (`internaldev`
 `internalpreview`, `publicdev`, `preview`) sends no analytics unless
 `EXPO_PUBLIC_POSTHOG_KEY_<IDENTITY>` (for example `EXPO_PUBLIC_POSTHOG_KEY_PREVIEW`)
 is set for its build (`apps/ui/app.config.js`).
-Store and desktop app builds take the PostHog key from `EXPO_PUBLIC_POSTHOG_KEY`
-only for the production build identity; a dev or preview identity (`internaldev`,
-`internalpreview`, `publicdev`, `preview`) sends no analytics unless
-`EXPO_PUBLIC_POSTHOG_KEY_<IDENTITY>` (for example `EXPO_PUBLIC_POSTHOG_KEY_PREVIEW`)
-is set for its build (`apps/ui/app.config.js`).
+The same public project key is the `POSTHOG_API_KEY` repository variable, the
+one source for the builds that run in GitHub Actions: the desktop build passes
+it to the pipeline, and the website and docs builds pass it as
+`VITE_POSTHOG_KEY` and `NEXT_PUBLIC_POSTHOG_KEY`. A production desktop build
+fails without it.
 
 The webapp image is generic and bakes no analytics or Sentry keys. The hosted UI
 gets them at container start from Dokploy application env:

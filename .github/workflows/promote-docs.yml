@@ -239,7 +239,7 @@ jobs:
           HAPPIER_NEXT_DEPLOYMENT: ${{ inputs.environment == 'next' }}
           # This is a public browser write key, not a secret. The static Next
           # export must receive it here; Cloudflare only gets the finished out/.
-          NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
+          NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.POSTHOG_API_KEY }}
         run: pnpm --filter docs run build
 
       - name: Upload the exact built site

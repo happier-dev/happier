@@ -34,7 +34,7 @@ export async function runDocsBuild({
   // value remains the deliberate escape hatch for forks and blind builds.
   if (env.NEXT_PUBLIC_POSTHOG_KEY === undefined) {
     throw new Error(
-      'NEXT_PUBLIC_POSTHOG_KEY is not set. Set the repository variable passed by PROMOTE — Docs, ' +
+      'NEXT_PUBLIC_POSTHOG_KEY is not set. Set the POSTHOG_API_KEY repository variable PROMOTE — Docs passes in, ' +
       'or export NEXT_PUBLIC_POSTHOG_KEY="" to build an intentionally blind bundle.',
     );
   }

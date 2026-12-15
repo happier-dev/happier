@@ -372,7 +372,7 @@ jobs:
           # stays secret-free. vite.config.ts hard-fails when it is undefined
           # rather than quietly shipping an unmeasured build; set it to the
           # empty string to publish an intentionally blind one.
-          VITE_POSTHOG_KEY: ${{ vars.VITE_POSTHOG_KEY }}
+          VITE_POSTHOG_KEY: ${{ vars.POSTHOG_API_KEY }}
           HAPPIER_WEBSITE_PLANS_URL: ${{ vars.HAPPIER_WEBSITE_PLANS_URL }}
           # Each public checkout link must return to /thanks on this target's origin.
           VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL: ${{ vars[format('VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL_{0}', inputs.environment)] }}

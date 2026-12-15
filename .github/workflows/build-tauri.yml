@@ -419,6 +419,10 @@ jobs:
       HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
       EXPO_UNSTABLE_WEB_MODAL: "1"
       EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON: '{"accountService":{"url":"https://api.happier.dev"},"home":{"url":"https://api.happier.dev","webappUrl":"https://cloud.happier.dev"},"personalHome":{"value":"offer"}}'
+      # The public PostHog project key, a variable rather than a secret because every browser
+      # receives it. The pipeline env normalizer turns it into the EXPO_PUBLIC_POSTHOG_KEY that
+      # apps/ui/app.config.js reads for the production identity; dev builds send to no project.
+      POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.resolve_source.outputs.build_matrix) }}
@@ -513,6 +517,15 @@ jobs:
       - name: Install Linux system dependencies (Tauri)
         if: runner.os == 'Linux'
         uses: ./.github/actions/install-tauri-linux-dependencies
+
+      - name: Require the analytics key for production
+        env:
+          APP_ENV: ${{ inputs.environment }}
+        run: |
+          if [ "$APP_ENV" = production ] && [ -z "${POSTHOG_API_KEY:-}" ]; then
+            echo "POSTHOG_API_KEY is not set: this production desktop build would send no analytics. Set the POSTHOG_API_KEY repository variable." >&2
+            exit 1
+          fi
 
       - name: Build desktop candidate binary
         env:
