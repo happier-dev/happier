@@ -5526,6 +5526,68 @@ for (const queueFirst of [false, true]) test(`the ${queueFirst ? 'recent queue-f
   await (await head.admit()).release();
 });
 
+test('a protected compiler with an untimed holder lends only the surplus after its grant', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const clock = captureRecoveryClock(t);
+  const holderPid = 23000;
+  const followerPid = 23002;
+  let holderResident = 0;
+  let followerResident = 0;
+  let hostFreeWithoutJobs = 46 * gib;
+  let outsideGrowth = 0;
+  let memoryFullPressureAvg10 = 0;
+  const { root } = await fixture(t, {
+    cpuCores: 5,
+    readCpuPressure: () => 0,
+    readMemory: () => {
+      const usedKiB = holderResident + followerResident + outsideGrowth;
+      return { availableMemoryKiB: 38 * gib - usedKiB, totalMemoryKiB: 100 * gib,
+        hostAvailableMemoryKiB: hostFreeWithoutJobs - usedKiB, hostTotalMemoryKiB: 125 * gib, memoryFullPressureAvg10 };
+    },
+    readSlotWorkingSetKiB: pid => pid === holderPid ? holderResident : pid === followerPid ? followerResident : null,
+    readProcesses: () => new Map([[followerPid, { pid: followerPid, parentPid: 1, pssKiB: followerResident }]]),
+  });
+  const compiler = (resourceClass, floorGiB, pid, cpuCost, queueFirst = false) => acquire(root, floorGiB * gib, t, {
+    className: 'compilation', resourceClass, pid, cpuCost, queueFirst,
+    compilerBudget: { reserveKiB: 25 * gib, scopeLimitKiB: floorGiB * gib },
+  });
+  const holder = await (await compiler('compilation', 18, holderPid, 1)).admit();
+  hostFreeWithoutJobs = 42 * gib;
+  holderResident = 2.5 * gib;
+  const head = await compiler('compilation-cli', 15, 23001, 3, true);
+  const waiting = await requestAdmissionSample(root);
+  assert.equal(waiting.durationHistoryUnavailableCount, 1);
+  assert.equal(waiting.achievableHostAvailableMemoryKiB, 42 * gib);
+  assert.equal(waiting.head.minimumFloorKiB, 15 * gib);
+  assert.equal(waiting.waitingCount, 1);
+
+  const follower = (floorGiB, cpuCost = 1, pid = 23003) => acquire(root, floorGiB * gib, t,
+    { cpuCost, pid, queueFirst: true, noWait: true });
+  assert.equal((await (await follower(3)).next()).kind, 'refused', '3 GiB would use the head’s 40 GiB host floor');
+  assert.equal((await (await follower(1, 3)).next()).kind, 'refused', 'three cores would leave too few for the head');
+  memoryFullPressureAvg10 = 91.8;
+  await clock.tick();
+  assert.equal((await requestAdmissionSample(root)).memoryFullPressureAvg10, 91.8);
+  assert.equal((await (await follower(1)).next()).kind, 'refused', 'full memory PSI still stops new grants');
+  memoryFullPressureAvg10 = 0;
+  await clock.tick();
+  assert.equal((await requestAdmissionSample(root)).memoryFullPressureAvg10, 0);
+  const inside = await (await follower(1, 1, followerPid)).admit();
+  assert.equal((await requestAdmissionSample(root)).backfillCount, 1);
+  assert.equal((await (await follower(2)).next()).kind, 'refused', 'an offered envelope is charged before it becomes resident');
+
+  followerResident = gib;
+  outsideGrowth = 2 * gib;
+  assert.equal((await (await follower(1)).next()).kind, 'refused', 'outside growth can consume the surplus');
+  outsideGrowth = 0;
+  holderResident = 0;
+  await holder.release();
+  await (await head.admit()).release();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 1, 'the follower outlives the head’s grant');
+  followerResident = 0;
+  await inside.release();
+});
+
 test('a recovered exact duration still bounds both placement and backfill', { ...linux, timeout: 6000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

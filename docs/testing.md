@@ -772,6 +772,12 @@ When an aged head fits memory, it has priority for the next CPU release that can
 fit it. Each host allows one pressure-exempt offer or active slot at a time.
 That slot reserves memory and CPU immediately, and the exemption survives broker
 succession on the existing lifetime socket. Other offers count outside pressure.
+When a compiler commitment with no recorded release time must drain for a
+protected head, a follower can use memory and cores that will be spare after
+that release and the head's grant. The broker keeps every other live grant
+charged at its envelope and checks the jobs slice, physical host floor,
+and CPU budget. Outside memory growth can consume that surplus. The same
+memory pressure gate and per-scope limits still apply.
 Shared source bundle workers release their own slots after all requested graphs
 are emitted and probed. Payload sharing and publication continue under the
 producer and fingerprint leases. An inherited slot stays with its admitting job.
