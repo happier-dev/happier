@@ -427,4 +427,218 @@ describe('selected capture reads through SQLite', () => {
             expect(trace.worktreeRepetitions).toHaveLength(1);
         } finally { f.close(); }
     });
+
+    it('uses member composite partial indexes for grouped queries, execution pages, and member activity reads across 2,000 queries', async () => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const plans: string[][] = [];
+            const db = {
+                ...f.db,
+                async query<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[] = []) {
+                    const plan = await f.db.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${statement}`, params);
+                    plans.push(plan.map(row => row.detail));
+                    return f.db.query<T>(statement, params);
+                },
+            };
+            const store = createCaptureStore(db, () => {});
+            const memberA = {
+                kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' },
+                source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+            } as const;
+            const memberB = {
+                ...memberA,
+                source: { ...memberA.source, variable: 'AUDIT_URL' },
+            } as const;
+            const memberAKey = createCanonicalJsonSigningInput(memberA);
+            const memberBKey = createCanonicalJsonSigningInput(memberB);
+
+            const events: CaptureEvent[] = [];
+            const hotShape = 'select * from table_2 where id = ?';
+            // 2,000 queries across 2 database members & 20 SQL shapes (plus shape: null, control statements,
+            // identical timestamps with tie-breaking ids, and wire+otlp tagged pairs across cursor boundaries).
+            for (let i = 0; i < 2_000; i++) {
+                const isMemberA = i % 2 === 0;
+                const databaseMemberKey = isMemberA ? memberAKey : memberBKey;
+                const shapeIndex = Math.floor(i / 2) % 20;
+                const isNullShape = shapeIndex === 0;
+                const isControl = i % 100 === 0 || i % 100 === 4;
+                const at = 1_000 + Math.floor(i / 4);
+                const traceIndex = Math.floor(i / 4);
+                const traceId = traceIndex.toString(16).padStart(32, '0');
+                const id = `q-${String(i).padStart(4, '0')}`;
+                events.push({
+                    ...query(id, `param-${i % 7}`),
+                    worktree,
+                    source: i % 3 === 0 ? 'wire' : 'otlp',
+                    at,
+                    traceId,
+                    spanId: `sp-${i}`,
+                    parentSpanId: `req-${traceIndex}`,
+                    spanKind: i % 3 === 0 ? null : 3,
+                    shape: isNullShape ? null : `select * from table_${shapeIndex} where id = ?`,
+                    statementKind: isControl ? 'control' : 'select',
+                    durationMs: (i % 30) + 1,
+                    databaseMemberKey,
+                });
+            }
+            // Add 12 paired wire (shape: null) + otlp (shape: hotShape, newer timestamp) executions on memberA
+            // to prove peer lookup stays indexed on captureTrace and preserves merged shape/callsite across pages.
+            for (let p = 0; p < 12; p++) {
+                const traceId = (900 + p).toString(16).padStart(32, '0');
+                const spanId = `pair-span-${p}`;
+                const executionIdentity = `pair-exec-${p}`;
+                events.push(
+                    root(`req-pair-${p}`, traceId, 1_100 + p),
+                    {
+                        ...query(`pair-app-${p}`, `pp-${p}`),
+                        worktree, source: 'otlp', at: 1_900 + p, traceId, spanId, parentSpanId: `req-pair-${p}`,
+                        shape: hotShape, statementKind: 'select', executionIdentity, callsite: 'repo.ts:42',
+                        durationMs: 12, databaseMemberKey: memberAKey,
+                    },
+                    {
+                        ...query(`pair-wire-${p}`, `pp-${p}`),
+                        worktree, source: 'wire', at: 1_200 + p, traceId, spanId, spanKind: null, parentSpanId: null,
+                        shape: null, statementKind: 'unknown', executionIdentity, durationMs: 4, databaseMemberKey: memberAKey,
+                    },
+                );
+            }
+            // Add transactions on both members to verify databaseActivity member scoping & cursor seek.
+            for (let t = 0; t < 40; t++) {
+                events.push({
+                    id: `tx-${String(t).padStart(2, '0')}`,
+                    worktree,
+                    kind: 'transaction',
+                    source: 'wire',
+                    at: 1_450 + Math.floor(t / 2),
+                    databaseMemberKey: t % 2 === 0 ? memberAKey : memberBKey,
+                });
+            }
+            await store.write(events);
+
+            const reader = createCaptureReader(store);
+            const scope = { worktree, databaseMember: memberA, limit: 25 };
+            const measure = async <T>(run: () => Promise<T>) => {
+                plans.length = 0;
+                f.statements.length = 0;
+                f.queryRows.length = 0;
+                const result = await run();
+                const statements = f.statements.filter(sql => !sql.startsWith('EXPLAIN QUERY PLAN '));
+                const rowsRead = f.queryRows.reduce((sum, count, index) =>
+                    f.statements[index]?.startsWith('EXPLAIN QUERY PLAN ') ? sum : sum + count, 0);
+                return { result, plans: [...plans], statements, rowsRead };
+            };
+
+            // 1. Executions pagination for concrete shape: page 1 (25), page 2 (25), last page (2), empty state
+            const collectedHot: string[] = [];
+            const hotPageSizes: number[] = [];
+            let before: { at: number; id: string } | undefined;
+            let sawPairedWire = false;
+            do {
+                const { result, plans: queryPlans, statements, rowsRead } = await measure(() =>
+                    reader.groupedQueries({ ...scope, before }, { kind: 'executions', shape: hotShape }));
+                expect(statements).toHaveLength(1);
+                expect(rowsRead).toBeLessThanOrEqual(scope.limit + 1);
+                expect(queryPlans).toHaveLength(1);
+                const plan = queryPlans[0]!;
+                expect(plan.some(line => line.includes('USING INDEX captureMemberShapeTime (worktree=? AND databaseMemberKey=? AND kind=? AND shape=?)'))).toBe(true);
+                expect(plan.some(line => line.includes('USING INDEX captureTrace (worktree=? AND traceId=?)'))).toBe(true);
+                expect(plan.some(line => line.includes('SCAN captureSummaries'))).toBe(false);
+                for (let idx = 1; idx < result.items.length; idx++) {
+                    const prev = result.items[idx - 1]!;
+                    const curr = result.items[idx]!;
+                    expect(prev.at > curr.at || (prev.at === curr.at && prev.id > curr.id)).toBe(true);
+                }
+                for (const item of result.items) {
+                    expect(item.shape).toBe(hotShape);
+                    expect(item.statementKind).not.toBe('control');
+                    if (item.id.startsWith('pair-wire-')) {
+                        sawPairedWire = true;
+                        expect(item.callsite).toBe('repo.ts:42');
+                    }
+                    collectedHot.push(item.id);
+                }
+                hotPageSizes.push(result.items.length);
+                before = result.nextCursor;
+            } while (before);
+            expect(hotPageSizes).toEqual([25, 25, 2]);
+            expect(sawPairedWire).toBe(true);
+            // 50 memberA rows of table_2 (10 control excluded -> 40) + 12 paired wire rows = 52 logical executions
+            expect(collectedHot).toHaveLength(52);
+            expect(new Set(collectedHot).size).toBe(52);
+
+            // Time-windowed executions with cursor verifies shared since/until bind indexes on peer join
+            const windowedHot = await measure(() => reader.groupedQueries(
+                { ...scope, since: 1_100, until: 1_400, before: { at: 1_350, id: 'z' } },
+                { kind: 'executions', shape: hotShape },
+            ));
+            expect(windowedHot.statements).toHaveLength(1);
+            expect(windowedHot.rowsRead).toBeLessThanOrEqual(scope.limit + 1);
+            expect(windowedHot.result.items.every(item => item.at >= 1_100 && (item.at < 1_350 || (item.at === 1_350 && item.id < 'z')))).toBe(true);
+            expect(windowedHot.plans[0]!.some(line => line.includes('USING INDEX captureMemberShapeTime (worktree=? AND databaseMemberKey=? AND kind=? AND shape=?'))).toBe(true);
+            expect(windowedHot.plans[0]!.some(line => line.includes('USING INDEX captureTrace (worktree=? AND traceId=?)'))).toBe(true);
+
+            // Empty state for nonexistent shape
+            const emptyExec = await measure(() => reader.groupedQueries(scope, { kind: 'executions', shape: 'select * from nonexistent' }));
+            expect(emptyExec.statements).toHaveLength(1);
+            expect(emptyExec.rowsRead).toBe(0);
+            expect(emptyExec.result).toEqual({ items: [] });
+            expect(emptyExec.plans[0]!.some(line => line.includes('USING INDEX captureMemberShapeTime (worktree=? AND databaseMemberKey=? AND kind=? AND shape=?)'))).toBe(true);
+
+            // 2. Executions pagination for shape: null (excludes control rows and paired wire rows whose app supplied a shape)
+            const collectedNull: string[] = [];
+            const nullPageSizes: number[] = [];
+            before = undefined;
+            do {
+                const { result, plans: queryPlans, statements, rowsRead } = await measure(() =>
+                    reader.groupedQueries({ ...scope, before }, { kind: 'executions', shape: null }));
+                expect(statements).toHaveLength(1);
+                expect(rowsRead).toBeLessThanOrEqual(scope.limit + 1);
+                expect(queryPlans[0]!.some(line => line.includes('USING INDEX captureMemberShapeTime (worktree=? AND databaseMemberKey=? AND kind=? AND shape=?)'))).toBe(true);
+                expect(queryPlans[0]!.some(line => line.includes('SCAN captureSummaries'))).toBe(false);
+                for (const item of result.items) {
+                    expect(item.shape).toBeNull();
+                    expect(item.statementKind).not.toBe('control');
+                    expect(item.id.startsWith('pair-wire-')).toBe(false);
+                    collectedNull.push(item.id);
+                }
+                nullPageSizes.push(result.items.length);
+                before = result.nextCursor;
+            } while (before);
+            expect(nullPageSizes).toEqual([25, 15]);
+            expect(collectedNull).toHaveLength(40);
+
+            // 3. Groups read (unscoped and time-bounded) uses captureMemberKindTime with 0 full scans
+            const groupsHead = await measure(() => reader.groupedQueries({ ...scope, limit: 10 }, { kind: 'groups' }));
+            expect(groupsHead.statements).toHaveLength(1);
+            expect(groupsHead.rowsRead).toBeLessThanOrEqual(10);
+            expect(groupsHead.plans[0]!.some(line => line.includes('USING INDEX captureMemberKindTime (worktree=? AND databaseMemberKey=? AND kind=?)'))).toBe(true);
+            expect(groupsHead.plans[0]!.some(line => line.includes('SCAN captureSummaries'))).toBe(false);
+            expect(groupsHead.result.groups?.[0]).toMatchObject({ shape: hotShape, calls: 52 });
+            expect(groupsHead.result.nextGroupOffset).toBe(10);
+
+            const groupsWindow = await measure(() => reader.groupedQueries({ ...scope, limit: 10, since: 1_100, until: 1_300 }, { kind: 'groups' }));
+            expect(groupsWindow.statements).toHaveLength(1);
+            expect(groupsWindow.plans[0]!.some(line => line.includes('USING INDEX captureMemberKindTime (worktree=? AND databaseMemberKey=? AND kind=? AND at>? AND at<?)'))).toBe(true);
+            expect(groupsWindow.plans[0]!.some(line => line.includes('SCAN captureSummaries'))).toBe(false);
+
+            // 4. Member-scoped listPage (databaseActivity) uses captureMemberKindTime + (at,id)<(?,?) cursor seek
+            const activityPage1 = await measure(() => store.listPage({ worktree, databaseMember: memberA, kind: 'databaseActivity', limit: 25 }));
+            expect(activityPage1.statements).toHaveLength(1);
+            expect(activityPage1.rowsRead).toBeLessThanOrEqual(26);
+            expect(activityPage1.plans[0]!.filter(line => line.includes('captureMemberKindTime (worktree=? AND databaseMemberKey=? AND kind=?)'))).toHaveLength(2);
+            expect(activityPage1.plans[0]!.some(line => line.includes('SCAN captureSummaries'))).toBe(false);
+            expect(activityPage1.result.nextCursor).toBeDefined();
+
+            const activityPage2 = await measure(() => store.listPage({
+                worktree, databaseMember: memberA, kind: 'databaseActivity', limit: 25, before: activityPage1.result.nextCursor,
+            }));
+            expect(activityPage2.statements).toHaveLength(1);
+            expect(activityPage2.rowsRead).toBeLessThanOrEqual(26);
+            expect(activityPage2.plans[0]!.filter(line => line.includes('captureMemberKindTime (worktree=? AND databaseMemberKey=? AND kind=? AND (at,id)<(?,?))'))).toHaveLength(2);
+            expect(activityPage2.plans[0]!.some(line => line.includes('SCAN captureSummaries'))).toBe(false);
+            expect(activityPage2.result.items).toHaveLength(25);
+        } finally { f.close(); }
+    });
 });

@@ -53,7 +53,12 @@ export const captureMigrations: readonly DaemonDatabaseMigration[] = [{ version:
  await tx.execute('CREATE INDEX captureDetailRetention ON captureDetails(at)');
  await tx.execute('CREATE INDEX captureExceptionRetention ON captureExceptions(at)');
  await tx.execute('CREATE INDEX captureKindTime ON captureSummaries(worktree,kind,at,id)');
-} }, compactDatabaseFindingsMigration];
+} }, compactDatabaseFindingsMigration, { version: 15, id: 'capture-member-indexes', async up(tx) {
+ // Create shape index before kind/time index so unscoped member group reads
+ // prefer the narrower captureMemberKindTime B-tree while shape reads pick captureMemberShapeTime.
+ await tx.execute('CREATE INDEX IF NOT EXISTS captureMemberShapeTime ON captureSummaries(worktree,databaseMemberKey,kind,shape,at,id) WHERE databaseMemberKey IS NOT NULL');
+ await tx.execute('CREATE INDEX IF NOT EXISTS captureMemberKindTime ON captureSummaries(worktree,databaseMemberKey,kind,at,id) WHERE databaseMemberKey IS NOT NULL');
+} }];
 const summaryWriteFields = [...summaryFields, 'serviceVersion', 'genAi', 'databaseMemberKey'] as const;
 const changingFields = summaryWriteFields.filter(field => field !== 'id' && field !== 'worktree');
 // Disabling future numeric capture does not erase an already retained call on an exporter retry.
@@ -216,7 +221,7 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   if (input.severityNumber !== undefined) { predicates.push('severityNumber = ?'); params.push(input.severityNumber); }
   if (input.since !== undefined) { predicates.push('at >= ?'); params.push(input.since); }
   if (input.until !== undefined) { predicates.push('at < ?'); params.push(input.until); }
-  if (input.before) { predicates.push('(at < ? OR (at = ? AND id < ?))'); params.push(input.before.at, input.before.at, input.before.id); }
+  if (input.before) { predicates.push('(at,id) < (?,?)'); params.push(input.before.at, input.before.id); }
   const requested = Math.min(input.limit, limits.maximumResultRows);
   const includeLogs = (input.kind === undefined || input.kind === 'log')
    && input.spanKind === undefined;

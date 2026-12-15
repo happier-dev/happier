@@ -433,8 +433,8 @@ it('preserves the original emission failure with no terminal checkpoint for queu
 it('upgrades legacy finding rows across multiple migration pages without losing live dedupe', async () => {
     const fixture = createCaptureSqliteFixture();
     try {
-        const compact = captureMigrations.at(-1)!;
-        for (const migration of captureMigrations.slice(0, -1)) await migration.up(fixture.db);
+        const compact = captureMigrations.find(migration => migration.id === 'compact-database-findings')!;
+        for (const migration of captureMigrations.filter(migration => migration.version < compact.version)) await migration.up(fixture.db);
         const findings = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumAffectedRows + 1;
         await fixture.db.execute(`INSERT INTO captureDatabaseFindingOccurrences VALUES
             ('a', 'first', 'trace-early', 10), ('a', 'first', 'trace-late', 20)`);

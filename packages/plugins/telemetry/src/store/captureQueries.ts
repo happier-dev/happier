@@ -108,9 +108,23 @@ export async function readCaptureQueryPage(db: DaemonDatabase,
  const params: (string | number | null)[] = [worktree, member];
  const filters = ["kind = 'query'", "source IN ('wire','otlp')", 'worktree = (SELECT worktree FROM captureScope)',
   'databaseMemberKey = (SELECT member FROM captureScope)'];
- if (since !== undefined) { filters.push('at >= ?'); params.push(since); }
- if (until !== undefined) { filters.push('at < ?'); params.push(until); }
- if (traceId) { filters.push('traceId = ?'); params.push(traceId); }
+ const peerFilters = ["peer.kind = 'query'", "peer.source IN ('wire','otlp')",
+  'peer.worktree = (SELECT worktree FROM captureScope)',
+  'peer.databaseMemberKey = (SELECT member FROM captureScope)',
+  'peer.traceId = identity.traceId', 'peer.spanId = identity.spanId', 'peer.executionIdentity = identity.executionIdentity'];
+ if (since !== undefined) {
+  const bound = `?${params.length + 1}`;
+  filters.push(`at >= ${bound}`);
+  peerFilters.push(`peer.at >= ${bound}`);
+  params.push(since);
+ }
+ if (until !== undefined) {
+  const bound = `?${params.length + 1}`;
+  filters.push(`at < ${bound}`);
+  peerFilters.push(`peer.at < ${bound}`);
+  params.push(until);
+ }
+ if (traceId) { filters.push(`traceId = ?${params.length + 1}`); params.push(traceId); }
  const scope = `WITH RECURSIVE captureScope AS (SELECT ? AS worktree, ? AS member),
  scopedQueries AS NOT MATERIALIZED (SELECT ${captureSummaryFields.join(',')} FROM captureSummaries WHERE ${filters.join(' AND ')})`;
  const size = Math.min(limit, limits.maximumResultRows);
@@ -146,9 +160,10 @@ export async function readCaptureQueryPage(db: DaemonDatabase,
  executionEvidence AS MATERIALIZED (
   SELECT * FROM matching
   UNION
-  SELECT peer.* FROM (SELECT DISTINCT traceId,spanId,executionIdentity FROM matching
+  SELECT ${captureSummaryFields.map(field => `peer.${field}`).join(',')} FROM (SELECT DISTINCT traceId,spanId,executionIdentity FROM matching
     WHERE traceId <> '' AND spanId <> '' AND executionIdentity <> '') identity
-  CROSS JOIN scopedQueries peer USING(traceId,spanId,executionIdentity)
+  CROSS JOIN captureSummaries peer INDEXED BY captureTrace
+  WHERE ${peerFilters.join(' AND ')}
  ), ${queryExecutions}, candidates AS MATERIALIZED (
   SELECT ${captureSummaryFields.join(',')} FROM queryExecutions
    WHERE shape IS ${shape} AND queryStatementKind <> 'control' AND ${after}
