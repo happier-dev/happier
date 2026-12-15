@@ -474,8 +474,8 @@ async function finalizeAdmittedCommit({
           const translations = !bundled?.translations;
           let inline;
           let actionRoutingMs;
-          if (bundled && previousInline?.inputs.length && previousInline.translations === translations) {
-            // Inline writers consume the repaired bundle. A manifest can enter or
+          if (previousInline?.inputs.length && previousInline.translations === translations) {
+            // Compare the tree the inline writers actually read. A manifest can enter or
             // leave the render selection even when HEAD now supplies identical bytes.
             const moved = commitChangedPaths({ repo, base: previousInline.tree, tree: bundledTree, git }).map(({ path }) => path);
             moved.push(...paths.symmetricDifference(previousInline.paths));
@@ -510,7 +510,7 @@ async function finalizeAdmittedCommit({
           if (staleProducts.length) return { gate: refusal('runtime generated outputs',
             staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
           const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
-          runtime = { entries, bundled, bundledInputs, inline: bundled && inline, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
+          runtime = { entries, bundled, bundledInputs, inline, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
           if (entries.length) reportCommitPublicationSegment('runtime-generated', {
             candidate, head, elapsedMs: Math.round(performance.now() - started), actionRoutingMs,

@@ -170,6 +170,12 @@ test('SDK projections follow source publication without a publication worker', a
   assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], informational);
 });
 
+const actionFamiliesWriter = 'packages/protocol/scripts/generateActionSpecFamilies.mjs';
+const actionFamiliesOutputs = [
+  'packages/protocol/src/actions/actionSpecFamilies.generated.ts',
+  'packages/protocol/src/actions/actionSpecFamiliesAsync.generated.ts',
+  'packages/protocol/src/actions/actionRpcRegistrations.generated.ts',
+];
 
 for (const outcome of ['passes', 'authored syntax fails', 'generated syntax fails', 'generator fails', 'publishing is interrupted', 'unrelated parent change', 'renderer input change']) {
   test('local runtime projections when ' + outcome, async t => {
@@ -178,12 +184,6 @@ for (const outcome of ['passes', 'authored syntax fails', 'generated syntax fail
     const approval = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
     const authored = 'packages/plugin-sdk/src/machineSetup.ts';
     const browser = 'packages/plugin-sdk/src/index.browser.ts';
-    const actionFamiliesWriter = 'packages/protocol/scripts/generateActionSpecFamilies.mjs';
-    const actionFamiliesOutputs = [
-      'packages/protocol/src/actions/actionSpecFamilies.generated.ts',
-      'packages/protocol/src/actions/actionSpecFamiliesAsync.generated.ts',
-      'packages/protocol/src/actions/actionRpcRegistrations.generated.ts',
-    ];
     const toolchain = 'packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts';
     const toolchainWriter = 'packages/plugin-sdk/scripts/generatePublicToolchainCompatibility.mjs';
     const toolchainInput = 'packages/protocol/src/plugins/publicToolchainFactsV1.ts';
@@ -841,6 +841,8 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair', 'wor
     const helper = 'scripts/workspaces/lock.mjs';
     const testFile = 'scripts/workspaces/lock.test.mjs';
     const replay = mode.startsWith('workspace ');
+    const routingLog = replay && join(mkdtempSync(join(tmpdir(), 'happier-routing-')), 'runs');
+    if (replay) t.after(() => rmSync(dirname(routingLog), { recursive: true, force: true }));
     const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
     const source = value => 'export type Example = ' + JSON.stringify(value) + ';';
     const { repo, git, base, commit } = fixture(t, {
@@ -852,6 +854,19 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair', 'wor
       'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
       'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
       'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+      ...(replay && {
+        ...Object.fromEntries(actionFamiliesOutputs.map(path => [path, source('before')])),
+        [actionFamiliesWriter]: `
+          import { appendFileSync, readFileSync } from 'node:fs';
+          import { fileURLToPath } from 'node:url';
+          const path = file => fileURLToPath(new URL('../../../' + file, import.meta.url));
+          export function renderCatalogOutputs() {
+            appendFileSync(${JSON.stringify(routingLog)}, 'render\\n');
+            const bytes = readFileSync(path(${JSON.stringify(input)}), 'utf8');
+            return new Map(${JSON.stringify(actionFamiliesOutputs)}.map(file => [path(file), bytes]));
+          }
+        `,
+      }),
       [helper]: 'export const suffix = "";',
       [testFile]: 'export const sample = 1;',
       'apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs': 'export { suffix } from "../../../../../scripts/workspaces/lock.mjs";',
@@ -905,6 +920,8 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair', 'wor
       if (replay) {
         const renders = log.mock.calls.filter(({ arguments: [line] }) => String(line).includes('"segment":"runtime-generated"'));
         assert.equal(renders.length, mode === 'workspace helper' ? 2 : 1);
+        for (const path of actionFamiliesOutputs) assert.equal(git('show', result.commit + ':' + path), source('after'));
+        assert.equal(readFileSync(routingLog, 'utf8'), 'render\n', 'DTO helper changes must not repeat Action routing');
       }
     }
   });
