@@ -411,6 +411,43 @@ describe('Social scheduled publication', () => {
         expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toEqual({ status: 'cancelled' });
         expect(await fixture.store.get(scheduledPostId)).toBeNull();
     });
+    it('pages decrypted Calendar publications and leaves scheduled cards to Queue', async () => {
+        const fixture = harness();
+        const calendar = { fromDay: '2026-12-21', throughDay: '2026-12-27', timeZone: 'America/New_York' };
+        const publication = (id: string, scheduled: string, published?: string) => scheduledPosts.schema.parse({
+            id, account, scheduledAt: Date.parse(scheduled), parts: [{ text: id }], automationId: null,
+            outcome: published === undefined ? null : {
+                status: 'published', publishedAt: Date.parse(published), posts: [{ id, url: 'https://social.example/1' }],
+            },
+        });
+        for (const row of [
+            publication('visible-queue', '2026-12-27T18:00:00Z'),
+            publication('unread-old-page', '2026-12-19T13:00:00Z', '2026-12-19T13:00:00Z'),
+            publication('cutoff', '2026-12-20T13:00:00Z', '2026-12-21T02:00:00Z'),
+            publication('visible-publication', '2026-12-20T13:00:00Z', '2026-12-21T06:00:00Z'),
+            publication('within-scanned-queue', '2026-12-26T18:00:00Z'),
+            publication('after-range', '2026-12-28T16:00:00Z', '2026-12-28T17:00:00Z'),
+        ]) await fixture.store.put(row, { expectedRevision: 'absent' });
+        for (const row of [
+            publication('cloud-outside', '2026-12-19T13:00:00Z', '2026-12-19T13:00:00Z'),
+            publication('cloud-visible', '2026-12-22T13:00:00Z', '2026-12-22T13:00:00Z'),
+        ]) fixture.cloudPosts.set(row.id, { value: row, revision: 1 });
+        const query = vi.spyOn(fixture.collection, 'query').mockImplementation(request => fixture.store.query({ ...request, limit: 2 }));
+        const host = await fixture.actionHost();
+        try {
+            const ids: string[] = [];
+            let cursor: string | null = null;
+            do {
+                const page = await host.invokeAction(SOCIAL_ACTIONS.scheduledList, { calendar, ...(cursor ? { cursor } : {}) },
+                    fixture.context(Date.parse('2026-12-21T18:00:00Z'))) as { items: { id: string }[]; nextCursor: string | null };
+                ids.push(...page.items.map(row => row.id));
+                cursor = page.nextCursor;
+            } while (cursor);
+            expect(query.mock.calls.map(([request]) => request.cursor)).toEqual([undefined, '2']);
+            expect(fixture.trigger.mock.calls.filter(([id]) => id === 'growth.social.post.list')).toHaveLength(1);
+            expect(ids).toEqual(['visible-publication', 'cloud-visible']);
+        } finally { await host.dispose(); }
+    });
     it('disables a queued Cloud occurrence before cancelling its saved post', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project,

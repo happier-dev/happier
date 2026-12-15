@@ -8,6 +8,7 @@ import {
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
 import { nextSlotResult, publishComposeResult, scheduleComposeResult } from '../composePublication.js';
+import type { ScheduledCalendarRange } from '../postRecords.js';
 import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
@@ -100,14 +101,19 @@ function launchTab(launchInput: unknown): SocialPostsTab | undefined {
 export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
   const t = usePluginTranslation();
   const { locale, accountScope } = useSurfaceContext();
-  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } = useSocialData(hostApi, true);
+  const initialTab = launchTab(launchInput);
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [calendarRange, setCalendarRange] = useState<ScheduledCalendarRange | null>(null);
+  const readCalendarRange = useCallback((range: ScheduledCalendarRange) => setCalendarRange(current =>
+    current?.fromDay === range.fromDay && current.throughDay === range.throughDay && current.timeZone === range.timeZone ? current : range), []);
+  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, calendarRead, retryFailedReads, reloadAccounts, reloadHistory } =
+    useSocialData(hostApi, true, activeTab === 'calendar' ? calendarRange : undefined);
   const plugins = useOptionalPlugins(hostApi);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
   const handoff = useComposeHandoff(hostApi, launchInput);
   const resolvedHandoff = handoff === 'preparing' ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
-  const initialTab = launchTab(launchInput);
   const [repliesOpened, setRepliesOpened] = useState(initialTab === 'replies');
   const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   const inboxControllerRef = useRef<AbortController | null>(null);
@@ -165,8 +171,12 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
   const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
   const replies = inbox.loaded ? inbox.items : undefined;
-  const published = useMemo(() => projectSocialPublished({ posts: rows, accounts, analytics, ...(replies ? { replies } : {}) }),
-    [rows, accounts, analytics, replies]);
+  const publishedRows = activeTab === 'calendar'
+    ? calendarRead?.status === 'fulfilled' ? calendarRead.value : null
+    : rows;
+  const published = useMemo(() => projectSocialPublished({
+    posts: publishedRows ?? [], accounts, analytics, ...(replies ? { replies } : {}),
+  }), [publishedRows, accounts, analytics, replies]);
   const projects = useMemo(() => scheduleProjects(rows), [rows]);
   const rowsById = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const clock = useMemo(() => ({ now, timeZone, locale }), [now, timeZone, locale]);
@@ -313,12 +323,19 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const telemetryFor = useCallback((post: Readonly<{ parts: readonly Readonly<{ text: string }>[] }>) =>
     socialTelemetrySource(post.parts, sites), [sites]);
 
-  if (accountsRead?.status === 'rejected' || (accounts.length > 0 && historyRead?.status === 'rejected')) {
+  if (accountsRead?.status === 'rejected') {
     return <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />;
   }
-  if (!accountsRead || handoff === 'preparing' || (accounts.length > 0 && !historyRead)) {
+  if (!accountsRead || handoff === 'preparing') {
     return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   }
+  const historyFailed = historyRead?.status === 'rejected' || calendarRead?.status === 'rejected';
+  const historyReady = historyRead?.status === 'fulfilled' &&
+    (activeTab !== 'calendar' || calendarRead?.status === 'fulfilled');
+  const historyState = accounts.length === 0 || historyReady ? null
+    : historyFailed
+      ? <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />
+      : <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   const result = publish.execution.status === 'success' ? publish.execution.result : null;
   const unconfirmed = result && typeof result === 'object' && 'status' in result && result.status === 'outcome_unknown';
   const cancelled = cancel.execution.status === 'success' ? cancel.execution.result : null;
@@ -330,7 +347,13 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     clock={clock}
     networkMark={renderNetworkMark}
     {...(initialTab ? { initialTab } : {})}
-    onTabChange={next => { if (next === 'replies') setRepliesOpened(true); }}
+    onTabChange={next => {
+      setActiveTab(next);
+      if (next !== 'calendar') setCalendarRange(null);
+      if (next === 'replies') setRepliesOpened(true);
+    }}
+    onCalendarRangeChange={readCalendarRange}
+    historyState={historyState}
     repliesPaging={{ hasMore: inbox.nextCursor !== null, loading: inbox.loading, loadMore: loadMoreInbox }}
     renderScheduledContext={post => {
       const row = rowsById.get(post.id);

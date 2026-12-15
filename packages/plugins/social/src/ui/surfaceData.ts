@@ -5,7 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
-import { attachment } from '../postRecords.js';
+import { attachment, type ScheduledCalendarRange } from '../postRecords.js';
 import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
@@ -47,12 +47,13 @@ export type HistoryRow = Readonly<{
   keywordListIds?: readonly string[];
 }>;
 
-async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
+async function readHistory(host: PluginUiHostApi, signal: AbortSignal, calendar?: ScheduledCalendarRange) {
   const rows: HistoryRow[] = [];
   let cursor: string | null = null;
   do {
     signal.throwIfAborted();
-    const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), cursor ? { cursor } : {}, { signal });
+    const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList),
+      { ...(cursor ? { cursor } : {}), ...(calendar ? { calendar } : {}) }, { signal });
     if (!result || typeof result !== 'object' || !('items' in result) || !('nextCursor' in result) || !Array.isArray(result.items)
       || (result.nextCursor !== null && typeof result.nextCursor !== 'string')) {
       throw new PluginError({ code: 'social_history_unavailable' });
@@ -107,8 +108,7 @@ export async function readScheduledAttention(host: PluginUiHostApi, signal: Abor
   return result.needYou;
 }
 
-async function readPostingAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise<SocialAccountFacts[]> {
-  const accounts = await readAccounts(host, signal);
+async function readPostingAccounts(host: PluginUiHostApi, signal: AbortSignal, accounts: SocialAccountFacts[]): Promise<SocialAccountFacts[]> {
   const targets = accounts.filter(account => !account.reconnectRequired).map(account =>
     providerOperand({ service: account.service ?? socialRef(account.network), accountId: account.id }));
   if (targets.length === 0) return accounts;
@@ -153,19 +153,19 @@ async function readOptionalPlugins(host: PluginUiHostApi, signal: AbortSignal) {
 
 export function useSocialRead<T>(host: PluginUiHostApi, read: ((host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) | null) {
   const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<PromiseSettledResult<T>>();
+  const [readResult, setReadResult] = useState<{ host: PluginUiHostApi; read: typeof read; result: PromiseSettledResult<T> }>();
   const reload = useCallback(() => setRevision(value => value + 1), []);
   useEffect(() => {
     if (!read) return;
     const controller = new AbortController();
     const { signal } = controller;
     void read(host, signal).then(
-      value => { if (!signal.aborted) setResult({ status: 'fulfilled', value }); },
-      reason => { if (!signal.aborted) setResult({ status: 'rejected', reason }); },
+      value => { if (!signal.aborted) setReadResult({ host, read, result: { status: 'fulfilled', value } }); },
+      reason => { if (!signal.aborted) setReadResult({ host, read, result: { status: 'rejected', reason } }); },
     );
     return () => controller.abort();
   }, [host, read, revision]);
-  return [result, reload] as const;
+  return [readResult?.host === host && readResult.read === read ? readResult.result : undefined, reload] as const;
 }
 
 /** Happier Design's home, where Design visual makes the image a post's Send to Social brings back. */
@@ -201,17 +201,35 @@ export function useOptionalPlugins(host: PluginUiHostApi) {
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
-export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
-  const [accountsRead, reloadAccounts] = useSocialRead(host, withPostingFacts ? readPostingAccounts : readAccounts);
-  const hasAccounts = accountsRead?.status === 'fulfilled' && accountsRead.value.length > 0;
-  const [read, reloadHistory] = useSocialRead(host, hasAccounts ? readHistory : null);
-  const historyRead = hasAccounts ? read : undefined;
+export function useSocialData(host: PluginUiHostApi, withPostingFacts = false, calendar?: ScheduledCalendarRange | null) {
+  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
+  const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
+  const hasAccounts = qualifiedAccounts !== null && qualifiedAccounts.length > 0;
+  const readProfiles = useMemo(() => {
+    if (!withPostingFacts || !qualifiedAccounts?.length) return null;
+    return async (host: PluginUiHostApi, signal: AbortSignal) => ({
+      accounts: qualifiedAccounts,
+      profiles: await readPostingAccounts(host, signal, qualifiedAccounts),
+    });
+  }, [qualifiedAccounts, withPostingFacts]);
+  const [profilesRead] = useSocialRead(host, readProfiles);
+  const [historyRead, reloadQueue] = useSocialRead(host, hasAccounts ? readHistory : null);
+  const calendarRequest = useMemo(() => hasAccounts && calendar
+    ? (target: PluginUiHostApi, signal: AbortSignal) => readHistory(target, signal, calendar)
+    : null, [calendar, hasAccounts]);
+  const [calendarRead, reloadCalendar] = useSocialRead(host, calendarRequest);
+  const reloadHistory = useCallback(() => {
+    reloadQueue();
+    if (calendarRequest) reloadCalendar();
+  }, [calendarRequest, reloadCalendar, reloadQueue]);
   const retryFailedReads = useCallback(() => {
-    if (historyRead?.status === 'rejected') reloadHistory();
+    if (historyRead?.status === 'rejected') reloadQueue();
+    if (calendarRead?.status === 'rejected') reloadCalendar();
     if (accountsRead?.status === 'rejected') reloadAccounts();
-  }, [accountsRead, historyRead, reloadAccounts, reloadHistory]);
+  }, [accountsRead, calendarRead, historyRead, reloadAccounts, reloadCalendar, reloadQueue]);
   const data = useMemo(() => {
-    const accounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : [];
+    const accounts = profilesRead?.status === 'fulfilled' && profilesRead.value.accounts === qualifiedAccounts
+      ? profilesRead.value.profiles : qualifiedAccounts ?? [];
     const rows = historyRead?.status === 'fulfilled' ? historyRead.value : [];
     const now = Date.now();
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -225,8 +243,8 @@ export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
       };
     }) });
     return { accounts, rows, queue, now, timeZone };
-  }, [accountsRead, historyRead]);
-  return { ...data, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory };
+  }, [qualifiedAccounts, profilesRead, historyRead]);
+  return { ...data, accountsRead, historyRead, calendarRead, retryFailedReads, reloadAccounts, reloadHistory };
 }
 
 /** A row's Automation project as `post-schedule` and `social-auto-plug-schedule` take it (no Session placement). */

@@ -175,6 +175,29 @@ describe('Social native surfaces', () => {
     expect(opened).toHaveLength(1);
   });
 
+  it('reads Social history once while the qualified account profile is still pending', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const profile = Promise.withResolvers<null>();
+    const accounts = vi.fn(() => nativeAccounts);
+    const history = vi.fn(() => ({ items: [], nextCursor: null }));
+    const profiles = vi.fn(() => profile.promise);
+    try {
+      await mountNative(surface, { executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return accounts();
+        if (typeof action === 'object' && action.localId === 'account-info/list') return profiles();
+        if (typeof action === 'object' && action.localId === 'scheduled-list') return history();
+        return null;
+      } });
+      await vi.waitFor(() => expect(profiles).toHaveBeenCalledOnce());
+      expect(accounts).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(history).toHaveBeenCalledOnce());
+      await act(async () => { profile.resolve(null); });
+      expect(history).toHaveBeenCalledOnce();
+    } finally {
+      profile.resolve(null);
+    }
+  });
+
   it('retries the failed Social read without restarting the successful one', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     let accountReads = 0;
@@ -881,6 +904,53 @@ describe('Growth → Social → Calendar', () => {
     expect(saveScheduled).toHaveBeenCalledWith(expect.objectContaining({ id: 'launch-thread' }), { scheduledAt: suggested });
   });
 
+  it('reads Queue once on Calendar open and shows its scheduled cards alongside the displayed publications', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const reads: unknown[] = [];
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-23T12:00:00Z'));
+    const queued = (id: string, scheduledAt: number) => ({
+      id, account: nativeAccount, scheduledAt, parts: [{ text: id }], automationId: id,
+      automation: { automationId: id, enabled: true }, outcome: null,
+    });
+    const inWeek = queued('Queue-only December fixture', Date.parse('2026-12-27T12:00:00Z'));
+    const outOfWeek = queued('Queue-only November fixture', Date.parse('2026-11-26T12:00:00Z'));
+    const published = { ...queued('Published December fixture', Date.parse('2026-12-19T12:00:00Z')),
+      outcome: { status: 'published', publishedAt: Date.parse('2026-12-22T12:00:00Z'),
+        posts: [{ id: 'published-fixture', url: 'https://social.example/1' }] },
+    };
+    try {
+      const page = await mountNative(surface, {
+        executeAction: ({ action, input }) => {
+          const id = typeof action === 'string' ? action : action.localId;
+          if (id === 'connectedServices.accounts.list') return nativeAccounts;
+          if (id !== 'scheduled-list') return null;
+          reads.push(input);
+          if (!input || typeof input !== 'object' || !('calendar' in input)) {
+            return { items: [outOfWeek, inWeek], nextCursor: null };
+          }
+          return { items: [published], nextCursor: null };
+        },
+      }, { view: 'calendar' });
+      await page.findByRole('button', { name: 'Next month' });
+      await page.press(await page.getByRole('radio', { name: 'Week' }));
+      await page.findByRole('button', { name: 'Next week' });
+      const week = byTestId('social.calendar.week');
+      expect(week?.textContent).toContain('Queue-only December fixture');
+      expect(week?.textContent).toContain('Published December fixture');
+      expect(week?.textContent).not.toContain('Queue-only November fixture');
+      await page.press(await page.getByRole('radio', { name: 'Month' }));
+      await page.press(await page.getByRole('button', { name: 'Next month' }));
+      expect(reads.filter(read => read && typeof read === 'object' && !('calendar' in read))).toEqual([{}]);
+      expect(reads.filter(read => read && typeof read === 'object' && 'calendar' in read)).toEqual([
+        { calendar: { fromDay: '2026-11-30', throughDay: '2027-01-03', timeZone } },
+        { calendar: { fromDay: '2026-12-21', throughDay: '2026-12-27', timeZone } },
+        { calendar: { fromDay: '2026-11-30', throughDay: '2027-01-03', timeZone } },
+        { calendar: { fromDay: '2026-12-28', throughDay: '2027-01-31', timeZone } },
+      ]);
+    } finally { clock.mockRestore(); }
+  });
+
   it('lays the month out with each post on its day and opens a pressed post in the same detail as the queue', async () => {
     const { page } = await postsPage({ tab: 'calendar' });
     expect(byTestId('social.calendar.month')).not.toBeNull();
@@ -901,6 +971,31 @@ describe('Growth → Social → Calendar', () => {
     expect(byTestId('social.calendar.week')?.textContent).toContain('Lumen 1.42 is out');
     await page.press(await page.getByRole('button', { name: 'Bluesky' }));
     expect(byTestId('social.calendar.week')?.textContent).not.toContain('Lumen 1.42 is out');
+  });
+
+  it('proposes the dropped date in the same Calendar editor without saving until confirmed', async () => {
+    vi.setSystemTime(new Date(NOW));
+    onTestFinished(() => { vi.useRealTimers(); });
+    const saveScheduled = vi.fn<NonNullable<SocialPostIntents['saveScheduled']>>(async () => true);
+    const { page } = await postsPage({ tab: 'calendar', extraIntents: { saveScheduled } });
+    const source = byTestId('social.calendar.entry.queue:launch-thread');
+    const day = byTestId('social.calendar.day.2026-12-24');
+    if (!source || !day) throw new Error('Calendar fixture is missing its source or target day');
+    const data = new Map<string, string>();
+    const dataTransfer = { setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '', get types() { return [...data.keys()]; } };
+    const drag = (target: HTMLElement, type: string) => target.dispatchEvent(Object.assign(
+      new Event(type, { bubbles: true, cancelable: true }), { dataTransfer },
+    ));
+    await act(async () => { drag(source, 'dragstart'); drag(day, 'dragover'); drag(day, 'drop'); });
+    expect(byTestId('social.post.detail.launch-thread')).not.toBeNull();
+    const dateField = document.querySelector<HTMLInputElement>('[data-testid="social.edit.scheduledAt-date-input"]');
+    expect(dateField?.value).toBe('2026-12-24');
+    expect(saveScheduled).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(saveScheduled).toHaveBeenCalledOnce();
+    const scheduledAt = saveScheduled.mock.calls[0]?.[1].scheduledAt;
+    expect(new Date(scheduledAt ?? 0).getDate()).toBe(24);
   });
 
   it('lists the days as an agenda on a phone', async () => {

@@ -10,9 +10,9 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
-    campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, readScheduledPostHistoryPage, recordedPosts,
+    campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts,
     recordPublication, retainedScheduledPublication, scheduledPosts, scheduledProject, scheduledPublicationClaim,
-    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp,
+    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, type ScheduledCalendarRange,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
 import { provider, publish as publishImmediate, publishCompose, selectedAccount } from './posting.js';
@@ -722,15 +722,16 @@ async function countScheduledAttention(campaign: string | undefined, context: Pl
     return { needYou };
 }
 
-export async function listScheduled({ cursor, campaign, summary }: {
-    cursor?: string; campaign?: string; summary?: true;
+export async function listScheduled({ cursor, campaign, summary, calendar }: {
+    cursor?: string; campaign?: string; summary?: true; calendar?: ScheduledCalendarRange;
 }, context: PluginInvocationContext) {
     if (summary) {
-        if (cursor !== undefined) throw refusal('invalid_input');
+        if (cursor !== undefined || calendar !== undefined) throw refusal('invalid_input');
         return countScheduledAttention(campaign, context);
     }
     const { signal, services } = context;
-    const page = await readScheduledPostHistoryPage(cursor, context);
+    if (calendar && cursor !== undefined) throw refusal('invalid_input');
+    const page = calendar ? await readScheduledCalendar(calendar, context) : await readScheduledPostHistoryPage(cursor, context);
     if (isPluginActionApprovalRequestCreated(page)) return page;
     const { rows: publications, nextCursor } = page;
     const rows = campaign === undefined ? publications : publications.filter(({ value }) => value.campaign === campaign);

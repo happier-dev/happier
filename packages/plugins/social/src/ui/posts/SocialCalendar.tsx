@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactElement } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import {
   Button,
   Heading,
@@ -10,12 +10,14 @@ import {
   Text,
   usePluginTheme,
   usePluginTranslation,
+  useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import {
   HappierFilterChip,
   HappierPressable,
 } from '@happier-dev/plugin-ui/components';
 import {
+  canRescheduleSocialPost,
   formatSocialDate,
   formatSocialMonthDay,
   formatSocialMonthYear,
@@ -34,6 +36,7 @@ import {
   type SocialQueuedPost,
 } from '../model.js';
 import type { SocialNetworkMark } from './PostDetail.js';
+import type { ScheduledCalendarRange } from '../../postRecords.js';
 import {
   networkName,
   timeWords,
@@ -51,6 +54,9 @@ export type SocialCalendarProps = Readonly<{
   /** The post the person pressed, opened in the page's detail (reschedule lives there). */
   selectedKey: string | null;
   onOpen: (entry: SocialCalendarEntry) => void;
+  onProposeDate?: (entry: SocialCalendarEntry, day: string) => void;
+  onRangeChange?: (range: ScheduledCalendarRange) => void;
+  historyState?: ReactNode;
   initialView?: SocialCalendarView;
 }>;
 
@@ -109,6 +115,25 @@ function dayTitle(date: string, clock: SocialClock): string {
   return formatSocialDate(Date.parse(`${date}T12:00:00Z`), clock.locale, 'UTC');
 }
 
+const calendarDragType = 'application/x-happier-social-calendar-post';
+
+type CalendarDrag = Readonly<{
+  canDrag: (entry: SocialCalendarEntry) => boolean;
+  propose: (key: string, day: string) => void;
+}>;
+
+function CalendarDropDay({ day, drag, children }: { day: SocialCalendarDay; drag?: CalendarDrag; children: ReactElement }) {
+  if (!drag || day.past) return children;
+  return <div style={{ display: 'contents' }} onDragOver={event => {
+    if (event.dataTransfer.types.includes(calendarDragType)) event.preventDefault();
+  }} onDrop={event => {
+    const key = event.dataTransfer.getData(calendarDragType);
+    if (!key) return;
+    event.preventDefault();
+    drag.propose(key, day.date);
+  }}>{children}</div>;
+}
+
 /** One post on the grid: its state dot, its network mark, the time and the first words; pressing it opens the post. */
 const PostPill = memo(function PostPill(
   props: Readonly<{
@@ -117,6 +142,7 @@ const PostPill = memo(function PostPill(
     mark: SocialNetworkMark;
     selected: boolean;
     onOpen: (entry: SocialCalendarEntry) => void;
+    draggable?: boolean;
   }>,
 ): ReactElement {
   const t = usePluginTranslation();
@@ -124,7 +150,7 @@ const PostPill = memo(function PostPill(
   const ink = useStatusInk();
   const { entry } = props;
   const time = timeWords(entry.at, props.clock);
-  return (
+  const pill = (
     <HappierPressable
       accessibilityRole="button"
       accessibilityLabel={`${statusWord(t, entry.status)}: ${networkName(entry.account.network)}, ${time}, ${entry.text}`}
@@ -148,6 +174,9 @@ const PostPill = memo(function PostPill(
       <Text variant="meta" numberOfLines={1} value={entry.text} />
     </HappierPressable>
   );
+  return props.draggable ? <div draggable onDragStart={event => {
+    event.dataTransfer.setData(calendarDragType, entry.key);
+  }}>{pill}</div> : pill;
 });
 
 function MonthGrid(
@@ -158,6 +187,7 @@ function MonthGrid(
     mark: SocialNetworkMark;
     selectedKey: string | null;
     onOpen: (entry: SocialCalendarEntry) => void;
+    drag?: CalendarDrag;
   }>,
 ): ReactElement {
   const t = usePluginTranslation();
@@ -205,8 +235,7 @@ function MonthGrid(
             const posts = props.entries.get(day.date) ?? [];
             const more = posts.length - MONTH_CELL_POSTS;
             return (
-              <Stack
-                key={day.date}
+              <CalendarDropDay key={day.date} day={day} drag={props.drag}><Stack
                 grow
                 gap="xsmall"
                 testID={`social.calendar.day.${day.date}`}
@@ -240,6 +269,7 @@ function MonthGrid(
                     mark={props.mark}
                     selected={entry.key === props.selectedKey}
                     onOpen={props.onOpen}
+                    draggable={props.drag?.canDrag(entry)}
                   />
                 ))}
                 {more > 0 ? (
@@ -251,7 +281,7 @@ function MonthGrid(
                     })}
                   />
                 ) : null}
-              </Stack>
+              </Stack></CalendarDropDay>
             );
           })}
         </Row>
@@ -269,6 +299,7 @@ function WeekColumns(
     mark: SocialNetworkMark;
     selectedKey: string | null;
     onOpen: (entry: SocialCalendarEntry) => void;
+    drag?: CalendarDrag;
   }>,
 ): ReactElement {
   const t = usePluginTranslation();
@@ -278,8 +309,7 @@ function WeekColumns(
       {props.days.map((day, index) => {
         const posts = props.entries.get(day.date) ?? [];
         return (
-          <Stack
-            key={day.date}
+          <CalendarDropDay key={day.date} day={day} drag={props.drag}><Stack
             grow
             gap="xsmall"
             testID={`social.calendar.day.${day.date}`}
@@ -312,9 +342,10 @@ function WeekColumns(
                 mark={props.mark}
                 selected={entry.key === props.selectedKey}
                 onOpen={props.onOpen}
+                draggable={props.drag?.canDrag(entry)}
               />
             ))}
-          </Stack>
+          </Stack></CalendarDropDay>
         );
       })}
     </Row>
@@ -372,14 +403,14 @@ function Agenda(
 }
 
 /**
- * Posts → Calendar: the same queue and receipts on their dates, Month or Week, narrowed by network chips. It reads
- * the page's projections and holds only transient view state (period, anchor, chips); pressing a post opens it in
- * the page's detail, where Reschedule goes through the same `scheduled-update` Action as the Queue.
+ * Posts → Calendar: Month and Week show the queue and receipts for their visible days. The page reads those dates
+ * and opens a post in the same detail editor as the Queue.
  */
 export function SocialCalendar(props: SocialCalendarProps): ReactElement {
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   const ink = useStatusInk();
+  const { platform } = useSurfaceContext();
   const { clock } = props;
   const [view, setView] = useState<SocialCalendarView>(
     props.initialView ?? 'month',
@@ -392,6 +423,11 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
     () => socialCalendarRange(view, anchor, clock.timeZone, clock.now),
     [anchor, clock.now, clock.timeZone, view],
   );
+  const { onRangeChange } = props;
+  const fromDay = range.days[0]!.date;
+  const throughDay = range.days[range.days.length - 1]!.date;
+  useEffect(() => onRangeChange?.({ fromDay, throughDay, timeZone: clock.timeZone }),
+    [clock.timeZone, fromDay, onRangeChange, throughDay]);
   const entries = useMemo(
     () =>
       projectSocialCalendar({
@@ -421,6 +457,17 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
     (count, list) => count + list.length,
     0,
   );
+  const { onProposeDate } = props;
+  const draggablePosts = useMemo(() => new Set(props.queue.filter(canRescheduleSocialPost).map(post => post.id)), [props.queue]);
+  const drag: CalendarDrag | undefined = platform === 'web' && !props.narrow && onProposeDate ? {
+    canDrag: entry => entry.kind === 'queued' && draggablePosts.has(entry.postId),
+    propose: (key, day) => {
+      for (const posts of entries.values()) {
+        const entry = posts.find(post => post.key === key && post.kind === 'queued' && draggablePosts.has(post.postId));
+        if (entry) { onProposeDate(entry, day); return; }
+      }
+    },
+  } : undefined;
   const grid = {
     days: range.days,
     entries,
@@ -428,6 +475,7 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
     mark: props.networkMark,
     selectedKey: props.selectedKey,
     onOpen: props.onOpen,
+    drag,
   };
   const previous =
     view === 'month'
@@ -528,7 +576,7 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
           })}
         </Row>
       ) : null}
-      {props.narrow ? (
+      {props.historyState ?? (props.narrow ? (
         total === 0 ? null : (
           <Agenda {...grid} />
         )
@@ -536,8 +584,8 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
         <MonthGrid {...grid} />
       ) : (
         <WeekColumns {...grid} />
-      )}
-      {total === 0 ? (
+      ))}
+      {!props.historyState && total === 0 ? (
         <SurfaceState
           kind="empty"
           placement="start"

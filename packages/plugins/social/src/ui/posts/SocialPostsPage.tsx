@@ -87,6 +87,8 @@ export type SocialPostsPageProps = Readonly<{
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
   onTabChange?: (tab: SocialPostsTab) => void;
+  onCalendarRangeChange?: import('./SocialCalendar.js').SocialCalendarProps['onRangeChange'];
+  historyState?: ReactNode;
   repliesPaging?: Readonly<{
     hasMore: boolean;
     loading: boolean;
@@ -772,7 +774,8 @@ function PublishedTab(props: TabProps): ReactElement {
 /** The Calendar with the pressed post opened under it, in the same detail the Queue and Published lists use. */
 function CalendarTab(props: TabProps): ReactElement {
   const t = usePluginTranslation();
-  const [open, setOpen] = useState<SocialCalendarEntry | null>(null);
+  const [selection, setSelection] = useState<{ entry: SocialCalendarEntry; proposedDay?: string } | null>(null);
+  const open = selection?.entry;
   const queued = open?.kind === 'queued' ? props.queue.find((post) => post.id === open.postId) : undefined;
   const published = open?.kind === 'published' ? props.published.find((post) => post.recordId === open.postId) : undefined;
   return (
@@ -785,7 +788,10 @@ function CalendarTab(props: TabProps): ReactElement {
         networkMark={props.networkMark}
         narrow={props.narrow}
         selectedKey={open?.key ?? null}
-        onOpen={(entry) => setOpen((current) => current?.key === entry.key ? null : entry)}
+        onOpen={(entry) => setSelection((current) => current?.entry.key === entry.key ? null : { entry })}
+        onProposeDate={props.intents.saveScheduled ? (entry, proposedDay) => setSelection({ entry, proposedDay }) : undefined}
+        onRangeChange={props.onCalendarRangeChange}
+        historyState={props.historyState}
       />
       {queued || published ? (
         <Stack gap="small" testID="social.calendar.detail">
@@ -794,11 +800,12 @@ function CalendarTab(props: TabProps): ReactElement {
               <Text variant="title" value={accountTitle((queued ?? published)!.account)} />
             </Stack>
             <Button title={t('plugins.social.calendar.close', 'Close')} variant="plain" size="small"
-              onPress={() => setOpen(null)} testID="social.calendar.detail.close" />
+              onPress={() => setSelection(null)} testID="social.calendar.detail.close" />
           </Row>
           {queued ? <>
             {props.renderScheduledContext?.(queued)}
-            <QueuedPostDetail post={queued} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
+            <QueuedPostDetail key={`${queued.id}:${selection?.proposedDay ?? ''}`} post={queued} clock={props.clock}
+              intents={props.intents} mark={props.networkMark} narrow={props.narrow} proposedLocalDay={selection?.proposedDay} />
           </> : (
             <PublishedPostDetail post={published!} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
           )}
@@ -1088,10 +1095,10 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     );
   }
   const panel =
-    tab === 'queue' ? (
-      <QueueTab {...shared} />
-    ) : tab === 'calendar' ? (
+    tab === 'calendar' ? (
       <CalendarTab {...shared} />
+    ) : props.historyState ?? (tab === 'queue' ? (
+      <QueueTab {...shared} />
     ) : tab === 'campaigns' ? (
       <SocialCampaigns
         queue={props.queue}
@@ -1106,7 +1113,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       <PublishedTab {...shared} />
     ) : (
       <RepliesTab {...shared} />
-    );
+    ));
   return (
     <Screen testID="social.posts" onLayout={onLayout}>
       {header}

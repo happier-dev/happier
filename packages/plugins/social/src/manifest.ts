@@ -2,7 +2,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
-import { part, parts, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
+import { part, parts, scheduledCalendarRange, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
 import { accountInfo, accountInfoList, listProviders, prepareContentHash, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
 import { composeAccount } from './composePublication.js';
 import { prepareMedia, prepareMediaInput, previewImage, previewImageInput } from './media.js';
@@ -162,7 +162,10 @@ export const actions = {
     },
     [ids.scheduledList]: {
         ...safe, hostAccess: [storage], title: 'List scheduled social posts',
-        inputSchema: defineProtocolObject({ cursor: text.optional(), campaign: text.optional(), summary: defineProtocolLiteral(true).optional() }, closed),
+        inputSchema: defineProtocolObject({ cursor: text.optional(), campaign: text.optional(), summary: defineProtocolLiteral(true).optional(),
+            calendar: scheduledCalendarRange.optional() }, closed),
+        inputHints: { fields: [{ path: 'calendar', title: 'Publication range', widget: 'json',
+            description: 'Publications whose receipt falls in this range. Omit calendar to list queued posts.' }] },
         run: listScheduled,
     },
     [ids.scheduledReconcile]: {

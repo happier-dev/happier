@@ -22,6 +22,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { findUnboundMedia } from '../../postDraft.js';
 import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
+import { canRescheduleSocialPost } from '../model.js';
 import type {
   SocialAccountFacts,
   SocialMediaFacts,
@@ -120,15 +121,16 @@ function relinked(media: SocialMediaFacts, path: string): SocialMediaFacts {
   return { ...rest, path };
 }
 
-function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot }: {
+function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, proposedLocalDay }: {
   post: SocialQueuedPost; mode: 'parts' | 'time';
   rescheduleAccounts?: readonly string[];
   onSave: (patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
   nextSlot?: (localTime: string) => Promise<number | null>;
+  proposedLocalDay?: string;
 }) {
   const t = usePluginTranslation();
   const [parts, setParts] = useState(post.parts);
-  const when = useSocialScheduleTime(post.scheduledAt);
+  const when = useSocialScheduleTime(post.scheduledAt, proposedLocalDay);
   const [saving, setSaving] = useState(false);
   const date = mode === 'time' ? when.instant : null;
   const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
@@ -248,14 +250,16 @@ export function QueuedPostDetail(
     intents: SocialPostIntents;
     mark: SocialNetworkMark;
     narrow: boolean;
+    proposedLocalDay?: string;
   }>,
 ): ReactElement {
   const t = usePluginTranslation();
   const { post, clock, intents } = props;
   const { nextSlot } = intents;
-  const [editor, setEditor] = useState<'parts' | 'time' | 'outcome' | null>(null);
+  const [editor, setEditor] = useState<'parts' | 'time' | 'outcome' | null>(props.proposedLocalDay ? 'time' : null);
   const unconfirmed = post.attention?.kind === 'notConfirmed' ? post.attention : null;
-  const editable = post.attention === null || post.attention.kind === 'missed' || post.attention.kind === 'mediaMissing';
+  const reschedulable = canRescheduleSocialPost(post);
+  const editable = reschedulable || post.attention?.kind === 'mediaMissing';
   const when = whenWords(t, post.scheduledAt, clock);
   const attention =
     post.attention === null
@@ -284,7 +288,7 @@ export function QueuedPostDetail(
           }
           subtitleNumberOfLines={3}
           {...(attention === null ? {} : { tone: attention.tone })}
-          accessory={unconfirmed || (intents.saveScheduled && (!editable || post.attention?.kind === 'mediaMissing')) ? undefined : (
+          accessory={unconfirmed || (intents.saveScheduled && !reschedulable) ? undefined : (
             <Button
               title={t('plugins.social.action.reschedule', 'Reschedule…')}
               variant="secondary"
@@ -346,7 +350,8 @@ export function QueuedPostDetail(
           if (saved) setEditor(null);
           return saved;
         }} /> : null}
-      {(editor === 'parts' || editor === 'time') && editable && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
+      {(editor === 'parts' && editable || editor === 'time' && reschedulable) && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
+        proposedLocalDay={props.proposedLocalDay}
         {...(editor === 'time' && intents.rescheduleAccounts ? { rescheduleAccounts: intents.rescheduleAccounts(post) } : {})}
         {...(nextSlot ? { nextSlot: localTime => nextSlot(post, localTime) } : {})}
         onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved) setEditor(null); return saved; }} /> : null}
