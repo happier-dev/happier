@@ -760,7 +760,7 @@ async function compileDiagnostics({ repo, base, tree, env, bundledPluginSources 
   const checker = fileURLToPath(import.meta.url);
   return await new Promise((resolve, reject) => {
     const child = spawnForegroundCommand(process.execPath, [checker, `--base=${base}`, `--tree=${tree}`,
-      '--diagnostics', ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: repo, env,
+      '--diagnostics', '--follow-head', ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: repo, env,
       stdio: ['ignore', 'pipe', 'inherit'], ownedProcessGroup: true });
     let output = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
@@ -925,7 +925,8 @@ async function main(argv) {
       const measuredScope = !queueFirst && controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, admission, checker);
       if (controller && request.scope !== 'tooling' && !measuredScope) {
         const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo), measureFullCoherenceMemory });
-        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, queueFirst });
+        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, queueFirst,
+          followHead: argv.includes('--follow-head') });
       } else {
         if (queueFirst && !onWorker) throw new Error('--queue-first requires a Linux worker');
         // Release discovery's heap while the local broker queues, then keep

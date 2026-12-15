@@ -408,7 +408,7 @@ test('full coherence transfers both unpublished trees and rejects a verdict for 
   assert.deepEqual(calls, ['nl3'], 'a measurement with no exact verdict does not try a second worker');
 });
 
-test('a live coherence comparison releases its worker when compiler inputs reach HEAD', { timeout: 10_000 }, async t => {
+test('a gate coherence comparison releases its worker when compiler inputs reach HEAD', { timeout: 10_000 }, async t => {
   const { repo, write, git, commitOnly } = await checkout(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-worker-coherence-stale-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -435,7 +435,7 @@ test('a live coherence comparison releases its worker when compiler inputs reach
   };
   const { workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
   const compare = workerCommitTypeCoherence({ repo, state, workers: ['nl3'], transport, log: () => {} });
-  const result = compare({ base, tree, rootPaths: ['producer.ts'] });
+  const result = compare({ base, tree, rootPaths: ['producer.ts'], followHead: true });
   const verified = assert.rejects(result, /superseded by compiler inputs/u);
   await started;
   await mkdir(join(repo, 'packages/example'), { recursive: true });
@@ -443,6 +443,51 @@ test('a live coherence comparison releases its worker when compiler inputs reach
   commitOnly('packages/example/tsconfig.json');
   await verified;
   assert.equal(stopped, 1);
+});
+
+test("the publication gate's own comparison stops when HEAD moves", { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
+  const { repo, write, git, commitOnly } = await checkout(t);
+  const fixture = await mkdtemp(join(tmpdir(), 'happier-gate-follow-head-'));
+  const started = join(fixture, 'started');
+  const release = join(fixture, 'release');
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  await mkdir(join(repo, 'apps/stack/bin'), { recursive: true });
+  await writeFile(launcher, `#!/bin/sh
+case "$1" in
+  --execution-workers-with-memory-floor=*) printf '%s\\000' nl3 fixture-worker /dev/null /tmp /usr/bin 0 ;;
+  --select-git-worker) printf 'nl3\\n' ;;
+  *) exit 64 ;;
+esac
+`, { mode: 0o755 });
+  // Hold the real SSH process boundary open, as a queued worker does.
+  await writeFile(join(fixture, 'ssh'), `#!/bin/sh
+: > '${started}'
+while [ ! -e '${release}' ]; do sleep 0.1; done
+exit 1
+`, { mode: 0o755 });
+  const base = git('rev-parse', 'HEAD').trim();
+  await write('producer.ts', 'export const original = 2;\n');
+  git('add', '--', 'producer.ts');
+  const tree = git('write-tree').trim();
+  const env = { ...process.env, PATH: fixture + delimiter + process.env.PATH,
+    HAPPIER_COMMIT_TYPECHECK_DIR: join(fixture, 'state') };
+  delete env.HAPPIER_DEV_TARGET_EXECUTION;
+  delete env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS;
+  const outcome = coherence.commitTypeCoherenceFindings({ repo, base, tree, env })
+    .then(() => 'verdict', error => error.exitCode ?? error);
+  t.after(async () => {
+    await writeFile(release, '');
+    await outcome;
+    await rm(fixture, { recursive: true, force: true });
+  });
+  while (!existsSync(started)) {
+    assert.equal(await Promise.race([outcome, delay(50, 'waiting')]), 'waiting', 'the comparison reaches its worker');
+  }
+  await mkdir(join(repo, 'packages/example'), { recursive: true });
+  await write('packages/example/tsconfig.json', '{}\n');
+  commitOnly('packages/example/tsconfig.json');
+  // The worker is still held, so only following HEAD can end the comparison here.
+  assert.equal(await Promise.race([outcome, delay(20_000, 'still running')]), 75);
 });
 
 test('coherence verdicts skip the dependency snapshot while preserving importer diagnostics', { skip: process.platform !== 'linux' }, async t => {

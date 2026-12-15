@@ -123,7 +123,7 @@ test('B1/A4 RED guard: workerCommitTypeCoherence still aborts when HEAD touches 
     });
     const compare = workerCommitTypeCoherence({ repo, state, workers: ['nl3'], transport, log: () => {} });
     await assert.rejects(
-      () => compare({ base, tree: candidateTree, projects }),
+      () => compare({ base, tree: candidateTree, projects, followHead: true }),
       /Full coherence superseded by compiler inputs at HEAD/u,
       `expected abort for ${label}`,
     );
@@ -152,11 +152,35 @@ test('B1/A4 GREEN: workerCommitTypeCoherence does NOT abort on disjoint workspac
       });
     });
     const compare = workerCommitTypeCoherence({ repo, state, workers: ['nl3'], transport, log: () => {} });
-    const result = await compare({ base, tree: candidateTree, projects: ['apps/cli'] });
+    const result = await compare({ base, tree: candidateTree, projects: ['apps/cli'], followHead: true });
     assert.equal(result.tree, candidateTree, `expected completion without abort for ${label}`);
     assert.deepEqual(result.fresh, []);
     assert.equal(transport.dispatchCount, 1);
   }
+});
+
+test('a named comparison of HEAD\'s tree keeps its verdict when HEAD changes its compiler inputs', { skip: process.platform === 'win32' }, async t => {
+  // Lanes judge a fixed pair; only the publication gate follows HEAD (12-15: two queue-first
+  // security typechecks ended exit 75 at admission #3 and #4 after a landing).
+  const { repo, git, commit, writeCandidateTree } = await createGateFixtureRepo(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-w79-fixed-pair-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const base = git('rev-parse', 'HEAD');
+  const baseTree = git('rev-parse', `${base}^{tree}`);
+  const candidateTree = await writeCandidateTree('apps/cli/src/index.ts', 'export const _x_cli = 42;\n');
+  const transport = makePausedCoherenceTransport(baseTree, candidateTree, async signal => {
+    await commit('apps/cli/src/other.ts', 'export const other = 2;\n', 'concurrent project source');
+    await new Promise(resolve => {
+      if (signal?.aborted) return resolve();
+      const timer = setTimeout(resolve, 400);
+      signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+  });
+  const compare = workerCommitTypeCoherence({ repo, state, workers: ['nl3'], transport, log: () => {} });
+  const result = await compare({ base, tree: candidateTree, projects: ['apps/cli'] });
+  assert.equal(result.tree, candidateTree);
+  assert.equal(result.base, base);
+  assert.equal(transport.dispatchCount, 1);
 });
 
 // --- A4 / Prompt-A5: rollingBroadReport stops retrying byte-identical exit=75, retries on ANY changed input ---

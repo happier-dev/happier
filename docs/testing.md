@@ -2268,6 +2268,11 @@ and release their worktrees between phases. Worker typechecks and comparisons
 check the dependency generation under the compiler's worktree lease. If another
 job replaced it, the admitted step reinstalls the exact tree's dependencies
 under that same compiler grant and then compiles.
+Only the publication gate's comparison follows HEAD: when a landing changes
+its compiler inputs, it stops so the packet can move to the new parent. A direct
+`checkCommitTypeCoherence.mjs --base=<rev> --tree=<tree>` run judges the named
+pair to its verdict even when its base is HEAD's tree, so a landing never ends
+it with exit 75.
 
 Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the

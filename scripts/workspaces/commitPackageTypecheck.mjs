@@ -2630,7 +2630,7 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
     rankingScope: 'packages',
     toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });
   const git = gitAt(repo);
-  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], toolingTree, signal, queueFirst }) => {
+  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], toolingTree, signal, queueFirst, followHead = false }) => {
     const baseTree = git(['rev-parse', '--verify', base + '^{tree}']).trim();
     mkdirSync(state, { recursive: true });
     const readVerdict = run => {
@@ -2661,7 +2661,9 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
       },
     });
     const head = git(['rev-parse', 'HEAD']).trim();
-    const followsHead = !measureFullCoherenceMemory && git(['rev-parse', `${head}^{tree}`]).trim() === baseTree;
+    // Only the publication gate follows HEAD: its packet moves to the new parent.
+    // A named pair keeps its verdict for the trees the caller asked about.
+    const followsHead = followHead && !measureFullCoherenceMemory && git(['rev-parse', `${head}^{tree}`]).trim() === baseTree;
     let projectClosure;
     let packetPaths;
     const compilerHead = () => {
