@@ -156,8 +156,12 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         return { kind: 'powerPending', provider: context.provider ?? t('common.machine'), state: t(`managedMachines.actions.${pendingIntent}`) };
     }
     if (machine.observation?.power === 'stopped') {
-        const diskDeletionAt = resolveProviderDeletionNoticeV1({ observation: machine.observation,
-            retentionCapabilities: machine.reviewedFacts?.retentionCapabilities })?.at;
+        const diskDeletionAt = resolveProviderDeletionNoticeV1({
+            observation: 'deletionNotices' in machine.observation
+                ? { deletionNotices: machine.observation.deletionNotices }
+                : undefined,
+            retentionCapabilities: machine.reviewedFacts?.retentionCapabilities,
+        })?.at;
         return machine.observation.storage === 'retained'
             ? { kind: 'stoppedStorage', ...(context.asleepWake ? { wake: context.asleepWake } : {}),
                 ...(context.startWaiting ? { startWaiting: true } : {}),
