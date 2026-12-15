@@ -1,0 +1,17 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: happier-analytics-bench-ch
+    ports:
+      - "127.0.0.1:18123:8123"
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_PASSWORD: ""
+    volumes:
+      - ./clickhouse-low-ram.xml:/etc/clickhouse-server/config.d/low-ram.xml:ro
+    mem_limit: 4g
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
