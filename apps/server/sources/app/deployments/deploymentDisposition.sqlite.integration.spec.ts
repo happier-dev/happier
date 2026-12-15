@@ -12,7 +12,8 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { createArtifact, deleteArtifact } from '@/app/artifacts/artifactWriteService';
-import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx, hasCompleteTeardownInTx } from './deploymentDispositionService';
@@ -1041,9 +1042,11 @@ it('publishes a machine change for telemetryMachineId when unlinking a selected 
 });
 
 it('removes an empty Project through deleteEnvironment only when this Environment create minted it, preserving pre-existing, non-empty, and default deletes (R4-6, G1)', async () => {
+    const repository = { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'acme/ops-tools', defaultBranch: 'main' }, protocol: 'https' } as const;
     const createMinted = async (
         isTeam: boolean,
-        options?: { existingProjectRequestKey?: string; attachExistingProject?: boolean },
+        options?: { existingProjectRequestKey?: string; attachExistingProject?: boolean; withRepository?: boolean },
     ) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -1076,6 +1079,7 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
         const newProject = {
             requestKey: projectRequestKey,
             name: 'Minted project',
+            ...(options?.withRepository ? { repository } : {}),
             ...(team ? { owner: { kind: 'team' as const, teamId: team.id } } : { owner: { kind: 'account' as const, accountId: owner.id } }),
             audience: [{ principal: { kind: 'account' as const, accountId: reader.id }, level: 'view' as const }],
         };
@@ -1086,7 +1090,7 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
             if (options?.attachExistingProject) existingProjectId = preExisting.source.id;
         }
         const envContent = await content('deployment-environment.v1');
-        const createdEnv = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
+        const createInput = {
             serverId,
             requestKey: crypto.randomUUID(),
             ...(existingProjectId ? { projectSourceId: existingProjectId } : { newProject }),
@@ -1095,11 +1099,32 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
             deployerMode: 'managers',
             controllerMachineId: machine.id,
             ...envContent,
-        }));
+        };
+        const createdEnv = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, createInput));
         if (!createdEnv.ok) throw new Error(createdEnv.error);
         const base = { serverId, environmentId: createdEnv.environmentId, expectedRevision: createdEnv.revision, requestKey: crypto.randomUUID() };
-        return { owner, reader, foreign, team, machine, content, sourceId: createdEnv.projectSourceId, environmentId: createdEnv.environmentId, base };
+        return { owner, reader, foreign, team, machine, content, sourceId: createdEnv.projectSourceId, environmentId: createdEnv.environmentId, base, createInput };
     };
+
+    const pasted = await createMinted(false, { withRepository: true });
+    expect(await db.projectSource.findUniqueOrThrow({ where: { id: pasted.sourceId } })).toMatchObject({ repository });
+    // The first acknowledgement was lost. Home replays the same Create and can still discard what that Create minted.
+    expect(await inTx(tx => createDeploymentEnvironmentInTx(tx, pasted.owner.id, pasted.createInput))).toMatchObject({
+        ok: true, replayed: true, projectSourceId: pasted.sourceId, environmentId: pasted.environmentId,
+    });
+    expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, pasted.owner.id, { ...pasted.base, removeEmptyProject: true })))
+        .toMatchObject({ ok: true, environmentId: pasted.environmentId });
+    expect((await db.projectSource.findUniqueOrThrow({ where: { id: pasted.sourceId } })).deletedAt).toBeInstanceOf(Date);
+
+    const opening = await createMinted(false, { attachExistingProject: true });
+    const reviewed = await db.projectSource.findUniqueOrThrow({ where: { id: opening.sourceId } });
+    const otherRepository = { ...repository, repository: { ...repository.repository, nameWithOwner: 'acme/invoices' } };
+    const attach = (selector: ProjectSourceRepositorySelectorV1) => inTx(tx => updateProjectSourceInTx(tx, opening.owner.id, {
+        serverId, sourceId: opening.sourceId, expectedRevision: reviewed.revision, patch: { repository: selector },
+    }));
+    expect(await attach(otherRepository)).toMatchObject({ ok: true, source: { repository: otherRepository } });
+    expect(await attach(repository)).toMatchObject({ ok: false, error: 'source_conflict', current: { repository: otherRepository } });
+    expect(await db.projectSource.findUniqueOrThrow({ where: { id: opening.sourceId } })).toMatchObject({ repository: otherRepository });
 
     // 1. Single-environment Project minted by createDeploymentEnvironmentInTx removes both Environment and Project Source (personal and team).
     for (const isTeam of [false, true]) {

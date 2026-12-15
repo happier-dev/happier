@@ -16,6 +16,7 @@ import { BotTemplatePreview } from '@/components/sessions/bots/templates/BotTemp
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { HandoffTargetReplacementApprovalV1Schema, type HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { DeploymentEnvironmentCreationReviewV1Schema, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentNewProjectV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentTemplateInstantiationReviewV1Schema, type DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentDomainNativeSetupReviewV1Schema, type DeploymentDomainNativeSetupReviewV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import {
@@ -148,6 +149,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     const parsed = DeploymentEnvironmentCreationReviewV1Schema.safeParse(readRecord(preview).deploymentReview);
     return parsed.success ? parsed.data : null;
   }, [preview]);
+  const newProject = creation && actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+    ? DeploymentNewProjectV1Schema.safeParse(readRecord(actionArgs).newProject)
+    : null;
   const command = React.useMemo(() => deployment || template ? null : readProjectCommandApproval(request), [deployment, request, template]);
   const computer = React.useMemo(() => props.computer === undefined ? describeComputerActionApproval(request) : props.computer, [props.computer, request]);
   const edit = React.useMemo(() => readApprovalDocEditProposal(request), [request]);
@@ -219,7 +223,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     </ItemGroup> : null}
     {template ? <DeploymentTemplateFacts review={template} serverId={serverId ?? null} testID={`${testID}.template`} /> : null}
     {creation ? <DeploymentCreationReviewFacts review={creation} authoredCompose={props.authoredCompose}
-      serverId={serverId} testID={`${testID}.creation-review`} />
+      newProjectName={newProject?.data?.name} serverId={serverId} testID={`${testID}.creation-review`} />
       : props.authoredCompose && (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 || actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1)
         ? <DeploymentAddPortsFacts document={props.authoredCompose} serverId={serverId}
           machineId={(deployment ? readDeploymentReviewMachineIds(deployment.review)[0] : null) ?? readDeploymentCreateMachineId(actionArgs, serverId)}
@@ -348,11 +352,13 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
   serverId: string | null;
   testID: string;
   plan?: DeploymentCreationReviewPlan;
+  newProjectName?: string;
   authoredCompose?: string;
   /** A draft's cost facts (the chosen platform's declared plans), their own group before what happens next. */
   cost?: React.ReactNode;
 }>) {
   const { review, testID, plan } = props;
+  const newProjectName = plan?.newProjectName ?? props.newProjectName;
   const builder = useServerScopedMachineLabel(props.serverId, review.creationDefaults.values.buildMachineId ?? null);
   const controller = useServerScopedMachineLabel(props.serverId, review.creationDefaults.values.controllerMachineId ?? null);
   const machineName = (id: string) => (id === review.creationDefaults.values.buildMachineId ? builder : controller) ?? t('approvals.machineNotKnown');
@@ -368,19 +374,19 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
         rightElement={<FieldValue value={row.value} names={row.names} />} />
     : <Item key={row.key} testID={`${testID}.${row.key}`} mode="info" title={row.label} subtitle={row.value} />) : null;
   return <>
-    {plan ? <ItemGroup testID={`${testID}.creates`} title={t('newApp.deploy.plan.createsTitle')}>
-      {plan.newProjectName ? <Item testID={`${testID}.creates.project`} mode="info" icon={<Icon name="folder" />}
-        title={t('newApp.deploy.plan.project', { name: plan.newProjectName })}
-        subtitle={plan.answered ? t('newApp.deploy.plan.notCreated') : t('newApp.deploy.plan.projectNote')} /> : null}
-      <Item testID={`${testID}.creates.environment`} mode="info" icon={<Icon name="rocket" />}
+    {plan || newProjectName ? <ItemGroup testID={`${testID}.creates`} title={t('newApp.deploy.plan.createsTitle')}>
+      {newProjectName ? <Item testID={`${testID}.creates.project`} mode="info" icon={<Icon name="folder" />}
+        title={t('newApp.deploy.plan.project', { name: newProjectName })}
+        subtitle={plan?.answered ? t('newApp.deploy.plan.notCreated') : t('newApp.deploy.plan.projectNote')} /> : null}
+      {plan ? <Item testID={`${testID}.creates.environment`} mode="info" icon={<Icon name="rocket" />}
         title={t('newApp.deploy.plan.environment', { name: plan.environment.name })}
         subtitle={plan.refused ? <RowStatusLine testID={`${testID}.creates.environment.refused`} tone="bad"
           text={t('newApp.deploy.plan.refusedRow')} />
           : plan.platformRefused ? t('newApp.deploy.plan.saved')
           : plan.answered ? t('newApp.deploy.plan.notCreated')
           : [plan.environment.production ? t('newApp.deploy.plan.production') : null,
-            t('newApp.deploy.plan.deployers', { who: deployersLabel(plan.environment.deployers) })].filter(Boolean).join(' · ')} />
-      {runsOn?.kind === 'platform' ? <Item testID={`${testID}.creates.platform`} mode="info"
+            t('newApp.deploy.plan.deployers', { who: deployersLabel(plan.environment.deployers) })].filter(Boolean).join(' · ')} /> : null}
+      {plan && runsOn?.kind === 'platform' ? <Item testID={`${testID}.creates.platform`} mode="info"
         icon={<PluginMark title={runsOn.platform} pluginId={runsOn.pluginId} />}
         title={runsOn.resource === 'create' ? t('newApp.deploy.plan.platformCreate', { platform: runsOn.platform })
           : t('newApp.deploy.plan.platformLink', { platform: runsOn.platform })}

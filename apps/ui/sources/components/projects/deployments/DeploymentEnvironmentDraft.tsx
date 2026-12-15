@@ -27,7 +27,7 @@ import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/con
 import type { DeploymentEnvironmentCopyChoicesV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCopyV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
-import { environmentSecretBindingIdentityV1, projectEnvironmentSecretBindingIdentityV1, type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { environmentSecretBindingIdentityV1, projectEnvironmentSecretBindingIdentityV1, type DeploymentNewProjectV1, type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { Platform, View } from 'react-native';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
@@ -55,9 +55,10 @@ import { useEnvironmentRecord } from './useEnvironmentName';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
 import { persistPastedRepositorySource } from '@/components/projects/sources/persistPastedRepositorySource';
-import { useProjectSource } from '@/components/projects/sources/useProjectSources';
+import { readProjectSourcesCatalog } from '@/components/projects/sources/projectSourcesCatalog';
+import { useProjectSource, useProjectSourceActionExecute } from '@/components/projects/sources/useProjectSources';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { readScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
@@ -153,6 +154,7 @@ import {
 import {
   readDeploymentActionError,
   readDeploymentActionResult,
+  readDeploymentRefusal,
   runDeploymentAction,
   deploymentPartialRecoveryTab,
   type DeploymentActionOutcome,
@@ -160,7 +162,7 @@ import {
 
 type Actions = ReturnType<typeof createDeploymentActions>;
 type CreatePreparation = Awaited<ReturnType<Actions['prepareCreate']>>;
-type PreparedCreate = Pick<CreatePreparation, 'run'> & { review: NonNullable<CreatePreparation['review']> };
+type PreparedCreate = Pick<CreatePreparation, 'run'> & { review: NonNullable<CreatePreparation['review']>; createsProject: boolean };
 type SavedEnvironment = Readonly<{ environmentId: string; projectSourceId?: string; revision: number }>;
 type PlatformLinkInput = Parameters<Actions['link']>[0];
 type PlatformLinkRetry = Readonly<{ saved: SavedEnvironment; input: PlatformLinkInput }>;
@@ -427,10 +429,14 @@ export const DeploymentEnvironmentDraft = React.memo(
   ) {
     const [savedPastedSource, setSavedPastedSource] = React.useState<ProjectSourceV1 | null>(null);
     const savedPastedSourceRef = React.useRef<ProjectSourceV1 | null>(null);
+    const pendingAttachProjectRef = React.useRef<Pick<ProjectSourceV1, 'id' | 'revision'> | null>(null);
     React.useEffect(() => {
       savedPastedSourceRef.current = null;
+      pendingAttachProjectRef.current = null;
       setSavedPastedSource(null);
     }, [props.pastedRepository?.selector]);
+    const attachProjectSourceId = props.pastedRepository?.attachProjectSourceId ?? null;
+    const attachProjectRead = useProjectSource(attachProjectSourceId ? props.lifetime : null, attachProjectSourceId);
     const projectSelection = props.projectChoice?.selection;
     const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null)
       : (savedPastedSource?.id ?? props.sourceId);
@@ -443,6 +449,32 @@ export const DeploymentEnvironmentDraft = React.memo(
     const pastedRepositoryName = props.pastedRepository
       ? props.pastedRepository.selector.repository.nameWithOwner.split('/').at(-1) ?? props.pastedRepository.selector.repository.nameWithOwner
       : null;
+    const pastedProjectKey = React.useRef<Readonly<{ identity: string; requestKey: string }> | null>(null);
+    const pastedEnvironmentKey = React.useRef<Readonly<{ identity: string; requestKey: string }> | null>(null);
+    const withPastedCreateKey = <Input extends object,>(input: Input) => {
+      if (!props.pastedRepository) return input;
+      const identity = JSON.stringify([props.lifetime?.scope, input]);
+      if (pastedEnvironmentKey.current?.identity !== identity) {
+        pastedEnvironmentKey.current = { identity, requestKey: randomUUID() };
+      }
+      return { ...input, requestKey: pastedEnvironmentKey.current.requestKey };
+    };
+    const [pastedProjectGeneration, setPastedProjectGeneration] = React.useState(0);
+    const pastedNewProject = React.useMemo((): DeploymentNewProjectV1 | null => {
+      if (!props.pastedRepository || !props.lifetime || !pastedRepositoryName) return null;
+      const owner = { kind: 'account' as const, accountId: props.lifetime.scope.accountId };
+      const identity = JSON.stringify([pastedRepositoryName, owner, props.pastedRepository.selector]);
+      if (pastedProjectKey.current?.identity !== identity) {
+        pastedProjectKey.current = { identity, requestKey: randomUUID() };
+      }
+      return {
+        name: pastedRepositoryName,
+        owner,
+        requestKey: pastedProjectKey.current.requestKey,
+        repository: props.pastedRepository.selector,
+      };
+    }, [pastedProjectGeneration, pastedRepositoryName, props.lifetime, props.pastedRepository]);
+    const executeProjectSourceAction = useProjectSourceActionExecute();
     const resolveSource = projectSourceRead.resolveSource;
     const allMachines = useMachineListForServer(
       props.lifetime?.scope.serverId ?? '', props.lifetime?.isCurrent() === true,
@@ -627,7 +659,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const partialEnvironment = partial?.environmentId !== undefined;
     // A refused Discard is about an Environment that is known to exist, whatever its answer: never an unconfirmed Create.
     const refusedDiscard = refusal?.kind === 'refused' ? refusal.discard ?? null : null;
-    const createOutcomeUnknown = refusal?.kind === 'refused' && refusedDiscard === null && isActionOutcomeUnknownErrorCodeV1(refusal.code);
+    const createOutcomeUnknown = refusal?.kind === 'refused' && refusedDiscard === null && partial?.phase !== 'repository'
+      && isActionOutcomeUnknownErrorCodeV1(refusal.code);
     // A retained dialog that steps aside for another destination comes back on Back or on its entry with the person's
     // writing (docs/app-shell-panes.md), never with an unconfirmed Create: that attempt and its spent invocation go,
     // so the next open reviews and creates again (PAGE-ACCEPT-176 R20-D8).
@@ -914,7 +947,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       if (!retryLink) setRefusal(null);
       setNameConflict(null);
       let createdEnvironment: SavedEnvironment | null = retryLink?.saved ?? null;
-      let createdNewProject = false;
+      let createdNewProject = prepared?.createsProject ?? false;
       let attemptedLink: PlatformLinkInput | undefined;
       let run = prepared?.run ?? null;
       let resolvedPastedSource: ProjectSourceV1 | null = savedPastedSourceRef.current;
@@ -923,24 +956,35 @@ export const DeploymentEnvironmentDraft = React.memo(
       wizardAbortRef.current = wizardAbort;
       try {
         if (!retryLink && !run) {
-          if (props.pastedRepository && !resolvedPastedSource) {
-            const persisted = await persistPastedRepositorySource({
-              lifetime: props.lifetime,
-              selector: props.pastedRepository.selector,
-              attachProjectSourceId: props.pastedRepository.attachProjectSourceId,
-            });
-            if (!persisted.ok) {
-              setRefusal({ kind: 'refused', reason: 'other', code: persisted.code });
-              return;
+          let pastedCreateTarget: Readonly<{ projectSourceId: string }> | Readonly<{ newProject: DeploymentNewProjectV1 }> | null = null;
+          pendingAttachProjectRef.current = null;
+          if (props.pastedRepository) {
+            if (attachProjectSourceId) {
+              const openingProject = attachProjectRead.source?.source ?? await attachProjectRead.resolveSource();
+              if (!openingProject) {
+                setRefusal({ kind: 'refused', reason: 'other', code: 'source_unavailable' });
+                return;
+              }
+              if (!openingProject.repository) {
+                pastedCreateTarget = { projectSourceId: openingProject.id };
+                pendingAttachProjectRef.current = { id: openingProject.id, revision: openingProject.revision };
+              } else if (sameScmHostingRepositoryIdentity(
+                readScmHostingRepositoryIdentity({ ...openingProject.repository.provider, nameWithOwner: openingProject.repository.repository.nameWithOwner }),
+                readScmHostingRepositoryIdentity({ ...props.pastedRepository.selector.provider, nameWithOwner: props.pastedRepository.selector.repository.nameWithOwner }),
+              )) {
+                pastedCreateTarget = { projectSourceId: openingProject.id };
+                resolvedPastedSource = openingProject;
+              } else if (pastedNewProject) {
+                pastedCreateTarget = { newProject: pastedNewProject };
+              }
+            } else if (pastedNewProject) {
+              pastedCreateTarget = { newProject: pastedNewProject };
             }
-            resolvedPastedSource = persisted.source;
-            savedPastedSourceRef.current = persisted.source;
-            setSavedPastedSource(persisted.source);
           }
-          const resolvedSourceId = resolvedPastedSource?.id ?? sourceId;
-          const sourceExistedBeforeSave = sourceId !== null
-            || (props.pastedRepository?.attachProjectSourceId != null && resolvedSourceId === props.pastedRepository.attachProjectSourceId);
-          if (stepped && resolvedSourceId && sourceExistedBeforeSave && !props.copyFrom) {
+          const resolvedSourceId = pastedCreateTarget && 'projectSourceId' in pastedCreateTarget
+            ? pastedCreateTarget.projectSourceId
+            : (resolvedPastedSource?.id ?? sourceId);
+          if (stepped && resolvedSourceId && !props.copyFrom) {
             const existing = await findWizardEnvironment(props.lifetime, {
               projectSourceId: resolvedSourceId, name: name.trim(), protection: production ? 'production' : 'nonProduction',
               machineId: controllerMachineId, platform: onPlatform ? platformTarget : null,
@@ -959,16 +1003,17 @@ export const DeploymentEnvironmentDraft = React.memo(
               protection: production ? 'production' as const : 'nonProduction' as const, deployerMode, deployerPrincipals: [...deployerPrincipals],
               definition: { from: 'repository' as const, ref: branch },
               ...(platformTarget ? { intendedPlatform: { pluginId: platformTarget.pluginId, localId: platformTarget.targetId } } : {}) };
-            run = () => hostedCreate(input, undefined, stepped ? confirmFromPress : stepConfirm);
+            run = () => hostedCreate(withPastedCreateKey(input), undefined, stepped ? confirmFromPress : stepConfirm);
           } else if (place.kind === 'machine') {
           // A folder is opened on its Machine (Open's attach) only now, on the person's Save; the definition names it.
           const folderWorkspaceId = definitionKind === 'folder' && folderPath !== null
             ? await openDeploymentFolderWorkspace(props.lifetime, { machineId: place.machine.id, path: folderPath }) : null;
-          createdNewProject = Boolean(projectSelection && 'newProject' in projectSelection);
-          const next = await actions.prepareCreate({
-            ...(projectSelection && 'newProject' in projectSelection ? { newProject: projectSelection.newProject }
-              : projectSelection ? { projectSourceId: projectSelection.projectSourceId }
-              : resolvedSourceId ? { projectSourceId: resolvedSourceId } : {}),
+          const createProjectTarget = projectSelection && 'newProject' in projectSelection ? { newProject: projectSelection.newProject }
+            : projectSelection ? { projectSourceId: projectSelection.projectSourceId }
+            : pastedCreateTarget ?? (resolvedSourceId ? { projectSourceId: resolvedSourceId } : {});
+          createdNewProject = 'newProject' in createProjectTarget;
+          const next = await actions.prepareCreate(withPastedCreateKey<Parameters<Actions['prepareCreate']>[0]>({
+            ...createProjectTarget,
             name: name.trim(),
             ...(props.copyFrom && copyChoices ? { copyFrom: {
               environmentId: props.copyFrom.environment.id, expectedRevision: props.copyFrom.environment.revision,
@@ -1008,10 +1053,10 @@ export const DeploymentEnvironmentDraft = React.memo(
               firstTargetLink: { machines: [{ machineId: place.machine.id, installationId: place.installationId }] },
               ...deploymentManagedRetention(retention),
             }),
-          }, undefined, stepped ? confirmFromPress : stepConfirm, !stepped || !props.catalogApp);
+          }), undefined, stepped ? confirmFromPress : stepConfirm, !stepped || !props.catalogApp);
           if (!stepped) {
             if (!next.review) throw new HappyError('invalid_action_output', false, { code: 'invalid_action_output' });
-            setPrepared({ review: next.review, run: next.run });
+            setPrepared({ review: next.review, run: next.run, createsProject: createdNewProject });
             return;
           }
           setSteppedReview(next.review);
@@ -1027,8 +1072,27 @@ export const DeploymentEnvironmentDraft = React.memo(
             setRefusal(readDeploymentActionResult(created, 'refused'));
             return;
           }
+          pastedEnvironmentKey.current = null;
+          const attachProject = pendingAttachProjectRef.current;
           createdEnvironment = { environmentId: created.environmentId, revision: created.revision,
-            projectSourceId: created.projectSourceId ?? resolvedPastedSource?.id ?? sourceId ?? undefined };
+            projectSourceId: created.projectSourceId ?? attachProject?.id ?? resolvedPastedSource?.id ?? sourceId ?? undefined };
+          if (attachProject && props.pastedRepository && !resolvedPastedSource) {
+            const persisted = await persistPastedRepositorySource({
+              lifetime: props.lifetime,
+              selector: props.pastedRepository.selector,
+              project: attachProject,
+            });
+            if (!persisted.ok) {
+              const { code } = persisted;
+              setRefusal({ ...readDeploymentRefusal(code), failure: { ok: false, errorCode: code, error: code },
+                progress: { kind: 'partial', ...createdEnvironment, phase: 'repository', savedSecrets: [], errorCode: code } });
+              return;
+            }
+            resolvedPastedSource = persisted.source;
+            savedPastedSourceRef.current = persisted.source;
+            setSavedPastedSource(persisted.source);
+            pendingAttachProjectRef.current = null;
+          }
           if (created.copyRestores?.length) {
             if (createdEnvironment.projectSourceId) {
               setCopyRestore({ environmentId: created.environmentId, projectSourceId: createdEnvironment.projectSourceId,
@@ -1098,7 +1162,10 @@ export const DeploymentEnvironmentDraft = React.memo(
           const createdProjectSourceId = createdEnvironment.projectSourceId;
           const createdRevision = createdEnvironment.revision;
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy,
-            resolveSource: () => resolvedPastedSource ? Promise.resolve(resolvedPastedSource) : resolveSource(),
+            resolveSource: () => resolvedPastedSource ? Promise.resolve(resolvedPastedSource)
+              : props.pastedRepository && createdNewProject && createdProjectSourceId && props.lifetime
+                ? readProjectSourcesCatalog(props.lifetime, executeProjectSourceAction).readSource(createdProjectSourceId).settle()
+                : resolveSource(),
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             projectSourceId: createdEnvironment.projectSourceId, targetLinkRevision: runtimeTargetLinkRevision,
             controllerMachineId, platform: onPlatform, sourceMethod,
@@ -1419,6 +1486,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       setDiscarding(false);
       if ('ok' in result && result.ok && discard.createdProject) {
         props.projectChoice?.resetNewProjectRequestKey?.();
+        pastedProjectKey.current = null;
+        setPastedProjectGeneration((generation) => generation + 1);
         savedPastedSourceRef.current = null;
         setSavedPastedSource(null);
       }

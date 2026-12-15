@@ -10,7 +10,7 @@ import { PluginUiRuntimeOccurrenceIdV1Schema } from '../plugins/ui/runtimeOccurr
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
-import { ScmRepositoryContainedSubdirV1Schema } from '../scm/repositoryClone.js';
+import { ScmCredentialFreeRepositorySelectorV1Schema, ScmRepositoryContainedSubdirV1Schema } from '../scm/repositoryClone.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
 import { AutomationOccurrenceKeyV1Schema } from '../automations/automationOccurrenceKeyV1.js';
@@ -386,9 +386,10 @@ export const StoredAppPresetBindingV1Schema = lazyZodSchema(() => z.strictObject
 export const StoredAppPresetBindingsV1Schema = lazyZodSchema(() => z.array(StoredAppPresetBindingV1Schema).check(
     z.refine(bindings => new Set(bindings.map(binding => JSON.stringify([binding.phase, binding.name]))).size === bindings.length,
         { message: 'Variable phase/name identities must be unique.' })));
-/** The ordinary Source creator owns this reviewed, repository-free create intent. */
+/** The ordinary Source creator owns this reviewed create intent (repository-free or pasted repository). */
 export const DeploymentNewProjectV1Schema = lazyZodSchema(() => z.strictObject({
     ...projectSourceCreateFieldsV1, owner: ProjectSourceOwnerV1Schema,
+    repository: z.optional(ScmCredentialFreeRepositorySelectorV1Schema),
 }));
 export type DeploymentNewProjectV1 = z.infer<typeof DeploymentNewProjectV1Schema>;
 export function hasOneDeploymentProjectV1(source: unknown, newProject: unknown): boolean {

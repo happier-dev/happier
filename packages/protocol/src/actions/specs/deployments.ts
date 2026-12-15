@@ -134,7 +134,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'installationId', title: 'Machine installation', widget: 'text', required: true },
       { path: 'projectSourceId', title: 'Existing Project source', widget: 'text' },
       { path: 'sourceRevision', title: 'Existing Source revision', widget: 'number' },
-      { path: 'newProject', title: 'New repository-free Project and owner', widget: 'json' },
+      { path: 'newProject', title: 'New Project and owner', widget: 'json' },
       { path: 'templateRef', title: 'Pinned catalog app', widget: 'json', required: true },
       { path: 'explicit', title: 'Your creation choices', widget: 'json' },
     ] } as const : id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 ? {
@@ -164,7 +164,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
       { path: 'machineId', title: 'Target Machine', widget: 'text', required: true },
       { path: 'projectSourceId', title: 'Existing Project source', widget: 'text' },
-      { path: 'newProject', title: 'New repository-free Project and owner', widget: 'json' },
+      { path: 'newProject', title: 'New Project and owner', widget: 'json' },
       { path: 'templateRef', title: 'Pinned registry app', widget: 'json', required: true },
       { path: 'environment', title: 'Environment', widget: 'json', required: true },
       { path: 'target', title: 'Runtime target', widget: 'json', required: true },
@@ -303,7 +303,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
         ? [{ path: 'mode', title: 'Preview or apply authored creation', widget: 'text' as const },
           { path: 'name', title: 'New Environment name', widget: 'text' as const },
-          { path: 'newProject', title: 'New repository-free Project and owner', widget: 'json' as const },
+          { path: 'newProject', title: 'New Project and owner', widget: 'json' as const },
           { path: 'definition', title: 'Repository, catalog App, Compose or image intent', widget: 'json' as const },
           { path: 'bindings', title: 'Catalog variable bindings', widget: 'json' as const },
           { path: 'generatedSecretAudience', title: 'Generated catalog credential audience', widget: 'json' as const },
