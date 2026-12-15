@@ -245,8 +245,9 @@ results that leave queued prompts running wait only until the text is queued, be
 its acknowledgement waits for every earlier row. Text cut short by an interrupt is
 queued when Claude's interruption marker arrives, so it commits ahead of that marker.
 Other turn-end flushes and the teardown flush still wait for acknowledgement.
-Reconnection starts the text commits still waiting in the queue, ahead of earlier queued
-rows, because pending input waits for the writer's replay.
+A readiness replay, which runs on every connection and again after a transient
+feature-probe failure, starts the text commits still waiting in the queue, ahead of
+earlier queued rows, because pending input waits for the writer's replay.
 
 In development source, ACP output observations enter the existing session mutation
 journal with explicit external provenance. Assistant and thinking snapshots,

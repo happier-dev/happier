@@ -70,17 +70,15 @@ export function createClaudeRemoteStreamedTranscriptSession(
     const sendEphemeral = client.sendAgentMessageEphemeral?.bind(client);
     const sendEphemeralDelta = client.sendAgentMessageEphemeralDelta?.bind(client);
     const subscribeToReplayReady = client.subscribeToTranscriptReplayReady?.bind(client);
-    const readConnectionEpoch = client.getEphemeralStreamConnectionEpoch?.bind(client);
     // Streamed text is produced after SDK rows already queued, so a segment's first commit waits
     // behind them. Once it settles, the segment's later commits go at once: the relay updates the
-    // row in place, and a retry's turn has passed while the rows still queued came after it. The
-    // first replay on a new connection also starts the text still queued: pending input waits for
-    // that replay, and rows sent on the old connection can wait for acknowledgements that never arrive.
+    // row in place, and a retry's turn has passed while the rows still queued came after it. A
+    // readiness replay also starts the text still queued: pending input waits for that replay, and
+    // rows sent on an old connection can wait for acknowledgements that never arrive.
     const queuedTextCommits = new Set<() => void>();
     // An id stays here from when its segment's first commit settles until its final snapshot
     // commits, so a segment whose final snapshot never commits keeps one entry.
     const startedTextLocalIds = new Set<string>();
-    let replayedConnectionEpoch = readConnectionEpoch?.() ?? null;
     const commitText: NonNullable<StreamedTranscriptWriterSession['sendAgentMessageCommitted']> = (provider, body, opts) => {
         const commit = async () => {
             try {
@@ -109,11 +107,7 @@ export function createClaudeRemoteStreamedTranscriptSession(
             ? {
                 subscribeToTranscriptReplayReady: (listener: (signal: AbortSignal) => Promise<void>) =>
                     subscribeToReplayReady((signal) => {
-                        const connectionEpoch = readConnectionEpoch?.() ?? null;
-                        if (connectionEpoch === null || connectionEpoch !== replayedConnectionEpoch) {
-                            replayedConnectionEpoch = connectionEpoch;
-                            for (const start of [...queuedTextCommits]) start();
-                        }
+                        for (const start of [...queuedTextCommits]) start();
                         return listener(signal);
                     }),
             }
