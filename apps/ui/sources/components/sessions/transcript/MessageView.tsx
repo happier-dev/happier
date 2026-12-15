@@ -939,9 +939,11 @@ function TranscriptTextNoticeRow(props: Readonly<{
   const find = useTranscriptFindRow(props.message.id);
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
   const repeatCount = useTranscriptRuntimeIssueRepeatCount(props.message.id);
+  const sessionRestart = transcriptSource.useSessionRestart?.();
   // The row reads what Find and copy read: the display owner's text (a decided approval reads as its receipt).
   const messageText = props.displayText ?? resolveTranscriptMessageDisplayText(props.message, {
     accountActorViewerScope: props.accountActorViewerScope,
+    sessionRestart,
   }).text ?? '';
   // One row stands for a run of identical failures; the suffix keeps Find's ranges over the text intact.
   const displayText = repeatCount === null ? messageText

@@ -7,6 +7,7 @@ import { presentSessionAwarenessNowLineV1 } from '@/utils/sessions/sessionUtils'
 import { sessionFollowSourceRuntimeStateLabel } from '@/components/sessions/follow/sessionFollowSourcePresentation';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readSessionListPresentationRuntime } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 
 /**
  * What an Inbox session row says under its title: what the session needs from the person first (the
@@ -79,7 +80,7 @@ export function buildInboxSessionReasonLine(
     reason = presentSessionAwarenessNowLineV1(candidate.awareness) ?? null;
     if (!reason && candidate.personalAttention.reasons.includes('failed')) {
       const issue = candidate.presentationSource ? readSessionListPresentationRuntime(candidate.presentationSource).lastRuntimeIssue : candidate.session.lastRuntimeIssue;
-      reason = presentSessionRuntimeIssue(issue).summary;
+      reason = presentSessionRuntimeIssue(issue, { sessionRestart: readSessionRestart(candidate.session) }).summary;
     }
     if (!reason && candidate.reasons.hasBlockedPendingDelivery) reason = t('session.pendingMessages.deliveryBlockedReasons.unknown');
     const { state } = candidate.workStatus;

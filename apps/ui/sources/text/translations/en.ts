@@ -10497,6 +10497,13 @@ const enSession = {
       reconciliation_required: "Happier couldn’t confirm which model this session is using. Restart the session to settle it.",
       owner_unavailable: "The model can’t change while this session’s machine is unreachable. Try again when it’s back.",
     },
+    // For a reviewer, Workflow step or Run: no Session to restart, so what happened and no Session advice.
+    withoutRestart: {
+      notStarted: "Couldn’t start with the selected model.",
+      chooseAnotherModel: "Couldn’t start with the selected model. Choose another model and try again.",
+      unconfirmed: "Couldn’t confirm which model was in use.",
+      machineUnreachable: "Couldn’t set the model because the machine was unreachable.",
+    },
   },
   startFailure: {
     editAndResend: 'Edit and resend',

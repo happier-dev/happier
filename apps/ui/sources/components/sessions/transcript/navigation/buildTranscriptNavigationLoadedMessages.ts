@@ -23,13 +23,13 @@ function roleForMessage(message: Message): TranscriptNavigationRole {
     return 'unknown';
 }
 
-function textForMessage(message: Message): string | null {
+function textForMessage(message: Message, sessionRestart: 'unavailable' | undefined): string | null {
     if (message.kind === 'user-text') {
         return prepareTranscriptMessageBody(message).text;
     }
     if (message.kind === 'agent-text') {
         // Thinking is never a reply preview: it is provider reasoning, not what the agent said.
-        return message.isThinking === true ? null : prepareTranscriptMessageBody(message).text;
+        return message.isThinking === true ? null : prepareTranscriptMessageBody(message, { sessionRestart }).text;
     }
     if (message.kind === 'tool-call') {
         return message.tool.description ?? message.tool.name;
@@ -37,8 +37,9 @@ function textForMessage(message: Message): string | null {
     return null;
 }
 
-export function readTranscriptNavigationMessagePreview(message: Message): string | null {
-    return normalizeTranscriptNavigationTextPreview(textForMessage(message));
+/** `sessionRestart` is the transcript source's answer, so a failure row's preview reads as the row does. */
+export function readTranscriptNavigationMessagePreview(message: Message, sessionRestart?: 'unavailable'): string | null {
+    return normalizeTranscriptNavigationTextPreview(textForMessage(message, sessionRestart));
 }
 
 function permissionOutcome(message: Message & { kind: 'tool-call' }): TranscriptNavigationToolFacts['permission'] {
@@ -72,7 +73,7 @@ function normalizeSessionId(value: string): string {
     return value.trim();
 }
 
-function buildLoadedMessageRow(sessionId: string, message: Message, isForeignContext: boolean): TranscriptNavigationLoadedMessage {
+function buildLoadedMessageRow(sessionId: string, message: Message, isForeignContext: boolean, sessionRestart: 'unavailable' | undefined): TranscriptNavigationLoadedMessage {
     return {
         sessionId: normalizeSessionId(sessionId),
         messageId: message.id,
@@ -80,7 +81,7 @@ function buildLoadedMessageRow(sessionId: string, message: Message, isForeignCon
         seq: normalizeFiniteInteger(message.seq),
         transcriptBlockIndex: normalizeFiniteInteger(message.transcriptBlockIndex),
         role: roleForMessage(message),
-        text: readTranscriptNavigationMessagePreview(message),
+        text: readTranscriptNavigationMessagePreview(message, sessionRestart),
         createdAtMs: normalizeFiniteInteger(message.createdAt),
         loaded: true,
         isForeignContext,
@@ -151,9 +152,11 @@ type TailTurnAnchor = Readonly<{
 }>;
 
 export type TranscriptNavigationLoadedMessagesCache = {
-    readonly rowsByMessage: WeakMap<Message, TranscriptNavigationLoadedMessage>;
+    /** Rows carry their preview words, so they hold for one restart answer and are rebuilt when it changes. */
+    rows: Readonly<{ sessionRestart: 'unavailable' | undefined; byMessage: WeakMap<Message, TranscriptNavigationLoadedMessage> }>;
     lastBuild: {
         readonly sessionId: string;
+        readonly sessionRestart: 'unavailable' | undefined;
         readonly messageIdsOldestFirst: readonly string[];
         readonly messagesById: Readonly<Record<string, Message>>;
         readonly forkMetadataByMessageId: ForkAwareMessageDescriptors['metadataByMessageId'] | undefined;
@@ -179,7 +182,7 @@ export type TranscriptNavigationLoadedMessagesCache = {
 
 export function createTranscriptNavigationLoadedMessagesCache(): TranscriptNavigationLoadedMessagesCache {
     return {
-        rowsByMessage: new WeakMap<Message, TranscriptNavigationLoadedMessage>(),
+        rows: { sessionRestart: undefined, byMessage: new WeakMap<Message, TranscriptNavigationLoadedMessage>() },
         lastBuild: null,
         lastLoadedChange: null,
         previousEntries: null,
@@ -191,6 +194,8 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
     sessionId: string;
+    /** The transcript source's answer: whether its failure rows may advise restarting the Session. */
+    sessionRestart?: 'unavailable';
     forkMetadataByMessageId?: ForkAwareMessageDescriptors['metadataByMessageId'];
     cache?: TranscriptNavigationLoadedMessagesCache;
 }>): TranscriptNavigationLoadedMessage[] {
@@ -198,6 +203,7 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
     if (
         cachedBuild
         && cachedBuild.sessionId === params.sessionId
+        && cachedBuild.sessionRestart === params.sessionRestart
         && cachedBuild.messageIdsOldestFirst === params.messageIdsOldestFirst
         && cachedBuild.messagesById === params.messagesById
         && cachedBuild.forkMetadataByMessageId === params.forkMetadataByMessageId
@@ -205,6 +211,10 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
         return cachedBuild.loadedMessages;
     }
 
+    if (params.cache && params.cache.rows.sessionRestart !== params.sessionRestart) {
+        params.cache.rows = { sessionRestart: params.sessionRestart, byMessage: new WeakMap() };
+    }
+    const rowsByMessage = params.cache?.rows.byMessage;
     const previousLoaded = cachedBuild ? cachedBuild.loadedMessages : null;
     const loadedMessages: TranscriptNavigationLoadedMessage[] = [];
     let firstChangedIndex = -1;
@@ -213,13 +223,13 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
         if (!message) continue;
         const origin = params.forkMetadataByMessageId?.[messageId];
         const isForeignContext = origin !== undefined && (origin.isReadOnlyContext || origin.originSessionId !== params.sessionId);
-        const cachedRow = params.cache?.rowsByMessage.get(message);
+        const cachedRow = rowsByMessage?.get(message);
         let row: TranscriptNavigationLoadedMessage;
         if (cachedRow && cachedRow.sessionId === params.sessionId && cachedRow.isForeignContext === isForeignContext) {
             row = cachedRow;
         } else {
-            row = buildLoadedMessageRow(params.sessionId, message, isForeignContext);
-            params.cache?.rowsByMessage.set(message, row);
+            row = buildLoadedMessageRow(params.sessionId, message, isForeignContext, params.sessionRestart);
+            rowsByMessage?.set(message, row);
         }
         const index = loadedMessages.length;
         if (previousLoaded && firstChangedIndex === -1 && (index >= previousLoaded.length || previousLoaded[index] !== row)) {
@@ -242,6 +252,7 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
             : null;
         params.cache.lastBuild = {
             sessionId: params.sessionId,
+            sessionRestart: params.sessionRestart,
             messageIdsOldestFirst: params.messageIdsOldestFirst,
             messagesById: params.messagesById,
             forkMetadataByMessageId: params.forkMetadataByMessageId,

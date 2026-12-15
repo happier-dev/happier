@@ -29,6 +29,7 @@ import {
     type MessageStoreRef,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
 import type { MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
@@ -444,6 +445,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
+        useSessionRestart: () => useSessionField(readSessionRestart),
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
         useRuntimeLastObservedAt: (enabled = true) => useSessionField((session) => (
             enabled && typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null
@@ -452,7 +454,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useReviewFollowUps' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useInitialUserMessage' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
-        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
+        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt' | 'useSessionRestart'>;
 }
 
 type AppSourceProviderProps = Readonly<{
@@ -465,11 +467,13 @@ type AppSourceProviderProps = Readonly<{
     readOnly?: boolean;
     /** Frame hosts hide app-route affordances without disabling session actions. */
     navigation?: 'app' | 'none';
+    /** A Run's transcript: nobody restarts the Session it runs in, whatever that Session is. */
+    sessionRestart?: 'unavailable';
     children: React.ReactNode;
 }>;
 
 export function AppSessionTranscriptSourceProvider(props: AppSourceProviderProps) {
-    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}`} {...props} />;
+    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}`} {...props} />;
 }
 
 /** Fork ancestry changes the dataset authority, while read-only snapshots retain their own source. */
@@ -500,6 +504,8 @@ function TranscriptOriginAppSourceRoot(props: Readonly<{ source: SessionTranscri
         return {
             kind: 'app', sessionId, serverId: parent.serverId,
             ...createAppSessionTranscriptReads(sessionId, parent.serverId),
+            // Ancestry rows belong to the transcript that shows them: they read its answer.
+            useSessionRestart: parent.useSessionRestart,
             useInteraction: () => {
                 const interaction = parent.useInteraction();
                 const current = useSessionInteractionSource(sessionId, parent.serverId);
@@ -546,6 +552,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         const source: SessionTranscriptSource = {
             kind: 'app', sessionId, serverId,
             ...createAppSessionTranscriptReads(sessionId, serverId),
+            ...(props.sessionRestart ? { useSessionRestart: () => props.sessionRestart } : {}),
             useInteraction: () => {
                 const supplied = React.useSyncExternalStore(subscribe, () => interaction, () => interaction);
                 const current = useSessionInteractionSource(sessionId, serverId);

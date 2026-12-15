@@ -17,6 +17,7 @@ export function resolveTranscriptSelectionToolbarMessages(
     messagesInOrder: ReadonlyArray<Message>,
     metadata?: Metadata | null,
     visibilityOptions?: TranscriptSelectionMessageVisibilityOptions | null,
+    sessionRestart?: 'unavailable',
 ): ReadonlyArray<TranscriptSelectionToolbarMessage> {
     const selectableMessages: TranscriptSelectionToolbarMessage[] = [];
     for (const message of messagesInOrder) {
@@ -31,6 +32,7 @@ export function resolveTranscriptSelectionToolbarMessages(
             message,
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: message.kind === 'user-text' && hasLegacyAttachments,
+            sessionRestart,
         });
         if (!selectable) continue;
         const unsupportedContentMeta = readUnsupportedContentMeta(message.meta);

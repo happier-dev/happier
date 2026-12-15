@@ -17,6 +17,37 @@ it('shows the settled reviewer owner refusal rather than a generic launch failur
       errorCode: 'review_engine_not_available', httpStatus: 409 } })).toBe('Enable this reviewer on the selected Machine before starting a new round.');
 });
 
+it('says a reviewer could not start with its selected model, and keeps the typed cause for Details', async () => {
+  const { createReviewRecordPortV1: createRecords } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+  const { ReviewReviewerOutcomeV1Schema: outcomeSchema } = await import('@happier-dev/protocol/reviews/reviewPublicationEvidence');
+  const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+  const { t } = await import('@/text');
+  // The real record port in memory settles the failed Session step of Review 9aed5b68 (v1-a-leaf-failure.jsonl).
+  let row: Awaited<ReturnType<Parameters<typeof createRecords>[0]['read']>> = null;
+  const records = createRecords({
+    read: async () => row,
+    create: async input => (row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }),
+    update: async input => {
+      row = { ...row!, header: input.header, body: input.body, revision: { headerVersion: 2, bodyVersion: row!.revision.bodyVersion + 1 } };
+      return { ok: true, revision: row.revision };
+    },
+  });
+  const { reviewRound } = await records.start({ reviewId: 'model-review', title: 'Review', subjectKind: 'repository',
+    sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], startedAt: 1 });
+  await records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 9, runs: [], reviewerOutcomes: [outcomeSchema.parse({
+    key: 'step-1-reviewer-1', outcome: 'failed', errorCode: 'session_input_failed', runtimeIssueV1: { v: 1, scope: 'primary_session',
+      status: 'failed', code: 'session_model_transition_apply_failed', source: 'agent_session_error', occurredAt: 5,
+      sanitizedPreview: 'Provider session failed', failureCause: { phase: 'turn_start', failureReason: 'unknown' } },
+  })] });
+  const settled = (await records.read('model-review'))!.rounds[0]!;
+  const [reviewer] = projectReviewRoundReviewers(settled, undefined);
+  expect(reviewer!.reason).toBe(t('session.modelTransitionFailure.withoutRestart.notStarted'));
+  const technical = presentActionExecutionFailure(reviewer!.failure!).technicalDetails.map(detail => detail.value);
+  expect(technical).toEqual(expect.arrayContaining(['session_input_failed', 'session_model_transition_apply_failed']));
+  // The existing per-reviewer Retry still covers it.
+  expect(reviewRoundUnfinishedReviewers(settled, [reviewer!]).map(item => item.reviewerId)).toEqual(['step-1-reviewer-1']);
+});
+
 it('keeps an explicit native model reviewer identified by its Agent and mark across steps (U8 R7 NM1)', () => {
   // Captured SHIP-02 1123-mixed-workflow-terminal accepted launch; only Home, Machine and path are anonymized.
   const input = ReviewStartInputSchema.parse({ reviewers: [nativeModelReviewer], instructions: 'Review.', steps: [

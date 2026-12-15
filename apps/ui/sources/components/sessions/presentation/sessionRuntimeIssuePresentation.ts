@@ -18,6 +18,7 @@ import {
 import { formatReasoningEffortTierLabel, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
 import { t, type TranslationKey } from '@/text';
+import type { TranslationKeyNoParams } from '@/text/i18n';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
@@ -26,7 +27,7 @@ import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/p
 import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
-import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { readSessionModelTransitionFailureStatus, type SessionModelTransitionFailureStatusV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
@@ -329,7 +330,7 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
     if (teamCredentialFailure) return { message: teamCredentialFailure, reset: null, recovery: null };
     if (error.runtimeIssueV1) {
-        const issue = presentSessionRuntimeIssue(error.runtimeIssueV1);
+        const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = issue.message ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
         if (message) return { message, reset: issue.reset, recovery: issue.recovery };
     }
@@ -353,7 +354,7 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
     if (error.runtimeIssueV1) {
         const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
         if (teamCredentialFailure) return { summary: teamCredentialFailure, reset: null };
-        const issue = presentSessionRuntimeIssue(error.runtimeIssueV1);
+        const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         if (issue.summary) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
     }
     const presented = presentExecutionRunFailure(error);
@@ -459,12 +460,29 @@ export function isUsageLimitedRuntimeIssue<Issue extends Readonly<{ code?: strin
     return issue?.source === 'usage_limit' || issue?.code === 'usage_limit';
 }
 
+/**
+ * A refused model where no Session can be restarted (a reviewer, a Workflow step, a Run): what happened to that
+ * work, never the Session's restart or new-Session advice. A model the Agent can't take at all asks for another one,
+ * since running it again with the same model fails the same way.
+ */
+const MODEL_TRANSITION_FAILURE_WITHOUT_RESTART = {
+    restart_required: 'session.modelTransitionFailure.withoutRestart.chooseAnotherModel',
+    unsupported: 'session.modelTransitionFailure.withoutRestart.chooseAnotherModel',
+    superseded: 'session.modelTransitionFailure.cause.superseded',
+    apply_failed: 'session.modelTransitionFailure.withoutRestart.notStarted',
+    publication_failed_rolled_back: 'session.modelTransitionFailure.withoutRestart.notStarted',
+    reconciliation_required: 'session.modelTransitionFailure.withoutRestart.unconfirmed',
+    owner_unavailable: 'session.modelTransitionFailure.withoutRestart.machineUnreachable',
+} as const satisfies Record<SessionModelTransitionFailureStatusV1, TranslationKeyNoParams>;
+
 /** Present the typed cause, reported reset and recovery supported by the carried Connected Account context. */
 export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null | undefined, context?: Readonly<{
     /** The surface's own failure text that wraps this issue (a worker's result), when it has one. */
     failureText?: string | null;
     /** The runtime-applied owner binding, never a pending selection or catalog guess. */
     appliedProviderBinding?: Pick<SessionProviderBindingMetadataV1, 'connectionId' | 'displaySnapshot'> | null;
+    /** The surface has no Session the person can restart: a reviewer, a Workflow step or a Run. */
+    sessionRestart?: 'unavailable';
 }>): Readonly<{
     message: string | null;
     /**
@@ -500,9 +518,11 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     // A refused model change happens in a running Session, so it is never a start failure: its title, then the
     // cause with its next step. The Agent's own words stay in Details.
     const modelTransition = readSessionModelTransitionFailureStatus(issue?.code);
-    const transitionTitle = modelTransition ? t('session.modelTransitionFailure.title') : null;
-    const localized = modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
-        : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined);
+    const withoutRestart = modelTransition && context?.sessionRestart === 'unavailable'
+        ? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
+    const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
+    const localized = withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+        : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined));
     const message = transitionTitle ? formatSessionFailureLine([transitionTitle, localized])
         : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? issue?.sanitizedPreview ?? null;
     const requestId = issue?.failureCause?.requestId;

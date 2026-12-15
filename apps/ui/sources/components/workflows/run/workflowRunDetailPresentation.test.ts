@@ -432,6 +432,22 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: null,
             headline: key === null ? null : t(key) });
     });
+    it('heads a step refused its selected model with what happened, never with Session restart advice', () => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        // classifyWorkflowSessionInputResult's failed step for Run 2cfcfdee (v1-a-leaf-failure.jsonl).
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code: 'session_input_failed', message: 'The requested session failed.', runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                code: 'session_model_transition_apply_failed', occurredAt: 100, sanitizedPreview: 'Provider session failed',
+                failureCause: { phase: 'turn_start', failureReason: 'unknown' },
+            } } });
+        const cause = projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+            invocation, progress, machineHomeDirectory: null }).failureCause;
+        const sentence = t('session.modelTransitionFailure.withoutRestart.notStarted');
+        expect(cause).toMatchObject({ kind: 'reported_failure', code: 'session_input_failed', headline: sentence, message: sentence,
+            runtimeIssue: { code: 'session_model_transition_apply_failed' } });
+    });
     it('keeps an unknown startup issue and its request identity in technical facts without heading the pane with its code', () => {
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
         const code = 'FUTURE_STARTUP_REFUSAL';

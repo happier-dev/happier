@@ -8971,6 +8971,12 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             reconciliation_required: "Happier no ha pogut confirmar quin model fa servir aquesta sessió. Reinicia la sessió per confirmar-ho.",
             owner_unavailable: "El model no pot canviar mentre la màquina d’aquesta sessió no és accessible. Torna-ho a provar quan torni.",
           },
+          withoutRestart: {
+            notStarted: "No s’ha pogut començar amb el model seleccionat.",
+            chooseAnotherModel: "No s’ha pogut començar amb el model seleccionat. Tria un altre model i torna-ho a provar.",
+            unconfirmed: "No s’ha pogut confirmar quin model s’estava fent servir.",
+            machineUnreachable: "No s’ha pogut establir el model perquè la màquina no era accessible.",
+          },
         },
         startFailure: {
           editAndResend: 'Edita i torna a enviar',

@@ -9497,6 +9497,12 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         reconciliation_required: "Happier n’a pas pu confirmer quel modèle cette session utilise. Redémarrez la session pour le confirmer.",
         owner_unavailable: "Le modèle ne peut pas changer tant que la machine de cette session est injoignable. Réessayez quand elle sera de retour.",
       },
+      withoutRestart: {
+        notStarted: "Impossible de démarrer avec le modèle sélectionné.",
+        chooseAnotherModel: "Impossible de démarrer avec le modèle sélectionné. Choisissez un autre modèle et réessayez.",
+        unconfirmed: "Impossible de confirmer quel modèle était utilisé.",
+        machineUnreachable: "Impossible de définir le modèle, car la machine était injoignable.",
+      },
     },
     startFailure: {
       editAndResend: 'Modifier et renvoyer',

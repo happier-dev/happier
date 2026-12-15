@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { WorkflowMessageProvenanceAttribution, formatTranscriptMessageTimestamp } from '../MessageView';
 import { resolveTranscriptMessageDisplayText } from '../messageDisplayText';
+import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
 import { readWorkflowTurnProvenance } from '../turnGrouping/workflowTranscriptTurns';
 
@@ -31,9 +32,10 @@ export const QuietWorkflowTurn = React.memo(function QuietWorkflowTurn(props: Re
     const notifyLayoutMutation = useTranscriptRowLayoutMutation();
     const maxWidthStyle = useLayoutMaxWidthStyle();
     const provenance = readWorkflowTurnProvenance(props.userMessage);
+    const sessionRestart = useOptionalSessionTranscriptSource()?.useSessionRestart?.();
     const reply = props.messages.find((message) => message.kind === 'agent-text' && !message.isThinking);
     const firstLine = reply?.kind === 'agent-text'
-        ? (resolveTranscriptMessageDisplayText(reply).text ?? '').split(/\r?\n/, 1)[0] : '';
+        ? (resolveTranscriptMessageDisplayText(reply, { sessionRestart }).text ?? '').split(/\r?\n/, 1)[0] : '';
     const createdAt = reply?.createdAt ?? props.userMessage.createdAt;
     const timestamp = formatTranscriptMessageTimestamp(createdAt);
     const time = timestamp ? formatWithCachedDateTimeFormatter(new Date(createdAt), undefined, { timeStyle: 'short' }) : null;

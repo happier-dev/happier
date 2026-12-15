@@ -72,7 +72,9 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
 }>): SessionTranscriptNavigationEntriesState {
     const remoteBackfillEnabled = params.remoteBackfillEnabled !== false;
     const presentation = useLayoutPresentationSignal();
-    const transcriptHistory = useSessionTranscriptSource().history.useState();
+    const transcriptSource = useSessionTranscriptSource();
+    const transcriptHistory = transcriptSource.history.useState();
+    const sessionRestart = transcriptSource.useSessionRestart?.();
     const {
         activeServerAccountScope,
         forkedTranscriptEnabled,
@@ -116,8 +118,9 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
             messagesById,
             forkMetadataByMessageId,
             sessionId,
+            sessionRestart,
         })
-    ), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, sessionId, transcriptNavigationLoadedMessagesCache]);
+    ), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, sessionId, sessionRestart, transcriptNavigationLoadedMessagesCache]);
     /**
      * Cursor for the backfill: the oldest seq the loaded window already holds, so paging resumes
      * below it instead of re-downloading it.

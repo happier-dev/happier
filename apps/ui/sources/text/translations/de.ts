@@ -9684,6 +9684,12 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             reconciliation_required: "Happier konnte nicht bestätigen, welches Modell diese Session verwendet. Starte die Session neu, um es zu klären.",
             owner_unavailable: "Das Modell kann nicht gewechselt werden, solange der Rechner dieser Session nicht erreichbar ist. Versuche es erneut, sobald er wieder da ist.",
           },
+          withoutRestart: {
+            notStarted: "Start mit dem ausgewählten Modell fehlgeschlagen.",
+            chooseAnotherModel: "Start mit dem ausgewählten Modell fehlgeschlagen. Wähle ein anderes Modell und versuche es erneut.",
+            unconfirmed: "Das verwendete Modell konnte nicht bestätigt werden.",
+            machineUnreachable: "Das Modell konnte nicht gesetzt werden, weil der Rechner nicht erreichbar war.",
+          },
         },
         startFailure: {
           editAndResend: 'Bearbeiten und erneut senden',

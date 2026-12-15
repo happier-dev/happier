@@ -9344,6 +9344,12 @@ export const zhHans: TranslationStructure = {
         reconciliation_required: "Happier 无法确认此会话正在使用哪个模型。请重启会话以确认。",
         owner_unavailable: "此会话的机器无法连接时，模型无法更改。机器恢复后请重试。",
       },
+      withoutRestart: {
+        notStarted: "无法使用所选模型启动。",
+        chooseAnotherModel: "无法使用所选模型启动。请选择其他模型后重试。",
+        unconfirmed: "无法确认当时使用的模型。",
+        machineUnreachable: "机器无法连接，因此未能设置模型。",
+      },
     },
     startFailure: {
       editAndResend: '编辑并重新发送',

@@ -25,6 +25,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { workStatusSurfaceStyle } from '@/components/work/status/workStatusTreatment';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 
@@ -423,6 +424,12 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 lines.push({ key: 'failure-cause', label: t('workflows.run.technical.failureCause'), value: reportedFailure.message });
             }
             const diagnostics = reportedFailure.diagnostics;
+            // The Agent's typed cause reads as the runtime-issue owner's Details read it everywhere else.
+            if (reportedFailure.runtimeIssue) {
+                for (const line of presentSessionRuntimeIssue(reportedFailure.runtimeIssue, { sessionRestart: 'unavailable' }).technicalLines) {
+                    lines.push({ ...line, key: `failure-runtime-${line.key}` });
+                }
+            }
             if (diagnostics != null) {
                 lines.push({ key: 'failure-cause-phase', label: t('approvals.failureTechnicalLabels.causePhase'), value: diagnostics.phase });
                 lines.push({ key: 'failure-error-class', label: t('approvals.failureTechnicalLabels.errorClass'), value: diagnostics.errorClass });

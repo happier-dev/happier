@@ -136,6 +136,15 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.findAllHostsByTestId('worker-update-reset')).toHaveLength(resetAtMs === null ? 0 : 1);
         if (resetAtMs !== null) expect(card.getTextContent()).toContain(t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, Date.now()) }));
     });
+    it('says a Run worker refused its model without Session restart advice', async () => {
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-model', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Background run failed', canInspect: false,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_model_transition_unsupported',
+                source: 'agent_session_error', occurredAt: 1000, sanitizedPreview: 'Provider session failed' } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.getTextContent()).toContain(t('session.modelTransitionFailure.withoutRestart.chooseAnotherModel'));
+        expect(card.getTextContent()).not.toContain(t('session.modelTransitionFailure.title'));
+    });
     it('says a raw schema failure once, as one line, with the raw text behind Details', async () => {
         const raw = '[\n  {\n    "code": "unrecognized_keys",\n    "keys": ["diagnostics"],\n    "message": "Unrecognized key: \\"diagnostics\\""\n  }\n]';
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'schema-failed', ownerState: 'failed',

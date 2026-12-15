@@ -8005,6 +8005,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               reconciliation_required: "Happier 無法確認此工作階段正在使用哪個模型。請重新啟動工作階段以確認。",
               owner_unavailable: "此工作階段的機器無法連線時，模型無法變更。機器恢復後請重試。",
             },
+            withoutRestart: {
+              notStarted: "無法使用所選模型啟動。",
+              chooseAnotherModel: "無法使用所選模型啟動。請選擇其他模型後重試。",
+              unconfirmed: "無法確認當時使用的模型。",
+              machineUnreachable: "機器無法連線，因此未能設定模型。",
+            },
           },
           startFailure: {
             editAndResend: '編輯並重新傳送',

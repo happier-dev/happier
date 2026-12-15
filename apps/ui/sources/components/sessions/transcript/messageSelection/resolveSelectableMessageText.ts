@@ -23,6 +23,8 @@ export function resolveSelectableMessageText(input: {
     message: Message;
     isStructuredOnly: boolean;
     hasAttachmentBlockToStrip: boolean;
+    /** The transcript source's answer: copy says what the row says. */
+    sessionRestart?: 'unavailable';
 }): TranscriptSelectableMessageText | null {
     const { message } = input;
 
@@ -38,7 +40,7 @@ export function resolveSelectableMessageText(input: {
         if (isAgentTextMessageActivelyStreamingForSelection(message)) return null;
         const text = input.isStructuredOnly
             ? readableMessageText(message.text)
-            : prepareTranscriptMessageBody(message).text;
+            : prepareTranscriptMessageBody(message, { sessionRestart: input.sessionRestart }).text;
         if (text == null) return null;
         return normalizeResolvedText({ role: 'assistant', text });
     }

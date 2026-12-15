@@ -9763,6 +9763,12 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         reconciliation_required: "O Happier não conseguiu confirmar qual modelo esta sessão está usando. Reinicie a sessão para confirmar.",
         owner_unavailable: "O modelo não pode mudar enquanto a máquina desta sessão estiver inacessível. Tente novamente quando ela voltar.",
       },
+      withoutRestart: {
+        notStarted: "Não foi possível iniciar com o modelo selecionado.",
+        chooseAnotherModel: "Não foi possível iniciar com o modelo selecionado. Escolha outro modelo e tente novamente.",
+        unconfirmed: "Não foi possível confirmar qual modelo estava em uso.",
+        machineUnreachable: "Não foi possível definir o modelo porque a máquina estava inacessível.",
+      },
     },
     startFailure: {
       editAndResend: 'Editar e reenviar',

@@ -54,6 +54,11 @@ export type SessionTranscriptSource = Readonly<{
     useMessagesById(options?: Readonly<{ textUpdates?: boolean }>): Readonly<Record<string, Message>>;
     /** Undefined when this source uses a different transcript projection (retained or read-only history). */
     useHasWorkflowPrompt?(): boolean | undefined;
+    /**
+     * 'unavailable' when nobody restarts this transcript's Session (a Workflow step's, a Run's): every reader of its
+     * rows (row, Find, copy, navigation) leaves the restart advice out. Absent or undefined: the Session can be restarted.
+     */
+    useSessionRestart?(): 'unavailable' | undefined;
     useEventEmphasis?(ids: readonly string[] | null, active: boolean): TranscriptEventEmphasisByMessageId | undefined;
     /** The first committed user input, once the owning transcript has covered its start. */
     useInitialUserMessage?(enabled: boolean): UserTextMessage | null;

@@ -9,10 +9,12 @@ import type { Message } from '@happier-dev/session-core/messages';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource as renderScreen } from '@/dev/testkit/sessionTranscriptSource';
+import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 import { TranscriptFindProvider } from './find/TranscriptFindContext';
+import type { TranscriptFindCorpus } from './find/useTranscriptFind';
 import { applyTranscriptJumpHighlightForJumpResult, clearTranscriptJumpHighlight, TRANSCRIPT_JUMP_HIGHLIGHT_DURATION_MS } from './navigation/transcriptJumpHighlightStore';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -20,7 +22,9 @@ import { applyTranscriptJumpHighlightForJumpResult, clearTranscriptJumpHighlight
 installMessageViewCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({ Platform: { OS: 'ios' } });
+        const base = await createReactNativeWebMock({ Platform: { OS: 'ios' } });
+        // The open Find bar announces its result count on iOS; the platform announcer is a native boundary.
+        return { ...base, AccessibilityInfo: { ...base.AccessibilityInfo, announceForAccessibility: vi.fn() } };
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -128,6 +132,77 @@ describe('MessageView runtime failure rows', () => {
         await act(() => clearTranscriptJumpHighlight());
         vi.useRealTimers();
         standardCleanup();
+    });
+
+    it.each([
+        ['an ordinary Session', undefined, undefined, 'session.modelTransitionFailure.cause.apply_failed'],
+        ['a Workflow step Session', { kind: 'run_step', runId: 'run-1' }, undefined, 'session.modelTransitionFailure.withoutRestart.notStarted'],
+        ["a Run's transcript", undefined, 'unavailable', 'session.modelTransitionFailure.withoutRestart.notStarted'],
+    ] as const)('says a refused model the same way in the row, Find and copy for %s', async (_name, origin, sessionRestart, words) => {
+        const { MessageView } = await import('./MessageView');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
+        const { useSessionTranscriptSource } = await import('./source/SessionTranscriptSourceContext');
+        const { TranscriptFindSurface } = await import('./find/TranscriptFindSurface');
+        const { createTranscriptFindModel } = await import('./find/useTranscriptFind');
+        const { buildChatListItems } = await import('../chatListItems');
+        const { TranscriptMessageSelectionProvider, useTranscriptSelectionActions } = await import('./messageSelection/TranscriptMessageSelectionContext');
+        const { TranscriptSelectionToolbarController } = await import('./messageSelection/TranscriptSelectionToolbarController');
+        const { TranscriptSelectionToolbar } = await import('./messageSelection/TranscriptSelectionToolbar');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { presentExecutionRunFailure } = await import('../presentation/sessionRuntimeIssuePresentation');
+        // The failed reviewer's own transcript row (v1-a-leaf-failure.jsonl), stored as the app source reads it.
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'session_model_transition_apply_failed',
+            source: 'agent_session_error', occurredAt: 1_000, agentId: 'opencode', sanitizedPreview: 'Provider session failed',
+            failureCause: { phase: 'turn_start', failureReason: 'unknown' } } as const;
+        const row = normalizeRawMessage('refused-model', 'refused-model', 1_000, { role: 'agent',
+            content: { type: 'acp', agentId: 'opencode', data: { type: 'message', message: 'OpenCode turn failed: Provider session failed' } },
+            meta: { source: 'runtime', runtimeIssueV1: issue } }, { seq: 1 })!;
+        const before = storage.getState().sessions;
+        await act(() => {
+            storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: 'home-a', ...(origin ? { origin } : {}) })]);
+            storage.getState().applyMessages('s1', [row]);
+            storage.getState().applyMessagesLoaded('s1');
+        });
+        const stored = storage.getState().sessionMessages.s1!;
+        const message = stored.messagesById[stored.messageIdsOldestFirst[0]!]!;
+        // Find reads only the corpus its surface publishes, with each row's display context, as ChatListInternal wires it.
+        // Before the first publish it sees no messages, so a surface that stopped publishing finds nothing.
+        let published: TranscriptFindCorpus | null = null;
+        const find = createTranscriptFindModel({ readCorpus: () => published ?? { messages: [], history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } },
+            loadPage: null, jumpToTarget: async target => ({ status: 'scrolled', target }), reveal: async () => {} });
+        const items = buildChatListItems({ messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, pendingMessages: [] });
+        function Readers() {
+            const source = useSessionTranscriptSource();
+            const selection = useTranscriptSelectionActions();
+            React.useEffect(() => { selection.enter(message.id); }, [selection]);
+            return <TranscriptFindSurface model={find} source={source} sessionId="s1" serverId="home-a" viewportRef={React.createRef()}
+                items={items} loadedMessages={[]} publishCorpus={corpus => { published = corpus; }} measureMessage={() => null} contentHeight={0}>
+                <MessageView message={message} metadata={null} sessionId="s1" serverId="home-a" />
+                <TranscriptSelectionToolbarController bulkCopyFormat="markdown_labeled" roleLabels={{ user: 'You', assistant: 'Assistant' }} sendToSessionEnabled={false} />
+            </TranscriptFindSurface>;
+        }
+        try {
+            const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId="s1" serverId="home-a" sessionRestart={sessionRestart}>
+                <TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[message.id]}><Readers /></TranscriptMessageSelectionProvider>
+            </AppSessionTranscriptSourceProvider>);
+            const rowText = String(screen.findAllByType(SurfaceStateCard)[0]!.props.title);
+            const copied = screen.findAllByType(TranscriptSelectionToolbar)[0]!.props.selectableMessagesInOrder.map((entry: { text: string }) => entry.text);
+            expect(copied).toEqual([rowText]);
+            await act(() => { find.open(); });
+            expect(published).not.toBeNull();
+            await act(() => { find.setQuery(rowText); });
+            expect(find.status).toMatchObject({ kind: 'results', total: 1 });
+            // The joined line capitalises its second sentence, so the mocked keys are compared without case.
+            expect(rowText.toLowerCase()).toContain(words.toLowerCase());
+            if (origin || sessionRestart) {
+                expect(rowText).not.toMatch(/modelTransitionFailure\.(title|cause\.)/);
+                // A Run's header says what its rows say.
+                expect(rowText).toContain(presentExecutionRunFailure({ code: 'session_input_failed', runtimeIssueV1: issue })!.message);
+            }
+            await screen.unmount();
+        } finally { find.dispose(); await act(() => storage.setState({ sessions: before })); }
     });
 
     it.each([false, true])('offers a capability recovery link only when the source can navigate (%s)', async navigationEnabled => {

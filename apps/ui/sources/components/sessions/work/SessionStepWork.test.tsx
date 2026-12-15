@@ -32,7 +32,8 @@ vi.mock('expo-router', async () => {
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
-const { SessionStepWork, readSessionWorkflowStepRunId } = await import('./SessionStepWork');
+const { SessionStepWork } = await import('./SessionStepWork');
+const { readSessionWorkflowStepRunId } = await import('./readSessionWorkflowStepRunId');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const runStoragePath = '/v3/automations/runs/workflow-storage';
 beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });

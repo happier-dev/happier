@@ -326,7 +326,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     const unavailableMachine = params.machine?.reachable === false
         ? { name: params.machine.name, lastSeenAt: typeof lastSeenAt === 'number' && Number.isFinite(lastSeenAt) && lastSeenAt > 0
             ? lastSeenAt : null } : null;
-    const issue = presentSessionRuntimeIssue(runtimeIssue);
+    // A step runs in its Workflow's own Session: the person retries the step or the Run, never restarts that Session.
+    const issue = presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: 'unavailable' });
     const reportedMessage = issue.message ?? params.progress?.reason?.message ?? null;
     const preparationFailure = params.progress?.reason?.code === WORKFLOW_STEP_PREPARATION_FAILED
         ? describeWorkflowOperationProblem(WORKFLOW_STEP_PREPARATION_FAILED).message : null;

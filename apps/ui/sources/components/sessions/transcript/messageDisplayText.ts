@@ -95,7 +95,7 @@ export function prepareTranscriptMessageBody(
     const agentAuth = !message.isThinking
         ? presentSessionAgentAuthRequired(runtimeIssue)
         : null;
-    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue) : null;
+    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: options.sessionRestart }) : null;
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
     const runtimeFailure = presentedIssue?.recoveryAction === 'choose_model'
@@ -107,7 +107,7 @@ export function prepareTranscriptMessageBody(
         ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
         // A refused model change reads as its status; the Agent's own words wait in the row's Details.
         : readSessionModelTransitionFailureStatus(runtimeIssue?.code) !== null
-            ? presentedIssue?.message
+            ? formatSessionFailureLine([presentedIssue?.message])
         // Other closed startup causes (preparation) read exactly as the Session's start-failure banner.
         : runtimeIssue && Object.hasOwn(SESSION_PREPARATION_FAILURE_PREVIEWS, runtimeIssue.code)
             ? formatSessionFailureLine([resolveSessionStartFailureNotice({ issue: runtimeIssue, sessionActive: false })?.message])

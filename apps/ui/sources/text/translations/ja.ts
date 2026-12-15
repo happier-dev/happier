@@ -9966,6 +9966,12 @@ localTailscale: {
         reconciliation_required: "このセッションが使用しているモデルを Happier が確認できませんでした。確認するにはセッションを再起動してください。",
         owner_unavailable: "このセッションのマシンに接続できない間はモデルを変更できません。接続が戻ったらもう一度お試しください。",
       },
+      withoutRestart: {
+        notStarted: "選択したモデルで開始できませんでした。",
+        chooseAnotherModel: "選択したモデルで開始できませんでした。別のモデルを選んで、もう一度お試しください。",
+        unconfirmed: "使用中のモデルを確認できませんでした。",
+        machineUnreachable: "マシンに接続できなかったため、モデルを設定できませんでした。",
+      },
     },
     startFailure: {
       editAndResend: '編集して再送信',

@@ -3728,6 +3728,36 @@ describe('WorkflowRunContent', () => {
     await rendered.unmount();
   });
 
+  it('says a step could not start with its selected model and keeps the typed cause in Technical details', async () => {
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'failed' });
+    // The failed reviewer step of Run 2cfcfdee (v1-a-leaf-failure.jsonl).
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'step',
+      attempt: '0', logicalInvocationRecordId: invocation.id,
+      reason: { code: 'session_input_failed', message: 'The requested session failed.', runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+        code: 'session_model_transition_apply_failed', occurredAt: 100, sanitizedPreview: 'Provider session failed',
+        failureCause: { phase: 'turn_start', failureReason: 'unknown' } } },
+    });
+    const rendered = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+      invocations: [invocation],
+      selectedInvocationId: invocation.id,
+      selectedInvocationProgress: progress,
+      invocationProgressById: new Map([[invocation.id, progress]]),
+      firstFailedInvocationId: invocation.id,
+      firstFailedInvocationResolution: 'resolved',
+    });
+    expect(rendered.getTextContent()).toContain('session.modelTransitionFailure.withoutRestart.notStarted');
+    expect(rendered.getTextContent()).not.toContain('session_model_transition_apply_failed');
+    await rendered.pressByTestIdAsync('workflow-run-invocation-technical.header');
+    // The runtime-issue owner's Details lines: its code and the phase it failed in.
+    expect(rendered.getTextContent()).toContain('session_model_transition_apply_failed');
+    expect(rendered.getTextContent()).toContain('turn_start');
+    expect(rendered.getTextContent()).not.toContain('session.modelTransitionFailure.cause.');
+    await rendered.unmount();
+  });
+
   it.each([1440, 390])('gives a private Workflow content failure a readable reason at width %i', async (width) => {
     viewport.window = { width, height: 900 };
     const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', lifecycle: 'failed' });

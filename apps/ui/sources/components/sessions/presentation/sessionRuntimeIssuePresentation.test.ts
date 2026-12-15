@@ -12,7 +12,7 @@ import { resolveSessionStartFailureNotice } from '@/components/sessions/startFai
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
-import { isSessionNativeConversationUnreachable, presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
+import { isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
 import { SESSION_MODEL_TRANSITION_FAILURE_STATUSES, formatSessionModelTransitionFailureCode } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
@@ -212,6 +212,36 @@ describe('closed startup-failure recovery copy', () => {
         }
         expect(presentSessionRuntimeIssue(issue({ code: 'session_model_transition_owner_unproven' })).summary)
             .not.toBe(t('session.modelTransitionFailure.title'));
+    });
+    it('says what happened, with no Session advice, where no Session can be restarted', async () => {
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await useLanguage(language);
+            for (const status of SESSION_MODEL_TRANSITION_FAILURE_STATUSES) {
+                // The failed reviewer of Review 9aed5b68: refused before its first turn (v1-a-leaf-failure.jsonl).
+                const refused = issue({ code: formatSessionModelTransitionFailureCode(status), sanitizedPreview: 'Provider session failed',
+                    failureCause: { phase: 'turn_start', failureReason: 'unknown' } });
+                const presented = presentSessionRuntimeIssue(refused, { sessionRestart: 'unavailable' });
+                expect(presented.summary, `${language}:${status}`).toBeTruthy();
+                expect(presented.message, `${language}:${status}`).toBe(presented.summary);
+                expect(presented.summary).not.toBe(t('session.modelTransitionFailure.title'));
+                // "A newer model choice replaced this one." carries no advice, so it stays the same sentence everywhere.
+                if (status !== 'superseded') expect(presented.message, `${language}:${status}`)
+                    .not.toContain(t(`session.modelTransitionFailure.cause.${status}`));
+                // One finished sentence, like the superseded status it sits beside.
+                expect(presented.message, `${language}:${status}`).toMatch(/[.。]$/);
+                expect(presented.details).toContain(refused.code);
+                // A Run has no Session of its own to restart either.
+                expect(presentExecutionRunFailure({ code: 'session_input_failed', runtimeIssueV1: refused })?.message).toBe(presented.message);
+            }
+        }
+        await useLanguage('en');
+        for (const status of SESSION_MODEL_TRANSITION_FAILURE_STATUSES) {
+            const message = presentSessionRuntimeIssue(issue({ code: formatSessionModelTransitionFailureCode(status) }),
+                { sessionRestart: 'unavailable' }).message ?? '';
+            expect(message, status).not.toMatch(/restart|session/i);
+            // Running it again with a model the Agent can't take fails the same way, so only those ask for another model.
+            expect(/choose another model/i.test(message), status).toBe(status === 'unsupported' || status === 'restart_required');
+        }
     });
     it('explains a server transaction timeout without startup phase facts in every locale', async () => {
         const code = 'database_transaction_timeout';

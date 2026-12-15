@@ -42,6 +42,7 @@ import { participantRecipientsMatch } from '@/sync/domains/input/participants/re
 import type { BrowserContextState } from '@/sync/domains/browser/context';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 
 type SessionMessageDetailsTheme = Readonly<{
     space: Readonly<{ s16: number }>;
@@ -358,7 +359,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
                         walkthroughEngine={props.walkthroughEngine}
                     />
                 ) : props.message.kind === 'agent-text' || props.message.kind === 'user-text' ? (
-                    <TextFullView text={prepareTranscriptMessageBody(props.message).text ?? ''} />
+                    <TextFullView text={prepareTranscriptMessageBody(props.message, { sessionRestart: readSessionRestart(props.session) }).text ?? ''} />
                 ) : null}
             </Deferred>
         </View>

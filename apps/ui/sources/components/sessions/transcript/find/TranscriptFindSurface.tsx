@@ -171,6 +171,7 @@ function TranscriptFindActive(props: Props & Readonly<{
     const thinkingDisplayMode = useSetting('sessionThinkingDisplayMode');
     const toolViewTimelineChromeMode = useSetting('toolViewTimelineChromeMode');
     const debugInformationEnabled = useSessionDebugInformationEnabled();
+    const sessionRestart = props.source.useSessionRestart?.();
     const [workflowDetails, setWorkflowDetails] = React.useState<ReadonlyMap<string, WorkflowRunDetailState | null>>(() => new Map());
     const publishWorkflow = React.useCallback((id: string, detail: WorkflowRunDetailState | null) => {
         setWorkflowDetails((previous) => {
@@ -213,6 +214,7 @@ function TranscriptFindActive(props: Props & Readonly<{
             const detail = workflowDetails.get(message.id);
             const context: TranscriptFindTextContext = {
                 thinkingDisplayMode, debugInformationEnabled, accountActorViewerScope: accountScope,
+                sessionRestart,
                 sessionId: props.sessionId, serverId: props.serverId,
                 canNavigate: props.source.navigate !== null, canSendMessages, canOpenFiles: canOpenFiles === true,
                 canJumpToAnchor: canOpenFiles === true && props.source.navigate !== null,
@@ -228,7 +230,7 @@ function TranscriptFindActive(props: Props & Readonly<{
             next.set(message.id, context);
         }
         return next;
-    }, [messages, thinkingDisplayMode, debugInformationEnabled, props.sessionId, props.serverId, props.source.navigate,
+    }, [messages, thinkingDisplayMode, debugInformationEnabled, sessionRestart, props.sessionId, props.serverId, props.source.navigate,
         canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope,
         permissionDisabledReason, attribution, toolViewTimelineChromeMode]);
     const corpus = React.useMemo<TranscriptFindCorpus>(() => ({

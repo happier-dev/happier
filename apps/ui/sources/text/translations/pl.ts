@@ -9497,6 +9497,12 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         reconciliation_required: "Happier nie mógł potwierdzić, którego modelu używa ta sesja. Uruchom sesję ponownie, aby to potwierdzić.",
         owner_unavailable: "Model nie może się zmienić, dopóki maszyna tej sesji jest nieosiągalna. Spróbuj ponownie, gdy wróci.",
       },
+      withoutRestart: {
+        notStarted: "Nie udało się rozpocząć z wybranym modelem.",
+        chooseAnotherModel: "Nie udało się rozpocząć z wybranym modelem. Wybierz inny model i spróbuj ponownie.",
+        unconfirmed: "Nie udało się potwierdzić, który model był używany.",
+        machineUnreachable: "Nie udało się ustawić modelu, ponieważ maszyna była nieosiągalna.",
+      },
     },
     startFailure: {
       editAndResend: 'Edytuj i wyślij ponownie',

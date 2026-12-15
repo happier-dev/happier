@@ -32,6 +32,8 @@ type ReadOnlySessionTranscriptSourceInput = ReadOnlySessionTranscriptSnapshot & 
      */
     interaction?: TranscriptInteraction;
     actions?: SessionTranscriptActions;
+    /** A Workflow step's or a Run's transcript: nobody restarts its Session. */
+    sessionRestart?: 'unavailable';
 }>;
 
 /** Hosts replace the local dataset after a page fold; neither the source nor its hooks change identity. */
@@ -171,6 +173,7 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
                 requestId === null ? null : snapshot.pending.userActionRequests.find((request) => request.id === requestId) ?? null);
         },
         useConnectionState: () => 'static',
+        useSessionRestart: () => input.sessionRestart,
         history: {
             useState: () => useSelected((snapshot) => snapshot.historyState),
             loadOlder: loadOlder ? async (options) => {

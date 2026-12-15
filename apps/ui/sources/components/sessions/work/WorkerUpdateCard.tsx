@@ -65,7 +65,11 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const preview = update.runtimeIssueV1?.sanitizedPreview;
     const resultIsFailure = Boolean(update.runtimeIssueV1 && update.result
         && (update.result === preview || (preview && update.result.includes(preview))));
-    const issue = presentSessionRuntimeIssue(update.runtimeIssueV1, resultIsFailure ? { failureText: update.result } : undefined);
+    // A Run worker is run again, never restarted as a Session; a Session worker is a Session the person can restart.
+    const issue = presentSessionRuntimeIssue(update.runtimeIssueV1, {
+        sessionRestart: update.workerKind === 'session' ? undefined : 'unavailable',
+        ...(resultIsFailure ? { failureText: update.result } : {}),
+    });
     const workflowEvent = update.workerKind === 'workflow_run' ? classifyWorkerUpdateEventV1(update) : null;
     const workflowProblem = !resultIsFailure && update.result && (workflowEvent === 'failed_or_stopped' || workflowEvent === 'needs_you')
         ? describeKnownWorkflowRunFailure(update.result) : null;

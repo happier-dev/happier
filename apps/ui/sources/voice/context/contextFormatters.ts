@@ -2,6 +2,7 @@ import { buildAgentRequestSemanticSummary } from "@happier-dev/protocol/activity
 import { resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { Session } from "@/sync/domains/state/storageTypes";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
+import { readSessionRestart } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { Message } from "@happier-dev/session-core/messages";
 import { storage } from '@/sync/domains/state/storage';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -376,7 +377,7 @@ function formatMessageWithPrefs(message: Message, prefs?: VoiceContextFormatterP
     return formatMessageWithResolvedPrefs(message, resolvePrefs(prefs));
 }
 
-function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoiceContextFormatterPrefs): string | null {
+function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoiceContextFormatterPrefs, sessionRestart?: 'unavailable'): string | null {
     // Startup/reconnect context and live snippets describe the coding thread,
     // never the Voice conversation persisted alongside it.
     if (!isAgentThreadTextConversationTurnMeta('meta' in message ? message.meta : undefined)) return null;
@@ -384,7 +385,7 @@ function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoic
     // Lines
     let lines: string[] = [];
     if (message.kind === 'agent-text') {
-        const readable = prepareTranscriptMessageBody(message).text ?? '';
+        const readable = prepareTranscriptMessageBody(message, { sessionRestart }).text ?? '';
         const text = resolved.voiceShareFilePaths ? readable : redactVoicePathLikeString(readable);
         lines.push(message.peer
             ? `${message.peer.handback ? 'Sub-agent report' : 'Agent message'} from ${JSON.stringify(message.peer.name ?? 'another agent')} to the coding assistant: \n${JSON.stringify(text)}`
@@ -453,7 +454,7 @@ export function formatNewMessages(sessionId: SessionAddress | string, messages: 
     return `New messages in ${formatSessionReference(sessionId, resolved)}\n\n${formatted.join('\n\n')}`;
 }
 
-function formatRecentMessages(sessionId: SessionAddress | string, messages: Message[], prefs?: VoiceContextFormatterPrefs): string | null {
+function formatRecentMessages(sessionId: SessionAddress | string, messages: Message[], prefs?: VoiceContextFormatterPrefs, sessionRestart?: 'unavailable'): string | null {
     const resolved = resolvePrefs(prefs);
     if (!resolved.voiceShareRecentMessages) return null;
     if (resolved.voiceRecentMessagesCount <= 0) return null;
@@ -468,7 +469,7 @@ function formatRecentMessages(sessionId: SessionAddress | string, messages: Mess
     const startIndex = Math.max(0, sorted.length - resolved.voiceRecentMessagesCount);
     const formatted: string[] = [];
     for (let index = startIndex; index < sorted.length; index += 1) {
-        const line = formatMessageWithResolvedPrefs(sorted[index]!, resolved);
+        const line = formatMessageWithResolvedPrefs(sorted[index]!, resolved, sessionRestart);
         if (line) formatted.push(line);
     }
     if (formatted.length === 0) return null;
@@ -548,7 +549,7 @@ export function formatSessionFull(session: Session, messages: Message[], prefs?:
         }
     }
 
-    const recent = formatRecentMessages(target, messages, prefs);
+    const recent = formatRecentMessages(target, messages, prefs, readSessionRestart(session));
     if (recent) {
         lines.push('## Recent Messages');
         lines.push(recent);

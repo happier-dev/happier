@@ -9657,6 +9657,12 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         reconciliation_required: "Happier no pudo confirmar qué modelo usa esta sesión. Reinicia la sesión para confirmarlo.",
         owner_unavailable: "El modelo no puede cambiar mientras la máquina de esta sesión no esté disponible. Vuelve a intentarlo cuando vuelva.",
       },
+      withoutRestart: {
+        notStarted: "No se pudo iniciar con el modelo seleccionado.",
+        chooseAnotherModel: "No se pudo iniciar con el modelo seleccionado. Elige otro modelo e inténtalo de nuevo.",
+        unconfirmed: "No se pudo confirmar qué modelo se estaba usando.",
+        machineUnreachable: "No se pudo establecer el modelo porque la máquina no estaba disponible.",
+      },
     },
     startFailure: {
       editAndResend: 'Editar y reenviar',

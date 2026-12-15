@@ -32,13 +32,14 @@ function TranscriptSelectionToolbarSourceContent(props: TranscriptSelectionToolb
     const metadata = source.useMetadata();
     const sessionThinkingDisplayMode = useSetting('sessionThinkingDisplayMode');
     const debugInformationEnabled = useSessionDebugInformationEnabled();
+    const sessionRestart = source.useSessionRestart?.();
     const messages = React.useMemo(() => ids.flatMap((id) => byId[id] ? [byId[id]] : []), [byId, ids]);
     const selectableMessages = React.useMemo(
         () => resolveTranscriptSelectionToolbarMessages(messages, metadata, {
             sessionThinkingDisplayMode,
             debugInformationEnabled,
-        }),
-        [debugInformationEnabled, messages, metadata, sessionThinkingDisplayMode],
+        }, sessionRestart),
+        [debugInformationEnabled, messages, metadata, sessionRestart, sessionThinkingDisplayMode],
     );
 
     return (

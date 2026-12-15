@@ -73,7 +73,8 @@ import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } f
 import { useSessionArchivedReports } from './useSessionArchivedReports';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import { WorkRowUnarchive } from './WorkRowUnarchive';
-import { readSessionWorkflowStepRunId, SessionStepWork } from './SessionStepWork';
+import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
+import { SessionStepWork } from './SessionStepWork';
 import { describeWorkPaneLine } from './workPaneLine';
 import { SessionWorkPlanRow } from './SessionWorkPlanRow';
 import { SessionWorkDigest } from './SessionWorkDigest';

@@ -187,7 +187,7 @@ export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<Sessio
     // Explicit absence also masks a surrounding Session pane's transcript authority.
     return props.sessionId === null ? <SessionTranscriptSourceProvider source={null}>
         <SessionExecutionRunDetailsContent {...props} ref={ref} />
-    </SessionTranscriptSourceProvider> : <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.serverId}>
+    </SessionTranscriptSourceProvider> : <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.serverId} sessionRestart="unavailable">
         <SessionExecutionRunDetailsContent {...props} ref={ref} />
     </AppSessionTranscriptSourceProvider>;
 }));

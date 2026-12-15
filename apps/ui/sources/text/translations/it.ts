@@ -9886,6 +9886,12 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         reconciliation_required: "Happier non è riuscito a confermare quale modello usa questa sessione. Riavvia la sessione per confermarlo.",
         owner_unavailable: "Il modello non può cambiare finché la macchina di questa sessione non è raggiungibile. Riprova quando torna disponibile.",
       },
+      withoutRestart: {
+        notStarted: "Impossibile avviare con il modello selezionato.",
+        chooseAnotherModel: "Impossibile avviare con il modello selezionato. Scegli un altro modello e riprova.",
+        unconfirmed: "Impossibile confermare quale modello era in uso.",
+        machineUnreachable: "Impossibile impostare il modello perché la macchina non era raggiungibile.",
+      },
     },
     startFailure: {
       editAndResend: 'Modifica e invia di nuovo',

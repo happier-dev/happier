@@ -23,6 +23,8 @@ export type UserTextMessageDisplayOptions = Readonly<{
     /** Only the Markdown chip renderer consumes the token-bearing source. */
     preserveInlineReferences?: boolean;
     accountActorViewerScope?: ServerAccountScope | null;
+    /** The transcript source's (or held Session's) answer: 'unavailable' leaves restart advice out of failure rows. */
+    sessionRestart?: 'unavailable';
 }>;
 
 export type PreparedTranscriptMessageBody = Readonly<{

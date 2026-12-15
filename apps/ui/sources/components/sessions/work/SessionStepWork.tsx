@@ -12,7 +12,6 @@ import { describeWorkflowRunProgress } from '@/components/workflows/presentation
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScopeLifetime, useWorkflowRun } from '@/sync/domains/state/storage';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import type { Session } from '@/sync/domains/state/storageTypes';
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { joinHappierFacts, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
@@ -20,12 +19,6 @@ import { t } from '@/text';
 
 import { WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { WorkSection, WorkSectionEmptyLine } from './WorkSection';
-
-/** The workflow run a Session is a step of (`origin.kind === 'run_step'`), or `null` for every other Session. */
-export function readSessionWorkflowStepRunId(session: Pick<Session, 'origin'> | null | undefined): string | null {
-    const origin = session?.origin;
-    return origin?.kind === 'run_step' && origin.runId ? origin.runId : null;
-}
 
 const stylesheet = StyleSheet.create((theme) => ({
     partOf: {
