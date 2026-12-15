@@ -379,6 +379,16 @@ jobs:
         if: startsWith(inputs.placement, 'desktop-')
         with:
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Cache desktop Cargo downloads
+        if: startsWith(inputs.placement, 'desktop-')
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          # Compiled output belongs to the isolated candidate tree.
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: tauri-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.placement }}-${{ hashFiles('apps/ui/src-tauri/Cargo.lock') }}
+          restore-keys: tauri-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.placement }}-
       - uses: ./.github/actions/install-tauri-linux-dependencies
         if: inputs.placement == 'desktop-linux-build'
       - name: Run admitted placement nodes

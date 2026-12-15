@@ -28,6 +28,25 @@ test('release history jobs omit historical blobs while retaining full trusted hi
   }
 });
 
+test('desktop build workers cache Cargo downloads in separate host namespaces', () => {
+  const { jobs } = workflow('release');
+  const steps = jobs.release_node_linux_untrusted.steps;
+  const index = steps.findIndex(({ with: inputs }) => inputs?.path?.includes('~/.cargo/registry'));
+  assert.ok(index > steps.findIndex(({ uses }) => uses?.startsWith('dtolnay/rust-toolchain@')));
+  assert.ok(index < steps.findIndex(({ name }) => name === 'Run admitted placement nodes'));
+  const step = steps[index];
+  assert.match(step.uses, /^actions\/cache@/u);
+  assert.match(step.with.path, /~\/\.cargo\/git/u);
+  for (const token of ['runner.os', 'runner.arch', 'inputs.placement']) {
+    assert.ok(step.with.key.includes(token), token);
+    assert.ok(step.with['restore-keys'].includes(token), token);
+  }
+  for (const host of ['darwin', 'linux', 'windows']) {
+    assert.equal(evaluate(step.if, { placement: `desktop-${host}-build` }, {}), true);
+  }
+  assert.equal(evaluate(step.if, { placement: 'linux-untrusted' }, {}), false);
+});
+
 test('F2 the release dispatch has an independent node lane for each graph placement', () => {
   const release = workflow('release');
   assert.ok(release.on.workflow_dispatch.inputs.nodes);
