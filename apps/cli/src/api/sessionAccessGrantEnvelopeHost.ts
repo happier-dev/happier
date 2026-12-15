@@ -2,21 +2,8 @@ import axios from '@/api/client/credentialAxios';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import {
   PrepareSessionGrantRecipientRequestV1Schema,
-  PrepareSessionGrantRecipientResponseV1Schema,
   SessionAccessErrorCodeV1Schema,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import {
-  ENCRYPTED_DATA_KEY_OTHER_TAG,
-  ENCRYPTED_DATA_KEY_SELF_TAG,
-  readEncryptedDataKeyEnvelopeV1Base64Tag,
-} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import {
-  projectVerifiedOtherResourceRecipientV1,
-  sealAccountRecipientDataKey,
-} from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { addSessionTeamsToShareStatementV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionAccessErrorCodeV1, SetSessionAccessGrantRequestV1 } from '@happier-dev/protocol';
 
@@ -28,10 +15,7 @@ import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import {
-  resolveVerifiedSessionRecipientContentPublicKey,
-  SessionRecipientEnvelopeBindingError,
-} from '@/api/session/sessionRecipientEnvelopeBinding';
+import { sealPreparedSessionGrantRecipientV1, SessionRecipientEnvelopeBindingError } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
 import { runSessionRecipientEnvelopePass } from '@/api/session/sessionCreationInitialAccess';
 
 export class SessionAccessGrantEnvelopeHostError extends Error {
@@ -242,9 +226,6 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   }
 
   // The Home names this key; only one that opens this Session's metadata is sealed onward.
-  const envelopeTag = typeof rawSession.dataEncryptionKey === 'string'
-    ? readEncryptedDataKeyEnvelopeV1Base64Tag(rawSession.dataEncryptionKey)
-    : null;
   const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: rawSession });
   const sessionDataKey = opened?.dataKey;
   if (!sessionDataKey) {
@@ -260,76 +241,25 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
     validateStatus: () => true,
   };
-  if (envelopeTag === ENCRYPTED_DATA_KEY_SELF_TAG || envelopeTag === ENCRYPTED_DATA_KEY_OTHER_TAG) {
-    if (!params.serverIdentityId) throw new SessionAccessGrantEnvelopeHostError('session_access_invalid_recipient_envelope');
-    const body = PrepareSessionGrantRecipientRequestV1Schema.parse({
-      sessionId: logical.sessionId, recipientAccountId, prepareRecipientEnvelope: true,
-    });
-    const response = await axios.post<unknown>(
-      `${params.serverHttpBaseUrl}/v2/sessions/access-grants/list`, body, requestConfig,
-    );
-    await assertCurrent();
-    if (response.status !== 200) {
-      throwReadFailure({ status: response.status, data: response.data, missing: 'unsupported_action' });
-    }
-    const projection = PrepareSessionGrantRecipientResponseV1Schema.safeParse(response.data);
-    if (!projection.success || projection.data.recipientAccountId !== recipientAccountId) {
-      throw new SessionAccessGrantEnvelopeHostError('session_access_invalid_recipient_envelope');
-    }
-    const verified = await verifyAccountPqCurrentBinding(projection.data.pqEnrollment, {
-      homeId: params.serverIdentityId, accountId: recipientAccountId, ed25519Pk: projection.data.recipientEd25519Pk,
-    });
-    if (!verified) throw new SessionAccessGrantEnvelopeHostError('session_access_invalid_recipient_envelope');
-    await assertCurrent();
-    const accountEnvelopeInput = await sealAccountRecipientDataKey({
-      recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(verified.binding) },
-      dataKey: sessionDataKey, purpose: 'session', randomBytes: getRandomBytes,
-    });
-    await assertCurrent();
-    return { input: { ...logical, accountEnvelopeInput: { v: 1, ...accountEnvelopeInput } }, retainedEnvelopeFallback: false };
-  }
-
-  const recipientResponse = await axios.get<unknown>(
-    `${params.serverHttpBaseUrl}/v1/user/${encodeURIComponent(recipientAccountId)}`, requestConfig,
+  const body = PrepareSessionGrantRecipientRequestV1Schema.parse({
+    sessionId: logical.sessionId, recipientAccountId, prepareRecipientEnvelope: true,
+  });
+  const response = await axios.post<unknown>(
+    `${params.serverHttpBaseUrl}/v2/sessions/access-grants/list`, body, requestConfig,
   );
   await assertCurrent();
-  if (recipientResponse.status !== 200) {
-    throwReadFailure({
-      status: recipientResponse.status,
-      data: recipientResponse.data,
-      missing: 'session_access_subject_not_found',
-    });
+  if (response.status !== 200) {
+    throwReadFailure({ status: response.status, data: response.data, missing: 'unsupported_action' });
   }
-  let recipientContentPublicKey: ReturnType<typeof resolveVerifiedSessionRecipientContentPublicKey>;
   try {
-    recipientContentPublicKey = resolveVerifiedSessionRecipientContentPublicKey(recipientResponse.data);
+    const accountEnvelopeInput = await sealPreparedSessionGrantRecipientV1({
+      prepared: response.data, accountId: recipientAccountId, homeId: params.serverIdentityId,
+      dataKey: sessionDataKey, randomBytes: getRandomBytes,
+    });
+    await assertCurrent();
+    return { input: accountEnvelopeInput ? { ...logical, accountEnvelopeInput } : logical, retainedEnvelopeFallback: false };
   } catch (error) {
-    if (error instanceof SessionRecipientEnvelopeBindingError) {
-      throw new SessionAccessGrantEnvelopeHostError(error.code);
-    }
+    if (error instanceof SessionRecipientEnvelopeBindingError) throw new SessionAccessGrantEnvelopeHostError(error.code);
     throw error;
   }
-  if (recipientContentPublicKey === null) {
-    return { input: logical, retainedEnvelopeFallback: false };
-  }
-
-  const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-    purpose: 'session',
-    suite: 'legacy',
-    dataKey: sessionDataKey,
-    recipientPublicKey: recipientContentPublicKey,
-    randomBytes: getRandomBytes,
-  }));
-  await assertCurrent();
-
-  return {
-    input: {
-      ...logical,
-      accountEnvelopeInput: {
-        v: 1,
-        encryptedDataKey,
-      },
-    },
-    retainedEnvelopeFallback: false,
-  };
 }

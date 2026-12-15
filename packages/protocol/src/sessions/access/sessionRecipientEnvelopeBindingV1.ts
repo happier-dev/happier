@@ -1,59 +1,59 @@
-import { UserResponseSchema, UserRecipientEnvelopeResponseSchema } from '../../social/friends.js';
-import { decodeBase64 } from '../../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { verifyAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
-
+import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import type { SessionRecipientEnvelopeInputV1 } from '../encryption/sessionDataKeyEnvelopes.js';
+import { PrepareSessionGrantRecipientResponseV1Schema } from './sessionAccessOperationsV1.js';
 
 export class SessionRecipientEnvelopeBindingError extends Error {
-  constructor(readonly code:
-    | 'recipient_key_unavailable'
-    | 'session_access_invalid_recipient_envelope'
-    | 'unsupported_action') {
-    super(code);
+  readonly code = 'session_access_invalid_recipient_envelope';
+
+  constructor() {
+    super('session_access_invalid_recipient_envelope');
     this.name = 'SessionRecipientEnvelopeBindingError';
   }
 }
 
-/**
- * Resolves the one verified recipient content key used by every trusted CLI
- * Session-envelope host. Canonical server readiness decides whether no key is
- * expected yet; retained key columns never infer Account mode or readiness.
- */
-export function resolveVerifiedSessionRecipientContentPublicKey(payload: unknown, decodeHex: (value: string) => Uint8Array): Uint8Array | null {
-  const parsed = UserRecipientEnvelopeResponseSchema.safeParse(payload);
-  if (!parsed.success) {
-    throw new SessionRecipientEnvelopeBindingError(
-      UserResponseSchema.safeParse(payload).success
-        ? 'unsupported_action'
-        : 'session_access_invalid_recipient_envelope',
-    );
+/** Both direct and newborn grant hosts seal only the arm selected by the Home. */
+export async function sealPreparedSessionGrantRecipientV1(params: Readonly<{
+  prepared: unknown;
+  accountId: string;
+  homeId: string | null | undefined;
+  dataKey: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<SessionRecipientEnvelopeInputV1 | undefined> {
+  const parsed = PrepareSessionGrantRecipientResponseV1Schema.safeParse(params.prepared);
+  if (!parsed.success || parsed.data.recipientAccountId !== params.accountId) {
+    throw new SessionRecipientEnvelopeBindingError();
   }
-  const recipient = parsed.data.user;
-  const readiness = recipient.recipientEnvelopeReadiness;
-  if (readiness.status === 'unavailable') {
-    // The server admits key-free grants for unavailable recipients, including
-    // repair-required Accounts. It retains the precise readiness reason; this
-    // material resolver only withholds keys and never promotes them to ready.
-    return null;
-  }
-  if (typeof recipient.publicKey !== 'string'
-    || typeof recipient.contentPublicKey !== 'string'
-    || typeof recipient.contentPublicKeySig !== 'string') {
-    throw new SessionRecipientEnvelopeBindingError('recipient_key_unavailable');
-  }
-
-  try {
-    const contentPublicKey = decodeBase64(recipient.contentPublicKey, 'base64');
-    const verified = verifyAccountContentKeyBindingV1({
-      accountSigningPublicKey: decodeHex(recipient.publicKey),
-      contentPublicKey,
-      signature: decodeBase64(recipient.contentPublicKeySig, 'base64'),
+  const binding = parsed.data;
+  if (binding.kind === 'unavailable') return undefined;
+  if (binding.kind === 'other') {
+    const recipient = params.homeId && await resolveVerifiedResourceRecipientV1({
+      homeId: params.homeId, accountId: params.accountId, recipientEd25519Pk: binding.recipientEd25519Pk,
+      signedXWingRecipient: binding.pqEnrollment,
     });
-    if (verified === null) {
-      throw new SessionRecipientEnvelopeBindingError('session_access_invalid_recipient_envelope');
-    }
-    return contentPublicKey;
-  } catch (error) {
-    if (error instanceof SessionRecipientEnvelopeBindingError) throw error;
-    throw new SessionRecipientEnvelopeBindingError('session_access_invalid_recipient_envelope');
+    if (!recipient) throw new SessionRecipientEnvelopeBindingError();
+    const sealed = await sealAccountRecipientDataKey({
+      recipient: { kind: 'other', recipient }, purpose: 'session', dataKey: params.dataKey, randomBytes: params.randomBytes,
+    });
+    return { v: 1, encryptedDataKey: sealed.encryptedDataKey,
+      recipientContentPublicKeyFingerprint: recipient.bindingFingerprint };
   }
+  let contentPublicKey: Uint8Array;
+  try {
+    contentPublicKey = decodeBase64(binding.contentPublicKey, 'base64');
+    const verified = verifyAccountContentKeyBindingV1({
+      accountSigningPublicKey: decodeBase64(binding.recipientEd25519Pk, 'base64url'),
+      contentPublicKey,
+      signature: decodeBase64(binding.contentPublicKeySig, 'base64'),
+    });
+    if (!verified) throw new SessionRecipientEnvelopeBindingError();
+  } catch {
+    throw new SessionRecipientEnvelopeBindingError();
+  }
+  return { v: 1, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    suite: 'legacy', purpose: 'session', recipientPublicKey: contentPublicKey, dataKey: params.dataKey,
+    randomBytes: params.randomBytes,
+  }), 'base64') };
 }

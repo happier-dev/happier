@@ -17,12 +17,16 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/
 import { createAccountKvCipher } from "@happier-dev/protocol/crypto/accountKvCipher";
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, sealLegacyQuotaSnapshotAccountScopedCiphertext, type AccountScopedBlobKind } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { ACCOUNT_SCOPED_KIND_BYTE, ACCOUNT_SCOPED_BLOB_V2_PREFIX } from "@happier-dev/protocol/crypto/accountScopedCipherEnvelope";
-import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
+import { openSessionDataKeyBundle, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0, sealSessionMessageDataKeyBundle } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
 import { decryptSecretValueForAccount, encryptSecretStringForAccount } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { SessionDataKeyEnvelopePageV1Schema } from "@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes";
+import { sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
+import { SessionReadBatchResponseV1Schema } from "@happier-dev/protocol/sessions/read/sessionReadBatchV1";
+import { addSessionTeamsToShareStatementV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
 import { PrepareSessionGrantRecipientResponseV1Schema } from "@happier-dev/protocol/sessions/access/sessionAccessOperationsV1";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { computeMachineOwnerEnvelopeFingerprintV1 } from "@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1";
@@ -44,6 +48,11 @@ import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAcces
 import { applyInitialSessionAccessInTx } from "@/app/session/access/sessionAccessGrantService";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
+import { currentAccountStoredContentCompatibilityHeaders } from "@/app/api/testkit/accountStoredContentCompatibility";
+import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
+import { registerSessionDataKeyEnvelopeRoutes } from "@/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes";
+import { registerSessionMessageRoutes } from "@/app/api/routes/session/registerSessionMessageRoutes";
+import { registerSessionReadBatchRoute } from "@/app/api/routes/session/registerSessionReadBatchRoute";
 import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/registerSessionAccessGrantRoutes";
 import { auth } from "@/app/auth/auth";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
@@ -77,12 +86,198 @@ describe("protected Session share", () => {
             HAPPIER_SERVER_IDENTITY_ID: "srv_session_other_share",
             HAPPIER_PUBLIC_SERVER_URL: "https://rotation.example.test",
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_SHARING_SESSION__ENABLED: "1",
             AUTH_REQUIRED_LOGIN_PROVIDERS: "",
         } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it("only prepares a current signed initial recipient for an eligible Session creator", async () => {
+    it.each(["Team fanout", "a direct grant", "Team fanout followed by a direct edit"] as const)(
+      "opens and reopens a legacy-owner Session shared through %s", async (share) => {
+        const direct = share === "a direct grant";
+        const editAfterFanout = share === "Team fanout followed by a direct edit";
+        const ownerKeys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(ownerKeys.publicKey), encryptionMode: "e2ee",
+        } });
+        const reader = await createRotatedE2eeAccount({});
+        const outsider = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "e2ee",
+        } });
+        const team = await db.team.create({ data: { name: "Legacy owner Session readers" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: reader.accountId, role: "member" },
+        ] });
+        if (direct || editAfterFanout) {
+            await db.userRelationship.create({
+                data: { fromUserId: owner.id, toUserId: reader.accountId, status: "friend" },
+            });
+        }
+        const headers = async (accountId: string) => ({
+            ...currentAccountStoredContentCompatibilityHeaders,
+            authorization: `Bearer ${await auth.createToken(accountId, undefined, {
+                signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+            })}`,
+        });
+        const [ownerHeaders, readerHeaders, outsiderHeaders] = await Promise.all([
+            headers(owner.id), headers(reader.accountId), headers(outsider.id),
+        ]);
+        const dataKey = randomBytes(32);
+        const ownerWrap = sealEncryptedDataKeyEnvelopeV1({
+            suite: "legacy", purpose: "session", dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes,
+        });
+        const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: "legacy", secret: ownerKeys.secretKey },
+            ownerMetadata: { v: 1 }, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+        });
+        const kem = await loadXWingDraft11();
+        const sharedMetadata = addSessionTeamsToShareStatementV1({ v: 1 }, direct ? [] : [team.id]);
+        const sealedSharedMetadata = encodeBase64(await sealSessionDataKeyBundleV0(sharedMetadata, dataKey), "base64");
+
+        await withAuthenticatedTestApp(app => {
+            registerSessionAccessGrantRoutes(app);
+            registerSessionCreateOrLoadRoute(app);
+            registerSessionDataKeyEnvelopeRoutes(app);
+            registerSessionMessageRoutes(app);
+            registerSessionReadBatchRoute(app);
+        }, async app => {
+            const birth = await app.inject({
+                method: "POST", url: "/v1/sessions", headers: ownerHeaders,
+                payload: {
+                    tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: "e2ee",
+                    sharedMetadata: { ciphertext: sealedSharedMetadata }, ownerMetadata,
+                    dataEncryptionKey: encodeBase64(ownerWrap, "base64"),
+                    ...(direct ? {} : { initialAccess: { grants: [
+                        { subject: { kind: "team", teamId: team.id }, accessLevel: "view", canApprovePermissions: false },
+                    ] } }),
+                },
+            });
+            expect(birth.statusCode, birth.body).toBe(200);
+            const { id: sessionId, dataEncryptionKey: birthWrap } = birth.json().session;
+            expect(birthWrap).toBe(encodeBase64(ownerWrap, "base64"));
+            const keyForFanout = openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(birthWrap, "base64"), recipientSecretKeyOrSeed: ownerKeys.secretKey,
+            });
+            if (!keyForFanout) throw new Error("The owner could not open the legacy Session key");
+            const wrapsUrl = `/v2/sessions/${sessionId}/data-key/envelopes`;
+            const readRecipientBinding = async () => {
+                if (direct) {
+                    const prepared = await app.inject({
+                        method: "POST", url: "/v2/sessions/access-grants/list", headers: ownerHeaders,
+                        payload: { sessionId, recipientAccountId: reader.accountId, prepareRecipientEnvelope: true },
+                    });
+                    expect(prepared.statusCode, prepared.body).toBe(200);
+                    const binding = prepared.json();
+                    expect(binding).toMatchObject({ kind: "other", recipientAccountId: reader.accountId });
+                    return { signedXWingRecipient: binding.pqEnrollment, recipientEd25519Pk: binding.recipientEd25519Pk };
+                }
+                const page = await app.inject({ method: "GET", url: wrapsUrl, headers: ownerHeaders });
+                expect(page.statusCode, page.body).toBe(200);
+                const census = SessionDataKeyEnvelopePageV1Schema.parse(page.json());
+                const item = census.status === "required" && census.items.find(row => row.recipientAccountId === reader.accountId);
+                if (!item || !item.currentRecipient) throw new Error("The Team reader was missing a binding in the real census");
+                return item.currentRecipient;
+            };
+            const currentRecipient = await readRecipientBinding();
+            const verified = await verifyAccountPqCurrentBinding(currentRecipient.signedXWingRecipient, {
+                homeId: await getOrCreateServerIdentityId(), accountId: reader.accountId,
+                ed25519Pk: currentRecipient.recipientEd25519Pk,
+            });
+            if (!verified) throw new Error("The reader's prepared binding signature did not verify");
+            const wrap = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                recipient: projectVerifiedOtherResourceRecipientV1(verified.binding),
+                dataKey: keyForFanout, kem, purpose: "session", randomBytes,
+            });
+            const writeDirectGrant = async (accessLevel: "view" | "edit") => {
+                const written = await app.inject({
+                    method: "POST", url: "/v2/sessions/access-grants/set", headers: ownerHeaders,
+                    payload: {
+                        sessionId, subject: { kind: "account", accountId: reader.accountId },
+                        accessLevel, canApprovePermissions: false,
+                        accountEnvelopeInput: { v: 1, encryptedDataKey: wrap.encryptedDataKey,
+                            recipientContentPublicKeyFingerprint: wrap.recipientContentPublicKeyFingerprint },
+                    },
+                });
+                expect(written.statusCode, written.body).toBe(200);
+                expect(written.json()).toMatchObject({ grant: { accessLevel } });
+            };
+            if (direct) await writeDirectGrant("view");
+            else {
+                const written = await app.inject({
+                    method: "PATCH", url: wrapsUrl, headers: ownerHeaders, payload: { entries: [wrap] },
+                });
+                expect(written.statusCode, written.body).toBe(200);
+                expect(written.json()).toEqual({ appliedCount: 1 });
+            }
+
+            const writeMessage = async (text: string) => {
+                const value = { role: "user", content: { type: "text", text } };
+                const payload = { localId: randomUUID(), messageRole: "user",
+                    content: { t: "encrypted", c: encodeBase64(await sealSessionMessageDataKeyBundle(value, keyForFanout), "base64") } };
+                const response = await app.inject({
+                    method: "POST", url: `/v2/sessions/${sessionId}/messages`, headers: ownerHeaders, payload,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return value;
+            };
+            const readBatch = async (as: typeof ownerHeaders, afterSeq?: number) => {
+                const response = await app.inject({
+                    method: "POST", url: "/v2/sessions/read-batch", headers: as,
+                    payload: {
+                        sessionIds: [sessionId], accessProjectionVersion: 1, includeTurns: false, includeMessages: true,
+                        includeSnapshot: afterSeq === undefined,
+                        ...(afterSeq === undefined ? {} : { messageAfterSeqs: [afterSeq] }),
+                    },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return SessionReadBatchResponseV1Schema.parse(response.json()).results[0]!;
+            };
+            const openWrap = (result: Awaited<ReturnType<typeof readBatch>>) => {
+                expect(result.detail?.status, JSON.stringify(result.detail)).toBe(200);
+                if (result.detail?.status !== 200 || !result.detail.body.session.dataEncryptionKey) {
+                    throw new Error("The Session read did not return the reader's wrap");
+                }
+                expect(result.detail.body.session.dataEncryptionKey).toBe(wrap.encryptedDataKey);
+                const opened = openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(result.detail.body.session.dataEncryptionKey, "base64"),
+                    recipient: reader.currentRecipient, kem, purpose: "session",
+                });
+                if (!opened) throw new Error("The reader could not open their OTHER wrap");
+                return opened;
+            };
+            const openMessages = async (result: Awaited<ReturnType<typeof readBatch>>, key: Uint8Array) => {
+                expect(result.messages?.status, JSON.stringify(result.messages)).toBe(200);
+                if (result.messages?.status !== 200) throw new Error("The Session read did not return messages");
+                return Promise.all([...result.messages.body.messages].sort((a, b) => a.seq - b.seq).map(async message => {
+                    if (message.content.t !== "encrypted") throw new Error("Expected an encrypted Session message");
+                    const opened = await openSessionDataKeyBundle(decodeBase64(message.content.c, "base64"), key);
+                    if (opened.status !== "authenticated") throw new Error("Could not open the encrypted Session message");
+                    return opened.value;
+                }));
+            };
+            const first = await writeMessage("First message");
+            const initialRead = await readBatch(readerHeaders);
+            const readerKey = openWrap(initialRead);
+            expect(await openMessages(initialRead, readerKey)).toEqual([first]);
+            if (initialRead.messages?.status !== 200) throw new Error("Missing first message");
+            const afterFirst = initialRead.messages.body.messages[0]!.seq;
+
+            if (editAfterFanout) await writeDirectGrant("edit");
+            const second = await writeMessage("Later message");
+            expect(await openMessages(await readBatch(readerHeaders, afterFirst), readerKey)).toEqual([second]);
+            const reopened = await readBatch(readerHeaders);
+            expect(await openMessages(reopened, openWrap(reopened))).toEqual([first, second]);
+
+            const unrelated = await readBatch(outsiderHeaders);
+            expect(unrelated.detail?.status).toBe(404);
+            expect(unrelated.messages?.status).toBe(404);
+        }, { authentication: "real" });
+    });
+
+    it("prepares only the admitted current binding for an eligible Session creator", async () => {
         const owner = await createRotatedE2eeAccount({ seed: 51 });
         const recipient = await createRotatedE2eeAccount({ seed: 52 });
         const stranger = await db.account.create({ data: {
@@ -92,22 +287,46 @@ describe("protected Session share", () => {
             fromUserId: owner.accountId, toUserId: recipient.accountId, status: "friend",
         } });
 
+        const classical = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "e2ee",
+        } });
+        const inconsistent = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "e2ee", xWingContentPublicKey: Buffer.alloc(1216),
+        } });
+        await db.userRelationship.createMany({ data: [classical.id, inconsistent.id].map(toUserId => ({
+            fromUserId: owner.accountId, toUserId, status: "friend",
+        })) });
+
         await withAuthenticatedTestApp(registerSessionAccessGrantRoutes, async app => {
-            const prepare = (actorAccountId: string) => app.inject({
+            const prepare = (actorAccountId: string, recipientAccountId = recipient.accountId) => app.inject({
                 method: "POST",
                 url: "/v2/sessions/access-grants/prepare-initial-recipient",
                 headers: { "x-test-user-id": actorAccountId, "x-happier-account-stored-content-protocol": "2" },
-                payload: { recipientAccountId: recipient.accountId },
+                payload: { recipientAccountId },
             });
             const admitted = await prepare(owner.accountId);
             expect(admitted.statusCode, admitted.body).toBe(200);
             const proof = PrepareSessionGrantRecipientResponseV1Schema.parse(admitted.json());
+            if (proof.kind !== "other") throw new Error("Expected the recipient’s current signed binding");
             expect(proof.recipientAccountId).toBe(recipient.accountId);
             const verified = await verifyAccountPqCurrentBinding(proof.pqEnrollment, {
                 homeId: await getOrCreateServerIdentityId(), accountId: recipient.accountId,
                 ed25519Pk: proof.recipientEd25519Pk,
             });
             expect(verified?.binding.xWingDraft11Pk).toBe(encodeBase64(recipient.currentRecipient.publicKey, "base64url"));
+            const classicalProof = await prepare(owner.accountId, classical.id);
+            expect(classicalProof.statusCode, classicalProof.body).toBe(200);
+            const classicalBinding = PrepareSessionGrantRecipientResponseV1Schema.parse(classicalProof.json());
+            if (classicalBinding.kind !== "legacy") throw new Error("Expected the admitted classical binding");
+            expect(classicalBinding.recipientAccountId).toBe(classical.id);
+            expect(Buffer.from(classicalBinding.recipientEd25519Pk, "base64url").toString("hex")).toBe(classical.publicKey);
+            expect(Buffer.from(classicalBinding.contentPublicKey, "base64")).toEqual(Buffer.from(classical.contentPublicKey ?? []));
+            expect(Buffer.from(classicalBinding.contentPublicKeySig, "base64")).toEqual(Buffer.from(classical.contentPublicKeySig ?? []));
+            const inconsistentProof = await prepare(owner.accountId, inconsistent.id);
+            expect(inconsistentProof.statusCode, inconsistentProof.body).toBe(200);
+            expect(inconsistentProof.json()).toStrictEqual({
+                kind: "unavailable", recipientAccountId: inconsistent.id, reason: "encryption_inconsistent",
+            });
             const unrelated = await prepare(stranger.id);
             expect(unrelated.statusCode).toBe(400);
             expect(unrelated.json()).toEqual({ error: "session_access_subject_ineligible" });
@@ -135,6 +354,16 @@ describe("protected Session share", () => {
         await db.userRelationship.create({ data: {
             fromUserId: owner.accountId, toUserId: recipient.accountId, status: "friend",
         } });
+        const classicalKeys = tweetnacl.box.keyPair();
+        const classical = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(classicalKeys.publicKey), encryptionMode: "e2ee",
+        } });
+        await db.userRelationship.create({ data: {
+            fromUserId: owner.accountId, toUserId: classical.id, status: "friend",
+        } });
+        const classicalWrap = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: "legacy", purpose: "session", dataKey, recipientPublicKey: classicalKeys.publicKey, randomBytes,
+        }));
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
             suite: "self", purpose: "session", dataKey, contentRoot: owner.rotatedRoot, randomBytes,
         });
@@ -154,11 +383,16 @@ describe("protected Session share", () => {
             const admission = await applyInitialSessionAccessInTx(tx, {
                 creatorAccountId: owner.accountId, sessionId: session.id,
                 authentication: createPresentUserSessionAccessAuthentication(),
+                newborn: {},
                 initialAccess: { grants: [{
                     subject: { kind: "account", accountId: recipient.accountId }, accessLevel: "view", canApprovePermissions: false,
                     accountEnvelopeInput: { v: 1, encryptedDataKey: wrap.encryptedDataKey,
                         recipientContentPublicKeyFingerprint: wrap.recipientContentPublicKeyFingerprint },
                 }, ...(includeCollectiveGrant ? [{
+                    subject: { kind: "account" as const, accountId: classical.id },
+                    accessLevel: "view" as const, canApprovePermissions: false,
+                    accountEnvelopeInput: { v: 1 as const, encryptedDataKey: classicalWrap },
+                }, {
                     subject: { kind: "team" as const, teamId: team.id }, accessLevel: "view" as const, canApprovePermissions: false,
                 }] : [])] },
             });
@@ -175,6 +409,12 @@ describe("protected Session share", () => {
         expect(stored.recipientContentPublicKeyFingerprint).toBe(envelope.recipientContentPublicKeyFingerprint);
         expect(openEncryptedDataKeyEnvelopeV1({ envelope: stored.encryptedDataKey, purpose: "session", kem,
             recipient: recipient.currentRecipient })).toEqual(dataKey);
+        const storedClassical = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
+            sessionId_recipientAccountId: { sessionId, recipientAccountId: classical.id },
+        } });
+        expect(openEncryptedDataKeyEnvelopeV1({
+            envelope: storedClassical.encryptedDataKey, recipientSecretKeyOrSeed: classicalKeys.secretKey,
+        })).toEqual(dataKey);
         expect(await db.sessionGrant.findFirst({ where: { sessionId, accountId: recipient.accountId } })).toMatchObject({
             accessLevel: "view", canApprovePermissions: false,
         });
@@ -203,23 +443,6 @@ describe("protected Session share", () => {
         const mlDsaSeed = deriveAccountSigningSeedV2(predecessorRecoverySecret);
         const xWingRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(predecessorContentRoot));
         const mlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(mlDsaSeed), "base64url");
-        const prepare = await inTx(tx => admitAccountPqEnrollmentInTx(tx, recipient.id, { operation: "prepare_pq_enrollment" }));
-        if (prepare.status !== "ready") throw new Error("Missing recipient enrollment facts");
-        expect(prepare.homeId).toBe(homeId);
-        const binding = { v: 1 as const, homeId, accountId: recipient.id, ed25519Pk: prepare.ed25519Pk,
-            predecessorInstallations: prepare.predecessorInstallations, mlDsa65Pk,
-            xWingDraft11Pk: encodeBase64(xWingRecipient.publicKey, "base64url") };
-        const admitted = await inTx(async tx => admitAccountPqEnrollmentInTx(tx, recipient.id, {
-            operation: "enroll_pq",
-            mlDsa65Pk,
-            xWingDraft11Pk: binding.xWingDraft11Pk,
-            incumbentSignature: encodeBase64(tweetnacl.sign.detached(
-                createAccountPqEnrollmentSigningInput(binding), signer.secretKey), "base64url"),
-            possessionSignature: encodeBase64(await signAccountMlDsa65(
-                createAccountPqPossessionSigningInput(binding), mlDsaSeed, randomBytes), "base64url"),
-        }));
-        if (admitted.status !== "enrolled") throw new Error("Could not write signed recipient enrollment");
-
         const dataKey = tweetnacl.randomBytes(32);
         const ownerContentRoot = tweetnacl.randomBytes(32);
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
@@ -243,6 +466,48 @@ describe("protected Session share", () => {
                 headers: { "x-test-user-id": actorAccountId, "x-happier-account-stored-content-protocol": "2" },
                 payload: { sessionId: session.id, ...body },
             });
+            const grant = { subject: { kind: "account", accountId: recipient.id }, accessLevel: "view", canApprovePermissions: false };
+            const v0 = sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
+                recipientPublicKey: legacyContentPublicKey, dataKey: ownerOpenedKey, randomBytes: tweetnacl.randomBytes,
+            });
+            // Create the historical wrap before this recipient enrolls.
+            const predecessorSession = await db.session.create({ data: {
+                accountId: owner.id, tag: "predecessor-session-repair", metadata: "{}",
+                encryptionMode: "e2ee", currentStorageState: "hosted",
+            } });
+            const predecessorOwnerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session',
+                suite: 'legacy',
+                dataKey, recipientPublicKey: ownerClassicalKeys.publicKey, randomBytes,
+            });
+            expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, {
+                sessionId: predecessorSession.id, recipientAccountId: owner.id, encryptedDataKey: predecessorOwnerEnvelope,
+                markRecipientChanged: false,
+            }))).toEqual({ ok: true });
+            const predecessorGrant = await post("set", { ...grant, sessionId: predecessorSession.id, accountEnvelopeInput: {
+                v: 1, encryptedDataKey: encodeBase64(v0),
+            } });
+            expect(predecessorGrant.statusCode, predecessorGrant.body).toBe(200);
+
+            const prepare = await inTx(tx => admitAccountPqEnrollmentInTx(tx, recipient.id, { operation: "prepare_pq_enrollment" }));
+            if (prepare.status !== "ready") throw new Error("Missing recipient enrollment facts");
+            expect(prepare.homeId).toBe(homeId);
+            const binding = { v: 1 as const, homeId, accountId: recipient.id, ed25519Pk: prepare.ed25519Pk,
+                predecessorInstallations: prepare.predecessorInstallations, mlDsa65Pk,
+                xWingDraft11Pk: encodeBase64(xWingRecipient.publicKey, "base64url") };
+            const admitted = await inTx(async tx => admitAccountPqEnrollmentInTx(tx, recipient.id, {
+                operation: "enroll_pq",
+                mlDsa65Pk,
+                xWingDraft11Pk: binding.xWingDraft11Pk,
+                incumbentSignature: encodeBase64(tweetnacl.sign.detached(
+                    createAccountPqEnrollmentSigningInput(binding), signer.secretKey), "base64url"),
+                possessionSignature: encodeBase64(await signAccountMlDsa65(
+                    createAccountPqPossessionSigningInput(binding), mlDsaSeed, randomBytes), "base64url"),
+            }));
+            if (admitted.status !== "enrolled") throw new Error("Could not write signed recipient enrollment");
+
             const ordinary = await post("list", { recipientAccountId: recipient.id });
             expect(ordinary.statusCode, ordinary.body).toBe(200);
             expect(ordinary.body).not.toContain("pqEnrollment");
@@ -251,7 +516,7 @@ describe("protected Session share", () => {
             const preparation = await post("list", prepareBody);
             expect(preparation.statusCode, preparation.body).toBe(200);
             expect(preparation.json()).toStrictEqual({
-                recipientAccountId: recipient.id, recipientEd25519Pk: prepare.ed25519Pk, pqEnrollment: admitted.enrollment,
+                kind: "other", recipientAccountId: recipient.id, recipientEd25519Pk: prepare.ed25519Pk, pqEnrollment: admitted.enrollment,
             });
             const verified = await verifyAccountPqEnrollmentV1(preparation.json().pqEnrollment, {
                 homeId, accountId: recipient.id, ed25519Pk: prepare.ed25519Pk,
@@ -259,7 +524,6 @@ describe("protected Session share", () => {
             if (!verified) throw new Error("Missing verified preparation");
             const kem = await loadXWingDraft11();
             const recipientProjection = projectVerifiedOtherResourceRecipientV1(verified.binding);
-            const grant = { subject: { kind: "account", accountId: recipient.id }, accessLevel: "view", canApprovePermissions: false };
             const seal = () => {
                 const { encryptedDataKey, recipientContentPublicKeyFingerprint } = prepareVerifiedOtherResourceRecipientEnvelopeV1({
                     recipient: recipientProjection, dataKey: ownerOpenedKey, kem, purpose: "session", randomBytes: tweetnacl.randomBytes,
@@ -271,11 +535,6 @@ describe("protected Session share", () => {
             }));
             const readStoredEnvelope = () => db.sessionDataKeyEnvelope.findUniqueOrThrow({
                 where: { sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: recipient.id } },
-            });
-            const v0 = sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'session',
-                suite: 'legacy',
-                recipientPublicKey: legacyContentPublicKey, dataKey: ownerOpenedKey, randomBytes: tweetnacl.randomBytes,
             });
             const predecessor = await post("set", { ...grant, accountEnvelopeInput: { v: 1, encryptedDataKey: encodeBase64(v0, "base64") } });
             expect(predecessor.statusCode, predecessor.body).toBe(400);
@@ -309,23 +568,6 @@ describe("protected Session share", () => {
             expect(await read()).toMatchObject({ capabilities: { readTranscript: true } });
 
             expect((await post("remove", { subject: grant.subject })).statusCode).toBe(200);
-            const predecessorSession = await db.session.create({ data: {
-                accountId: owner.id, tag: "predecessor-session-repair", metadata: "{}",
-                encryptionMode: "e2ee", currentStorageState: "hosted",
-            } });
-            const predecessorOwnerEnvelope = sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'session',
-                suite: 'legacy',
-                dataKey, recipientPublicKey: ownerClassicalKeys.publicKey, randomBytes,
-            });
-            expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, {
-                sessionId: predecessorSession.id, recipientAccountId: owner.id, encryptedDataKey: predecessorOwnerEnvelope,
-                markRecipientChanged: false,
-            }))).toEqual({ ok: true });
-            const predecessorGrant = await post("set", { ...grant, sessionId: predecessorSession.id, accountEnvelopeInput: {
-                v: 1, encryptedDataKey: encodeBase64(v0),
-            } });
-            expect(predecessorGrant.statusCode, predecessorGrant.body).toBe(200);
             const recoverySecret = tweetnacl.randomBytes(32);
             const rotatedContentRoot = deriveAccountContentRootV2(recoverySecret);
             const rotatedMlDsaSeed = deriveAccountSigningSeedV2(recoverySecret);
@@ -806,7 +1048,7 @@ describe("protected Session share", () => {
                 v: 1, encryptedDataKey: encodeBase64(v0, "base64"),
             } });
             expect(legacyRegrant.statusCode, legacyRegrant.body).toBe(400);
-            expect(legacyRegrant.json()).toStrictEqual({ error: "recipient_key_unavailable" });
+            expect(legacyRegrant.json()).toStrictEqual({ error: "invalid_request" });
             await expect(db.sessionDataKeyEnvelope.count({ where: {
                 sessionId: retained.id, recipientAccountId: recipient.id,
             } })).resolves.toBe(0);
@@ -817,7 +1059,7 @@ describe("protected Session share", () => {
             const newPreparation = await post("list", prepareBody);
             expect(newPreparation.statusCode, newPreparation.body).toBe(200);
             expect(newPreparation.json()).toEqual({
-                recipientAccountId: recipient.id, recipientEd25519Pk: prepare.ed25519Pk, pqEnrollment: rotatedProof,
+                kind: "other", recipientAccountId: recipient.id, recipientEd25519Pk: prepare.ed25519Pk, pqEnrollment: rotatedProof,
             });
             const newProof = await verifyAccountPqCurrentBinding(newPreparation.json().pqEnrollment, {
                 homeId, accountId: recipient.id, ed25519Pk: prepare.ed25519Pk,

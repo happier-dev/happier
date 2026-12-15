@@ -52,15 +52,17 @@ function serveSession(overrides: Readonly<{
   vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
     const { pathname } = new URL(url);
     if (pathname === '/v2/sessions/shared-session') return { status: 200, data: { session } };
-    if (pathname === '/v1/user/recipient') return { status: 200, data: { user: { id: 'recipient', firstName: 'R', lastName: null,
-      avatar: null, username: 'recipient', bio: null, badges: [], status: 'none', recipientEnvelopeReadiness: { status: 'available' },
-      publicKey: Buffer.from(recipient.signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(recipient.content.publicKey),
-      contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-        accountSigningSecretKey: recipient.signing.secretKey, contentPublicKey: recipient.content.publicKey })) } } };
     if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
       mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     return { status: 404, data: {} };
   });
+  vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {
+    kind: 'legacy', recipientAccountId: 'recipient', recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
+    contentPublicKey: encodeBase64(recipient.content.publicKey),
+    contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
+      accountSigningSecretKey: recipient.signing.secretKey, contentPublicKey: recipient.content.publicKey,
+    })),
+  } });
   return vi.spyOn(axios, 'patch').mockImplementation(async () => ({
     status: overrides.patchStatus ?? 200,
     data: { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } },
@@ -89,9 +91,9 @@ describe('materializeSessionAccessGrantEnvelope direct grant key binding', () =>
     expect(openedByRecipient(result.input)).toEqual(sessionKey);
   });
 
-  it.each(['owner', 'manager', 'foreign Home'] as const)('uses the exact rotated recipient proof for a protected grant from %s', async role => {
+  it.each(['owner', 'manager', 'foreign Home', 'legacy owner'] as const)('uses the exact rotated recipient proof for a grant from %s', async role => {
     const kem = await loadXWingDraft11();
-    const protectedEnvelope = role === 'manager'
+    const protectedEnvelope = role === 'legacy owner' ? undefined : role === 'manager'
       ? sealEncryptedDataKeyEnvelopeV1({
         suite: 'other', purpose: 'session', dataKey: sessionKey, kem, randomBytes: getRandomBytes,
         recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot))).publicKey,
@@ -117,7 +119,8 @@ describe('materializeSessionAccessGrantEnvelope direct grant key binding', () =>
       possessionSignature: encodeBase64(await signAccountMlDsa65(signingInput, signingSeed, getRandomBytes), 'base64url'),
     };
     const post = vi.spyOn(axios, 'post').mockResolvedValue({
-      status: 200, data: { recipientAccountId: 'recipient', recipientEd25519Pk: binding.ed25519Pk, pqEnrollment },
+      status: 200, data: { kind: 'other',
+        recipientAccountId: 'recipient', recipientEd25519Pk: binding.ed25519Pk, pqEnrollment },
     });
 
     const grant = materializeDirectGrant();

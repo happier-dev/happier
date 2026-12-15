@@ -21,10 +21,6 @@ import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import {
-  resolveVerifiedSessionRecipientContentPublicKey,
-  SessionRecipientEnvelopeBindingError,
-} from './sessionRecipientEnvelopeBinding';
 
 /**
  * Collective grants commit with the row. The physical creator then prepares
@@ -227,12 +223,12 @@ export async function materializeSessionInitialAccessCreateFields(params: Readon
   fields: Readonly<{ initialAccess?: SessionInitialAccessDraftV1; primaryTeamId?: string | null }>;
   sessionEncryptionMode: 'e2ee' | 'plain';
   sessionDataKey: Uint8Array | null;
-  protectedHomeId?: string;
+  recipientHomeId?: string | null;
   token: string;
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ initialAccess?: SessionInitialAccessMaterializedV1; primaryTeamId?: string | null }>> {
-  const protectedRecipient = params.protectedHomeId ? { homeId: params.protectedHomeId, read: async (accountId: string) => {
+  const readRecipient = async (accountId: string): Promise<unknown> => {
     const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1}`, {
       recipientAccountId: accountId, primaryTeamId: params.fields.primaryTeamId,
     }, {
@@ -250,45 +246,9 @@ export async function materializeSessionInitialAccessCreateFields(params: Readon
     if (response.status === 404) throw new SessionInitialAccessUpdateRequiredError('server');
     if (response.status === 401 || response.status === 403) throw new SessionInitialAccessEnvelopeHostError('not_authenticated', response.status);
     throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed', response.status);
-  } } : undefined;
+  };
   return materializeSessionInitialAccessCreateFieldsV1({ ...params, randomBytes: getRandomBytes,
-    protectedRecipient,
-    resolveRecipientContentPublicKey: async accountId => {
-      const response = await axios.get<unknown>(
-        `${params.serverHttpBaseUrl}/v1/user/${encodeURIComponent(accountId)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${params.token}`,
-            'Content-Type': 'application/json',
-          },
-          timeout: configuration.sessionControlHttpTimeoutMs,
-          ...(params.signal ? { signal: params.signal } : {}),
-          validateStatus: () => true,
-        },
-      );
-      if (response.status === 401 || response.status === 403) {
-        throw new SessionInitialAccessEnvelopeHostError('not_authenticated', response.status);
-      }
-      if (response.status === 404) {
-        throw new SessionInitialAccessEnvelopeHostError('session_access_subject_not_found', response.status);
-      }
-      if (response.status !== 200) {
-        throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed', response.status);
-      }
-
-      try {
-        return resolveVerifiedSessionRecipientContentPublicKey(response.data);
-      } catch (error) {
-        if (error instanceof SessionRecipientEnvelopeBindingError) {
-          if (error.code === 'unsupported_action') {
-            throw new SessionInitialAccessUpdateRequiredError('server');
-          }
-          throw new SessionInitialAccessEnvelopeHostError(error.code);
-        }
-        throw error;
-      }
-    },
-  });
+    homeId: params.recipientHomeId, readRecipient });
 }
 
 /**

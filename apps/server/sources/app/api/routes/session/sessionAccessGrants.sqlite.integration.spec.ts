@@ -10,6 +10,7 @@ import {
 import { db } from "@/storage/db";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { auth } from "@/app/auth/auth";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -29,6 +30,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             },
         });
+        await getOrCreateServerIdentityId();
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); vi.unstubAllEnvs(); });
     afterEach(async () => {
@@ -1034,7 +1036,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                     method: "POST", url: "/v2/sessions/access-grants/list", headers: headers(owner.id),
                     payload: { sessionId: session.id, recipientAccountId: recipient.id, prepareRecipientEnvelope: true },
                 });
-                expect(prepare.json()).toMatchObject({ error: "recipient_key_unavailable" });
+                expect(prepare.json()).toMatchObject({ kind: "legacy", recipientAccountId: recipient.id });
                 const grant = await app.inject({
                     method: "POST", url: "/v2/sessions/access-grants/set", headers: headers(owner.id),
                     payload: { sessionId: session.id, subject: { kind: "account", accountId: recipient.id },

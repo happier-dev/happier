@@ -407,19 +407,15 @@ for (const owner of ['api', 'http'] as const) {
             recipientEnvelopeReadiness: { status: 'available' },
           } };
         }
-        if (String(url).endsWith('/v1/user/recipient-account')) {
-          return { status: 200, data: { user: {
-            id: 'recipient-account', firstName: 'Recipient', lastName: null, avatar: null,
-            username: 'recipient', bio: null, badges: [], status: 'none',
-            publicKey: Buffer.from(recipientSigningKey.publicKey).toString('hex'),
-            contentPublicKey: Buffer.from(recipientContentKey.publicKey).toString('base64'),
-            contentPublicKeySig: Buffer.from(recipientContentKeySignature).toString('base64'),
-            recipientEnvelopeReadiness: { status: 'available' },
-          } } };
-        }
         throw new Error(`Unexpected GET ${String(url)}`);
       });
-      vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      vi.mocked(axios.post).mockImplementation(async (url, body) => {
+        if (String(url).endsWith('/prepare-initial-recipient')) return { status: 200, data: {
+          kind: 'legacy', recipientAccountId: 'recipient-account',
+          recipientEd25519Pk: Buffer.from(recipientSigningKey.publicKey).toString('base64url'),
+          contentPublicKey: Buffer.from(recipientContentKey.publicKey).toString('base64'),
+          contentPublicKeySig: Buffer.from(recipientContentKeySignature).toString('base64'),
+        } };
         const payload = body as Record<string, any>;
         return { status: 200, data: { created: true, organizationPlacement: { folderId: null, tagIds: [] }, session: {
           id: 'created-session', seq: 0, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
@@ -437,8 +433,8 @@ for (const owner of ['api', 'http'] as const) {
       if (owner === 'http') await getOrCreateSessionByTag(params);
       else await (await ApiClient.create(e2eeCredentials)).getOrCreateSession(params);
 
-      expect(axios.post).toHaveBeenCalledTimes(1);
-      const body = vi.mocked(axios.post).mock.calls[0]?.[1] as Record<string, any>;
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      const body = vi.mocked(axios.post).mock.calls[1]?.[1] as Record<string, any>;
       expect(directAccess.grants[0]).not.toHaveProperty('accountEnvelopeInput');
       expect(body.initialAccess.grants[0]).toMatchObject({
         subject: { kind: 'account', accountId: 'recipient-account' },
@@ -467,13 +463,9 @@ for (const owner of ['api', 'http'] as const) {
             mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
             recipientEnvelopeReadiness: { status: 'available' },
           } }
-        : { status: 200, data: { user: {
-            id: 'recipient-account', firstName: 'Recipient', lastName: null, avatar: null,
-            username: 'recipient', bio: null, badges: [], status: 'none',
-            publicKey: null, contentPublicKey: null, contentPublicKeySig: null,
-            recipientEnvelopeReadiness: { status: 'unavailable', reason },
-          } } });
-      vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+        : { status: 404, data: {} });
+      vi.mocked(axios.post).mockImplementation(async (url, body) => {
+        if (String(url).endsWith('/prepare-initial-recipient')) return { status: 200, data: { kind: 'unavailable', recipientAccountId: 'recipient-account', reason } };
         const payload = body as Record<string, any>;
         return { status: 200, data: { created: true, organizationPlacement: { folderId: null, tagIds: [] }, session: {
           id: 'created-session', seq: 0, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
@@ -488,8 +480,8 @@ for (const owner of ['api', 'http'] as const) {
       const params = { ...creation, credentials: e2eeCredentials, initialAccess: directAccess };
       if (owner === 'http') await getOrCreateSessionByTag(params);
       else await (await ApiClient.create(e2eeCredentials)).getOrCreateSession(params);
-      expect(axios.post).toHaveBeenCalledTimes(1);
-      expect((vi.mocked(axios.post).mock.calls[0]?.[1] as Record<string, any>).initialAccess).toEqual(directAccess);
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect((vi.mocked(axios.post).mock.calls[1]?.[1] as Record<string, any>).initialAccess).toEqual(directAccess);
     });
 
     it('rejects malformed direct-recipient binding before Session creation', async () => {
@@ -504,12 +496,11 @@ for (const owner of ['api', 'http'] as const) {
             mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
             recipientEnvelopeReadiness: { status: 'available' },
           } }
-        : { status: 200, data: { user: {
-            id: 'recipient-account', firstName: 'Recipient', lastName: null, avatar: null,
-            username: 'recipient', bio: null, badges: [], status: 'none',
-            publicKey: 'not-hex', contentPublicKey: 'not-base64', contentPublicKeySig: 'not-base64',
-            recipientEnvelopeReadiness: { status: 'available' },
-          } } });
+        : { status: 404, data: {} });
+      vi.mocked(axios.post).mockResolvedValue({ status: 200, data: {
+        kind: 'legacy', recipientAccountId: 'recipient-account', recipientEd25519Pk: 'not-base64url',
+        contentPublicKey: 'not-base64', contentPublicKeySig: 'not-base64',
+      } });
       const directAccess: SessionInitialAccessDraftV1 = { grants: [{
         subject: { kind: 'account', accountId: 'recipient-account' }, accessLevel: 'view', canApprovePermissions: false,
       }] };
@@ -518,7 +509,7 @@ for (const owner of ['api', 'http'] as const) {
         ? getOrCreateSessionByTag(params)
         : (await ApiClient.create(e2eeCredentials)).getOrCreateSession(params);
       await expect(promise).rejects.toMatchObject({ code: 'session_access_invalid_recipient_envelope' });
-      expect(axios.post).not.toHaveBeenCalled();
+      expect(axios.post).toHaveBeenCalledTimes(1);
     });
 
     if (owner === 'http') it('creates Replay access under its caller lifetime and removes it from the existing-row runner attachment', async () => {

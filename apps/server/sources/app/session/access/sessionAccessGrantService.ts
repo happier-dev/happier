@@ -2,9 +2,8 @@ import type { Prisma, SessionGrant } from '@prisma/client';
 import { resolveStructuralSessionAccessForAccountsInTx, resolveStructuralSessionAccessForSessionsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx, resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
-import { readClassicalRecipientForEnvelopeWriteInTx, readClassicalRecipientsForEnvelopeWriteBatchInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { admitDirectSessionRecipientEnvelope, type DirectSessionRecipientEnvelopeAdmission, type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
+import { admitPreparedSessionGrantEnvelope, prepareAdmittedSessionGrantRecipientInTx, readSessionGrantRecipientsInTx,
+    type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
 import { inTx, type Tx } from "@/storage/inTx";
 import { ShareAccessLevel, TeamSessionCreationPolicy } from "@/storage/prisma";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
@@ -13,7 +12,6 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
-    hasProtectedSessionOwnerEnvelopeInTx,
     readStoredSessionDataKeyEnvelopeInTx,
     writeNewbornSessionDataKeyEnvelopesInTx,
     writeSessionDataKeyEnvelopeInTx,
@@ -38,9 +36,7 @@ import {
     type ShareSubjectError,
 } from "@/app/teams/shareEligibility";
 import { gainsSessionAccessDelegationCapabilityV1, type SessionAccessGrantCapabilityValueV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { PrepareSessionGrantRecipientResponseV1, SetSessionAccessContextResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import {
@@ -298,7 +294,6 @@ type InitialSessionAccessInput = Readonly<{
     newborn?: Readonly<{
         validatedAudience?: readonly string[];
         session?: Readonly<{ accountId: string; primaryTeamId: string | null; encryptionMode: string }>;
-        protectedOwnerEnvelope?: boolean;
     }>;
 }>;
 
@@ -312,8 +307,10 @@ export class SessionInitialAccessError extends Error {
 
 type InitialRecipientEnvelope = Readonly<{
     encryptedDataKey: Uint8Array<ArrayBuffer>;
-    recipientContentPublicKeyFingerprint?: string;
-}>;
+}> & (
+    | Readonly<{ suite?: undefined; recipientContentPublicKeyFingerprint?: undefined }>
+    | Readonly<{ suite: "other"; recipientContentPublicKeyFingerprint: string }>
+);
 
 type InitialSessionAccessAdmission = Readonly<{
     ok: true;
@@ -325,7 +322,6 @@ type InitialSessionAccessAdmission = Readonly<{
         accountEnvelopeInput?: unknown;
     }>[];
     envelopeWrites: ReadonlyMap<string, InitialRecipientEnvelope>;
-    protectedOwnerEnvelope: boolean;
 }> | Readonly<{ ok: false; error: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch" }>;
 
 /** Final creation admission. Materialization consumes these facts without a later permission read. */
@@ -357,26 +353,25 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
     }
 
     const grants = [...params.initialAccess.grants];
-    const protectedOwnerEnvelope = sessionEncryptionMode === 'e2ee' && grants.some(grant => grant.subject.kind === 'account')
-        && (params.newborn?.protectedOwnerEnvelope ?? await hasProtectedSessionOwnerEnvelopeInTx(tx, {
-            sessionId: params.sessionId, ownerAccountId: session.accountId,
-        }));
     const resolved: Array<{
         subject: ShareSubject;
         grant: SessionAccessGrantValue;
         accountEnvelopeInput?: unknown;
     }> = [];
     const envelopeWrites = new Map<string, InitialRecipientEnvelope>();
-    const admitEnvelope = (accountId: string, input: unknown, recipient:
-        | { recipientReadiness: NonNullable<Awaited<ReturnType<typeof readClassicalRecipientForEnvelopeWriteInTx>>> }
-        | { verifiedOtherRecipientFingerprint: string | null }
+    const admitEnvelope = (accountId: string, input: unknown,
+        recipient: Parameters<typeof admitPreparedSessionGrantEnvelope>[0],
     ): DirectSessionRecipientEnvelopeError | null => {
-        const admission = admitDirectSessionRecipientEnvelope({ sessionEncryptionMode, hasExistingEnvelope: false, input, ...recipient });
+        if (sessionEncryptionMode === "plain") return input === undefined ? null : "data_key_not_required";
+        const admission = admitPreparedSessionGrantEnvelope(recipient, input, false);
         if (admission.outcome === 'rejected') return admission.error;
-        if (admission.outcome === 'write') envelopeWrites.set(accountId, {
-            encryptedDataKey: decodeBase64(admission.encryptedDataKey),
-            ...(admission.suite === 'other' ? { recipientContentPublicKeyFingerprint: admission.recipientContentPublicKeyFingerprint } : {}),
-        });
+        if (admission.outcome === 'write') {
+            const encryptedDataKey = decodeBase64(admission.encryptedDataKey);
+            envelopeWrites.set(accountId, admission.suite === 'other'
+                ? { encryptedDataKey, suite: admission.suite,
+                    recipientContentPublicKeyFingerprint: admission.recipientContentPublicKeyFingerprint }
+                : { encryptedDataKey });
+        }
         return null;
     };
     if (grants.length > 1) {
@@ -406,9 +401,7 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
                 eligibility.ok && eligibility.subject.kind === "account" ? [eligibility.subject.accountId] : []
             ))
             : [];
-        const signedRecipients = protectedOwnerEnvelope ? await readCurrentAccountResourceRecipientsInTx(tx, e2eeAccountIds) : null;
-        const recipientReadinessById = !protectedOwnerEnvelope && e2eeAccountIds.length > 0
-            ? await readClassicalRecipientsForEnvelopeWriteBatchInTx(tx, e2eeAccountIds) : null;
+        const recipients = await readSessionGrantRecipientsInTx(tx, e2eeAccountIds);
         for (let index = 0; index < grants.length; index += 1) {
             const grant = grants[index]!;
             const resolution = batchSubjects[index]!.eligibility;
@@ -427,21 +420,8 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
                 ? grant.accountEnvelopeInput
                 : undefined;
             if (subject.kind === "account") {
-                if (sessionEncryptionMode === "plain") {
-                    if (accountEnvelopeInput !== undefined) {
-                        return { ok: false, error: "data_key_not_required" };
-                    }
-                } else if (signedRecipients) {
-                    const error = admitEnvelope(subject.accountId, accountEnvelopeInput, {
-                        verifiedOtherRecipientFingerprint: signedRecipients.get(subject.accountId)?.recipient.bindingFingerprint ?? null,
-                    });
-                    if (error) return { ok: false, error };
-                } else {
-                    const recipientReadiness = recipientReadinessById?.get(subject.accountId);
-                    if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
-                    const error = admitEnvelope(subject.accountId, accountEnvelopeInput, { recipientReadiness });
-                    if (error) return { ok: false, error };
-                }
+                const error = admitEnvelope(subject.accountId, accountEnvelopeInput, recipients.get(subject.accountId));
+                if (error) return { ok: false, error };
             }
             resolved.push({ subject, grant: value, accountEnvelopeInput });
         }
@@ -461,23 +441,10 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
                 ? grant.accountEnvelopeInput
                 : undefined;
             if (subject.subject.kind === "account") {
-                if (sessionEncryptionMode === "plain") {
-                    if (accountEnvelopeInput !== undefined) {
-                        return { ok: false, error: "data_key_not_required" };
-                    }
-                } else if (protectedOwnerEnvelope) {
-                    const accountId = subject.subject.accountId;
-                    const signedRecipients = await readCurrentAccountResourceRecipientsInTx(tx, [accountId]);
-                    const error = admitEnvelope(accountId, accountEnvelopeInput, {
-                        verifiedOtherRecipientFingerprint: signedRecipients.get(accountId)?.recipient.bindingFingerprint ?? null,
-                    });
-                    if (error) return { ok: false, error };
-                } else {
-                    const recipientReadiness = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.subject.accountId);
-                    if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
-                    const error = admitEnvelope(subject.subject.accountId, accountEnvelopeInput, { recipientReadiness });
-                    if (error) return { ok: false, error };
-                }
+                const accountId = subject.subject.accountId;
+                const recipients = await readSessionGrantRecipientsInTx(tx, sessionEncryptionMode === "e2ee" ? [accountId] : []);
+                const error = admitEnvelope(accountId, accountEnvelopeInput, recipients.get(accountId));
+                if (error) return { ok: false, error };
             }
             resolved.push({ subject: subject.subject, grant: value, accountEnvelopeInput });
         }
@@ -505,7 +472,7 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
     });
     if (policyError) return { ok: false, error: policyError };
 
-    return { ok: true, session, primaryTeam, resolved, envelopeWrites, protectedOwnerEnvelope };
+    return { ok: true, session, primaryTeam, resolved, envelopeWrites };
 }
 
 /** Apply creation-time grants as one materialization step. */
@@ -519,8 +486,7 @@ export async function applyInitialSessionAccessInTx(
 }> | Readonly<{ ok: false; error: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch" }>> {
     const admission = await admitInitialSessionAccessInTx(tx, params);
     if (!admission.ok) return admission;
-    const { session, primaryTeam, resolved, envelopeWrites, protectedOwnerEnvelope } = admission;
-    const suite = protectedOwnerEnvelope ? 'other' as const : undefined;
+    const { session, primaryTeam, resolved, envelopeWrites } = admission;
     // A Team policy change after admission applies to the next birth. If its
     // newly required floor is absent here, the owner can share this Session or
     // the next Team policy apply supplies it; do not replay admitted work.
@@ -622,7 +588,6 @@ export async function applyInitialSessionAccessInTx(
         const envelopeWrite = await writeNewbornSessionDataKeyEnvelopesInTx(tx, {
             sessionId: params.sessionId,
             entries: directEnvelopeEntries,
-            suite,
         });
         if (!envelopeWrite.ok) throw new Error("Admitted session recipient envelope failed persistence validation");
     } else {
@@ -630,7 +595,6 @@ export async function applyInitialSessionAccessInTx(
             const envelopeWrite = await writeSessionDataKeyEnvelopeInTx(tx, {
                 sessionId: params.sessionId,
                 ...entry,
-                suite,
                 markRecipientChanged: false,
             });
             if (!envelopeWrite.ok) throw new Error("Admitted session recipient envelope failed persistence validation");
@@ -857,15 +821,6 @@ async function applyGrantTransitionEffectsInTx(
     return { ...effects, rosterManagerAccountIds: [...rosterManagerAccountIds], accountCursors };
 }
 
-/** Prepare and commit both consume the exact signed binding admitted by the Account owner. */
-async function readVerifiedSessionGrantRecipientInTx(
-    tx: Tx,
-    recipientAccountId: string,
-): Promise<PrepareSessionGrantRecipientResponseV1 | null> {
-    const proof = await readAccountPqRecipientEnrollmentInTx(tx, recipientAccountId);
-    return proof ? { recipientAccountId, recipientEd25519Pk: proof.binding.ed25519Pk, pqEnrollment: proof } : null;
-}
-
 export async function prepareInitialSessionGrantRecipientInTx(tx: Tx, params: Readonly<{
     actorAccountId: string;
     recipientAccountId: string;
@@ -894,8 +849,7 @@ export async function prepareInitialSessionGrantRecipientInTx(tx: Tx, params: Re
         qualifiedTeamId: primaryTeamId ?? undefined,
     });
     if (policyError) return { ok: false, error: policyError };
-    const value = await readVerifiedSessionGrantRecipientInTx(tx, recipientAccountId);
-    return value ? { ok: true, value } : { ok: false, error: 'recipient_key_unavailable' };
+    return { ok: true, value: await prepareAdmittedSessionGrantRecipientInTx(tx, recipientAccountId) };
 }
 
 export async function prepareSessionGrantRecipientInTx(tx: Tx, params: Readonly<{
@@ -914,10 +868,7 @@ export async function prepareSessionGrantRecipientInTx(tx: Tx, params: Readonly<
         select: { accountId: true, primaryTeamId: true, encryptionMode: true },
     });
     if (!session) return { ok: false, error: "session_access_session_not_found" };
-    if (session.encryptionMode !== "e2ee" || !await hasProtectedSessionOwnerEnvelopeInTx(tx, {
-        sessionId: params.sessionId,
-        ownerAccountId: session.accountId,
-    })) return { ok: false, error: "recipient_key_unavailable" };
+    if (session.encryptionMode !== "e2ee") return { ok: false, error: "recipient_key_unavailable" };
 
     const subject = { kind: "account", accountId: params.recipientAccountId } as const;
     const { stored } = await loadStoredGrantInTx(tx, params.sessionId, subject);
@@ -931,8 +882,7 @@ export async function prepareSessionGrantRecipientInTx(tx: Tx, params: Readonly<
         });
         if (policyError) return { ok: false, error: policyError };
     }
-    const value = await readVerifiedSessionGrantRecipientInTx(tx, params.recipientAccountId);
-    return value ? { ok: true, value } : { ok: false, error: "recipient_key_unavailable" };
+    return { ok: true, value: await prepareAdmittedSessionGrantRecipientInTx(tx, params.recipientAccountId) };
 }
 
 export async function putSessionAccessGrantInTx(
@@ -1062,29 +1012,11 @@ export async function putSessionAccessGrantInTx(
         });
         storedEnvelope = storedTuple?.encryptedDataKey ?? null;
         storedRecipientFingerprint = storedTuple?.recipientContentPublicKeyFingerprint ?? null;
-        const protectedOwner = await hasProtectedSessionOwnerEnvelopeInTx(tx, {
-            sessionId: params.sessionId, ownerAccountId: session.accountId,
-        });
-        if (!protectedOwner && storedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(storedEnvelope) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
-            return { ok: false, error: "recipient_key_unavailable" };
-        }
-        const envelopeInput = {
-            sessionEncryptionMode,
-            hasExistingEnvelope: storedEnvelope !== null && isLegacyEncryptedDataKeyEnvelopeV1(storedEnvelope),
-            input: params.accountEnvelopeInput,
-        } as const;
-        let envelopeAdmission: DirectSessionRecipientEnvelopeAdmission;
-        if (protectedOwner) {
-            const recipient = await readVerifiedSessionGrantRecipientInTx(tx, subject.accountId);
-            const verifiedOtherRecipientFingerprint = recipient
-                ? projectVerifiedOtherResourceRecipientV1(recipient.pqEnrollment.binding).bindingFingerprint
-                : null;
-            envelopeAdmission = admitDirectSessionRecipientEnvelope({ ...envelopeInput, verifiedOtherRecipientFingerprint });
-        } else {
-            const recipientReadiness = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.accountId);
-            if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
-            envelopeAdmission = admitDirectSessionRecipientEnvelope({ ...envelopeInput, recipientReadiness });
-        }
+        const recipients = await readSessionGrantRecipientsInTx(tx, [subject.accountId]);
+        const envelopeAdmission = admitPreparedSessionGrantEnvelope(
+            recipients.get(subject.accountId), params.accountEnvelopeInput,
+            storedEnvelope !== null && isLegacyEncryptedDataKeyEnvelopeV1(storedEnvelope),
+        );
         if (envelopeAdmission.outcome === "rejected") return { ok: false, error: envelopeAdmission.error };
         if (envelopeAdmission.outcome === "write") {
             envelopeToWrite = decodeBase64(envelopeAdmission.encryptedDataKey);

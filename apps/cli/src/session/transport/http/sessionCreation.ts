@@ -1,3 +1,4 @@
+import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -249,6 +250,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
       ? encodeBase64(sessionEncryptionContext.dataEncryptionKey)
       : null;
   const materializedInitialAccessFields = await materializeSessionInitialAccessCreateFields({
+    recipientHomeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
     fields: initialAccessFields,
     sessionEncryptionMode: desiredSessionEncryptionMode,
     sessionDataKey: sessionEncryptionContext?.encryptionVariant === 'dataKey'

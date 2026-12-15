@@ -1,4 +1,9 @@
 import { decodeBase64 } from "privacy-kit";
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { PrepareSessionGrantRecipientResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { readAccountResourceRecipientAdmissionsInTx, type CurrentAccountResourceRecipient,
+    type VerifiedAccountContentKeyBinding } from "@/app/encryption/accountContentKeyAdmission";
+import { readClassicalRecipientsForEnvelopeWriteBatchInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { SessionRecipientEnvelopeInputV1Schema, type SessionDataKeyEnvelopeErrorCodeV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
@@ -9,6 +14,61 @@ import type {
     AccountRecipientEnvelopeReadiness,
     AccountRecipientEnvelopeUnavailableReason,
 } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+
+type SessionGrantRecipient =
+    | Readonly<{ kind: "other"; value: CurrentAccountResourceRecipient }>
+    | Readonly<{ kind: "legacy"; binding: VerifiedAccountContentKeyBinding; signingPublicKey: string }>
+    | Readonly<{ kind: "unavailable"; reason: AccountRecipientEnvelopeUnavailableReason }>;
+
+/** Select the recipient arm after access admission. A malformed signed binding cannot fall back. */
+export async function readSessionGrantRecipientsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, SessionGrantRecipient>> {
+    const signed = await readAccountResourceRecipientAdmissionsInTx(tx, accountIds);
+    const classicalIds = accountIds.filter(accountId => {
+        const recipient = signed.get(accountId);
+        return !recipient || (recipient.status === "unavailable" && recipient.reason === "encryption_setup_required");
+    });
+    const classical = await readClassicalRecipientsForEnvelopeWriteBatchInTx(tx, classicalIds);
+    const recipients = new Map<string, SessionGrantRecipient>();
+    for (const accountId of accountIds) {
+        const recipient = signed.get(accountId);
+        if (recipient?.status === "available") {
+            recipients.set(accountId, { kind: "other", value: recipient.value });
+            continue;
+        }
+        const legacy = classical.get(accountId);
+        if (recipient?.reason === "encryption_setup_required" && legacy?.status === "available" && legacy.signingPublicKey) {
+            recipients.set(accountId, { kind: "legacy", binding: legacy.binding, signingPublicKey: legacy.signingPublicKey });
+            continue;
+        }
+        const reason = legacy?.status === "unavailable" ? legacy.reason : recipient?.reason ?? "encryption_inconsistent";
+        recipients.set(accountId, { kind: "unavailable", reason });
+    }
+    return recipients;
+}
+
+export async function prepareAdmittedSessionGrantRecipientInTx(tx: Tx, accountId: string): Promise<PrepareSessionGrantRecipientResponseV1> {
+    const recipient = (await readSessionGrantRecipientsInTx(tx, [accountId])).get(accountId);
+    if (recipient?.kind === "other") return { kind: "other", recipientAccountId: accountId,
+        recipientEd25519Pk: recipient.value.recipientEd25519Pk, pqEnrollment: recipient.value.signedXWingRecipient };
+    if (recipient?.kind === "legacy") return { kind: "legacy", recipientAccountId: accountId,
+        recipientEd25519Pk: Buffer.from(recipient.signingPublicKey, "hex").toString("base64url"),
+        contentPublicKey: encodeBase64(recipient.binding.contentPublicKey, "base64"),
+        contentPublicKeySig: encodeBase64(recipient.binding.contentPublicKeySignature, "base64") };
+    return { kind: "unavailable", recipientAccountId: accountId, reason: recipient?.reason ?? "encryption_inconsistent" };
+}
+
+export function admitPreparedSessionGrantEnvelope(
+    recipient: SessionGrantRecipient | undefined,
+    input: unknown,
+    hasExistingEnvelope: boolean,
+): DirectSessionRecipientEnvelopeAdmission {
+    const params = { sessionEncryptionMode: "e2ee", hasExistingEnvelope, input } as const;
+    if (recipient?.kind === "other") return admitDirectSessionRecipientEnvelope({ ...params,
+        verifiedOtherRecipientFingerprint: recipient.value.recipient.bindingFingerprint });
+    return admitDirectSessionRecipientEnvelope({ ...params, recipientReadiness: recipient?.kind === "legacy"
+        ? { status: "available", binding: recipient.binding }
+        : { status: "unavailable", reason: recipient?.reason ?? "encryption_inconsistent" } });
+}
 
 /**
  * What a direct access grant should do about the recipient's Session data key.

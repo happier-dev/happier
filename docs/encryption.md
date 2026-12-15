@@ -10063,19 +10063,24 @@ readiness, and successful envelope opening remain separate facts. The Home owns 
 and readiness and validates envelope structure; only the recipient can authenticate
 and open the envelope.
 
-For a development Session whose stored owner tuple is SELF, the direct Account
-grant uses an OTHER Session envelope. The UI replaces its directory lookup with
-one explicit recipient preparation through `/v2/sessions/access-grants/list`.
-The Home checks current management and share eligibility and returns only the
-requested recipient's signed binding and Account locator. The client verifies
-both signatures against the pinned Home, exact Account and projected locator
-before opening the Session key and sealing it for that recipient. Ordinary
-inspection and app-open omit the proof.
+For a 0.3 development Session, the stored owner tuple opens the Session key.
+The Home selects the suite for each admitted direct recipient. After opening
+the key, the app or CLI asks `/v2/sessions/access-grants/list` for the
+recipient's wrapping material. Session birth uses
+`/v2/sessions/access-grants/prepare-initial-recipient`. The Home checks actor
+authority and share eligibility before returning the signed current binding
+for OTHER, a verified classical binding for an unenrolled Account, or a typed
+unavailable reason. An inconsistent signed binding results in unavailable.
+The clients verify the returned binding before sealing. OTHER verification
+uses the pinned Home, exact Account, and projected locator. Ordinary grant
+inspection and Session reads omit the preparation proof. A dishonest Home can
+cause the client to seal a direct grant classically for an enrolled recipient
+with a valid classical binding, as it can with the Team recipient census.
 
-The grant transaction rechecks the full binding's fingerprint under the Account
-and Session fence before atomically writing the grant and the envelope. A
-protected regrant supplies a fresh wrap because the tuple stores no binding
-revision. Exact Session demand opens OTHER with the Account's scoped X-Wing
+Grant commit and Session birth use the same recipient selection. For OTHER,
+the grant transaction checks the current binding fingerprint before writing
+the grant and envelope atomically. An OTHER regrant supplies a fresh wrap.
+Exact Session demand opens OTHER with the Account's scoped X-Wing
 material. iOS and Android pass Protocol-validated OTHER bodies and one
 recipient seed per batch to the native crypto worker, which uses libsodium
 1.0.22 X-Wing. A shipped phone reports native worker failures by default and

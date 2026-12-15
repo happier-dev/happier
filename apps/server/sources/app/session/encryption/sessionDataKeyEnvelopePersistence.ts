@@ -142,7 +142,7 @@ export function isStructurallyValidSessionDataKeyEnvelope(bytes: Uint8Array): bo
     return readEncryptedDataKeyEnvelopeV1Tag(bytes) !== null;
 }
 
-/** The exact owner tuple selects protected direct sharing for this Session. */
+/** Identify protected owner custody for the Pending message write policy. */
 export async function hasProtectedSessionOwnerEnvelopeInTx(tx: Tx, input: Readonly<{
     sessionId: string;
     ownerAccountId: string;
@@ -348,26 +348,26 @@ export async function writeNewbornSessionDataKeyEnvelopesInTx(
     tx: Tx,
     params: Readonly<{
         sessionId: string;
-        entries: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array; recipientContentPublicKeyFingerprint?: string }>[];
-        suite?: 'self' | 'other';
+        entries: readonly (Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }> & (
+            | Readonly<{ suite?: undefined; recipientContentPublicKeyFingerprint?: undefined }>
+            | Readonly<{ suite: 'other'; recipientContentPublicKeyFingerprint: string }>
+        ))[];
     }>,
 ): Promise<SessionDataKeyEnvelopeWriteResult> {
-    if (params.entries.length === 0) return { ok: true };
-    const expectedTag = params.suite === 'self' ? ENCRYPTED_DATA_KEY_SELF_TAG
-        : params.suite === 'other' ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
     for (const entry of params.entries) {
+        const expectedTag = entry.suite === 'other' ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
         if (readEncryptedDataKeyEnvelopeV1Tag(entry.encryptedDataKey) !== expectedTag
-            || (Boolean(entry.recipientContentPublicKeyFingerprint) !== (params.suite === 'other'))) {
+            || Boolean(entry.recipientContentPublicKeyFingerprint) !== (entry.suite === 'other')) {
             return { ok: false, error: "invalid_envelope" };
         }
     }
-    for (const chunk of portableQueryChunks({ values: params.entries, bindingsPerValue: params.suite === 'other' ? 4 : 3, fixedBindings: 0 })) {
+    for (const chunk of portableQueryChunks({ values: params.entries, bindingsPerValue: 4, fixedBindings: 0 })) {
         await tx.sessionDataKeyEnvelope.createMany({
             data: chunk.map((entry) => ({
                 sessionId: params.sessionId,
                 recipientAccountId: entry.recipientAccountId,
                 encryptedDataKey: Buffer.from(entry.encryptedDataKey),
-                ...(params.suite === 'other' ? { recipientContentPublicKeyFingerprint: entry.recipientContentPublicKeyFingerprint } : {}),
+                recipientContentPublicKeyFingerprint: entry.recipientContentPublicKeyFingerprint ?? null,
             })),
         });
     }

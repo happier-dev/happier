@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { TeamCredentialRouteV1Schema } from '../../teams/credentials/deliveryV1.js';
 import { AccountPqEnrollmentFactsV1Schema } from '../../crypto/accountPqEnrollment.js';
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/encryptionMode.js';
 import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
 import { PrivateLabelReadV1Schema } from '../../crypto/privateLabelSchemaV1.js';
 import { PrincipalRefV1Schema, TeamPrincipalRefV1Schema, GroupPrincipalRefV1Schema } from '../../teams/principal.js';
@@ -202,11 +203,26 @@ export const PrepareInitialSessionGrantRecipientRequestV1Schema = lazyZodSchema(
   recipientAccountId: PrepareSessionGrantRecipientRequestV1Schema.shape.recipientAccountId,
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
 }));
-export const PrepareSessionGrantRecipientResponseV1Schema = lazyZodSchema(() => z.strictObject({
-  recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
-  recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
-  pqEnrollment: AccountPqCurrentBindingProofSchema,
-}));
+export const PrepareSessionGrantRecipientResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('other'),
+    recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
+    recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
+    pqEnrollment: AccountPqCurrentBindingProofSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('legacy'),
+    recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
+    recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
+    contentPublicKey: z.string().check(z.minLength(1)),
+    contentPublicKeySig: z.string().check(z.minLength(1)),
+  }),
+  z.strictObject({
+    kind: z.literal('unavailable'),
+    recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
+    reason: AccountRecipientEnvelopeUnavailableReasonSchema,
+  }),
+]));
 export type PrepareSessionGrantRecipientResponseV1 = z.infer<typeof PrepareSessionGrantRecipientResponseV1Schema>;
 
 /**

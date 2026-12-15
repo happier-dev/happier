@@ -21,7 +21,7 @@ import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creat
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { decodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type {
     ServerAccountRequestAuthority,
@@ -773,13 +773,12 @@ it.each([{ accountMode: 'plain', recipientReady: false }, { accountMode: 'e2ee',
         randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
         request: async (path, init) => {
             calls.push(path);
-            if (path === '/v1/user/recipient') return Response.json({ user: { id: 'recipient', firstName: 'Recipient', lastName: null,
-                avatar: null, username: 'recipient', bio: null, badges: [], status: 'none',
-                publicKey: recipientReady ? [...signing.publicKey].map(value => value.toString(16).padStart(2, '0')).join('') : null,
-                contentPublicKey: recipientReady ? encodeBytes(recipient.publicKey) : null,
-                contentPublicKeySig: recipientReady ? encodeBytes(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
-                    contentPublicKey: recipient.publicKey })) : null,
-                recipientEnvelopeReadiness: recipientReady ? { status: 'available' } : { status: 'unavailable', reason: 'encryption_setup_required' } } });
+            if (path === '/v2/sessions/access-grants/prepare-initial-recipient') return Response.json(recipientReady ? {
+                kind: 'legacy', recipientAccountId: 'recipient', recipientEd25519Pk: encodeBase64(signing.publicKey, 'base64url'),
+                contentPublicKey: encodeBytes(recipient.publicKey),
+                contentPublicKeySig: encodeBytes(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
+                    contentPublicKey: recipient.publicKey })),
+            } : { kind: 'unavailable', recipientAccountId: 'recipient', reason: 'encryption_setup_required' });
             const body = JSON.parse(String(init.body)); posted = body;
             if (recipientReady) {
                 const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.initialAccess.grants[0].accountEnvelopeInput.encryptedDataKey, 'base64'),
@@ -794,5 +793,5 @@ it.each([{ accountMode: 'plain', recipientReady: false }, { accountMode: 'e2ee',
         },
     });
     expect(posted).toMatchObject({ initialAccess, primaryTeamId: 'team', organizationPlacement, teamCredentialBindings: [], manager: { sessionId: 'lead' } });
-    expect(calls).toEqual(accountMode === 'plain' ? ['/v1/sessions'] : ['/v1/user/recipient', '/v1/sessions']);
+    expect(calls).toEqual(accountMode === 'plain' ? ['/v1/sessions'] : ['/v2/sessions/access-grants/prepare-initial-recipient', '/v1/sessions']);
 });

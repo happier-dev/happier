@@ -427,17 +427,15 @@ describe('Session access exact Account transport', () => {
                 agentStateVersion: 1, agentState: null, share: null,
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v1/user/recipient') return new Response(JSON.stringify({ user: {
-                id: 'recipient', firstName: 'Recipient', lastName: null, avatar: null,
-                username: 'recipient', bio: null, badges: [], status: 'friend',
-                recipientEnvelopeReadiness: { status: 'available' },
-                publicKey: encodeHex(recipient.signing.publicKey),
+            if (path === '/v2/sessions/access-grants/list') return new Response(JSON.stringify({
+                kind: 'legacy', recipientAccountId: 'recipient',
+                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
                 contentPublicKey,
                 contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
                     accountSigningSecretKey: recipient.signing.secretKey,
                     contentPublicKey: recipient.content.publicKey,
                 }), 'base64'),
-            } }));
+            }));
             if (path === '/v2/sessions/access-grants/set') {
                 physicalBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
                 return new Response(JSON.stringify({
@@ -465,7 +463,7 @@ describe('Session access exact Account transport', () => {
 
         expect(env.request.mock.calls.map(([url]) => new URL(url).pathname)
             .filter(path => path === '/v2/sessions/same' || path.includes('access-grants') || path.startsWith('/v1/user/')))
-            .toEqual(['/v2/sessions/same', '/v1/user/recipient', '/v2/sessions/access-grants/set']);
+            .toEqual(['/v2/sessions/same', '/v2/sessions/access-grants/list', '/v2/sessions/access-grants/set']);
         expect(logicalGrant).not.toHaveProperty('accountEnvelopeInput');
         const encryptedDataKey = (
             physicalBody as {
@@ -479,7 +477,7 @@ describe('Session access exact Account transport', () => {
         })).toEqual(sessionDataKey);
     });
 
-    it.each(['valid', 'rotated', 'missing', 'wrong locator'] as const)('prepares an exact protected Session share with %s proof', async (proof) => {
+    it.each(['valid', 'rotated', 'missing', 'wrong locator', 'rotated recipient and legacy owner'] as const)('prepares an exact Session share with %s proof', async (proof) => {
         const homeId = `srv_${crypto.randomUUID()}`;
         const contentRoot = new Uint8Array(32).fill(13);
         const env = await setup({ accountEncryption: 'e2ee', homeId, contentRoot });
@@ -493,13 +491,18 @@ describe('Session access exact Account transport', () => {
             await import('@happier-dev/protocol/auth/accountRecoveryRotation');
         const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
         const dataKey = new Uint8Array(32).fill(11);
-        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+        const legacyOwner = proof === 'rotated recipient and legacy owner';
+        const ownerEnvelope = legacyOwner ? sealEncryptedDataKeyEnvelopeV1({
+            suite: 'legacy', purpose: 'session', recipientPublicKey: MANAGER_CONTENT_KEYS.publicKey,
+            dataKey, randomBytes: tweetnacl.randomBytes,
+        }) : sealEncryptedDataKeyEnvelopeV1({
             suite: 'self', purpose: 'session', contentRoot, dataKey, randomBytes: tweetnacl.randomBytes,
         });
         const signing = tweetnacl.sign.keyPair();
         const mlDsaSeed = new Uint8Array(32).fill(16);
         const initialRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(14));
-        const rotatedRecipient = proof === 'rotated' ? await createXWingDraft11Recipient(new Uint8Array(32).fill(17)) : null;
+        const rotatedRecipient = proof === 'rotated' || legacyOwner
+            ? await createXWingDraft11Recipient(new Uint8Array(32).fill(17)) : null;
         const rotatedMlDsaSeed = new Uint8Array(32).fill(20);
         const binding = {
             v: 1 as const, homeId, accountId: 'recipient',
@@ -545,6 +548,7 @@ describe('Session access exact Account transport', () => {
                     sessionId: 'same', recipientAccountId: 'recipient', prepareRecipientEnvelope: true,
                 });
                 return Response.json(proof === 'missing' ? {} : {
+                    kind: 'other',
                     recipientAccountId: 'recipient',
                     recipientEd25519Pk: proof === 'wrong locator'
                         ? encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') : binding.ed25519Pk,
@@ -609,16 +613,14 @@ describe('Session access exact Account transport', () => {
                 ownerMetadata: env.ownerMetadata, agentStateVersion: 1, agentState: null, share: null,
             } });
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v1/user/recipient') return Response.json({ user: {
-                id: 'recipient', firstName: 'Recipient', lastName: null, avatar: null,
-                username: 'recipient', bio: null, badges: [], status: 'friend',
-                recipientEnvelopeReadiness: { status: 'available' },
-                publicKey: encodeHex(recipient.signing.publicKey),
+            if (path === '/v2/sessions/access-grants/list') return Response.json({
+                kind: 'legacy', recipientAccountId: 'recipient',
+                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
                 contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
                 contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
                     accountSigningSecretKey: recipient.signing.secretKey, contentPublicKey: recipient.content.publicKey,
                 }), 'base64'),
-            } });
+            });
             if (path === '/v2/sessions/access-grants/set') {
                 physicalBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
                 return Response.json({ changed: true, grant: {
@@ -675,17 +677,15 @@ describe('Session access exact Account transport', () => {
                 agentStateVersion: 1, agentState: null, share: null,
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v1/user/recipient') return new Response(JSON.stringify({ user: {
-                id: 'recipient', firstName: 'Recipient', lastName: null, avatar: null,
-                username: 'recipient', bio: null, badges: [], status: 'friend',
-                recipientEnvelopeReadiness: { status: 'available' },
-                publicKey: encodeHex(recipient.signing.publicKey),
+            if (path === '/v2/sessions/access-grants/list') return new Response(JSON.stringify({
+                kind: 'legacy', recipientAccountId: 'recipient',
+                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
                 contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
                 contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
                     accountSigningSecretKey: recipient.signing.secretKey,
                     contentPublicKey: recipient.content.publicKey,
                 }), 'base64'),
-            } }));
+            }));
             if (path === '/v2/sessions/access-grants/set') {
                 mutationCalls += 1;
                 return new Response('{}');
@@ -797,17 +797,15 @@ describe('Session access exact Account transport', () => {
                 } }));
             }
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v1/user/recipient') return new Response(JSON.stringify({ user: {
-                id: 'recipient', firstName: 'Recipient', lastName: null, avatar: null,
-                username: 'recipient', bio: null, badges: [], status: 'friend',
-                recipientEnvelopeReadiness: { status: 'available' },
-                publicKey: encodeHex(recipient.signing.publicKey),
+            if (path === '/v2/sessions/access-grants/list') return new Response(JSON.stringify({
+                kind: 'legacy', recipientAccountId: 'recipient',
+                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
                 contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
                 contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
                     accountSigningSecretKey: recipient.signing.secretKey,
                     contentPublicKey: recipient.content.publicKey,
                 }), 'base64'),
-            } }));
+            }));
             if (path === '/v2/sessions/access-grants/set') {
                 mutationCalls += 1;
                 return new Response('{}');
@@ -830,6 +828,7 @@ describe('Session access exact Account transport', () => {
     it('rechecks Account encryption after sealing and before starting the grant mutation', async () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { Encryption } = await import('@/sync/encryption/encryption');
+        const secureRandom = await import('@/platform/cryptoRandom');
         const directShare = await import('@/sync/encryption/directShareEncryption');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encodeHex } = await import('@/encryption/hex');
@@ -846,16 +845,18 @@ describe('Session access exact Account transport', () => {
             managerEncryption = await originalCreate(params);
             return managerEncryption;
         });
-        const originalSeal = directShare.encryptDataKeyForRecipientV0;
-        vi.spyOn(directShare, 'encryptDataKeyForRecipientV0').mockImplementation((dataKey, publicKey) => {
-            const envelope = originalSeal(dataKey, publicKey);
-            queueMicrotask(() => {
-                const encryption = managerEncryption;
-                if (!encryption) return;
+        const originalRandomBytes = secureRandom.getRandomBytes;
+        let servedRecipientBinding = false;
+        let sealedWithPreparedBinding = false;
+        vi.spyOn(secureRandom, 'getRandomBytes').mockImplementation(length => {
+            const bytes = originalRandomBytes(length);
+            const encryption = managerEncryption;
+            if (servedRecipientBinding && !sealedWithPreparedBinding && encryption) {
+                sealedWithPreparedBinding = true;
                 const captured = encryption.getCurrentEncryptionGenerationScope({ serverId: env.target.id });
                 encryption.configureNativeCryptoWorker({ scope: { ...captured, generation: captured.generation + 1 } });
-            });
-            return envelope;
+            }
+            return bytes;
         });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
 
@@ -870,17 +871,18 @@ describe('Session access exact Account transport', () => {
                 agentStateVersion: 1, agentState: null, share: null,
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v1/user/recipient') return new Response(JSON.stringify({ user: {
-                id: 'recipient', firstName: 'Recipient', lastName: null, avatar: null,
-                username: 'recipient', bio: null, badges: [], status: 'friend',
-                recipientEnvelopeReadiness: { status: 'available' },
-                publicKey: encodeHex(recipient.signing.publicKey),
-                contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
-                contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: recipient.signing.secretKey,
-                    contentPublicKey: recipient.content.publicKey,
-                }), 'base64'),
-            } }));
+            if (path === '/v2/sessions/access-grants/list') {
+                servedRecipientBinding = true;
+                return Response.json({
+                    kind: 'legacy', recipientAccountId: 'recipient',
+                    recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
+                    contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
+                    contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
+                        accountSigningSecretKey: recipient.signing.secretKey,
+                        contentPublicKey: recipient.content.publicKey,
+                    }), 'base64'),
+                });
+            }
             if (path === '/v2/sessions/access-grants/set') {
                 mutationCalls += 1;
                 return new Response('{}');
@@ -897,6 +899,7 @@ describe('Session access exact Account transport', () => {
             accessLevel: 'edit',
             canApprovePermissions: false,
         })).rejects.toMatchObject({ code: 'session_access_stale_scope' });
+        expect(sealedWithPreparedBinding).toBe(true);
         expect(mutationCalls).toBe(0);
     });
 
@@ -929,17 +932,15 @@ describe('Session access exact Account transport', () => {
                 agentStateVersion: 1, agentState: null, share: null,
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v1/user/recipient') return new Response(JSON.stringify({ user: {
-                id: 'recipient', firstName: 'Recipient', lastName: null, avatar: null,
-                username: 'recipient', bio: null, badges: [], status: 'friend',
-                recipientEnvelopeReadiness: { status: 'available' },
-                publicKey: encodeHex(recipient.signing.publicKey),
+            if (path === '/v2/sessions/access-grants/list') return new Response(JSON.stringify({
+                kind: 'legacy', recipientAccountId: 'recipient',
+                recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
                 contentPublicKey: encodeBase64(recipient.content.publicKey, 'base64'),
                 contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
                     accountSigningSecretKey: recipient.signing.secretKey,
                     contentPublicKey: recipient.content.publicKey,
                 }), 'base64'),
-            } }));
+            }));
             if (path === '/v2/sessions/access-grants/set') {
                 physicalBodies.push(JSON.parse(String(init?.body)));
                 if (retainedTupleState === 'valid') return new Response(JSON.stringify({ changed: true, grant }));
@@ -990,19 +991,26 @@ describe('Session access exact Account transport', () => {
     });
 
     it('trusts Plain, setup-pending, and inconsistent recipient readiness for an E2EE direct grant', async () => {
-        const env = await setup();
+        const env = await setup({ accountEncryption: 'e2ee' });
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const callerEnvelope = encryptDataKeyForRecipientV0(
+            new Uint8Array(32).fill(11),
+            encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
+        );
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const subject = { kind: 'account' as const, accountId: 'recipient' };
         const grant = { subject, accessLevel: 'view' as const, canApprovePermissions: false };
         const physicalBodies: unknown[] = [];
-        let recipientReadiness: unknown = { status: 'unavailable', reason: 'plain_account' };
+        let recipientReadiness: Readonly<{ status: string; reason?: string }> | undefined = { status: 'unavailable', reason: 'plain_account' };
         let recipientRequestFailure: string | null = null;
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption') {
                 return new Response(JSON.stringify({ mode: 'e2ee', updatedAt: 1 }));
             }
-            if (path === '/v2/sessions/access-grants/list') {
+            if (path === '/v2/sessions/access-grants/list'
+                && !JSON.parse(String(init?.body ?? '{}')).prepareRecipientEnvelope) {
                 return new Response(JSON.stringify({
                     visibility: 'complete',
                     owner: { kind: 'account', accountId: 'target-account', firstName: 'Owner', lastName: null, username: 'owner', avatarUrl: null },
@@ -1025,22 +1033,20 @@ describe('Session access exact Account transport', () => {
             if (path === '/v2/sessions/same%2Fid') {
                 return new Response(JSON.stringify({ session: {
                     id: 'same/id', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
-                    encryptionMode: 'e2ee', dataEncryptionKey: 'retained-owner-envelope',
+                    encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
                     metadataLayoutVersion: 1, metadataVersion: 1, metadata: env.sharedMetadata, ownerMetadata: env.ownerMetadata,
                     agentStateVersion: 1, agentState: null, share: null,
                 } }));
             }
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
-            if (path === '/v1/user/recipient') {
+            if (path === '/v2/sessions/access-grants/list') {
                 if (recipientRequestFailure) return Response.json({ error: recipientRequestFailure, statusCode: 503 }, { status: 503 });
-                return new Response(JSON.stringify({ user: {
-                    id: 'recipient', firstName: 'Recipient', lastName: null, avatar: null,
-                    username: 'recipient', bio: null, badges: [], status: 'friend',
-                    recipientEnvelopeReadiness: recipientReadiness,
-                    publicKey: '00'.repeat(32),
-                    contentPublicKey: 'BQ'.padEnd(44, '='),
-                    contentPublicKeySig: 'Bg'.padEnd(88, '='),
-                } }));
+                return Response.json(recipientReadiness?.status === 'available' ? {
+                    kind: 'legacy', recipientAccountId: 'recipient', recipientEd25519Pk: 'A'.repeat(43),
+                    contentPublicKey: 'BQ'.padEnd(44, '='), contentPublicKeySig: 'Bg'.padEnd(88, '='),
+                } : {
+                    kind: 'unavailable', recipientAccountId: 'recipient', reason: recipientReadiness?.reason,
+                });
             }
             if (path === '/v2/sessions/access-grants/set') {
                 physicalBodies.push(JSON.parse(String(init?.body)));
@@ -1073,8 +1079,8 @@ describe('Session access exact Account transport', () => {
         // Missing/malformed readiness, invalid advertised-ready binding and transport
         // failure must not turn into another successful pending grant.
         for (const [readiness, code] of [
-            [undefined, 'unsupported_action'],
-            [{ status: 'unavailable', reason: 'unknown' }, 'unsupported_action'],
+            [undefined, 'session_access_invalid_recipient_envelope'],
+            [{ status: 'unavailable', reason: 'unknown' }, 'session_access_invalid_recipient_envelope'],
             [{ status: 'available' }, 'session_access_invalid_recipient_envelope'],
         ] as const) {
             recipientReadiness = readiness;

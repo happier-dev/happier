@@ -210,8 +210,8 @@ export async function readClassicalRecipientForEnvelopeWriteInTx(
 export async function readClassicalRecipientsForEnvelopeWriteBatchInTx(
     tx: Tx,
     recipientAccountIds: readonly string[],
-): Promise<ReadonlyMap<string, AccountRecipientEnvelopeReadiness>> {
-    const result = new Map<string, AccountRecipientEnvelopeReadiness>();
+): Promise<ReadonlyMap<string, AccountRecipientEnvelopeReadiness & Readonly<{ signingPublicKey: string | null }>>> {
+    const result = new Map<string, AccountRecipientEnvelopeReadiness & Readonly<{ signingPublicKey: string | null }>>();
     const uniqueIds = [...new Set(recipientAccountIds)];
     if (uniqueIds.length === 0) return result;
     const filter = classicalRecipientEnvelopeWriteFilter();
@@ -221,7 +221,9 @@ export async function readClassicalRecipientsForEnvelopeWriteBatchInTx(
             select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
         });
         for (const recipient of recipients) {
-            result.set(recipient.id, deriveAccountRecipientEnvelopeReadinessFromRow(recipient));
+            result.set(recipient.id, {
+                ...deriveAccountRecipientEnvelopeReadinessFromRow(recipient), signingPublicKey: recipient.publicKey,
+            });
         }
     }
     return result;

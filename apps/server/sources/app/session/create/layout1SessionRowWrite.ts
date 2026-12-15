@@ -387,7 +387,6 @@ export async function insertLayout1SessionRowInTx(
         authentication: params.authentication,
         newborn: {
             validatedAudience: params.validatedInitialAccessAudience,
-            protectedOwnerEnvelope: writesSelfEnvelope || runnerBirth !== undefined || ownerRecipientFingerprint !== undefined,
             session: {
                 accountId: session.accountId,
                 primaryTeamId: session.primaryTeamId,
