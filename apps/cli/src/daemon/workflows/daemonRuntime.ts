@@ -36,6 +36,7 @@ import {
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { readInstallationIdentityIfExistsSync } from '../identity/store';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import {
@@ -530,6 +531,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 ...(requestApproval ? { requestApproval } : {}),
                 installedAccountId: params.accountId,
                 ...(params.machineOwnRuntime ? { machineOwnRuntime: true } : {}),
+                ...(input.serverIdentityId ? { homeServerIdentityId: input.serverIdentityId } : {}),
                 installedCredentials: params.credentials,
                 ...(savedSecretOperationContext ? { installedSavedSecretOperationContext: savedSecretOperationContext } : {}),
                 machineId: input.machineId,
@@ -859,6 +861,8 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   installedSavedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   /** The runtime runs on this Machine's own sign-in; otherwise "installed" is a claimed requester. */
   machineOwnRuntime?: boolean;
+  /** The Home this Machine is admitted to, for a claimed Run's execution identity. */
+  homeServerIdentityId?: string;
   machineId: string;
   serverId: string;
   isAcceptedAuthorizationCurrent: (params: Readonly<{
@@ -875,6 +879,8 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     { readMcpServersSettingsFromAccountSettings },
     { isMcpPluginItemIdV1 },
     { selectRequesterMcpEnvironment },
+    { createCliMcpServerStoreForOperation },
+    { selectHostRequesterExecutionIdentity },
   ] = await Promise.all([
     import('@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext'),
     import('@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool'),
@@ -884,6 +890,8 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     import('@/mcp/servers/readMcpServersSettingsFromAccountSettings'),
     import('@happier-dev/protocol/mcp/servers/settingsV1'),
     import('@/mcp/runtime/requesterMcpEnvironment'),
+    import('@/settings/mcp/mcpServerStore'),
+    import('@/daemon/agentIsolation/agentIsolationLaunchPolicy'),
   ]);
   const requester = readRequesterAccountActionContext(params.context.externalActionExecutionAuthorization);
   const externalRequesterAccountId = params.context.externalActionExecutionAuthorization?.binding.accountId
@@ -892,7 +900,14 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   const requiresRequesterContext = params.context.externalActionExecutionAuthorization !== undefined
     || params.context.externalActionCredential !== undefined
     || (externalRequesterAccountId !== undefined && externalRequesterAccountId !== params.installedAccountId);
-  if (requiresRequesterContext && !requester) {
+  // A stored signed Run keeps no private requester context. On a claimed runtime the claim already prepared
+  // that requester's custody (workflowMachineTransport.ts prepare); use it only for the same Account and Home.
+  const signed = params.context.externalActionExecutionAuthorization?.binding;
+  const claimCustody = params.machineOwnRuntime !== true ? params.installedSavedSecretOperationContext : undefined;
+  const signedClaim = !requester && signed !== undefined && claimCustody !== undefined
+    && signed.accountId === params.installedAccountId && signed.accountId === claimCustody.machineAdmission?.actorAccountId
+    && params.homeServerIdentityId !== undefined && signed.serverIdentityId === params.homeServerIdentityId;
+  if (requiresRequesterContext && !requester && !signedClaim) {
     throw createRequesterAccountContextRetiredError(false);
   }
   if (requester && !await requester.isCurrent()) {
@@ -926,6 +941,29 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   const environment = await selectRequesterMcpEnvironment({ machineEnvironment: process.env,
     requester: machineOwnWork ? null : { accountId: requester?.authorization.binding.accountId ?? params.installedAccountId,
       machineAdmission: operationContext.machineAdmission } });
+  // Load the catalog with the loader the Session path uses (prepareAdmittedSessionMcp.ts), unless already observed.
+  if (!operationContext.readSnapshot()?.mcpServerCatalog) {
+    await createCliMcpServerStoreForOperation({ operationContext, signal: params.signal }).readCatalogForOperation();
+    accountSettingsSnapshot = operationContext.readSnapshot() ?? accountSettingsSnapshot;
+  }
+  // A claimed Run executes as the admission its claim prepared, the same one that chose the environment above.
+  // A different admission in the step context, or none at all, identifies no one.
+  const installation = readInstallationIdentityIfExistsSync();
+  const claimed = operationContext.machineAdmission;
+  const sameAdmission = (other?: Readonly<{ actorAccountId: string; custodianAccountId: string }>) => !other
+    || other.actorAccountId === claimed?.actorAccountId && other.custodianAccountId === claimed.custodianAccountId;
+  const claimedRunSource = params.machineOwnRuntime !== true && !requester ? async () => {
+    if (!claimed || !params.homeServerIdentityId || !installation || !sameAdmission(params.context.machineAdmission)
+      || !sameAdmission(params.context.admittedHostWorkflowRequester)) {
+      return { kind: 'requester' as const, identity: { kind: 'unknown' as const, reason: 'requester_authority_unavailable' as const } };
+    }
+    const admission = { ...claimed, machineId: params.machineId, installationId: installation.installationId };
+    return { kind: 'requester' as const, identity: selectHostRequesterExecutionIdentity({
+      actionContext: { ...params.context, machineAdmission: admission,
+        ...(params.context.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: admission } : {}) },
+      hostHomeServerIdentityId: params.homeServerIdentityId,
+      hostExecutionTarget: { machineId: params.machineId, installationId: installation.installationId } }) };
+  } : undefined;
   const customContext = await resolveCustomHappierToolsContext({
     credentials: brokerCredentials,
     accountSettingsSnapshot,
@@ -933,6 +971,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     machineId: params.machineId,
     directory: params.directory,
     localWorkflow: !requiresRequesterContext,
+    ...(claimedRunSource ? { readExecutionSource: claimedRunSource } : {}),
     processEnv: environment.env,
     expansionEnv: environment.expansionEnv,
     signal: params.signal,

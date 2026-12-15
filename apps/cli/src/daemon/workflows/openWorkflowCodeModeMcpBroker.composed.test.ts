@@ -440,12 +440,18 @@ describe('openWorkflowCodeModeMcpBroker requester environment', () => {
     { run: 'the Machine custodian', accountId: 'owner', machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner' }, custodian: true },
     { run: 'a guest', accountId: 'guest', machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner' }, custodian: false },
     { run: 'a requester without a recorded admission', accountId: 'guest', machineAdmission: undefined, custodian: false },
+    // The step context names another admission than the one the claim prepared.
+    { run: 'a Run whose step admission disagrees with its claim', accountId: 'owner',
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner' }, custodian: false,
+      stepAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner' } },
     // A requester's runtime whose context lost its attribution and that holds no operation context.
     { run: 'a requester runtime with no attribution or operation context', accountId: 'guest', machineAdmission: undefined,
       custodian: false, bare: true },
   ] as Array<{ run: string; accountId: string; machineAdmission?: { actorAccountId: string; custodianAccountId: string };
-    custodian: boolean; bare?: boolean; own?: boolean }>)('gives a claimed workflow of $run only the Machine environment that person may read', async ({ accountId, machineAdmission, custodian, bare, own }) => {
+    custodian: boolean; bare?: boolean; own?: boolean; stepAdmission?: { actorAccountId: string; custodianAccountId: string } }>)('gives a claimed workflow of $run only the Machine environment that person may read', async ({ accountId, machineAdmission, custodian, bare, own, stepAdmission }) => {
     vi.stubEnv(MACHINE_ONLY, MACHINE_VALUE);
+    await withConfiguredDaemonTestHome({ prefix: 'workflow-mcp-claimed-env-' }, async () => {
+    const { installationId } = await readOrCreateInstallationIdentity();
     const directory = await mkdtemp(join(tmpdir(), 'workflow-mcp-claimed-'));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const { catalog, requests, childEnvironment } = await referencingCatalog(directory);
@@ -459,10 +465,14 @@ describe('openWorkflowCodeModeMcpBroker requester environment', () => {
     const handle = await openWorkflowCodeModeMcpBroker({ directory, signal: controller.signal,
       context: { surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: accountId,
         expectedAccountId: accountId, actionCaller: { kind: 'workflowRun', runId: 'wf-run-claimed-env',
-          authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } } },
+          authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } },
+        // A claimed host Run carries its own Machine admission (workflowActionContext.ts admittedHostWorkflowRequester).
+        ...(machineAdmission && !own ? (admission => ({ machineAdmission: admission, admittedHostWorkflowRequester: admission,
+          verifyMachineAdmissionCurrent: async () => true }))({ ...(stepAdmission ?? machineAdmission), machineId: 'machine-1', installationId,
+          role: custodian ? 'manage' as const : 'use' as const, encryptionMode: 'plain' as const }) : {}) },
       installedAccountId: accountId, installedCredentials: credentials,
       ...(bare ? {} : { installedSavedSecretOperationContext: operationContext }), ...(own ? { machineOwnRuntime: true } : {}),
-      machineId: 'machine-1', serverId: 'server-1', isAcceptedAuthorizationCurrent: async () => true })
+      homeServerIdentityId: 'srv-test', machineId: 'machine-1', serverId: 'server-1', isAcceptedAuthorizationCurrent: async () => true })
       .catch((error: unknown) => ({ refused: error }));
     if ('refused' in handle) {
       // A requester may be refused; what matters is that no definition read the Machine environment.
@@ -489,6 +499,7 @@ describe('openWorkflowCodeModeMcpBroker requester environment', () => {
       expect(requests).toEqual([]);
       expect(JSON.stringify([outcomes, ownEnv])).not.toContain(MACHINE_VALUE);
     }
+    });
   }, 60_000);
 
   // Today the broker refuses every signed requester before it expands, starts or connects anything

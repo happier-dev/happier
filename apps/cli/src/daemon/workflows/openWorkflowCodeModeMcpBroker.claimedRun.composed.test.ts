@@ -1,0 +1,121 @@
+import fastify from 'fastify';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { configuration } from '@/configuration';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { createWorkflowActionContextResolver } from './workflowActionContext';
+import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
+import { openWorkflowCodeModeMcpBroker } from './daemonRuntime';
+
+const cleanups: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()?.();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const MACHINE_ONLY = 'HAPPIER_TEST_MACHINE_ONLY';
+const MACHINE_VALUE = 'synthetic-machine-value-claimed';
+// Answers MCP and records the environment it was really started with.
+const CHILD = `const fs = require('node:fs');
+fs.writeFileSync(process.argv[2], JSON.stringify(process.env));
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === 'initialize' ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'child', version: '1' } }
+    : method === 'tools/list' ? { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }
+    : { content: [{ type: 'text', text: 'answered' }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+});`;
+
+// The Home's HTTP and the child process are the boundaries. The claim's own transport prepares the
+// requester, the Workflow resolver builds the step context and the broker admits it, as in production
+// (createDaemonMachineBootstrapRuntime.ts coordinateWorkflowRun, daemonRuntime.ts openCodeModeMcpBroker).
+it.each([
+  { run: 'the Machine owner', accountId: 'owner', role: 'manage', signed: false },
+  { run: 'the Machine owner with a signed authorization', accountId: 'owner', role: 'manage', signed: true },
+  // A Use guest's own work is not placed on the daemon unless isolation is off (unread here), so it refuses at custody.
+  { run: 'a guest', accountId: 'guest', role: 'use', signed: false, refusal: 'agent_launch_kind_unavailable' },
+  { run: 'a guest with a signed authorization', accountId: 'guest', role: 'use', signed: true, refusal: 'agent_launch_kind_unavailable' },
+  // The signed root names another Account than the Run that claimed it.
+  { run: 'a signed authorization for a different requester', accountId: 'owner', role: 'manage', signed: true,
+    signer: 'someone-else', refusal: 'requester_account_context_unavailable' },
+] as Array<{ run: string; accountId: string; role: 'manage' | 'use'; signed: boolean; signer?: string; refusal?: string }>)(
+  'opens a claimed Workflow’s MCP servers only for the Machine’s own Account ($run)', async ({ accountId, role, signed, signer, refusal }) => {
+  vi.stubEnv(MACHINE_ONLY, MACHINE_VALUE);
+  await withConfiguredDaemonTestHome({ prefix: 'workflow-mcp-claimed-run-' }, async ({ homeDir }) => {
+    const app = fastify();
+    const endpoint = 'http://workflow-mcp-claimed.test';
+    const restoreAxios = installAxiosFastifyAdapter({ app, origin: endpoint });
+    cleanups.push(async () => { restoreAxios(); await app.close(); });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    cleanups.push(() => channel.close());
+    const homeId = 'srv_workflow_claimed', machineId = 'workflow-claimed-machine', runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, settings: {} });
+    app.get('/v1/features', async () => features);
+    const childPath = join(homeDir, 'child.cjs'), receipt = join(homeDir, 'child.json');
+    await writeFile(childPath, CHILD);
+    const catalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [{ id: 'child', name: 'child', transport: 'stdio',
+      stdio: { command: process.execPath, args: [childPath, receipt] }, env: { COPIED: { t: 'literal', v: `\${${MACHINE_ONLY}}` } },
+      tools: { default: 'allow_all', overrides: {} }, createdAt: 1, updatedAt: 1 }],
+      bindings: [{ id: 'binding', serverId: 'child', enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] });
+    app.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
+      const url = new URL(resource instanceof Request ? resource.url : String(resource));
+      if (url.origin !== endpoint) throw new Error('Unexpected Home');
+      const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}` });
+      return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+    });
+    const { installationId } = await readOrCreateInstallationIdentity();
+    const serverId = configuration.activeServerId;
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const };
+    const attribution = { serverId, accountId, machineId, installationId };
+    const controller = new AbortController();
+    cleanups.push(() => controller.abort());
+    const transport = createWorkflowRunMachineTransport({ runId, credentials, requesterWorkAttributionV1: attribution,
+      isCurrent: async () => true, signal: controller.signal,
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner', machineId, installationId, role, encryptionMode: 'plain' },
+      boundary: { serverId, serverHttpBaseUrl: endpoint, happyHomeDir: homeDir, getObservedServerIdentityId: () => homeId },
+      transport: { machineId, invoke: async () => { throw new Error('No Machine Action is used'); } } });
+    cleanups.push(() => transport.dispose());
+    const outcome = await runWithServerHttpBaseUrl(endpoint, async () => {
+      const operationContext = await transport.resolveSavedSecretOperationContext();
+      if (!operationContext) throw new Error('The claim did not prepare its requester');
+      const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
+        accountId: signer ?? accountId, custodianAccountId: 'owner', serverIdentityId: homeId, machineId, installationId,
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', actionId: 'workflow.run.start',
+        requestId: 'signed-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, admittedMachineRole: role } });
+      // A stored Run keeps only the signed root: no Account material and no live readers.
+      const authorization = WorkflowAcceptedAuthorizationV1Schema.parse(JSON.parse(JSON.stringify({ principal: { kind: 'host' },
+        admittedPermissionCeiling: 'default', ...(signed ? { externalActionExecutionAuthorization } : {}) })));
+      const resolveContext = createWorkflowActionContextResolver(async () => ({ agentStartPolicySnapshot: {
+        policy: {}, workDepthLimit: 1, allowLists: {} } }) as never, attribution, transport.resolveActionRequesterContext);
+      const context = await resolveContext({ runId, authorization, workDepth: 0, workspace: { machineId, directory: homeDir }, signal: controller.signal });
+      const handle = await openWorkflowCodeModeMcpBroker({ directory: homeDir, signal: controller.signal, context,
+        installedAccountId: accountId, installedCredentials: credentials, installedSavedSecretOperationContext: operationContext,
+        homeServerIdentityId: homeId, machineId, serverId, isAcceptedAuthorizationCurrent: async () => true });
+      cleanups.push(() => handle.close());
+      return await handle.bridge.call({ source: 'child', toolName: 'echo', args: {} }, controller.signal);
+    }).catch((error: unknown) => ({ refused: error }));
+    if (!refusal) {
+      expect(outcome).toMatchObject({ ok: true });
+      expect(JSON.parse(await readFile(receipt, 'utf8'))).toMatchObject({ COPIED: MACHINE_VALUE, [MACHINE_ONLY]: MACHINE_VALUE });
+    } else {
+      // The refusal names the guest rule itself, not a missing catalog or a lost requester context.
+      expect(outcome).toMatchObject({ refused: refusal === 'agent_launch_kind_unavailable'
+        ? { code: 'agent_isolation_unavailable', details: { reason: refusal } } : { code: refusal } });
+      await expect(readFile(receipt)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(String((outcome as { refused?: unknown }).refused)).not.toContain(MACHINE_VALUE);
+    }
+  });
+}, 60_000);
