@@ -26,6 +26,7 @@ import {
     BUILT_IN_PET_IDS,
     resolveBuiltInPetPackage,
 } from '@/components/pets/builtIns/builtInPetRegistry';
+import { resolveDesktopPetOverlayPolicy } from '@/components/pets/desktop/policy/resolveDesktopPetOverlayPolicy';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
@@ -44,6 +45,7 @@ import { PetsAccountSettingsSection } from './petsSettingsScreen/PetsAccountSett
 import { PetsAnimationSettingsSection } from './petsSettingsScreen/PetsAnimationSettingsSection';
 import { PetsDesktopOverlaySettingsSection } from './petsSettingsScreen/PetsDesktopOverlaySettingsSection';
 import { PetsLocalLibrarySection } from './petsSettingsScreen/PetsLocalLibrarySection';
+import { PetsOverviewSection } from './petsSettingsScreen/PetsOverviewSection';
 import {
     buildImportPayload,
     isDetectedPet,
@@ -82,6 +84,16 @@ export function PetsSettingsScreen() {
     const companionEnabled = companionDecision?.state === 'enabled';
     const companionDisabledByServer = companionDecision?.state === 'disabled'
         && companionDecision.blockedBy === 'server';
+    const desktopOverlayPolicy = React.useMemo(() => resolveDesktopPetOverlayPolicy({
+        companionFeatureState: companionEnabled ? 'enabled' : 'disabled',
+        accountSettings: settings,
+        localSettings,
+    }), [companionEnabled, localSettings, settings]);
+    const effectivePetsEnabled = localSettings.petsEnabledOverride === 'enabled'
+        ? true
+        : localSettings.petsEnabledOverride === 'disabled'
+            ? false
+            : settings.petsEnabled;
     const syncEnabled = useFeatureEnabled('pets.sync');
     const [deviceOverrideOpen, setDeviceOverrideOpen] = React.useState(false);
     const [desktopOverlayOverrideOpen, setDesktopOverlayOverrideOpen] = React.useState(false);
@@ -165,6 +177,45 @@ export function PetsSettingsScreen() {
         for (const pet of importedAccountPets) byId.set(pet.accountPetId, pet);
         return Array.from(byId.values());
     }, [accountPetsById, importedAccountPets]);
+
+    const selectedPetName = React.useMemo(() => {
+        const source = selectedPetPackage.source;
+        if (source?.kind === 'builtIn') {
+            return resolveBuiltInPetPackage(source.petId).manifest.displayName;
+        }
+        if (source?.kind === 'accountPet') {
+            return accountPets.find((pet) => pet.accountPetId === source.accountPetId)?.manifest.displayName
+                ?? t('settingsPets.overviewNoPetSelected');
+        }
+        if (source?.kind === 'detectedCodexHome' || source?.kind === 'happierManagedLocal') {
+            return localPetSourcesBySourceKey[source.sourceKey]?.displayName
+                ?? localPetRows.find((pet) => pet.sourceKey === source.sourceKey)?.displayName
+                ?? source.sourceKey;
+        }
+
+        const selectedRef = settings.petsSelectedPetRef;
+        if (selectedRef.kind === 'builtIn') {
+            return resolveBuiltInPetPackage(selectedRef.petId).manifest.displayName;
+        }
+        if (selectedRef.kind === 'accountPet') {
+            return accountPets.find((pet) => pet.accountPetId === selectedRef.accountPetId)?.manifest.displayName
+                ?? t('settingsPets.overviewNoPetSelected');
+        }
+        const localOverride = localSettings.petsSelectedPetOverride;
+        if (localOverride.kind === 'happierManagedLocal' || localOverride.kind === 'detectedCodexHome') {
+            return localPetSourcesBySourceKey[localOverride.sourceKey]?.displayName
+                ?? localPetRows.find((pet) => pet.sourceKey === localOverride.sourceKey)?.displayName
+                ?? localOverride.sourceKey;
+        }
+        return t('settingsPets.overviewNoPetSelected');
+    }, [
+        accountPets,
+        localPetRows,
+        localPetSourcesBySourceKey,
+        localSettings.petsSelectedPetOverride,
+        selectedPetPackage.source,
+        settings.petsSelectedPetRef,
+    ]);
 
     const discoverPets = React.useCallback(async () => {
         if (codexDetectionState === 'loading') return;
@@ -337,6 +388,14 @@ export function PetsSettingsScreen() {
         }
     }, [applyLocalSettings, localSettings.petsSelectedPetOverride, targetMachineId, targetServerId]);
 
+    const handleOverviewPetsEnabledChange = React.useCallback((enabled: boolean) => {
+        applyLocalSettings({ petsEnabledOverride: enabled ? 'enabled' : 'disabled' });
+    }, [applyLocalSettings]);
+
+    const handleOverviewDesktopOverlayEnabledChange = React.useCallback((enabled: boolean) => {
+        applyLocalSettings({ desktopPetOverlayEnabledOverride: enabled ? 'enabled' : 'disabled' });
+    }, [applyLocalSettings]);
+
     const handleAnimationSpeedChange = React.useCallback((state: PetAnimationStateV1, speed: number) => {
         applyLocalSettings({
             petsAnimationSpeeds: {
@@ -417,6 +476,16 @@ export function PetsSettingsScreen() {
 
     return (
         <ItemList style={{ paddingTop: 0 }}>
+            <PetsOverviewSection
+                petName={selectedPetName}
+                petSource={selectedPetPackage.source}
+                petsEnabled={effectivePetsEnabled}
+                desktopOverlayEnabled={desktopOverlayPolicy.enabled}
+                showDesktopOverlayToggle={showDesktopOverlaySettings}
+                animationSpeeds={localSettings.petsAnimationSpeeds ?? PET_COMPANION_ANIMATION_SPEEDS_DEFAULT}
+                onPetsEnabledChange={handleOverviewPetsEnabledChange}
+                onDesktopOverlayEnabledChange={handleOverviewDesktopOverlayEnabledChange}
+            />
             <PetsAccountSettingsSection
                 companionSizeScale={localSettings.petsCompanionSizeScale}
                 deviceOverrideOpen={deviceOverrideOpen}

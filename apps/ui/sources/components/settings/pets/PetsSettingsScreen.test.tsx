@@ -414,6 +414,47 @@ describe('PetsSettingsScreen', () => {
         };
     });
 
+    it('shows the current pet overview with distinct in-app and desktop switches', async () => {
+        accountSettingsState.petsEnabled = true;
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-overview-pet-name')?.props.children).toBe('Blink');
+        expect(screen.findByTestId('settings-pets-overview-preview-sprite')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-overview-in-app-switch')?.props.value).toBe(true);
+        expect(screen.findByTestId('settings-pets-overview-desktop-switch')?.props.value).toBe(true);
+
+        invokeTestInstanceHandler(
+            screen.findByTestId('settings-pets-overview-in-app-switch'),
+            'onValueChange',
+            false,
+            'settings-pets-overview-in-app-switch',
+        );
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({ petsEnabledOverride: 'disabled' });
+
+        applyLocalSettingsSpy.mockClear();
+        invokeTestInstanceHandler(
+            screen.findByTestId('settings-pets-overview-desktop-switch'),
+            'onValueChange',
+            false,
+            'settings-pets-overview-desktop-switch',
+        );
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({ desktopPetOverlayEnabledOverride: 'disabled' });
+    });
+
+    it('shows hidden status and disables the desktop switch while pets are off', async () => {
+        accountSettingsState.petsEnabled = false;
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-overview-in-app-switch')?.props.value).toBe(false);
+        expect(screen.findByTestId('settings-pets-overview-desktop-switch')?.props.value).toBe(false);
+        expect(screen.findByTestId('settings-pets-overview-desktop-switch')?.props.disabled).toBe(true);
+        expect(findSettingsItemByTestId(screen, 'settings-pets-overview-desktop-toggle')?.props.subtitle).toBe(
+            'Show the companion first to enable the desktop overlay.',
+        );
+    });
+
     it('shows local-only pet controls when companion is enabled and sync is unavailable', async () => {
         featureState.companionEnabled = true;
         featureState.syncEnabled = false;
