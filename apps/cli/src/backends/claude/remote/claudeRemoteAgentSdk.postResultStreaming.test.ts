@@ -180,6 +180,61 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
             .toEqual([[expect.objectContaining({ kind: 'rejected_before_effect' })]]);
     });
 
+    it('closes the SDK query and settles Pending while prompt preparation is stalled', async () => {
+        type RunnerOptions = Parameters<typeof claudeRemoteAgentSdk>[0];
+        const controller = new AbortController();
+        const preparing = createDeferred<AbortSignal>();
+        const releasePreparation = createDeferred<void>();
+        const nativeStreamEnded = createDeferred<void>();
+        const transportFailure = vi.fn<NonNullable<RunnerOptions['onPromptTransportFailure']>>();
+        const close = vi.fn();
+        const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+                await input.next();
+                await nativeStreamEnded.promise;
+            },
+            close,
+        })) as unknown as CreateQuery;
+        let reads = 0;
+        const runner = claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            signal: controller.signal,
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async () => {
+                if (reads++ === 0) return { message: 'initial', mode: makeMode() };
+                const prompt = {
+                    message: 'input with slow preparation', mode: makeMode(),
+                    pendingProviderAction: 'steer' as const, userMessageLocalIds: ['preparing'],
+                };
+                return {
+                    ...prompt,
+                    prepareForProvider: async (signal: AbortSignal) => {
+                        preparing.resolve(signal);
+                        await releasePreparation.promise;
+                        return prompt;
+                    },
+                };
+            },
+            onReady() {}, onSessionFound() {}, onMessage() {}, onPromptTransportFailure: transportFailure, createQuery,
+        });
+        try {
+            const preparationSignal = await preparing.promise;
+            controller.abort();
+            nativeStreamEnded.resolve();
+            expect(preparationSignal.aborted).toBe(true);
+            await vi.waitFor(() => expect(close).toHaveBeenCalled());
+            await runner;
+            expect(transportFailure.mock.calls.filter(([failure]) => failure.userMessageLocalIds.includes('preparing')))
+                .toEqual([[expect.objectContaining({ kind: 'rejected_before_effect' })]]);
+        } finally {
+            controller.abort();
+            nativeStreamEnded.resolve();
+            releasePreparation.resolve();
+            await runner;
+        }
+    });
+
     it.each(['/checkpoints', '/rewind'])('keeps the provider turn active while handling %s as an explicit action', async (command) => {
         const lifecycle = createSessionTurnLifecycle({ sessionId: 'active-local-command', enqueueSessionTurn: async () => {} });
         const commandHandled = createDeferred<void>();

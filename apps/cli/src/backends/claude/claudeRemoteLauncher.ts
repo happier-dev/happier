@@ -1599,16 +1599,19 @@ export async function claudeRemoteLauncher(
 
                 const resolveQueuedPromptForProvider = async (
                     batch: MessageBatch<EnhancedMode, string>,
+                    signal?: AbortSignal,
                 ): Promise<string> => {
                     // Complete acceptance-triggered metadata settlement before reading the next
                     // seed snapshot, then bind this exact prompt even when it carries no seed.
                     await replaySeedRetirement.drain();
+                    signal?.throwIfAborted();
                     const resolution = await resolveClaudeQueuedPromptForDispatch({
                         sessionClient: session.client,
                         sessionDirectory: session.path,
                         batch,
                         didBootstrap: didReplaySeedBootstrap,
                     });
+                    signal?.throwIfAborted();
                     didReplaySeedBootstrap = resolution.didBootstrap;
                     replaySeedRetirement.register(
                         readSinglePendingDeliveryLocalId(batch.userMessageLocalIds),
@@ -1770,7 +1773,8 @@ export async function claudeRemoteLauncher(
                         if (!msg) return null;
                         if (fromPending) pending = null;
 
-                        const prepareForProvider = async () => {
+                        const prepareForProvider = async (signal?: AbortSignal) => {
+                            signal?.throwIfAborted();
                             // Check if mode has changed
                             const hashChanged = mode !== null
                                 && hashClaudeEnhancedModeForLaunch(msg.mode) !== hashClaudeEnhancedModeForLaunch(mode);
@@ -1795,7 +1799,8 @@ export async function claudeRemoteLauncher(
                             unifiedTerminalLaunchOptionsHash = nextUnifiedTerminalLaunchOptionsHash;
                             const startsAtSdkSubmission = selection && msg.pendingProviderAction !== 'steer';
                             if (!startsAtSdkSubmission) permissionHandler.admitPromptPermissionMode(nextMode.permissionMode);
-                            const providerMessage = await resolveQueuedPromptForProvider(msg);
+                            const providerMessage = await resolveQueuedPromptForProvider(msg, signal);
+                            signal?.throwIfAborted();
                             if (!startsAtSdkSubmission) {
                                 if (msg.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(nextMode)) {
                                     await beginPromptTurn();

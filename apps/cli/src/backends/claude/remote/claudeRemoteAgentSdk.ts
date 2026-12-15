@@ -1641,8 +1641,9 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         if (abortSignal.aborted) return;
 
                         const next = selected.prepareForProvider
-                            ? await selected.prepareForProvider()
+                            ? await Promise.race([selected.prepareForProvider(abortSignal), inputAborted])
                             : selected;
+                        if (next === ABORTED || abortSignal.aborted) return;
                         promptSettlements.replaceUnsubmitted(selected, next);
                         if (!next) {
                             endProviderInput();
