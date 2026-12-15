@@ -25,6 +25,7 @@ import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { fetchWorkspaceCommitRef, requireWorkspaceCommitRepository, resolveWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
+import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, selectScmRequesterCustody } from '@/scm/accountScope';
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
@@ -58,6 +59,7 @@ export type DeploymentSourceIntentForHost = Readonly<{
     sourceIntent: DeploymentSourceIntentV1;
     workspace?: WorkspaceRefV1;
     sourceRepository?: ProjectSourceRepositorySelectorV1;
+    withRepositoryCredentials?<T>(effect: () => T): T;
     folderExport?: Awaited<ReturnType<typeof captureDeploymentFolderSourceForHost>>['captured'];
     assertSourceCurrent(): Promise<void>;
 }>;
@@ -149,6 +151,15 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     if (publishedGitProviders && !repository) return refuse('repository_required');
     const needsWorkspace = folder !== undefined || repository && (publishedGitProviders !== undefined || request.requireWorkspace !== false);
     if (needsWorkspace) await requireWorkspaceRequester(request.context, host.resolveRequesterIdentity);
+    const custody = repository ? selectScmRequesterCustody({ machineAdmission: request.context.machineAdmission,
+        callerInputAuthorization: readHostReviewedChildOriginalAuthorizationV1(request.context)
+            ?? request.context.externalActionExecutionAuthorization }, true) : undefined;
+    const withRepositoryCredentials = custody?.kind === 'another_account' ? <T>(effect: () => T): T =>
+        readScmRequesterCredentials() === undefined ? runWithAdmittedScmRequesterCredentials(null, effect) : effect() : undefined;
+    const fetchRepositoryCommit = (input: Parameters<typeof fetchWorkspaceCommitRef>[0]) => {
+        const fetch = () => fetchWorkspaceCommitRef(input);
+        return withRepositoryCredentials ? withRepositoryCredentials(fetch) : fetch();
+    };
     const sourceId = intent?.kind === 'repository' ? intent.projectSourceId : environment.environment.projectSourceId;
     let sourceRevision = intent?.kind === 'repository' ? intent.sourceRevision : undefined;
     let sourceRepository: ProjectSourceRepositorySelectorV1 | undefined;
@@ -282,7 +293,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                         const cloneUrl = sourceRepository.protocol === 'ssh'
                             ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
                         if (!cloneUrl) return refuse('deployment_source_unavailable');
-                        await fetchWorkspaceCommitRef({ sourcePath: checkout.rootPath, cloneUrl,
+                        await fetchRepositoryCommit({ sourcePath: checkout.rootPath, cloneUrl,
                             ref: definition.ref.startsWith('refs/') ? definition.ref : `refs/heads/${definition.ref}`,
                             expectedCommitSha: resolvedSha, signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
                         sha = resolvedSha;
@@ -318,7 +329,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                 ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
             if (!cloneUrl) return refuse('deployment_source_unavailable');
             try {
-                await fetchWorkspaceCommitRef({ sourcePath: checkoutMissingCommit.rootPath, cloneUrl,
+                await fetchRepositoryCommit({ sourcePath: checkoutMissingCommit.rootPath, cloneUrl,
                     ref: request.sha, expectedCommitSha: request.sha, signal });
                 workspace = checkoutMissingCommit;
             } catch (error) {
@@ -371,7 +382,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                 if (!ancestry.success && ancestry.exitCode !== 1) {
                     const cloneUrl = sourceRepository!.protocol === 'ssh' ? sourceRepository!.repository.sshUrl : sourceRepository!.repository.cloneUrl;
                     if (!cloneUrl) return refuse('deployment_source_unavailable');
-                    await fetchWorkspaceCommitRef({ sourcePath: workspace!.rootPath, cloneUrl,
+                    await fetchRepositoryCommit({ sourcePath: workspace!.rootPath, cloneUrl,
                         ref: branch,
                         expectedCommitSha: publishedSha, signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
                     ancestry = await compare();
@@ -387,5 +398,6 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         await assertAuthority();
     };
     return { sourceIntent: intent, ...(workspace ? { workspace } : {}), ...(sourceRepository ? { sourceRepository } : {}),
+        ...(withRepositoryCredentials ? { withRepositoryCredentials } : {}),
         ...(folderExport ? { folderExport } : {}), assertSourceCurrent };
 }

@@ -17,7 +17,7 @@ import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openPro
 import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { createPlainProjectAccountRefRow } from '@/workspaces/projectAccountRows.testkit';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
-import { createDeploymentSourceMaterializationPort } from './targets/ownServer/exactCommitRelease';
+import { createDeploymentSourceMaterializationPort, selectDeploymentSourceMaterializationForHost } from './targets/ownServer/exactCommitRelease';
 import { createDeploymentGitRegistry } from './targets/ownServer/exactCommitRelease.testkit';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -25,11 +25,13 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { GIT_PLUGIN } from '../../../../packages/plugins/scm-git/src/manifest';
+import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
+import { createHostScmCommandRunner, runWithRequesterScmCommandRunner, type ScmCommandRunner } from '@/scm/runtime';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -676,4 +678,101 @@ it("exports an admitted own-server repository commit without agentIsolation when
         expect(materialized.manifestFingerprint).toBeTruthy();
         expect(await readFile(join(materialized.rootPath, "index.html"), "utf8")).toBe("reviewed");
     });
+});
+
+it.each(['branch acquisition', 'pull request materialization'] as const)('does not use the Machine owner’s Git sign-in for a member’s %s', async mode => {
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+    onTestFinished(() => runtime.dispose());
+    const ownerAuthorization = 'Basic machine-owner-fixture';
+    const forge = await startGitSmartHttpFixture({ authorization: ownerAuthorization });
+    onTestFinished(() => forge.close());
+    const cloneUrl = 'https://deploy-test.invalid/example/app.git';
+    const gitRunner = createHostScmCommandRunner({ isCurrent: () => true });
+    const fetches: Array<{ succeeded: boolean; diagnostic: string }> = [];
+    const runGit: ScmCommandRunner = async command => {
+        // The fixture replaces a real HTTPS remote with loopback HTTP at the process boundary.
+        // Keep the composed runtime's credential configuration intact for both callers.
+        const result = await gitRunner({ ...command, env: { ...command.env, GIT_CONFIG_GLOBAL: devNull,
+            GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'http:file' } });
+        if (command.args[0] === 'fetch') fetches.push({ succeeded: result.success, diagnostic: result.stderr });
+        return result;
+    };
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.content.definition = { kind: 'repository', ref: forge.branch };
+    const sourceId = environment.environment.projectSourceId;
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({
+        ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'App', audience: [],
+            createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
+                displayName: 'GitHub', baseUrl: 'https://deploy-test.invalid' }, repository: { nameWithOwner: 'example/app', cloneUrl } } },
+    }) });
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: forge.sourceRepositoryPath, encoding: 'utf8' }).trim();
+    const pullRequest = mode === 'pull request materialization';
+    if (pullRequest) {
+        execFileSync('git', ['update-ref', 'refs/pull/42/head', sha], { cwd: forge.bareRepositoryPath });
+        const repository = { kind: 'github' as const, deployment: 'https://deploy-test.invalid', repository: 'example/app' };
+        environment.content.definition = { kind: 'repository', ref: sha };
+        environment.content.previewProvenance = { v: 1, templateEnvironmentId: 'template', runtimeTargetLinkId: 'runtime',
+            repository, headRepository: repository, pullRequestId: '123', pullRequestNumber: 42,
+            author: { id: '123', login: 'author' } };
+    }
+    const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',
+        readAgentIsolation: () => ({ enabled: false, workspaceRoots: [], status: { kind: 'disabled' } }),
+        resolveHostIdentity: async () => ({ machineId: 'controller', installationId: 'installation', custodianAccountId: 'owner' }) });
+    const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+        machineId: 'controller', async assertAuthority() {}, async resolveRepositoryRef() { return sha; },
+        async resolveRequesterIdentity(context: import('@happier-dev/protocol').ActionExecutorContext) {
+            const requester = await identityOwner.resolveActionRequester!(context);
+            try { return { ...requester.identity, canExecuteWorkspaceOnDaemon: requester.canExecuteWorkspaceOnDaemon }; }
+            finally { await requester.dispose(); }
+        } };
+    const read = async (actorAccountId: string) => {
+        withdrawActiveProjectAccountRowsSnapshot();
+        const checkout = join(forge.rootDirectory, actorAccountId);
+        await mkdir(checkout);
+        const git = (args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' });
+        git(['init', '--quiet']);
+        git(['remote', 'add', 'origin', cloneUrl]);
+        git(['config', 'url.' + forge.url + '.insteadOf', cloneUrl]);
+        git(['config', 'http.proxy', '']);
+        git(['config', 'http.extraHeader', 'Authorization: ' + ownerAuthorization]);
+        mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'workspace', serverId: 'home',
+            machineId: 'controller', rootPath: checkout, createdAtMs: 1, source: { sourceId, revision: 1 } })]);
+        return runWithRequesterScmCommandRunner(runGit, async () => {
+            const captured = await readDeploymentSourceIntentForHost({ host, request: { environment, actionId: 'deployments.deploy',
+                context: { authority: 'present_user', machineAdmission: { actorAccountId, custodianAccountId: 'owner',
+                    machineId: 'controller', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+                    verifyMachineAdmissionCurrent: async () => true } } });
+            if (pullRequest) {
+                expect(captured.sourceIntent).toMatchObject({ kind: 'repository', sha, pullRequestHead: { number: 42 } });
+                const deploymentRoot = join(forge.rootDirectory, `deployment-${actorAccountId}`);
+                await mkdir(deploymentRoot);
+                const request = { environmentId: environment.environment.id, deploymentId: actorAccountId };
+                const port = createDeploymentSourceMaterializationPort({
+                    async admit() {
+                        return { ...request, environmentInstanceId: 'instance', machineId: 'controller',
+                            installationId: 'installation', deploymentRoot, artifactDirectory: join(forge.rootDirectory, 'artifacts'),
+                            ...selectDeploymentSourceMaterializationForHost(captured), assertCurrent: captured.assertSourceCurrent };
+                    },
+                });
+                const materialized = await port.materialize(request);
+                try {
+                    expect(await readFile(join(materialized.rootPath, 'sentinel.txt'), 'utf8')).toBe('selected branch\n');
+                } finally {
+                    await materialized.abort();
+                }
+            }
+            return captured;
+        });
+    };
+
+    const owner = await read('owner').catch(error => {
+        throw new Error(JSON.stringify({ fetches, requests: forge.requests }), { cause: error });
+    });
+    expect(owner).toMatchObject({ sourceIntent: { kind: 'repository', sha } });
+    const successfulOwnerRequests = forge.requests.filter(request => request.status === 200).length;
+    expect(successfulOwnerRequests).toBeGreaterThan(0);
+    await expect(read('member')).rejects.toMatchObject({ code: 'deployment_source_unavailable' });
+    expect(forge.requests.some(request => request.status === 401)).toBe(true);
+    expect(forge.requests.filter(request => request.status === 200)).toHaveLength(successfulOwnerRequests);
 });

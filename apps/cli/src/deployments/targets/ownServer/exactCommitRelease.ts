@@ -157,7 +157,8 @@ export type DeploymentSourceAdmissionForHost = Readonly<{
 }> & DeploymentSourceMaterializationForHost;
 type DeploymentSourceMaterializationForHost =
     Readonly<{ sourcePath: string; commitSha: string; definition?: never; folderExport?: never; repositoryOnly?: never;
-        pullRequestHead?: Readonly<{ number: number }>; repository?: ProjectSourceRepositorySelectorV1 }>
+        pullRequestHead?: Readonly<{ number: number }>; repository?: ProjectSourceRepositorySelectorV1;
+        withRepositoryCredentials?: DeploymentSourceIntentForHost['withRepositoryCredentials'] }>
     | Readonly<{ definition: StoredComposeDefinition; sourcePath?: never; commitSha?: never; repositoryOnly?: never;
         folderExport?: never; pullRequestHead?: never; repository?: never }>
     | Readonly<{ folderExport: NonNullable<DeploymentSourceIntentForHost['folderExport']>; repositoryOnly?: never;
@@ -166,11 +167,12 @@ type DeploymentSourceMaterializationForHost =
         folderExport?: never; pullRequestHead?: never; repository?: never }>;
 
 export function selectDeploymentSourceMaterializationForHost(captured: DeploymentSourceIntentForHost): DeploymentSourceMaterializationForHost {
-    const { sourceIntent: intent, workspace, sourceRepository, folderExport } = captured;
+    const { sourceIntent: intent, workspace, sourceRepository, folderExport, withRepositoryCredentials } = captured;
     if (intent.kind === 'stored') return { definition: intent };
     if (intent.kind === 'folder' && folderExport) return { folderExport };
     if (intent.kind === 'repository' && workspace) return { sourcePath: workspace.rootPath, commitSha: intent.sha,
-        ...(intent.pullRequestHead ? { pullRequestHead: intent.pullRequestHead, repository: sourceRepository } : {}) };
+        ...(intent.pullRequestHead ? { pullRequestHead: intent.pullRequestHead, repository: sourceRepository,
+            ...(withRepositoryCredentials ? { withRepositoryCredentials } : {}) } : {}) };
     throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'deployment_source_unavailable' });
 }
 
@@ -261,9 +263,10 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                         if (!Number.isSafeInteger(number) || number <= 0 || !cloneUrl) {
                             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Base repository source is unavailable' });
                         }
-                        await runAdmittedScm(() => fetchWorkspaceCommitRef({ sourcePath: admitted.sourcePath, cloneUrl,
+                        const fetch = () => runAdmittedScm(() => fetchWorkspaceCommitRef({ sourcePath: admitted.sourcePath, cloneUrl,
                             ref: `refs/pull/${number}/head`, expectedCommitSha: admitted.commitSha,
-                            registry: input.registry, signal: options?.signal }))
+                            registry: input.registry, signal: options?.signal }));
+                        await (admitted.withRepositoryCredentials ? admitted.withRepositoryCredentials(fetch) : fetch())
                             .catch(error => rethrowDeploymentSourceAcquisitionFailure(error, 'pullRequestHead'));
                         await assertCurrent();
                     }

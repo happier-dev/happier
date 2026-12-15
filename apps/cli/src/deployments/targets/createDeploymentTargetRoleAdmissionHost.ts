@@ -24,7 +24,7 @@ import { readDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { readDeploymentReceiptForHost } from '../readReceiptForHost';
 import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
 import type { DeploymentTargetRoleAdmissionForHost } from './admitDeploymentTargetRoleForHost';
-import type { AdmittedDeploymentSourceV1 } from './ownServer/exactCommitRelease';
+import { selectDeploymentSourceMaterializationForHost, type AdmittedDeploymentSourceV1 } from './ownServer/exactCommitRelease';
 import { resolveOwnServerDeploymentIdentityForHost } from './ownServer/paths';
 import { readDeploymentSourceIntentForHost } from '../readDeploymentSourceIntentForHost';
 import { configuration } from '@/configuration';
@@ -390,9 +390,6 @@ export function createDeploymentTargetRoleSourceAdmissionForHost(admission: Depl
             deploymentId: receipt.deployment.id, machineId: controller.machineId, installationId: controller.installationId,
             deploymentRoot: identity.deploymentRoot, artifactDirectory: join(configuration.happyHomeDir, 'tmp', 'deployment-source'),
             ...(context.invocationServices?.deploymentBuildOutput ? { operationLog: true } : {}),
-            ...(source.sourceIntent.kind === 'stored' ? { definition: source.sourceIntent }
-                : { sourcePath: source.workspace!.rootPath, commitSha: source.sourceIntent.sha,
-                    ...(source.sourceIntent.pullRequestHead ? { pullRequestHead: source.sourceIntent.pullRequestHead,
-                        repository: source.sourceRepository } : {}) }), assertCurrent };
+            ...selectDeploymentSourceMaterializationForHost(source), assertCurrent };
     };
 }
