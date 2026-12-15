@@ -14894,8 +14894,10 @@ integrity verification remain with their distribution owners.
 Failed install preparation returns its domain error before creating an approval
 Artifact; a source operand alone cannot stand in for the evaluated disclosure.
 Direct development install first registers its exact source through the same
-daemon development-root owner before retaining a review. Observer-created
-development reviews publish through this same owner. In 0.3 development source,
+daemon development-root owner before retaining a review. If a cold source SDK
+build cannot obtain workspace admission immediately, the install returns the
+typed admission refusal. The explicit development registration command can wait
+for capacity. Observer-created development reviews publish through this same owner. In 0.3 development source,
 `plugins dev` hands a review-required registration to the ordinary install Action
 and returns its approval Artifact ID. An explicit
 `plugins install <exact-source> --dev --json` remains an alternative way to rejoin

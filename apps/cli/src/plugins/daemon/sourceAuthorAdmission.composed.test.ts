@@ -16,8 +16,8 @@ import {
 } from '../../../../stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
 
-it.skipIf(process.platform !== 'linux').each(['author install', 'daemon registration'] as const)(
-  '%s queues a cold source SDK and removes the request on cancellation',
+it.skipIf(process.platform !== 'linux').each(['author install', 'daemon registration', 'development install'] as const)(
+  '%s settles or cancels cold source SDK preparation under native admission pressure',
   async (entrypoint) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-author-admission-'));
     const cleanup: Array<() => void | Promise<void>> = [];
@@ -94,7 +94,7 @@ it.skipIf(process.platform !== 'linux').each(['author install', 'daemon registra
       .map(key => [key, undefined]));
     withPatchedProcessEnv(fixture, { ...unset, ...env });
     const controller = new AbortController();
-    const daemon = entrypoint === 'daemon registration' ? createDaemonPluginRuntimeOwner({
+    const daemon = entrypoint !== 'author install' ? createDaemonPluginRuntimeOwner({
       happyHomeDir,
       staleCandidateCleanup: 'disabled',
       reloadController: createPluginReloadController(),
@@ -107,22 +107,32 @@ it.skipIf(process.platform !== 'linux').each(['author install', 'daemon registra
         watch: () => ({ dispose() {} }),
       },
     }) : undefined;
-    const result = daemon
-      ? daemon.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: projectRoot }, controller.signal)
-      : runPluginAuthorToolchain({ operation: 'install', projectRoot, signal: controller.signal });
+    const result = entrypoint === 'development install'
+      ? daemon!.changeService.requestPluginChange({ kind: 'development', sourceRootPath: projectRoot }, { signal: controller.signal })
+      : daemon
+        ? daemon.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: projectRoot }, controller.signal)
+        : runPluginAuthorToolchain({ operation: 'install', projectRoot, signal: controller.signal });
     let settled: unknown;
     void result.then(value => { settled = value; }, error => { settled = error; });
     try {
       const queued = await Promise.race([
+        // A cold SDK can generate the Protocol projection before it reaches
+        // admission. Keep the queue observation within the outer test budget.
         vi.waitFor(async () => {
           const status = await native.brokerStatus();
           expect(status.waitingByClassAndFloor).toEqual([
             expect.objectContaining({ className: 'package-dist', count: 1 }),
           ]);
           return true;
-        }, { timeout: 12_000 }),
+        }, { timeout: 24_000 }),
         result.then(() => false, () => false),
       ]);
+      if (entrypoint === 'development install') {
+        expect(queued, 'The finite install must return the native admission refusal instead of queuing').toBe(false);
+        expect(settled).toMatchObject({ kind: 'failed', code: expect.stringMatching(/^HSTACK_(?:HOST_MEMORY_FLOOR|MEMORY_BUSY|WORKSPACE_RESOURCE_BUSY)$/) });
+        expect((await native.brokerStatus()).waitingCount).toBe(0);
+        return;
+      }
       expect(queued, JSON.stringify(settled)).toBe(true);
       controller.abort();
       await vi.waitFor(async () => {
