@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseNativeComposeSource, readStoredComposeMoveStorageFailure } from './nativeComposeSource';
+import { parseNativeComposeSource, readStoredComposeMoveStorageFailure, reviewComposeCopyStorage } from './nativeComposeSource';
 
 describe('stored Compose source syntax', () => {
     it('preserves YAML merge semantics at the native source entry point', async () => {
@@ -83,4 +83,23 @@ describe('stored Compose Move host storage', () => {
             await expect(readStoredComposeMoveStorageFailure(document, ['web']))
                 .resolves.toMatchObject({ errorCode: 'deployment_move_has_local_data' });
         });
+});
+
+describe('Compose Duplicate storage review', () => {
+    it('adds a storage notice per referenced setting on a host-bound driver_opts volume with interpolation', async () => {
+        const document = JSON.stringify({
+            services: { db: { image: 'postgres:17', volumes: ['data:/var/lib/postgresql/data'] } },
+            volumes: { data: { driver_opts: { type: 'none', o: 'bind', device: '${DATA_DIR}/${SUB_DIR:-/fixture/default}/${DATA_DIR}' } } },
+        });
+        const review: { sourceEnvironmentId: string; sourceRevision: number; included: string[]; omitted: string[];
+            storageNotices?: Array<{ service: string; setting: string }>; } = {
+            sourceEnvironmentId: 'source', sourceRevision: 1, included: ['definition:stored'], omitted: [],
+        };
+        await expect(reviewComposeCopyStorage(document, review)).resolves.toBeUndefined();
+        expect(review.storageNotices).toEqual([
+            { service: 'data', setting: 'DATA_DIR' },
+            { service: 'data', setting: 'SUB_DIR' },
+        ]);
+        expect(JSON.stringify(review)).not.toContain('/fixture/');
+    });
 });

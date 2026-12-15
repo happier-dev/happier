@@ -137,31 +137,39 @@ function isComposeHostPath(path: string) {
 export async function reviewComposeCopyStorage(document: string, review: DeploymentEnvironmentCopyReviewV1) {
     const source = await parseNativeComposeSource(document);
     const refusal = { ok: false, errorCode: 'copy_volume_not_isolated', error: 'copy_volume_not_isolated' } as const;
+    const notices: NonNullable<DeploymentEnvironmentCopyReviewV1['storageNotices']> = [];
+    const seen = new Set<string>();
+    const addNotice = (service: string, setting: string) => {
+        const key = `${service}:${setting}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        notices.push({ service, setting });
+    };
     if (isNativeDefinitionRecord(source.volumes)) {
         for (const [volume, entry] of Object.entries(source.volumes)) {
             if (!isNativeDefinitionRecord(entry)) continue;
             const options = entry.driver_opts;
-            const hostBound = isNativeDefinitionRecord(options) && options.type === 'none'
+            const bindDevice = isNativeDefinitionRecord(options) && options.type === 'none'
                 && typeof options.o === 'string' && options.o.split(',').some(option => option === 'bind' || option === 'rbind')
-                && typeof options.device === 'string' && isComposeHostPath(options.device)
-                && interpolationReferences(options.device).next().done === true;
+                && typeof options.device === 'string' ? options.device : undefined;
+            const references = bindDevice === undefined ? [] : [...interpolationReferences(bindDevice)];
+            const hostBound = bindDevice !== undefined && references.length === 0 && isComposeHostPath(bindDevice);
             if (typeof entry.name === 'string' || entry.external === true || isNativeDefinitionRecord(entry.external) || hostBound)
                 return { ...refusal, details: { volume } };
+            for (const { name } of references) addNotice(volume, name);
         }
     }
-    if (!isNativeDefinitionRecord(source.services)) return;
-    const notices: NonNullable<DeploymentEnvironmentCopyReviewV1['storageNotices']> = [];
-    for (const [service, definition] of Object.entries(source.services)) {
-        if (!isNativeDefinitionRecord(definition) || !Array.isArray(definition.volumes)) continue;
-        const settings = new Set<string>();
-        for (const mount of definition.volumes) {
-            const path = readWritableComposeMountSource(mount);
-            if (path === undefined) continue;
-            const references = [...interpolationReferences(path)];
-            if (references.length === 0 && isComposeHostPath(path)) return { ...refusal, details: { service } };
-            for (const { name } of references) settings.add(name);
+    if (isNativeDefinitionRecord(source.services)) {
+        for (const [service, definition] of Object.entries(source.services)) {
+            if (!isNativeDefinitionRecord(definition) || !Array.isArray(definition.volumes)) continue;
+            for (const mount of definition.volumes) {
+                const path = readWritableComposeMountSource(mount);
+                if (path === undefined) continue;
+                const references = [...interpolationReferences(path)];
+                if (references.length === 0 && isComposeHostPath(path)) return { ...refusal, details: { service } };
+                for (const { name } of references) addNotice(service, name);
+            }
         }
-        for (const setting of settings) notices.push({ service, setting });
     }
     if (notices.length) review.storageNotices = notices;
 }

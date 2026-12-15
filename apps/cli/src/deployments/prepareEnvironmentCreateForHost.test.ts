@@ -580,6 +580,18 @@ describe('authored Environment creation through protected preparation and the ex
             expect(result).toMatchObject(outcome);
             expect(JSON.stringify('errorCode' in result ? result : result.review)).not.toContain('/fixture/');
         }
+        {
+            const document = JSON.stringify({
+                services: { db: { image: 'postgres:17', volumes: ['data:/var/lib/postgresql/data'] } },
+                volumes: { data: { driver_opts: { type: 'none', o: 'bind', device: '${DATA_DIR}' } } },
+            });
+            const composeDigest = `sha256:${createHash('sha256').update(document).digest('hex')}`;
+            source.content.definition = { ...isolatedDefinition, document, composeDigest };
+            source.content.template = { ...isolatedTemplate,
+                definition: { kind: 'stored', composeDigest, contentRevision: source.content.definition.contentRevision } };
+            await expect(resolveEnvironmentCreateCopyForHost({ input: restoreInput(), context: requesterContext }, host))
+                .resolves.toMatchObject({ review: { storageNotices: [{ service: 'data', setting: 'DATA_DIR' }] } });
+        }
         source.content.definition = isolatedDefinition;
         source.content.template = isolatedTemplate;
         if (mode === 'e2ee') await expect(createPrepareEnvironmentCreateForHost({ ...host,
