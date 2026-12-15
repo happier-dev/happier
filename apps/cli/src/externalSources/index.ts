@@ -10,3 +10,4 @@ export * from './focusWatch';
 export * from './diagnostics';
 export * from './frontmostApp';
 export * from './notifications';
+export * from './conversations';
