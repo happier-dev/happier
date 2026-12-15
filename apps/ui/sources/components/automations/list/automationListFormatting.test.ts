@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+    AutomationEventSourceStatusV1Schema,
+} from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
+import {
     AutomationOccurrenceKeyV1Schema} from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import {
     AutomationRunCauseSchema} from '@happier-dev/protocol/automations/run-cause';
@@ -172,7 +175,7 @@ describe('formatAutomationTriggerLabel', () => {
     });
 
     it('presents Deployment refusal codes in source status warnings using canonical Deployment refusal copy (H3)', () => {
-        const makeStatus = (state: 'attention' | 'backingOff', code: string) => ({
+        const makeStatus = (state: 'attention' | 'backingOff', code: string) => AutomationEventSourceStatusV1Schema.parse({
             automationId: 'automation-1',
             triggerId: 'event-trigger-1',
             triggerRevision: 1,
