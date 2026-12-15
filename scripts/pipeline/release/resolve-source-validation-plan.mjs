@@ -9,6 +9,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const output = resolvePreReleaseCheckPlan({
       eventName: process.env.EVENT_NAME ?? '',
       changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
+      workspaceUiChanged: process.env.WORKSPACE_UI_CHANGED === 'true',
+      sharedOrUnknownInputsChanged: process.env.SHARED_OR_UNKNOWN_INPUTS_CHANGED === 'true',
     });
     if (process.env.GITHUB_OUTPUT) {
       fs.appendFileSync(
@@ -26,9 +28,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 }
 
 /** Source CI owns selection; release callers keep their explicit selectors.
- * @param {{eventName: string; changedPaths: string[]}} input
+ * @param {{eventName: string; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
  */
-export function resolvePreReleaseCheckPlan({ eventName, changedPaths }) {
+export function resolvePreReleaseCheckPlan({ eventName, changedPaths, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false }) {
   const common = eventName === 'schedule' || changedPaths.some((path) =>
     /^(?:package\.json|(?:pnpm-lock|pnpm-workspace)\.yaml|yarn\.lock|\.node-version|\.github\/workflows\/tests\.yml)$/.test(path)
     || /^(?:\.github\/actions\/|scripts\/ci\/|scripts\/workspaces\/)/.test(path)
@@ -38,7 +40,8 @@ export function resolvePreReleaseCheckPlan({ eventName, changedPaths }) {
       /^(?:apps\/stack\/|scripts\/install\/|packages\/cli-common\/(?:native\/windows\/|src\/(?:service|process)\/))/.test(path)),
     run_packaged_cli: common || changedPaths.some((path) =>
       /^(?:apps\/cli\/|packages\/|scripts\/pipeline\/release\/|scripts\/install\/)/.test(path)),
-    run_mobile_native: common || changedPaths.some((path) =>
-      /^(?:apps\/ui\/(?!src-tauri\/)|packages\/|scripts\/pipeline\/expo\/|scripts\/mobile\/)/.test(path)),
+    run_mobile_native: common || sharedOrUnknownInputsChanged || changedPaths.some((path) =>
+      /^(?:apps\/ui\/(?!src-tauri\/)|scripts\/pipeline\/expo\/|scripts\/mobile\/)/.test(path)
+      || (workspaceUiChanged && path.startsWith('packages/'))),
   };
 }

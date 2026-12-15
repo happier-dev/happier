@@ -14,7 +14,7 @@ test('hotfix pushes always produce contracts and classifier-selected source lane
   const {jobs} = await workflow('tests.yml');
   const select = (branch, changes = {}, notesOnly = 'false') => {
     const steps = {notes: {outputs: {notes_only: notesOnly}}, changes: {outputs: changes}, unmatched: {outputs: {}}, pre_release: {outputs: {}}};
-    return Object.fromEntries(Object.entries(jobs.ci_plan.outputs).filter(([key]) => key.startsWith('run_')).map(([key, expression]) => [key, evaluate(expression, {}, {}, {event_name: 'push', ref_name: branch, ref: `refs/heads/${branch}`}, steps)]));
+    return Object.fromEntries(Object.entries(jobs.ci_plan.outputs).filter(([key]) => key.startsWith('run_') && key !== 'run_build_smoke').map(([key, expression]) => [key, evaluate(expression, {}, {}, {event_name: 'push', ref_name: branch, ref: `refs/heads/${branch}`}, steps)]));
   };
   const website = select('hotfix/website', {changed: 'true'});
   assert.equal(website.run_release_contracts, true, 'code-only hotfix must carry stable production contracts proof');

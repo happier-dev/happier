@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
 import test from 'node:test';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import { CLI_BINARY_TARGETS } from '../../packages/cli-common/src/componentArtifacts/targets.ts';
 
 const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
@@ -107,4 +108,48 @@ test('workflow planner command writes the nightly selection through GitHub outpu
       run_self_host_schtasks: 'true', run_packaged_cli: 'true', run_mobile_native: 'true',
     });
   } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+test('mobile native CI follows the source workspace graph and keeps shared or unknown inputs', () => {
+  const planner = workflow.jobs.ci_plan;
+  const filters = YAML.parse(planner.steps.find((step) => step.id === 'changes').with.filters);
+  const classifier = planner.steps.find((step) => step.id === 'unmatched');
+  const nativePlan = planner.steps.find((step) => step.id === 'pre_release');
+  const cwd = new URL('../../', import.meta.url);
+  for (const [path, expected, classified = true] of [
+    ['packages/relay-server/src/index.ts', false],
+    ['packages/transfers/src/index.ts', true],
+    ['packages/new-unregistered-workspace/src/index.ts', true],
+    ['apps/ui/src-tauri/tauri.conf.json', false],
+    ['apps/ui/app.config.js', true],
+    ['scripts/pipeline/expo/resolve-eas-build-profile-env.mjs', true],
+    ['.yarnrc', true],
+    ['unclassified-build-input.js', true, false],
+  ]) {
+    const changedPaths = JSON.stringify([path]);
+    const impact = spawnSync(process.execPath, classifier.run.split(' ').slice(1, 2), {
+      cwd, encoding: 'utf8',
+      env: {
+        ...process.env, GITHUB_OUTPUT: '', CHANGED_PATHS_JSON: changedPaths, DOCUMENTATION_PATHS_JSON: '[]',
+        CLASSIFIED_PATHS_TEST: classified ? changedPaths : '[]',
+      },
+    });
+    assert.equal(impact.status, 0, impact.stderr);
+    const outputs = Object.fromEntries(impact.stdout.trim().split('\n').map((line) => line.split('=')));
+    const steps = {
+      unmatched: { outputs },
+      changes: { outputs: Object.fromEntries(Object.entries(filters).map(([name, globs]) => [
+        name, String(globs.some((glob) => matchesGlob(path, glob))),
+      ])) },
+    };
+    const inputs = Object.fromEntries(Object.entries(nativePlan.env)
+      .filter(([key]) => key !== 'EVENT_NAME' && key !== 'CHANGED_PATHS_JSON')
+      .map(([key, value]) => [key, String(evaluate(value, {}, {}, {}, steps))]));
+    const result = spawnSync(process.execPath, nativePlan.run.split(' ').slice(1), {
+      cwd, encoding: 'utf8',
+      env: { ...process.env, EVENT_NAME: 'push', CHANGED_PATHS_JSON: changedPaths, GITHUB_OUTPUT: '', ...inputs },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).run_mobile_native, expected, path);
+  }
 });

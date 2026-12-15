@@ -347,7 +347,6 @@ jobs:
               - 'tsconfig*.json'
             build_smoke_shared:
               - '.github/workflows/tests.yml'
-              - 'scripts/postinstall/**'
             build_smoke_hstack:
               - 'scripts/pipeline/release/build-hstack-binaries.mjs'
             build_smoke_ui_web:
@@ -509,6 +508,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
+          WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}
+          SHARED_OR_UNKNOWN_INPUTS_CHANGED: ${{ steps.changes.outputs.all == 'true' || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.build_smoke_shared == 'true' }}
         run: node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
 
   process-identity-windows:
