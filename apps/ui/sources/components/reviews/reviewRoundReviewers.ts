@@ -290,9 +290,9 @@ export function projectReviewRoundReviewers(
     return round.reviewerOutcomes.map(reviewer => ({
       reviewerId: reviewer.reviewerId, ...reviewRoundReviewerIdentity(named, reviewer.reviewerId, roster ?? named),
       outcome: reviewer.outcome, reason: reviewRoundReviewerReasonWords(reviewer.reason),
-      // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details.
+      // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details, unless it names the same code.
       ...(reviewer.reason?.errorCode ? { failure: readActionFailureEnvelope({ ...reviewer.reason, ok: false,
-        ...(reviewer.reason.runtimeIssue ? { details: {
+        ...(reviewer.reason.runtimeIssue && reviewer.reason.runtimeIssue.code !== reviewer.reason.errorCode ? { details: {
           ...(typeof reviewer.reason.details === 'object' && reviewer.reason.details !== null ? reviewer.reason.details : {}),
           errorCode: reviewer.reason.runtimeIssue.code } } : {}) }) ?? undefined } : {}),
       runId: reviewer.runId, startedAt: reviewer.startedAt, finishedAt: reviewer.finishedAt,

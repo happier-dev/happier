@@ -48,6 +48,27 @@ it('says a reviewer could not start with its selected model, and keeps the typed
   expect(reviewRoundUnfinishedReviewers(settled, [reviewer!]).map(item => item.reviewerId)).toEqual(['step-1-reviewer-1']);
 });
 
+it('names a reviewer failure code once in Details when the Agent reported the same code', async () => {
+  const { ReviewReviewerOutcomeV1Schema: outcomeSchema } = await import('@happier-dev/protocol/reviews/reviewPublicationEvidence');
+  const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+  const outcome = outcomeSchema.parse({ key: 'reviewer-1', outcome: 'failed', errorCode: 'acp_turn_failed', runtimeIssueV1: { v: 1,
+    scope: 'primary_session', status: 'failed', code: 'acp_turn_failed', source: 'agent_session_error', occurredAt: 5 } });
+  const { createReviewRecordPortV1: createRecords } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+  // The real record port in memory settles the round, as the Review writer does.
+  let row: Awaited<ReturnType<Parameters<typeof createRecords>[0]['read']>> = null;
+  const records = createRecords({ read: async () => row, create: async input => (row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }),
+    update: async input => {
+      row = { ...row!, header: input.header, body: input.body, revision: { headerVersion: 2, bodyVersion: row!.revision.bodyVersion + 1 } };
+      return { ok: true, revision: row.revision };
+    } });
+  const { reviewRound } = await records.start({ reviewId: 'same-code', title: 'Review', subjectKind: 'repository', sourceKind: 'workflow',
+    reviewerIds: ['reviewer-1'], startedAt: 1 });
+  await records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 9, runs: [], reviewerOutcomes: [outcome] });
+  const [reviewer] = projectReviewRoundReviewers((await records.read('same-code'))!.rounds[0]!, undefined);
+  const technical = presentActionExecutionFailure(reviewer!.failure!).technicalDetails.map(detail => detail.value);
+  expect(technical.filter(value => value === 'acp_turn_failed')).toHaveLength(1);
+});
+
 it('keeps an explicit native model reviewer identified by its Agent and mark across steps (U8 R7 NM1)', () => {
   // Captured SHIP-02 1123-mixed-workflow-terminal accepted launch; only Home, Machine and path are anonymized.
   const input = ReviewStartInputSchema.parse({ reviewers: [nativeModelReviewer], instructions: 'Review.', steps: [
