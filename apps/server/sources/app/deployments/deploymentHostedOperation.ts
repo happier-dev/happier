@@ -13,7 +13,7 @@ import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/action
 
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import type { Tx } from '@/storage/inTx';
-import { isPlatformDeploymentTargetKey, readPlatformDeploymentTarget, readPlatformDeploymentTargetKey, type PlatformDeploymentTargetKey } from '@happier-dev/deployments/platform';
+import { isPlatformDeploymentTargetKey, readPlatformDeploymentTarget, readPlatformDeploymentTargetKey, type PlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
 import { deploymentFailure } from './deploymentAdmission';
 import type { AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { readPlainDeploymentReceiptContentInTx, readPlainDeploymentTargetLinkContentInTx, type DeploymentContentReference } from './deploymentStoredContent';

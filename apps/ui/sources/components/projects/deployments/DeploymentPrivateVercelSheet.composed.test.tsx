@@ -25,7 +25,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { t } from '@/text';
 import { runtimeTargetId } from '../../../../../../packages/plugins/deploy-vercel/src/identity';
 import { prepareHostedDeploymentTargetRead } from '../../../../../server/sources/app/workers/hostedDeploymentTargetRead';
-import { projectPrivateBrokerVercelInspection } from '@happier-dev/deployments/platform';
+import { projectPrivateBrokerVercelInspection } from '../../../../../server/sources/app/workers/privateBrokerVercel';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());

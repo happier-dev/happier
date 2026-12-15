@@ -11,10 +11,10 @@ export function bindPlatformDeploymentReceipt<T extends object>(operands: T, rec
         actionOperationId: receipt.actionOperationId };
 }
 
-export function readPlatformDeploymentProgress(output: unknown) {
+export function readPlatformDeploymentProgress(output: unknown): ReturnType<typeof DeploymentTargetRoleResultV1Schema.safeParse> {
     return DeploymentTargetRoleResultV1Schema.safeParse(output);
 }
 
-export function readPlatformDeploymentEffectFailure(output: unknown) {
+export function readPlatformDeploymentEffectFailure(output: unknown): ReturnType<typeof DeploymentTargetRoleFailureV1Schema.safeParse> {
     return DeploymentTargetRoleFailureV1Schema.safeParse(output);
 }

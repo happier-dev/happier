@@ -4,7 +4,7 @@ import { decideHostedDataViewAlertObservation, type ArmedHostedDataViewAlert, ty
     type CloudAutomationRunOutcome, type CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { PlatformDeploymentTargetKey } from '@happier-dev/deployments/platform';
+import type { PlatformDeploymentTargetKey } from './platformTargetRole';
 import {
     readHostedWorkerSavedSecretInTx,
     readTelegramStatusNoticeSetupSecretInTx,

@@ -9,7 +9,7 @@ import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSche
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
-import { bindPlatformDeploymentReceipt, readPlatformDeploymentProgress, readPlatformDeploymentTargetKey, runPlatformTargetRole } from '@happier-dev/deployments/platform';
+import { bindPlatformDeploymentReceipt, readPlatformDeploymentProgress } from '@happier-dev/deployments/platform';
 import { readProviderDeploymentCancellationIdV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
     DEPLOYMENT_ROOT_ACTION_ROLES_V1, isDeploymentRootActionRoleAdmittedV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -539,7 +539,6 @@ export function createContributedDeploymentTargetForHost(host: Host) {
     /** A finite observer spends the retained receipt's controller proof, never another Deploy request. */
     async function invokeObservation(request: Readonly<{
         action: Readonly<{ pluginId: string; localId: string }>;
-        targetKind: string;
         input: ReturnType<typeof normalizeStrictJsonValue>;
         receipt: DeploymentReceiptDetailV1;
         content: ContributedReceiptContent;
@@ -550,12 +549,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
     }>): Promise<ActionExecuteResult> {
         const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context } = request;
         try {
-            const child = context.hostReviewedChild;
-            if (!child) return failure('unsupported_action');
-            const target = readPlatformDeploymentTargetKey(action.pluginId, request.targetKind);
-            const result = target ? await runPlatformTargetRole(target, 'observe', input, {
-                invoke: (role, input) => child.invoke({ action, role, input }),
-            }) : await child.invoke({ action, role: 'observe', input });
+            if (!context.hostReviewedChild) return failure('unsupported_action');
+            const result = await context.hostReviewedChild.invoke({ action, role: 'observe', input });
             if (!result.ok) {
                 context.signal?.throwIfAborted();
                 const authored = isPluginErrorData(result.details) ? result.details : undefined;
@@ -628,7 +623,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     executeAdmittedAction: async ({ context }) => observePlatformDeploymentReceiptOnceForHost({
                         serverId: host.serverId, environmentId: request.input.environmentId, deploymentId: request.input.deploymentId,
                     }, context.signal, () => invokeObservation({
-                        action: scope.action, targetKind: row.targetLink.targetKind, input: normalizedInput, receipt, content,
+                        action: scope.action, input: normalizedInput, receipt, content,
                         environmentRevision: environment.environment.revision, controller: accepted.controller,
                         expectedTargetLinkRevision: scope.common.expectedTargetLinkRevision, context,
                     })) };
@@ -746,14 +741,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     receipt = { ...current, content: next,
                         deployment: { ...current.deployment, state: written.state, revision: written.deploymentRevision } };
                 }
-                const child = request.context.hostReviewedChild!;
-                const target = role === 'deploy' || role === 'rollback' || role === 'observe'
-                    ? readPlatformDeploymentTargetKey(scope.action.pluginId, observed.link.targetKind) : null;
-                const normalizedInput = normalizeStrictJsonValue(input);
-                const result = target ? await runPlatformTargetRole(target, role, normalizedInput, {
-                    invoke: (role, input) => child.invoke({ action: scope.action, role, input }),
-                }) : await child.invoke({ action: scope.action, role,
-                    input: normalizedInput, ...(buildOutput ? { invocationServices: {
+                const result = await request.context.hostReviewedChild!.invoke({ action: scope.action, role,
+                    input: normalizeStrictJsonValue(input), ...(buildOutput ? { invocationServices: {
                         deploymentBuildOutput: output => buildOutput!.appendRedacted(output.stream, output.data),
                         ...(recordsWorkerBuild ? { deploymentUploadPhase: publishUploadPhase } : {}),
                     } } : {}) });
@@ -852,8 +841,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                             ? { providerDeploymentId: latestContent.platform.observation.providerDeploymentId } : {}),
                                     }));
                                     return await invokeObservation({
-                                        action: observeAction, targetKind: observed.link.targetKind, input: observeInput,
-                                        receipt: latestReceipt, content: latestContent,
+                                        action: observeAction, input: observeInput, receipt: latestReceipt, content: latestContent,
                                         environmentRevision: environment.environment.revision, controller: accepted.controller,
                                         expectedTargetLinkRevision: scope.common.expectedTargetLinkRevision, context: wakeContext,
                                     });

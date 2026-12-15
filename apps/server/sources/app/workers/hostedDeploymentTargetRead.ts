@@ -2,7 +2,7 @@ import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/erro
 import { createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
-import { readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTarget, type PlatformDeploymentTargetKey } from '@happier-dev/deployments/platform';
+import { readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTarget, type PlatformDeploymentTargetKey } from './platformTargetRole';
 
 export function prepareHostedDeploymentTargetRead(
     key: PlatformDeploymentTargetKey,

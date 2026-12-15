@@ -31,7 +31,8 @@ import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRo
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { installPrivateRepairBrokerFamily } from './privateRepairBrokerFamily';
 import { brokerFailure as failure, brokerUnavailable as unavailable, brokerUncertain as uncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
-import { projectPrivateBrokerVercelInspection, readPlatformDeploymentTarget, runPrivateBrokerDeploymentEffect } from '@happier-dev/deployments/platform';
+import { readPlatformDeploymentTarget } from '@/app/workers/platformTargetRole';
+import { projectPrivateBrokerVercelInspection, runPrivateBrokerDeploymentEffect } from '@/app/workers/privateBrokerVercel';
 
 const vercel = `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel` as const;
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest();

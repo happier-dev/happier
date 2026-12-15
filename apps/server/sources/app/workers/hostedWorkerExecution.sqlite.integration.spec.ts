@@ -17,16 +17,14 @@ import {
     mintPluginWebhookSecretUseInTx,
 } from "@/app/account/savedSecrets/admittedSecretUse";
 
-import { inReadSnapshot } from "@/storage/inTx";
+import { inTx } from "@/storage/inTx";
 
 import {
     readConnectionWorkerSecretInTx,
     readRuntimeWorkerWakeSecretInTx,
     runHostedTelegramStatusNotice,
 } from "./hostedWorkerExecution";
-
-const platformRunnerSpecifier = "@happier-dev/deployments/platform";
-const loadPlatformRunner = () => import(/* @vite-ignore */ platformRunnerSpecifier) as Promise<typeof import("@happier-dev/deployments/platform")>;
+import { runPlatformTargetRole } from "./platformTargetRole";
 
 type HostedWorkerSecretConsentV1 = NonNullable<Extract<SavedSecretResourceContentV1, { v: 1 }>["hostedWorkerConsents"]>[number];
 
@@ -190,7 +188,7 @@ describe("hostedWorkerExecution (narrow-privilege worker classes + domain-minted
         const future = new Date(now.getTime() + 60_000);
         const logSpy = vi.spyOn(logModule, "log");
         try {
-            await inReadSnapshot(async (tx) => {
+            await inTx(async (tx) => {
                 const wakeAdmission = await mintManagedMachineSecretUseInTx(tx, {
                     managedMachineId: managedMachine.id,
                     requesterAccountId: owner.id,
@@ -307,7 +305,6 @@ describe("hostedWorkerExecution (narrow-privilege worker classes + domain-minted
             requests.push("read");
             return Response.json({ data: { deployment: { ...coordinates, projectId, id: "deployment-railway", status: "SUCCESS" } } });
         };
-        const { runPlatformTargetRole } = await loadPlatformRunner();
         const run = () => runPlatformTargetRole("happier.deploy.railway/railway", "rollback", input, hostedProviderFixtureIo(send, "railway-fixture-token"));
         await expect(run()).rejects.toMatchObject({ code: "target_mismatch" });
         expect(requests).toEqual(["read"]);
@@ -338,7 +335,6 @@ describe("hostedWorkerExecution (narrow-privilege worker classes + domain-minted
             expect(apiResponses.has(path)).toBe(true);
             return Response.json({ success: true, result: apiResponses.get(path) });
         });
-        const { runPlatformTargetRole } = await loadPlatformRunner();
         const outcome = await runPlatformTargetRole("happier.deploy.cloudflare/cloudflare-workers", "observe", { v: 1, serverId: "home", environmentId: "environment", expectedRevision: 1,
                 targetLinkId: "link", expectedTargetLinkRevision: 1, deploymentId: "receipt", expectedDeploymentRevision: 1,
                 actionOperationId: "operation", credentialRef: connectedAccount,

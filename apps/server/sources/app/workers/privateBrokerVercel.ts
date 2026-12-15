@@ -1,12 +1,13 @@
-import type { HttpService } from '@happier-dev/plugin-sdk/http';
-import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { readDeploymentTargetInspectionV1 } from '../targets/targetLinkComparison.js';
+import type { HttpService } from '@happier-dev/cli-common/plugins/http';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
+import { bindPlatformDeploymentReceipt, readPlatformDeploymentEffectFailure, readPlatformDeploymentProgress } from '@happier-dev/deployments/platform';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type PrivateBrokerInspectionRequestV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateBrokerEffectResultV1Schema, type PrivateBrokerEffectRequestV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { bindPlatformDeploymentReceipt, readPlatformDeploymentEffectFailure, readPlatformDeploymentProgress } from './receipt.js';
-import { readPlatformDeploymentTarget, runPlatformTargetRole } from './targetRole.js';
+
+import { readPlatformDeploymentTarget, runPlatformTargetRole } from './platformTargetRole';
 
 const key = `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel` as const;
 const target = readPlatformDeploymentTarget(key);

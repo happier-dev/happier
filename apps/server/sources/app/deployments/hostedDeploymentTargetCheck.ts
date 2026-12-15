@@ -9,7 +9,7 @@ import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deploy
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { mintDeploymentTargetCheckSecretUseInTx, readHostedTargetCheckScopeInTx } from '@/app/account/savedSecrets/admittedSecretUse';
-import { readPlatformDeploymentContributionKey, readPlatformDeploymentTarget } from '@happier-dev/deployments/platform';
+import { readPlatformDeploymentContributionKey, readPlatformDeploymentTarget } from '@/app/workers/platformTargetRole';
 import { prepareHostedApiDeploymentTargetRead } from '@/app/workers/hostedWorkerExecution';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';

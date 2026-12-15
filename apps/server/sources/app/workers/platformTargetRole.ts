@@ -1,5 +1,4 @@
-import type { HttpService } from '@happier-dev/plugin-sdk/http';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentTargetRoleV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -62,10 +61,6 @@ export type PlatformTargetRoleIo = Readonly<{
 
 export type PlatformTargetRole = DeploymentTargetRoleV1 | 'options';
 
-type ReviewedRoleIo = Readonly<{
-    invoke(role: DeploymentTargetRoleV1, input: JsonValue): Promise<ActionExecuteResult>;
-}>;
-
 type OptionsReader = Awaited<ReturnType<(typeof targets)[PlatformDeploymentTargetKey]['load']>>['readOptions'];
 type Options = Awaited<ReturnType<OptionsReader>>;
 
@@ -96,14 +91,8 @@ export function runPlatformTargetRole(key: PlatformDeploymentTargetKey, role: 'o
     input: DeploymentTargetHostedOptionsInputV1, io: PlatformTargetRoleIo): Promise<Options>;
 export function runPlatformTargetRole(key: PlatformDeploymentTargetKey, role: DeploymentTargetRoleV1,
     input: unknown, io: PlatformTargetRoleIo): Promise<JsonValue>;
-export function runPlatformTargetRole(key: PlatformDeploymentTargetKey, role: DeploymentTargetRoleV1,
-    input: JsonValue, io: ReviewedRoleIo): Promise<ActionExecuteResult>;
 export async function runPlatformTargetRole(key: PlatformDeploymentTargetKey, role: PlatformTargetRole,
-    input: unknown, io: PlatformTargetRoleIo | ReviewedRoleIo): Promise<JsonValue | Options | ActionExecuteResult> {
-    if ('invoke' in io) {
-        // The daemon supplies its reviewed installed plugin invocation and keeps its authority and version.
-        return await io.invoke(role as DeploymentTargetRoleV1, input as JsonValue);
-    }
+    input: unknown, io: PlatformTargetRoleIo): Promise<JsonValue | Options> {
     io.signal.throwIfAborted();
     const target = await targets[key].load();
     return role === 'options' ? await target.readOptions(input as DeploymentTargetHostedOptionsInputV1, io)
