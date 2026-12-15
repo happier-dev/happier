@@ -84,11 +84,11 @@ function fixture(options: { needsGrant?: boolean; quoteOnly?: boolean; sourceRea
     approvalsGet: async ({ artifactId }) => approvals[Number(artifactId.split('-').at(-1)) - 1] ?? null,
     // Home currentness is a transport boundary; only this fixture Account and Machine serve it.
     isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === 'alice' && origin.machineId === 'machine',
-    approvalsUpdate: async ({ artifactId, request: next }) => {
+    approvalsUpdate: async ({ artifactId, request: next, expectedStatus }) => {
       const index = Number(artifactId.split('-').at(-1)) - 1;
       const stored = approvals[index];
       if (!stored) throw new Error('Missing approval');
-      const transition = decideApprovalRequestTransition(stored, next);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
       if (!transition.ok) return transition;
       approvals[index] = ApprovalRequestV2Schema.parse(next);
       return { ok: true };
@@ -312,9 +312,9 @@ describe('Second opinion canonical Action composition', () => {
     const executor = createActionExecutor({
       approvalsCreate: async ({ request: approval }) => { stored = ApprovalRequestV2Schema.parse(approval); return { artifactId: 'voice-preview' }; },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request: next }) => {
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
         if (!stored) throw new Error('No retained approval');
-        const transition = decideApprovalRequestTransition(stored, next);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(next); return { ok: true };
       },
