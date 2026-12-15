@@ -7361,6 +7361,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     organization: "費用計入 Kilo 中所選組織",
     payerUnavailable: "無法確定 Kilo 的計費對象",
   },
+  cloudFieldInvalid: ({ field }: { field: string }) => `這不是有效的${field}。`,
   cursorCloud: {
       placement: '在 Cursor Cloud 中執行',
       environment: '已儲存的環境 ID',

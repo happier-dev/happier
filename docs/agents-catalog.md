@@ -3424,6 +3424,17 @@ catalogs and returns the runnable saved environments. It marks workspace
 entries as shared and prefers the personal entry when the same ID appears in
 both catalogs. A typed refusal lets the picker offer manual ID entry.
 
+An Agent's Cloud UI declaration can name the saved-environment Action and field
+in `cloud.environment.options`. The host calls that reference through
+`action.options.resolve` and reads the result with
+`CloudSavedEnvironmentListV1Schema` from `@happier-dev/plugin-sdk/protocol`.
+When the declaration names a credential service or requests repository
+filtering, the host passes the selected profile or checkout origin. Without an
+options declaration, the host offers manual entry. A default that depends on a
+GitHub checkout also declares `cloud.environment.defaultRepository: 'github'`.
+The Agent's `defaultRepositoryOrigin` declares its Git host and optional alternate SSH authority.
+The Where picker and the Agent launch use the same origin rule for that checkout.
+
 The host requires an auxiliary registration to offer External Sessions for an
 Agent. Its generic resume and ACP capabilities are independent.
 

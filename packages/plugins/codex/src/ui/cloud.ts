@@ -1,4 +1,6 @@
 import type { AgentUiBehaviorDeclarationV1 } from '@happier-dev/plugin-sdk/manifest';
+import { CODEX_CLOUD_ENVIRONMENT_ACTION, OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '../connectedAccounts/service.js';
+import { CODEX_CLOUD_DEFAULT_REPOSITORY_ORIGIN } from '../protocol/cloudRepository.js';
 import { CODEX_CLOUD_THREAD_ID_PATTERN, CODEX_CLOUD_URL } from '../protocol/runtimeDescriptorV1.js';
 
 const key = (part: string) => 'newSession.codexCloud.' + part;
@@ -8,8 +10,15 @@ export const CODEX_CLOUD_UI = {
   environment: {
     requiredKey: key('provideEnvironmentId'),
     supportsDefault: true,
+    defaultRepository: 'github',
+    defaultRepositoryOrigin: CODEX_CLOUD_DEFAULT_REPOSITORY_ORIGIN,
     fields: [{ key: 'id', labelKey: key('environmentId'), kind: 'text', testId: 'new-session-codex-cloud-environment-id' }],
     selection: { kind: 'savedId' },
+    options: {
+      actionId: `${CODEX_CLOUD_ENVIRONMENT_ACTION.pluginId}/actions/${CODEX_CLOUD_ENVIRONMENT_ACTION.localId}`,
+      fieldPath: CODEX_CLOUD_ENVIRONMENT_ACTION.fieldPath,
+      credentialService: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
+    },
     helpKey: key('localFolderUnsupported'),
     helpLink: { labelKey: key('getEnvironmentId'), url: CODEX_CLOUD_URL },
   },

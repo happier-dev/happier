@@ -2,6 +2,8 @@ import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/mac
 import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { t, tLoose } from '@/text';
 import type { AgentUiBehavior } from './registryUiBehavior';
@@ -117,4 +119,17 @@ export function readCloudEnvironmentFields(
         savedEnvironmentId = end < 0 ? '' : savedEnvironmentId.slice(end + separator.length);
         return [field.key, value];
     }));
+}
+
+/** Use the requester's already selected profile for the Action's declared service. */
+export function readCloudEnvironmentCredentialRef(
+    options: AgentUiCloudDeclarationV1['environment']['options'],
+    bindings: ConnectedServiceBindingsV2 | null,
+) {
+    const service = options?.credentialService;
+    if (!service) return undefined;
+    const binding = bindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(service)];
+    return binding?.source === 'connected' && binding.selection === 'profile'
+        ? { service, accountId: binding.profileId }
+        : undefined;
 }

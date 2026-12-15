@@ -4,6 +4,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SpawnConfigOptionValueSchema } from '../../actions/sessionSpawnConfigOptions.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { ConnectedServiceAuthGroupPolicyV2Schema } from '../../connect/connectedServiceSchemas.js';
+import { ConnectedAccountServiceIdentityV1Schema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
+import { QualifiedPluginActionIdSchema } from '../actions/qualifiedActionId.js';
 import { PluginLocalizedStringV2Schema } from './publicTypes.js';
 
 /**
@@ -305,6 +308,17 @@ export const AgentUiCloudDeclarationV1Schema = lazyZodSchema(() => z.strictObjec
       z.strictObject({ kind: z.literal('object'), key: AgentUiIdSchema }),
     ]),
     supportsDefault: z.optional(z.literal(true)),
+    defaultRepository: z.optional(z.literal('github')),
+    defaultRepositoryOrigin: z.optional(z.strictObject({
+      host: z.hostname(),
+      alternateSshAuthority: z.optional(z.string()),
+    })),
+    options: z.optional(z.strictObject({
+      actionId: QualifiedPluginActionIdSchema,
+      fieldPath: AgentUiIdSchema,
+      credentialService: z.optional(asProtocolZod(ConnectedAccountServiceIdentityV1Schema)),
+      repositoryFilter: z.optional(z.literal(true)),
+    })),
     helpKey: z.optional(AgentUiTranslationKeySchema),
     helpLink: z.optional(z.strictObject({ labelKey: AgentUiTranslationKeySchema, url: AgentUiCloudHttpsV1Schema })),
   }),
@@ -353,6 +367,29 @@ export const AgentUiCloudDeclarationV1Schema = lazyZodSchema(() => z.strictObjec
   })),
 }));
 export type AgentUiCloudDeclarationV1 = z.infer<typeof AgentUiCloudDeclarationV1Schema>;
+
+const gitDefaultPorts = new Map([['git', '9418'], ['http', '80'], ['https', '443'], ['ssh', '22']]);
+
+/** Read an owner/repository Git origin according to the Agent's declared hosting endpoints. */
+export function readAgentCloudOriginRepository(
+  value: string,
+  originPolicy: NonNullable<AgentUiCloudDeclarationV1['environment']['defaultRepositoryOrigin']>,
+): string | null {
+  // Use Git's spelling. URL decoding or path normalization can change the repository the Agent sees.
+  const origin = value.trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  const url = /^(git|https?|ssh):\/\/([^/?#]+)\/([^?#]+)/.exec(origin);
+  const scp = url ? null : /^(?:[^/:]+@)?([^@/:?#]+):([^?#]+)$/.exec(origin);
+  if (!url && !scp) return null;
+  const [, scheme = '', authority, urlPath] = url ?? [];
+  const host = (authority?.split('@').at(-1)?.trim() ?? scp?.[1])?.toLowerCase();
+  const canonicalHost = originPolicy.host.toLowerCase();
+  if (host !== canonicalHost && host !== `${canonicalHost}:${gitDefaultPorts.get(scheme)}`
+    && !(scheme === 'ssh' && host === originPolicy.alternateSshAuthority?.toLowerCase())) return null;
+  const path = (urlPath ?? scp?.[2] ?? '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length !== 2 || parts.some(part => !/^[a-z\d_.-]+$/i.test(part) || part === '.' || part === '..')) return null;
+  return parts.join('/');
+}
 
 export const AgentUiBehaviorDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   /** Author-owned identity for this declaration, surfaced in diagnostics. */

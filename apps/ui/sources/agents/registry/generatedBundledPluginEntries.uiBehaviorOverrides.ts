@@ -380,6 +380,11 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       "titleKey": "newSession.codexCloud.provider"
     },
     "environment": {
+      "defaultRepository": "github",
+      "defaultRepositoryOrigin": {
+        "alternateSshAuthority": "ssh.github.com:443",
+        "host": "github.com"
+      },
       "fields": [
         {
           "key": "id",
@@ -392,6 +397,14 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       "helpLink": {
         "labelKey": "newSession.codexCloud.getEnvironmentId",
         "url": "https://chatgpt.com/codex/cloud"
+      },
+      "options": {
+        "actionId": "happier.agent.codex/actions/cloud-environments",
+        "credentialService": {
+          "localId": "openai-codex",
+          "pluginId": "happier.agent.codex"
+        },
+        "fieldPath": "savedEnvironment"
       },
       "requiredKey": "newSession.codexCloud.provideEnvironmentId",
       "selection": {
@@ -647,6 +660,15 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
           "testId": "new-session-cursor-cloud-environment-id"
         }
       ],
+      "options": {
+        "actionId": "happier.agent.cursor/actions/cloud-environments",
+        "credentialService": {
+          "localId": "cursor-account",
+          "pluginId": "happier.agent.cursor"
+        },
+        "fieldPath": "savedEnvironment",
+        "repositoryFilter": true
+      },
       "requiredKey": "newSession.cursorCloud.environmentRequired",
       "selection": {
         "kind": "savedId"

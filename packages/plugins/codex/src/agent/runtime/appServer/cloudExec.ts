@@ -9,6 +9,8 @@ import {
 import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 
 import { CODEX_CLOUD_EXEC_ENVIRONMENT_FLAG, CODEX_CLOUD_EXEC_FLAG, CODEX_CLOUD_EXEC_FLAGS } from '../../cli/cloudExecOptions.js';
+import { readAgentCloudOriginRepository } from '@happier-dev/plugin-sdk/manifest';
+import { CODEX_CLOUD_DEFAULT_REPOSITORY_ORIGIN } from '../../../protocol/cloudRepository.js';
 import { readCodexCloudThreadId } from '../../../protocol/runtimeDescriptorV1.js';
 import { isExecLaunchRefusal } from './runtime.js';
 
@@ -16,24 +18,6 @@ import { isExecLaunchRefusal } from './runtime.js';
 type CloudSessionTarget =
   | { kind: 'new'; savedEnvironmentId?: string }
   | { kind: 'retained'; providerSessionId: string };
-
-const originPorts = new Map([['git', '9418'], ['http', '80'], ['https', '443'], ['ssh', '22']]);
-
-function isCodexGitHubOrigin(value: string): boolean {
-  // Match Codex's raw remote grammar. URL decoding or path normalization can
-  // accept an origin for which Codex would fall back to a project-less thread.
-  const origin = value.trim().replace(/\/+$/, '').replace(/\.git$/, '');
-  const url = /^(git|https?|ssh):\/\/([^/?#]+)\/([^?#]+)/.exec(origin);
-  const scp = url ? null : /^(?:[^/:]+@)?(github\.com):([^?#]+)$/i.exec(origin);
-  if (!url && !scp) return false;
-  const [, scheme = '', authority, urlPath] = url ?? [];
-  const host = (authority?.split('@').at(-1) ?? scp?.[1])?.trim().toLowerCase();
-  if (host !== 'github.com' && host !== `github.com:${originPorts.get(scheme)}`
-    && !(scheme === 'ssh' && host === 'ssh.github.com:443')) return false;
-  const path = (urlPath ?? scp?.[2] ?? '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
-  const parts = path.split('/').filter(Boolean);
-  return parts.length === 2 && parts.every(part => /^[a-z\d_.-]+$/i.test(part) && part !== '.' && part !== '..');
-}
 
 export async function requireCodexCloudGitHubOrigin(
   request: AgentSessionOpenRequest,
@@ -56,7 +40,7 @@ export async function requireCodexCloudGitHubOrigin(
   }, { signal: context.signal, nativeLaunch: context.session.services.nativeLaunch });
   context.signal.throwIfAborted();
   if (isSuccessfulProcessResult(result) && !result.stdoutTruncated
-    && isCodexGitHubOrigin(new TextDecoder().decode(result.stdout))) {
+    && readAgentCloudOriginRepository(new TextDecoder().decode(result.stdout), CODEX_CLOUD_DEFAULT_REPOSITORY_ORIGIN) !== null) {
     return;
   }
   throw new PluginError({

@@ -4,6 +4,7 @@ export type { BotTemplateReleaseSourceV1, ResolvedBotTemplateReleaseV1 } from '.
 
 export type { AgentUiBehaviorDeclarationV1 } from '../manifest.js';
 export type { AgentUiCloudDeclarationV1 } from '../manifest.js';
+export { readAgentCloudOriginRepository } from './agentCloudOriginRepository.js';
 export type { AgentUiConditionV1 } from '../manifest.js';
 export type { AgentUiSettingReferenceV1 } from '../manifest.js';
 export type { AgentUiMutablePluginSettingReferenceV1 } from '../manifest.js';

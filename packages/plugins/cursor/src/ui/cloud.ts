@@ -1,5 +1,5 @@
 import type { AgentUiBehaviorDeclarationV1 } from '@happier-dev/plugin-sdk/manifest';
-import { CURSOR_CLOUD_AGENT_ID_PATTERN, CURSOR_CLOUD_AGENTS_URL, CURSOR_CLOUD_SESSION_PURPOSE } from '../agent/cloudIdentity.js';
+import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_AGENT_ID_PATTERN, CURSOR_CLOUD_AGENTS_URL, CURSOR_CLOUD_ENVIRONMENT_ACTION, CURSOR_CLOUD_SESSION_PURPOSE } from '../agent/cloudIdentity.js';
 
 const key = (part: string) => 'newSession.cursorCloud.' + part;
 
@@ -9,6 +9,12 @@ export const CURSOR_CLOUD_UI = {
     requiredKey: key('environmentRequired'),
     fields: [{ key: 'id', labelKey: key('environment'), kind: 'text', testId: 'new-session-cursor-cloud-environment-id' }],
     selection: { kind: 'savedId' },
+    options: {
+      actionId: `${CURSOR_CLOUD_ENVIRONMENT_ACTION.pluginId}/actions/${CURSOR_CLOUD_ENVIRONMENT_ACTION.localId}`,
+      fieldPath: CURSOR_CLOUD_ENVIRONMENT_ACTION.fieldPath,
+      credentialService: CURSOR_CLOUD_ACCOUNT_SERVICE,
+      repositoryFilter: true,
+    },
   },
   readiness: {
     kind: 'credential', testId: 'new-session-cursor-cloud-readiness', purpose: CURSOR_CLOUD_SESSION_PURPOSE,

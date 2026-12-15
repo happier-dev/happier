@@ -19,6 +19,27 @@ import { PluginAgentUiBehaviorContributionV2Schema } from './v2.js';
 const SUPPORTED_DECLARATION = {
   behavior: {
     descriptorId: 'acme.uiBehavior.v1',
+    cloud: {
+      destination: { labelKey: 'acme.cloud.where', titleKey: 'acme.cloud.title', mark: 'cloud' },
+      environment: {
+        requiredKey: 'acme.cloud.environment.required',
+        fields: [{ key: 'id', labelKey: 'acme.cloud.environment.id', kind: 'text' }],
+        selection: { kind: 'savedId' },
+        supportsDefault: true,
+        defaultRepository: 'github',
+        defaultRepositoryOrigin: { host: 'github.com', alternateSshAuthority: 'ssh.github.com:443' },
+        options: {
+          actionId: 'acme.agent/actions/saved-workspaces',
+          fieldPath: 'workspaceChoice',
+          credentialService: { pluginId: 'acme.agent', localId: 'workspace-account' },
+          repositoryFilter: true,
+        },
+      },
+      readiness: { kind: 'native', readyKey: 'acme.cloud.ready', installKey: 'acme.cloud.install',
+        updateKey: 'acme.cloud.update', signInKey: 'acme.cloud.signIn' },
+      payer: { labelKey: 'acme.cloud.payer' },
+      textOnlyKey: 'acme.cloud.textOnly',
+    },
     connectedServices: {
       poolSettings: [{
         id: 'native-limit-waiting',

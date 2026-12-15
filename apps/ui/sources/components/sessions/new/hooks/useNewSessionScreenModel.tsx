@@ -391,10 +391,12 @@ import {
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudDeclarationPresentation';
-import { readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
+import { readCloudEnvironmentCredentialRef, readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { AgentCloudEnvironmentFields } from '../placement/AgentCloudEnvironmentFields';
+import { AgentCloudEnvironmentFields, readCloudDefaultRepository } from '../placement/AgentCloudEnvironmentFields';
+import { resolveScmRemoteWebLink } from '@happier-dev/protocol/scm/remoteWebUrl';
+
 import { resolveCloudWhereAuthoring, type CloudWhereChoice } from '../placement/remoteWorkspacePlacementPresentation';
 import { AgentCloudReadiness } from '@/agents/registry/AgentCloudReadiness';
 import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
@@ -1671,6 +1673,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
     const automationFeatureEnabled = automationAvailability === 'available';
     const supportsDefaultCloudEnvironment = cloudUi?.environment.supportsDefault === true;
+    const cloudDefaultUsesGitHub = supportsDefaultCloudEnvironment && cloudUi?.environment.defaultRepository === 'github';
+    const cloudDefaultOriginPolicy = cloudUi?.environment.defaultRepositoryOrigin;
+    const cloudEnvironmentOptions = cloudUi?.environment.options;
     const cloudSelection = React.useMemo<AgentSessionCloudLaunchV1 | undefined>(() => {
         if (agentOptionState?.providerSessionResume === undefined && agentOptionState?.providerEnvironment === undefined) {
             return hydratedCloudSelection ?? (supportsDefaultCloudEnvironment ? { kind: 'environment' } : undefined);
@@ -1731,7 +1736,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (parsed.success) setCloudSelection({ kind: 'resume', providerSessionId: parsed.data.providerSessionId });
         else setDeclaredCloudSelection(undefined);
     }, [cloudResumeSessionId, setDeclaredCloudSelection, setCloudSelection]);
-    const cloudUsesCheckout = cloudSelected && supportsDefaultCloudEnvironment
+    const cloudUsesCheckout = cloudSelected && cloudDefaultUsesGitHub
         && cloudSelection?.kind === 'environment' && cloudSelection.selection === undefined;
     const cloudUsesManagedDirectory = cloudSelected && !cloudUsesCheckout;
     const launchDirectoryKind = cloudSelected ? cloudUsesCheckout ? 'path' : 'managed' : directoryKind;
@@ -2026,7 +2031,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         path: selectedPath,
         machineHomeDir: selectedMachineHomeDir,
         machinePlatform: selectedMachine?.metadata?.platform ?? null,
-        enabled: backgroundDetailsDemanded && !isCreating && !cloudSelected,
+        enabled: backgroundDetailsDemanded && !isCreating && (!cloudSelected || cloudUsesCheckout || cloudEnvironmentOptions?.repositoryFilter === true),
         enrichWorktrees: checkoutPickerOpen && !reviewingPullRequest,
     });
     const {
@@ -3586,11 +3591,24 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachineId, selectedMachineSpawnReadiness?.status]);
     const cloudObjectEnvironment = cloudUi?.environment.selection.kind === 'object';
     const cloudFieldsInWhere = supportsDefaultCloudEnvironment || cloudObjectEnvironment;
+    // The default environment's repository is the composer's folder: its GitHub origin, or the refusal in its place.
+    const cloudDefaultRepository = React.useMemo(() => cloudDefaultUsesGitHub
+        ? readCloudDefaultRepository(selectedPath, selectedMachineHomeDir, repoScmSnapshot?.repo ?? null, cloudDefaultOriginPolicy)
+        : undefined, [cloudDefaultOriginPolicy, cloudDefaultUsesGitHub, repoScmSnapshot, selectedMachineHomeDir, selectedPath]);
+    const cloudEnvironmentDiscovery = React.useMemo(() => {
+        if (!cloudSelected || !cloudScope || !selectedMachineId || !cloudEnvironmentOptions) return undefined;
+        const remotes = cloudEnvironmentOptions.repositoryFilter ? repoScmSnapshot?.repo.remotes : undefined;
+        const origin = remotes?.find(remote => remote.name === 'origin') ?? remotes?.[0];
+        const repositoryOrigin = resolveScmRemoteWebLink(origin?.fetchUrl ?? '')?.url;
+        const credentialRef = readCloudEnvironmentCredentialRef(cloudEnvironmentOptions, connectedServicesBindingsPayload);
+        return { serverId: cloudScope.serverId, accountId: cloudScope.accountId, machineId: selectedMachineId, repositoryOrigin, credentialRef };
+    }, [cloudEnvironmentOptions, cloudScope, cloudSelected, connectedServicesBindingsPayload, repoScmSnapshot?.repo.remotes, selectedMachineId]);
     const cloudEnvironmentField = React.useMemo(() => cloudUi && !cloudResumeSessionId
         ? <AgentCloudEnvironmentFields key={selectedBackendTargetKey} environment={cloudUi.environment}
-            savedId={cloudEnvironmentId} object={cloudEnvironmentFields} onSelection={setDeclaredCloudSelection} translate={translateCloud} />
-        : null, [cloudEnvironmentId, cloudEnvironmentFields, cloudResumeSessionId, cloudUi, selectedBackendTargetKey,
-        setDeclaredCloudSelection, translateCloud]);
+            savedId={cloudEnvironmentId} object={cloudEnvironmentFields} onSelection={setDeclaredCloudSelection} translate={translateCloud}
+            agentName={agentLabel} discovery={cloudEnvironmentDiscovery} repository={cloudDefaultRepository} />
+        : null, [agentLabel, cloudDefaultRepository, cloudEnvironmentDiscovery, cloudEnvironmentId, cloudEnvironmentFields,
+        cloudResumeSessionId, cloudUi, selectedBackendTargetKey, setDeclaredCloudSelection, translateCloud]);
     const cloudPayerLabel = cloudUi ? readCloudPayerLabel(
         cloudUi.payer, cloudControllerName,
         readCloudEnvironmentFields(cloudUi.environment, cloudEnvironmentId, cloudEnvironmentFields),
