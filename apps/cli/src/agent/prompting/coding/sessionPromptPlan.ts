@@ -22,7 +22,7 @@ import { prepareSessionPromptStackInputs } from './sessionPromptStack';
 import { classifySessionProjectPreparationRefusal, throwSessionProjectPreparationPending,
   type SessionProjectPreparationReason } from './sessionProjectPromptStack';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountProfilePromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import type { PromptStackAdmittedEntryV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import { PromptStackPreparationError, type PromptStackAdmittedEntryV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { createPromptCompositionScope, type PromptPlanComposition } from '../promptComposition';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { configuration } from '@/configuration';
@@ -238,6 +238,26 @@ export function createSessionPromptPlanResolver(params: Readonly<{
           }
         })()
       : undefined;
+    // The daemon renders the Account, Profile and Session attachments with its requester's own key.
+    const admittedLibrarySources = protectedProjectRead
+      ? (async () => {
+          try {
+            const facts = await params.daemonBridge?.readAdmittedFacts?.({ kind: 'prompt_library_sources' }, signal);
+            signal.throwIfAborted();
+            if (facts?.kind !== 'prompt_library_sources') return null;
+            if (facts.sources.status === 'refused') throw new PromptStackPreparationError(facts.sources.reason);
+            return facts.sources;
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof PromptStackPreparationError) throw error;
+            if (!(error instanceof Error) || !('code' in error)) throw error;
+            if ('retryable' in error && error.retryable === true) throw new PromptStackPreparationError('unavailable');
+            if (error.code !== REQUESTER_ADMITTED_FACTS_UNAVAILABLE) throw error;
+            logger.warnLocalFile('[PROMPT] Protected prompt library sources unavailable', { code: error.code });
+            return null;
+          }
+        })()
+      : undefined;
     const knownMetadataWorkspaceId = typeof sessionMetadata?.workspaceId === 'string' && sessionMetadata.workspaceId.trim().length > 0
       ? sessionMetadata.workspaceId.trim()
       : null;
@@ -274,7 +294,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       try { return Promise.resolve(params.resolveRoleContext?.(signal)); }
       catch (error) { return Promise.reject(error); }
     })();
-    const [promptPreparation, stackPreparation, projectPreparation, roleContext] = await Promise.allSettled([
+    const [promptPreparation, stackPreparation, projectPreparation, roleContext, librarySourcesPreparation] = await Promise.allSettled([
       (async () => params.daemonBridge
         ? await params.daemonBridge.resolvePrompt(scope)
         : {
@@ -310,13 +330,16 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       })(),
       admittedProjectPrompt,
       roleContextPreparation,
+      admittedLibrarySources,
     ]);
     // Do not leave an independent source read running after a failed IPC reply.
     if (promptPreparation.status === 'rejected') throw promptPreparation.reason;
     if (stackPreparation.status === 'rejected') throw stackPreparation.reason;
     if (projectPreparation.status === 'rejected') throw projectPreparation.reason;
     if (roleContext.status === 'rejected') throw roleContext.reason;
+    if (librarySourcesPreparation.status === 'rejected') throw librarySourcesPreparation.reason;
     const projectPrompt = projectPreparation.value;
+    const librarySources = librarySourcesPreparation.value;
     const promptContributions = promptPreparation.value;
     const { prepared: preparedStack, computeGuidance: projectComputeGuidance } = stackPreparation.value;
     const { accountSnapshot: currentAccount, assertCurrentAccount, workspaceRef: _workspaceRef, ...stackInputs } = preparedStack;
@@ -346,6 +369,10 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     const plan = await resolveEffectiveCodingPromptPlan({
       ...stackInputs,
       ...(projectPrompt ? { admittedProjectBlocks: projectPrompt.blocks, projectDesignPrompt: projectPrompt.designPrompt } : {}),
+      // Already rendered in order; Protocol returns admitted blocks unchanged when no layer has entries.
+      ...(librarySources ? { accountEntries: [], profileEntries: [], sessionEntries: [], admittedProjectBlocks: [
+        ...librarySources.inheritedBlocks, ...projectPrompt?.blocks ?? [], ...librarySources.sessionBlocks,
+      ] } : {}),
       sessionMetadata,
       sessionTitled: readPlanTitleBasis(sessionMetadata),
       compositionScope,
@@ -383,7 +410,8 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       throw Object.assign(new Error('context_source_unavailable'), { code: 'context_source_unavailable', reason: 'scope-retired' });
     }
     const unavailable = promptContributions.optionalPromptAssetsUnavailable === true
-      || plan.admittedEntries.some(entry => entry.outcome === 'unavailable' && entry.reason === 'not_found');
+      || plan.admittedEntries.some(entry => entry.outcome === 'unavailable' && entry.reason === 'not_found')
+      || librarySources === null || librarySources?.incomplete === true;
     const projectUnavailable = projectPrompt === null;
     const libraryNotice = unavailable && !optionalLibraryUnavailable;
     const projectNotice = projectUnavailable && !optionalProjectUnavailable;

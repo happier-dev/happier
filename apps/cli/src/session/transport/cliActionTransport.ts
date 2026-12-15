@@ -21,6 +21,8 @@ import type { callSessionRpc, resolveSessionRpcContent } from '@/session/transpo
 import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { readAuthenticatedServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -263,7 +265,7 @@ export function createCliSessionActionTransport(
 
     try {
       const { callSessionRpc } = await import("@/session/transport/rpc/sessionRpc");
-      return await callSessionRpc({
+      return readMachineActionRpcResult(await callSessionRpc({
         ...transport,
         token: params.credentials.token,
         sessionId: transport.sessionId,
@@ -272,14 +274,19 @@ export function createCliSessionActionTransport(
         ...(signal ? { signal } : {}),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
         ...authority,
-      });
+      }));
     } catch (error) {
       const errorCode = readRpcErrorCode(error) ?? 'session_rpc_failed';
+      // The Session's own refusal keeps its typed cause, whether it was received or thrown.
+      const failureCause: unknown = error instanceof Error ? Reflect.get(error, 'failureCause') : undefined;
+      const effectAttempted: unknown = error instanceof Error ? Reflect.get(error, 'effectAttempted') : undefined;
       return {
         ok: false,
         errorCode,
         error: errorCode,
         errorMessage: error instanceof Error ? error.message : errorCode,
+        ...(failureCause === undefined ? {} : { failureCause: readActionFailureCauseV1(failureCause) }),
+        ...(typeof effectAttempted === 'boolean' ? { effectAttempted } : {}),
         sessionId: transport.sessionId,
       };
     }

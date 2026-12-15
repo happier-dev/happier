@@ -276,7 +276,7 @@ type RpcHandlerCommonConfig = {
     /** Installation-private custody, opened only after the Home transport admission above. */
     prepareRequesterAccountContext?: import('@/daemon/externalActions/executeExternalAction').PrepareExternalActionRequesterAccountContext;
     /** The protected Session launch whose Account facts are served by its daemon. */
-    protectedSessionRunRequester?: Readonly<{ accountId: string; homeServerIdentityId: string }>;
+    protectedSessionRequester?: Readonly<{ accountId: string; homeServerIdentityId: string }>;
     /** The actual receiving Machine's incumbent V2 envelope key owner; never a relay's Account material. */
     resolveExternalActionEncryption?: import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption;
     projectTransportAcknowledgement?: (request: Readonly<{

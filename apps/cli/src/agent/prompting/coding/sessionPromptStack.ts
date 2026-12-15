@@ -151,7 +151,10 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     if (!accountContext.scopeKey) return null;
     const current = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
     if (!current || current.scopeKey !== accountContext.scopeKey
-      || !isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: accountContext.scopeKey, lifetimeToken: accountContext.lifetimeToken })
+      // A captured operation without an explicit Account admission owns its own lifetime:
+      // the daemon's active Settings may belong to another Account.
+      || (!input.operationContext || input.accountContext)
+        && !isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: accountContext.scopeKey, lifetimeToken: accountContext.lifetimeToken })
       || (input.credentials && resolveAccountSettingsScopeKey(input.credentials) !== accountContext.scopeKey)) {
       return unavailable();
     }

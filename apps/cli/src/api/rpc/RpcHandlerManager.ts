@@ -264,7 +264,7 @@ export class RpcHandlerManager {
     private readonly resolveSessionDecisionContext: RpcHandlerConfig['resolveSessionDecisionContext'];
     private readonly resolveSessionBrowserContent: RpcHandlerConfig['resolveSessionBrowserContent'];
     private readonly prepareRequesterAccountContext: RpcHandlerConfig['prepareRequesterAccountContext'];
-    private readonly protectedSessionRunRequester: RpcHandlerConfig['protectedSessionRunRequester'];
+    private readonly protectedSessionRequester: RpcHandlerConfig['protectedSessionRequester'];
     private readonly resolveExternalActionEncryption: RpcHandlerConfig['resolveExternalActionEncryption'];
     private readonly projectTransportAcknowledgement:
         RpcHandlerConfig['projectTransportAcknowledgement'];
@@ -320,7 +320,7 @@ export class RpcHandlerManager {
         this.resolveSessionDecisionContext = config.resolveSessionDecisionContext;
         this.resolveSessionBrowserContent = config.resolveSessionBrowserContent;
         this.prepareRequesterAccountContext = config.prepareRequesterAccountContext;
-        this.protectedSessionRunRequester = config.protectedSessionRunRequester;
+        this.protectedSessionRequester = config.protectedSessionRequester;
         this.resolveExternalActionEncryption = config.resolveExternalActionEncryption;
         this.projectTransportAcknowledgement =
             config.projectTransportAcknowledgement;
@@ -1315,11 +1315,14 @@ export class RpcHandlerManager {
                 const installation = finitePreparation || serviceMoveChild ? readInstallationIdentityIfExistsSync() : null;
                 const preparationRequest = finitePreparation ? WorkspaceSyncPrepareBetweenRequestV1Schema.safeParse(decryptedParams) : null;
                 if (finitePreparation && (!installation || !preparationRequest?.success)) return await deny('requester_account_admission');
-                const retainSessionRunRequester = source === 'authenticated_home_socket' && sessionInputAuthorizationMatchesRequest
+                const signedSessionRequest = source === 'authenticated_home_socket' && sessionInputAuthorizationMatchesRequest;
+                const retainSessionRunRequester = signedSessionRequest
                     && (targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START || targetMethod === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1);
                 const { accountId, serverIdentityId } = callerInputAuthorization.binding;
-                const protectedRequester = retainSessionRunRequester && this.protectedSessionRunRequester?.accountId === accountId
-                    && this.protectedSessionRunRequester.homeServerIdentityId === serverIdentityId;
+                // A protected runner never holds the key to its requester's Settings, so it can't open their
+                // Account for any signed Session Action. Its daemon answers the facts those handlers read.
+                const protectedRequester = signedSessionRequest && this.protectedSessionRequester?.accountId === accountId
+                    && this.protectedSessionRequester.homeServerIdentityId === serverIdentityId;
                 const method = this.readUnprefixedMethod(request.method);
                 const openProtectedInvocation = () => {
                     const hostInstallation = readInstallationIdentityIfExistsSync();

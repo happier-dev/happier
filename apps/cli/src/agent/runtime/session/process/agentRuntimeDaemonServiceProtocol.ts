@@ -193,6 +193,8 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   /** The tracked Session's capability selection and its apply and restart markers. */
   z.strictObject({ kind: z.literal('capability_selection') }),
   z.strictObject({ kind: z.literal('role_overrides') }),
+  /** Account, Profile and Session attachments, which the runner can't read without its owner's key. */
+  z.strictObject({ kind: z.literal('prompt_library_sources') }),
 ]);
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   SelectedMcpFactsSchema,
@@ -207,6 +209,12 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   // Names whose Role overrides these are, so a Run for another requester cannot consume them.
   z.strictObject({ kind: z.literal('role_overrides'), accountId: z.string().check(z.minLength(1)),
     overrides: AccountRoleOverridesReadV1Schema }),
+  z.strictObject({ kind: z.literal('prompt_library_sources'), sources: z.discriminatedUnion('status', [
+    /** `incomplete`: an optional attachment no longer exists. Project text goes between the two lists. */
+    z.strictObject({ status: z.literal('ready'), inheritedBlocks: z.array(z.string()), sessionBlocks: z.array(z.string()),
+      incomplete: z.boolean() }),
+    z.strictObject({ status: z.literal('refused'), reason: z.enum(['not_found', 'wrong_kind', 'malformed', 'locked', 'unavailable']) }),
+  ]) }),
 ]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;

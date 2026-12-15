@@ -13704,6 +13704,12 @@ export async function startDaemonSessionControlRuntime(
                 bootstrap, signal: context.signal, isCurrent,
               }));
             }
+            if (demand.kind === 'prompt_library_sources') {
+              const { readAdmittedPromptLibrarySources } = await import('../agentRuntime/readAdmittedPromptLibrarySources');
+              return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedPromptLibrarySources({
+                sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
+              }));
+            }
             if (demand.kind === 'session_project_prompt') {
               const { readAdmittedSessionProjectPrompt } = await import('../agentRuntime/readAdmittedSessionProjectPrompt');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionProjectPrompt({

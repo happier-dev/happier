@@ -1875,7 +1875,7 @@ export class ApiSessionClient extends EventEmitter {
                 encryptionKey: this.storedContentCrypto.ctx.encryptionKey,
                 encryptionVariant: this.storedContentCrypto.ctx.encryptionVariant,
             };
-        const protectedSessionRunRequester = protectedLaunch?.sessionId === this.sessionId && protectedLaunch.homeServerIdentityId
+        const protectedSessionRequester = protectedLaunch?.sessionId === this.sessionId && protectedLaunch.homeServerIdentityId
             ? { accountId: protectedLaunch.accountId, homeServerIdentityId: protectedLaunch.homeServerIdentityId }
             : undefined;
         this.rpcHandlerManager = new RpcHandlerManager({
@@ -1884,7 +1884,7 @@ export class ApiSessionClient extends EventEmitter {
             scopeKind: 'session',
             localMachineId: options.localMachineId,
             ...rpcTransportConfig,
-            ...(protectedSessionRunRequester ? { protectedSessionRunRequester } : {}),
+            ...(protectedSessionRequester ? { protectedSessionRequester } : {}),
             authorizeRequest: createSessionRpcAuthorization({ sessionId: this.sessionId, localMachineId: options.localMachineId,
                 serverUrl: this.serverBinding.serverUrl, isClosed: () => this.closed,
                 readHomeServerIdentityId: () => this.getServerIdentityId(),
