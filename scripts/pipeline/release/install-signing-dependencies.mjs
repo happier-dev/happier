@@ -11,14 +11,20 @@ export function signingDependencyProfile(nodeId) {
     case 'stack:sign-darwin':
     case 'server:sign-darwin':
     case 'ui-web:verify':
+    case 'ui-web:promote':
+    case 'desktop:promote':
+    case 'mobile:publish-apk':
       return 'runtime';
     case 'cli:sign-darwin':
     case 'cli:publish':
     case 'cli:verify':
+    case 'cli:promote':
     case 'stack:publish':
     case 'stack:verify':
+    case 'stack:promote':
     case 'server:publish':
     case 'server:verify':
+    case 'server:promote':
       return 'binary';
     default:
       return undefined;

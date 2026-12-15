@@ -149,11 +149,11 @@ export async function executeDesktopNode(node, {
       productId: 'ui-desktop', channel: normalizePublicReleaseChannel(environment), baseVersion: uiVersion,
       explicitVersion: version, allowExistingExactVersion: true, repoRoot: controlRoot, env: credentials.env,
     });
-    await run(controlRoot, 'github/promote-rolling-release', [
+    await run(credentials.root, 'github/promote-rolling-release', [
       '--source-tag', tag, '--expected-product', 'ui-desktop', '--expected-version', version, '--rolling-tag', rollingTag,
       '--title', `Happier UI Desktop ${dev ? 'Dev' : 'Stable'}`, '--target-sha', sourceSha, '--prerelease', String(dev),
       `--notes=${releaseMessage}`, `--release-message=${releaseMessage}`, '--repo', repository,
-      '--public-key', join(controlRoot, 'scripts/release/installers/happier-release.pub'),
+      '--public-key', 'scripts/release/installers/happier-release.pub',
     ], credentials);
   } else {
     throw new Error(`[release] unsupported node ${id}`);
