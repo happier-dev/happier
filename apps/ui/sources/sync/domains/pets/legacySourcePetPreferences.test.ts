@@ -8,6 +8,7 @@ import {
     LEGACY_S0_PET_WIDTH_MIN_PX,
     buildLegacySourcePetLocalSettingsPatch,
     mapLegacyAnimationSpeeds,
+    mapLegacyOverlayPosition,
     mapLegacyThemePreference,
     resolveLegacyPetWidthPxToCompanionSizeScale,
     resolveLegacyPetWidthPxToCompanionSizeScalePercent,
@@ -91,5 +92,35 @@ describe('legacySourcePetPreferences', () => {
             animationSpeeds: [],
         })).toEqual({});
         expect(buildLegacySourcePetLocalSettingsPatch(null)).toEqual({});
+    });
+
+    it('maps SourcePet window origins to a bounded bottom-right overlay offset', () => {
+        const workArea = { x: 0, y: 25, width: 1440, height: 875 };
+        expect(mapLegacyOverlayPosition({
+            x: 1100,
+            y: 480,
+            workArea,
+            windowSize: { width: 116, height: 124 },
+        })).toEqual({
+            anchor: 'bottomRight',
+            offset: {
+                x: 1100 - (1440 - 116 - 12),
+                y: 480 - (25 + 875 - 124 - 12),
+            },
+        });
+        expect(mapLegacyOverlayPosition({ x: 'bad', y: 10, workArea })).toBeNull();
+        expect(mapLegacyOverlayPosition({ x: 1, y: 2, workArea: { x: 0, y: 0, width: 0, height: 1 } })).toBeNull();
+        expect(mapLegacyOverlayPosition({ x: -99999, y: 99999, workArea }).offset.x).toBe(-4096);
+    });
+
+    it('includes migrated overlay position only when a work area is supplied', () => {
+        const input = { x: 100, y: 200, width: 112 };
+        expect(buildLegacySourcePetLocalSettingsPatch(input)).not.toHaveProperty('desktopPetOverlayOffset');
+        expect(buildLegacySourcePetLocalSettingsPatch(input, {
+            workArea: { x: 0, y: 25, width: 1440, height: 875 },
+        })).toMatchObject({
+            desktopPetOverlayAnchor: 'bottomRight',
+            desktopPetOverlayOffset: { x: expect.any(Number), y: expect.any(Number) },
+        });
     });
 });

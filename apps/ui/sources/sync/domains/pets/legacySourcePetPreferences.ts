@@ -73,18 +73,67 @@ export function mapLegacyThemePreference(input: unknown): 'light' | 'dark' | 'ad
     return null;
 }
 
+export const LEGACY_S0_WINDOW_SIZE_PX = Object.freeze({ width: 300, height: 340 });
+const HAPPIER_OVERLAY_PADDING_PX = 12;
+const OFFSET_LIMIT_PX = 4096;
+
+export type LegacyOverlayWorkArea = Readonly<{ x: number; y: number; width: number; height: number }>;
+
+/**
+ * Convert a SourcePet saved window origin into a deterministic Happier
+ * bottom-right anchor offset relative to the nearest work area. The original
+ * window geometry is 300x340; the incoming Happier window size keeps the
+ * migrated pet's top-left corner as close as the available bounds allow.
+ */
+export function mapLegacyOverlayPosition(input: Readonly<{
+    x: unknown;
+    y: unknown;
+    workArea: LegacyOverlayWorkArea;
+    windowSize?: Readonly<{ width: number; height: number }>;
+}>): Readonly<{ anchor: 'bottomRight'; offset: { x: number; y: number } }> | null {
+    const x = typeof input.x === 'number' && Number.isFinite(input.x) ? input.x : null;
+    const y = typeof input.y === 'number' && Number.isFinite(input.y) ? input.y : null;
+    if (x === null || y === null) return null;
+    const area = input.workArea;
+    if (![area.x, area.y, area.width, area.height].every((value) => typeof value === 'number' && Number.isFinite(value))
+        || area.width <= 0 || area.height <= 0) {
+        return null;
+    }
+    const windowWidth = input.windowSize && Number.isFinite(input.windowSize.width) && input.windowSize.width > 0
+        ? input.windowSize.width
+        : LEGACY_S0_WINDOW_SIZE_PX.width;
+    const windowHeight = input.windowSize && Number.isFinite(input.windowSize.height) && input.windowSize.height > 0
+        ? input.windowSize.height
+        : LEGACY_S0_WINDOW_SIZE_PX.height;
+    const baseX = area.x + area.width - windowWidth - HAPPIER_OVERLAY_PADDING_PX;
+    const baseY = area.y + area.height - windowHeight - HAPPIER_OVERLAY_PADDING_PX;
+    const clampOffset = (value: number): number => Math.round(Math.max(-OFFSET_LIMIT_PX, Math.min(OFFSET_LIMIT_PX, value)));
+    return {
+        anchor: 'bottomRight',
+        offset: {
+            x: clampOffset(x - baseX),
+            y: clampOffset(y - baseY),
+        },
+    };
+}
+
 export type LegacySourcePetLocalSettingsPatch = Readonly<{
     petsCompanionSizeScale?: number;
     desktopPetOverlayCapsuleOpacity?: number;
     petsAnimationSpeeds?: PetCompanionAnimationSpeeds;
     themePreference?: 'light' | 'dark' | 'adaptive';
+    desktopPetOverlayAnchor?: 'bottomRight';
+    desktopPetOverlayOffset?: { x: number; y: number };
 }>;
 
 /**
  * Translate SourcePet preference fields into Happier device-local settings.
  * Missing or malformed fields are omitted so Happier defaults stay in charge.
  */
-export function buildLegacySourcePetLocalSettingsPatch(input: unknown): LegacySourcePetLocalSettingsPatch {
+export function buildLegacySourcePetLocalSettingsPatch(
+    input: unknown,
+    options?: Readonly<{ workArea?: LegacyOverlayWorkArea; windowSize?: Readonly<{ width: number; height: number }> }>,
+): LegacySourcePetLocalSettingsPatch {
     const source = input && typeof input === 'object' && !Array.isArray(input)
         ? input as Record<string, unknown>
         : {};
@@ -93,6 +142,8 @@ export function buildLegacySourcePetLocalSettingsPatch(input: unknown): LegacySo
         desktopPetOverlayCapsuleOpacity?: number;
         petsAnimationSpeeds?: PetCompanionAnimationSpeeds;
         themePreference?: 'light' | 'dark' | 'adaptive';
+        desktopPetOverlayAnchor?: 'bottomRight';
+        desktopPetOverlayOffset?: { x: number; y: number };
     } = {};
     if (typeof source.width === 'number' && Number.isFinite(source.width)) {
         patch.petsCompanionSizeScale = resolveLegacyPetWidthPxToCompanionSizeScale(source.width);
@@ -107,6 +158,18 @@ export function buildLegacySourcePetLocalSettingsPatch(input: unknown): LegacySo
     }
     const themePreference = mapLegacyThemePreference(source.theme);
     if (themePreference) patch.themePreference = themePreference;
+    if (options?.workArea) {
+        const position = mapLegacyOverlayPosition({
+            x: source.x,
+            y: source.y,
+            workArea: options.workArea,
+            ...(options.windowSize ? { windowSize: options.windowSize } : {}),
+        });
+        if (position) {
+            patch.desktopPetOverlayAnchor = position.anchor;
+            patch.desktopPetOverlayOffset = position.offset;
+        }
+    }
     return patch;
 }
 
