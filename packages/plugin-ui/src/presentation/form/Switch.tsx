@@ -115,8 +115,9 @@ export function HappierSwitchNative(props: HappierSwitchProps) {
       ref={props.controlRef as ((instance: ReactNativeSwitch | null) => void) | undefined}
       value={props.value}
       onValueChange={props.onValueChange ? (next) => { props.onValueChange?.(next); } : undefined}
-      // The platform switch has no read-only state: it refuses the change as a disabled one does.
-      disabled={props.disabled || props.readOnly}
+      // The platform switch has no read-only state: it refuses the change as a disabled one does. Always a boolean:
+      // `false || undefined` would hand the platform `undefined` for an enabled switch.
+      disabled={props.disabled === true || props.readOnly === true}
       nativeID={props.nativeID}
       testID={props.testID}
       accessibilityRole="switch"
@@ -137,7 +138,7 @@ export function HappierSwitchNative(props: HappierSwitchProps) {
       <ReactNativePressable
         accessible={false}
         importantForAccessibility="no"
-        disabled={props.disabled || props.readOnly}
+        disabled={props.disabled === true || props.readOnly === true}
         hitSlop={hitArea.hitSlop}
         onPress={() => { toggle(!props.value); }}
       >

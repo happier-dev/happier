@@ -55,6 +55,7 @@ import {
 } from './index.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
+import { HappierSwitchNative } from '../presentation/form/Switch.js';
 
 function flattenStyle(style: unknown): Record<string, unknown> {
   if (Array.isArray(style)) {
@@ -348,5 +349,23 @@ describe('public interactive families use the provider-owned native target polic
       node.type === 'TextInput' && node.props.testID === 'described-invalid-token'
     ));
     expect(input.props.accessibilityHint).toBe('Used to connect. Enter a valid token.');
+  });
+
+  // e425ee57d7d passed `disabled || readOnly`, so an enabled switch handed the platform `undefined`, not `false`.
+  it('hands the platform switch a boolean disabled state: false when enabled, true when read-only or disabled', async () => {
+    const context = createSurfaceContext({ platform: 'ios' });
+    const colors = { trackOn: '#111111', trackOff: '#cccccc', thumb: '#ffffff', focusRing: '#0a84ff' };
+    await act(async () => {
+      renderer = create(
+        <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+          <HappierSwitchNative testID="sw-enabled" value={false} disabled={false} onValueChange={() => undefined} colors={colors} accessibilityLabel="Enabled" />
+          <HappierSwitchNative testID="sw-unset" value onValueChange={() => undefined} colors={colors} accessibilityLabel="Unset" />
+          <HappierSwitchNative testID="sw-read-only" value readOnly onValueChange={() => undefined} colors={colors} accessibilityLabel="Read only" />
+          <HappierSwitchNative testID="sw-disabled" value={false} disabled onValueChange={() => undefined} colors={colors} accessibilityLabel="Disabled" />
+        </PluginUiProvider>,
+      );
+    });
+    expect(['sw-enabled', 'sw-unset', 'sw-read-only', 'sw-disabled'].map((testID) => findHost('Switch', testID).props.disabled))
+      .toEqual([false, false, true, true]);
   });
 });
