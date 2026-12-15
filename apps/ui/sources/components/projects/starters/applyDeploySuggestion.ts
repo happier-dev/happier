@@ -37,7 +37,7 @@ export async function openStarterBuildSession(
     });
     if (!focused) return false;
     const name = sessionName.trim();
-    const evidence: SessionInputForgeEvidenceV1['items'] = [];
+    const evidence: SessionInputForgeEvidenceV1['items'][number][] = [];
     if (reviewedSetup) evidence.push({
         source: { kind: 'entry', label: 'Reviewed app setup' },
         author: { kind: 'process' },

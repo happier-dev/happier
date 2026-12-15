@@ -64,7 +64,7 @@ it.each(['starter', 'scratch'] as const)('resumes %s creation and opens ordinary
     const executor = createActionExecutor({
         projectSourcesCreate: async value => ({ ok: true, canManage: true, source: { name: value.name,
             repository: value.repository, defaultRef: value.defaultRef, id: 'source', revision: 1,
-            audience: [], createdByAccountId: 'alice' } }),
+            owner: { kind: 'account', accountId: 'alice' }, audience: [], createdByAccountId: 'alice' } }),
         projectsOpen: async () => ({ kind: 'opened', workspace: { serverId: 'home', machineId: 'machine',
             workspaceId: 'workspace', rootPath: '/projects/bakery' }, directory: '/projects/bakery',
             setup: 'notRequired', facts: { projectKey: 'project' } }),
