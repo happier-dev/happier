@@ -4,6 +4,7 @@ import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 
 export const MemoryHintsProfile: ExecutionRunIntentProfile = {
   intent: 'memory_hints',
+  supportsDetached: true,
   transcriptMaterialization: 'none',
   buildPrompt: (params) => params.instructions,
   computeSidechainStreamText: ({ fullText }) => fullText,

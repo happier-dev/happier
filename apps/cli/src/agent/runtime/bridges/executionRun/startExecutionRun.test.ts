@@ -1746,7 +1746,7 @@ describe('startExecutionRun', () => {
       await expect(startExecutionRun({
         params: {
           sessionId: null,
-          intent: 'memory_hints',
+          intent: 'delegate',
           backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
           instructions: 'Explain this captured change.',
           permissionMode: 'read_only',

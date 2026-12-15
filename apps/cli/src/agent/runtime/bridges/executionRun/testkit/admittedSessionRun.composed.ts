@@ -120,6 +120,10 @@ type AdmittedSessionRunOptions = Readonly<{
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
   machineRunOwner?: boolean;
+  /** Native launch authority provided by a contracted Machine OS boundary. */
+  machineRunAgentIsolation?: (requester: AdmittedSessionRunFixture['requesterWorkAttributionV1']) =>
+    import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
+  registerHomeRoutes?: (home: FastifyInstance, owner: Readonly<{ token: string }>) => void;
   /** Account settings returned by the real Home settings boundary. */
   accountSettings?: Readonly<Record<string, unknown>>;
   prepareAccountRoleOverrides?: boolean;
@@ -540,6 +544,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     if (workflowStorage) home.post<{ Body: WorkflowRunStorageTestkitOperation }>('/v3/automations/runs/workflow-storage', async request =>
       await workflowStorage.execute(request.body));
   }
+  options?.registerHomeRoutes?.(home, { token });
   await home.ready();
   restoreHttp = installAxiosFastifyAdapter({ app: home, origin });
   // Run admission uses the real local daemon HTTP owner and scoped capability.
@@ -766,7 +771,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const admitAgent = (plugin: ReturnType<typeof createTestAgentPlugin>, replaceExisting = false) => createAuthoredAdmittedPluginRuntimeFixture({
     happyHomeDir: directory,
     controller: pluginReloadController,
-    ...(options?.runtimePluginIds ? { runtimeOptions: { pluginIds: [plugin.manifest.id, ...options.runtimePluginIds] } } : {}),
+    runtimeOptions: {
+      ...(options?.runtimePluginIds ? { pluginIds: [plugin.manifest.id, ...options.runtimePluginIds] } : {}),
+      ...(options?.machineRunAgentIsolation ? { agentIsolation: options.machineRunAgentIsolation(attribution) } : {}),
+    },
     plugins: [{
       manifest: plugin.manifest,
       replaceExisting,
