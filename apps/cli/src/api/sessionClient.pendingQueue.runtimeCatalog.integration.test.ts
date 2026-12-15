@@ -17,7 +17,7 @@ import { createSessionFollowSourceHydrator } from '@/agent/runtime/session/follo
 import { createSessionFollowSourceMaterialResolver } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
 import { SessionFollowInputV1Schema, deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionInputRequestV1Schema, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { SessionPendingExecutionRunAcceptedRequestV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
@@ -25,12 +25,11 @@ import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { admitGatewayConsumer, createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createAccountConnectionManagedConsumerSourceOpen } from '@/providers/broker/accountConnectionSource';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
-import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { waitForProcessExit } from '@/testkit/process/spawn';
 
 import { ApiSessionClient } from './session/sessionClient';
@@ -77,6 +76,12 @@ const currentFeatures = {
         },
     },
 } as const;
+
+function answerPendingAdmission(payload: unknown) {
+    const { localId, decision } = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+    if (decision.kind !== 'admit') throw new Error('Expected Pending input admission');
+    return SessionPendingAdmissionSettlementResponseV1Schema.parse({ v: 1, result: { status: 'accepted', localId } });
+}
 
 const bindApiSessionSocketPairMock = (
     ioMock: typeof mockIo,
@@ -568,23 +573,27 @@ describe('ApiSessionClient pending queue materialization', () => {
         };
         const sessionSocket = createApiSessionSocketStub({
             connected: true,
-            emitWithAck: async () => ({
-                ok: true,
-                didMaterialize: true,
-                didWrite: false,
-                deliveryState: { mode: 'provider', unresolved: true },
-                message: {
-                    id: 'msg-authority',
-                    seq: null,
-                    localId: 'local-authority',
-                    messageRole: 'user',
-                    content: authorityContent,
-                    requestedAction: { v: 1, kind: 'enqueue' },
-                    providerAction: 'send',
-                    createdAt: 1_000,
-                    updatedAt: 1_000,
-                },
-            }),
+            emitWithAck: async (event, payload) => {
+                if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) return answerPendingAdmission(payload);
+                if (event !== 'pending-materialize-next') return resolveApiSessionSocketDefaultAck(event, payload);
+                return {
+                    ok: true,
+                    didMaterialize: true,
+                    didWrite: false,
+                    deliveryState: { mode: 'provider', unresolved: true },
+                    message: {
+                        id: 'msg-authority',
+                        seq: null,
+                        localId: 'local-authority',
+                        messageRole: 'user',
+                        content: authorityContent,
+                        requestedAction: { v: 1, kind: 'enqueue' },
+                        providerAction: 'send',
+                        createdAt: 1_000,
+                        updatedAt: 1_000,
+                    },
+                };
+            },
         });
         const userSocket = createApiSessionSocketStub();
         bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket });
@@ -1234,7 +1243,8 @@ describe('ApiSessionClient pending queue materialization', () => {
             const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'slow settlement' }, meta: { source: 'ui' } } };
             let acknowledge!: (value: unknown) => void;
             const acknowledgement = new Promise<unknown>(resolve => { acknowledge = resolve; });
-            const sessionSocket = createApiSessionSocketStub({ emitWithAck: async requestedEvent => {
+            const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (requestedEvent, payload) => {
+                if (requestedEvent === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) return answerPendingAdmission(payload);
                 if (requestedEvent === event) return acknowledgement;
                 if (requestedEvent === 'pending-materialize-next') return {
                     ok: true, didMaterialize: true, didWrite: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3,
@@ -1291,7 +1301,8 @@ describe('ApiSessionClient pending queue materialization', () => {
         });
         const sessionSocket = createApiSessionSocketStub({
             connected: true,
-            emitWithAck: async (event) => {
+            emitWithAck: async (event, payload) => {
+                if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) return answerPendingAdmission(payload);
                 if (event === 'pending-materialize-next') {
                     return {
                         ok: true,
@@ -1651,6 +1662,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         const session = createMockSession({ encryptionMode: 'plain', pendingCount: 1, pendingVersion: 1 });
         const controller = new AbortController();
         const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+            if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) return answerPendingAdmission(payload);
             if (event !== 'pending-materialize-next') return resolveApiSessionSocketDefaultAck(event, payload);
             claims++;
             return {
@@ -1773,14 +1785,11 @@ describe('ApiSessionClient pending queue materialization', () => {
         const applications: Awaited<ReturnType<typeof startManagedProviderConsumerApplication>>[] = [];
         const sources: NonNullable<Awaited<ReturnType<typeof open>>>[] = [];
         const nativeSessions: AgentSessionRuntime[] = [];
+        try {
+        const admitted = await admitGatewayConsumer(fixture);
         const attach = async (sessionId: string) => {
-            const source = await open({ signal, consumer: { kind: 'session', sessionId }, consumerMachineId: fixture.machineId,
-                source: { kind: 'account_connection', connectionId: fixture.record.connectionId,
-                    expectedConnectionSecurityFingerprint: fixture.record.connectionSecurityFingerprint,
-                    expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({ implementationIdentity: identity,
-                        managedRuntime: declaration.managedRuntime!, purposeBindings: gateway.purposeBindings }) },
-                application: { agentTargetKey: fixture.agentTargetKey, implementationIdentity: identity,
-                    endpointTemplateId: 'api', protocol: 'openai-responses' } });
+            const source = await open({ ...admitted, signal, consumer: { kind: 'session', sessionId },
+                consumerMachineId: fixture.machineId });
             if (!source) throw new Error('Expected admitted Session gateway consumer');
             sources.push(source);
             const application = await startManagedProviderConsumerApplication({ signal, endpointUrl: source.access.endpointUrl('api')!,
@@ -1790,7 +1799,6 @@ describe('ApiSessionClient pending queue materialization', () => {
             applications.push(application);
             return { source, application, async retire() { await application.cleanup(); await source.retire(); } };
         };
-        try {
         const registration = fixture.lease.registry.agentRuntimesByAgentId.get(fixture.agentId);
         if (!registration?.hasPrimaryRuntime) throw new Error('Expected installed fixture Agent');
         const nativeRuntime = await registration.createRuntime({ signal });
@@ -1810,6 +1818,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         let claims = 0;
         const bindTransport = () => {
             const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+                if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) return answerPendingAdmission(payload);
                 if (event !== 'pending-materialize-next') return resolveApiSessionSocketDefaultAck(event, payload);
                 claims += 1;
                 return { ok: true, didMaterialize: true, didWrite: false,
@@ -1928,7 +1937,7 @@ describe('ApiSessionClient pending queue materialization', () => {
             const endpoint = replacements[0]!.application;
             if (!nativeRuntime.sessions) throw new Error('Expected fixture Agent Session runtime');
             const nativeSession = await nativeRuntime.sessions.open({ kind: 'create', sessionId: TEST_SESSION_ID, cwd: homeDir,
-                launchEnvironment: { values: { RUN_PROVIDER_TOKEN: endpoint.credential }, unset: [] },
+                launchEnvironment: { values: { RUN_PROVIDER_TOKEN: endpoint.credential, RUN_PROVIDER_URL: endpoint.endpointUrl }, unset: [] },
                 providerBinding: { connectionId: 'fixture-provider', upstream: { protocol: 'openai-responses', normalizedUrl: endpoint.endpointUrl, credential: 'apiKey' },
                     model: { id: 'example', name: 'Example' }, materialization: { v: 1, kind: 'spawnEnv' } } },
                 // This installed boundary fixture reads only the cancellation signal;
@@ -2013,17 +2022,20 @@ describe('ApiSessionClient pending queue materialization', () => {
         void waiting.then(value => { delivered.push(value); });
         try {
             await vi.advanceTimersByTimeAsync(0);
-            await vi.advanceTimersByTimeAsync(500);
+            await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs);
             expect(delivered).toEqual([]);
+            expect(settlementLocalIds.length).toBeGreaterThan(1);
+            const attemptsBeforeRecovery = settlementLocalIds.length;
             available = true;
             if (outcome === 'cancel') controller.abort();
-            await vi.advanceTimersByTimeAsync(500);
+            await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs);
             expect(delivered).toEqual(outcome === 'recover'
                 ? [expect.objectContaining({ message: 'retained prompt' })] : [null]);
             expect(new Set(settlementLocalIds)).toEqual(new Set([localId]));
-            expect(settlementLocalIds.length).toBeGreaterThan(2);
+            if (outcome === 'cancel') expect(settlementLocalIds).toHaveLength(attemptsBeforeRecovery);
+            else expect(settlementLocalIds.length).toBeGreaterThan(attemptsBeforeRecovery);
             const completedSettlements = settlementLocalIds.length;
-            await vi.advanceTimersByTimeAsync(1_000);
+            await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs);
             expect(settlementLocalIds).toHaveLength(completedSettlements);
         } finally {
             controller.abort();
@@ -2039,6 +2051,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         const session = createMockSession({ encryptionMode: 'plain', pendingCount: 1, pendingVersion: 3,
             latestTurnStatus: 'in_progress' });
         const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+            if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) return answerPendingAdmission(payload);
             if (event !== 'pending-materialize-next') return resolveApiSessionSocketDefaultAck(event, payload);
             if (!claimAvailable) return { ok: true, didMaterialize: false,
                 pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3 };
@@ -2349,10 +2362,11 @@ describe('ApiSessionClient pending queue materialization', () => {
         const userSocket = createApiSessionSocketStub();
         bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket });
 
-        const client = createClient(mockSession);
+        const session = createMockSession({ id: 'pending-transcript-decryption' });
+        const client = createClient(session);
         await waitForPendingInputContract(client);
         await client.activateDurableMutationDelivery();
-        await client.enqueueAgentMessageCommitted('opencode', {
+        const publication = await client.enqueueAgentMessageCommitted('opencode', {
             type: 'tool-call',
             callId: 'call-1',
             name: 'read',
@@ -2363,19 +2377,20 @@ describe('ApiSessionClient pending queue materialization', () => {
             provenance: { kind: 'non_dependent', source: 'background' },
         });
 
+        expect(publication).toMatchObject({ persisted: true, delivered: true });
         const call = sessionSocket.emitWithAck.mock.calls.find(
             (args: unknown[]) => args[0] === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1
                 && typeof args[1] === 'object' && args[1] !== null && 'localId' in args[1] && args[1].localId === 'msg-1',
         );
         expect(call?.[1]).toMatchObject({
             v: 1,
-            sessionId: mockSession.id,
+            sessionId: session.id,
             localId: 'msg-1',
             provenance: { kind: 'non_dependent', source: 'background' },
         });
         const encrypted = (call?.[1] as { content?: unknown } | undefined)?.content;
         expect(typeof encrypted).toBe('string');
-        const decrypted = decrypt(mockSession.encryptionKey, mockSession.encryptionVariant, decodeBase64(encrypted as string));
+        const decrypted = decrypt(session.encryptionKey, session.encryptionVariant, decodeBase64(encrypted as string));
         expect((decrypted as any).content?.type).toBe('acp');
     });
     it('keeps the cached turn status truthful for locally enqueued turn mutations and wakes pending drain on turn end', async () => {

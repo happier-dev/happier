@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema, splitProviderSettingsV1, type ConnectedAccountPurposeDeclarationV1, type ProviderModelLoadDescriptorV1, type AgentProviderBindingMaterializationV1 } from '@happier-dev/protocol';
+import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
+import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import { createLocalPathPluginDistributionIdentity, createPluginTrustRecord } from '@/plugins/store/install/trustIdentity';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
@@ -311,4 +313,34 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
         await rm(directory, { recursive: true, force: true });
       }
     } };
+}
+
+export async function admitGatewayConsumer(fixture: Awaited<ReturnType<typeof createManagedRunLaunchFixture>>) {
+  const gateway = fixture.gateway!;
+  const admitted = await createRuntimeProviderSpawnAuthorizationAttempt({
+    selection: { v: 1, updatedAt: 1, ref: {
+      agentTargetKey: fixture.agentTargetKey, providerConnectionId: fixture.record.connectionId, modelId: 'example',
+    } },
+    machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId, lease: fixture.lease,
+    getAccountSettingsSnapshot: () => fixture.snapshot,
+    resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
+    materializationBaseDir: fixture.happyHomeDir,
+  });
+  if (!admitted.ok) throw new Error(`Fixture Gateway admission refused: ${admitted.error.code}`);
+  try {
+    const binding = admitted.attempt.authorization.sessionBindingMetadata.runtimeBindingBasis;
+    if (!binding || binding.deployment.kind !== 'managedLocal') throw new Error('Expected admitted managed Gateway binding');
+    const { deployment } = binding;
+    return {
+      application: { agentTargetKey: binding.agentTargetKey, implementationIdentity: deployment.implementationIdentity,
+        endpointTemplateId: binding.endpoint.endpointTemplateId, protocol: binding.endpoint.protocol },
+      source: { kind: 'account_connection' as const, connectionId: binding.connectionId,
+        expectedConnectionSecurityFingerprint: binding.credentialAuthorization.connectionSecurityFingerprint,
+        expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
+          implementationIdentity: deployment.implementationIdentity, managedRuntime: deployment.managedRuntime,
+          purposeBindings: deployment.purposeBindings }) },
+    };
+  } finally {
+    admitted.attempt.cleanupOnFailure();
+  }
 }

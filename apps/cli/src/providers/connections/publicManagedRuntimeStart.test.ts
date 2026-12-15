@@ -40,13 +40,11 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reloadConfiguration } from '@/configuration';
-import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { admitGatewayConsumer, createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createAccountConnectionManagedConsumerSourceOpen } from '@/providers/broker/accountConnectionSource';
-import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createConnectedServicesBrokerSourceMemberSelect, createConnectedServicesBrokerSourceOpen } from '@/providers/broker/connectedServicesSource';
 import { createTeamCredentialBrokerSourceOwner } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
-import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { createManagedProviderExplicitStartCustody } from './publicManagedRuntimeStart';
 import { createProviderConnectionService } from './service';
 import { providerBrokerRetainedCurrentnessAffected, type ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
@@ -533,36 +531,6 @@ it('G1 releases only the deleted connection explicit Start claim through retaine
     } finally { await fixture.cleanup(); }
   });
 });
-
-async function admitGatewayConsumer(fixture: Awaited<ReturnType<typeof createManagedRunLaunchFixture>>) {
-  const gateway = fixture.gateway!;
-  const admitted = await createRuntimeProviderSpawnAuthorizationAttempt({
-    selection: { v: 1, updatedAt: 1, ref: {
-      agentTargetKey: fixture.agentTargetKey, providerConnectionId: fixture.record.connectionId, modelId: 'example',
-    } },
-    machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId, lease: fixture.lease,
-    getAccountSettingsSnapshot: () => fixture.snapshot,
-    resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
-    materializationBaseDir: fixture.happyHomeDir,
-  });
-  if (!admitted.ok) throw new Error(`Fixture Gateway admission refused: ${admitted.error.code}`);
-  try {
-    const binding = admitted.attempt.authorization.sessionBindingMetadata.runtimeBindingBasis;
-    if (!binding || binding.deployment.kind !== 'managedLocal') throw new Error('Expected admitted managed Gateway binding');
-    const { deployment } = binding;
-    return {
-      application: { agentTargetKey: binding.agentTargetKey, implementationIdentity: deployment.implementationIdentity,
-        endpointTemplateId: binding.endpoint.endpointTemplateId, protocol: binding.endpoint.protocol },
-      source: { kind: 'account_connection' as const, connectionId: binding.connectionId,
-        expectedConnectionSecurityFingerprint: binding.credentialAuthorization.connectionSecurityFingerprint,
-        expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
-          implementationIdentity: deployment.implementationIdentity, managedRuntime: deployment.managedRuntime,
-          purposeBindings: deployment.purposeBindings }) },
-    };
-  } finally {
-    admitted.attempt.cleanupOnFailure();
-  }
-}
 
 it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained consumers through %s custody without changing native access or replaying input', async recovery => {
   await withManagedProviderTestHome({ prefix: 'gateway-outage-recovery-' }, async ({ homeDir }) => {

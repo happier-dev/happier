@@ -453,7 +453,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       persona: { serverId: serverIdentityId, sessionId: 's1' },
       origin: { kind: 'session', session: { serverId: serverIdentityId, sessionId: 's1' }, messageId: 'home-message' },
     } });
-    expect(markCustody).toHaveBeenCalledWith('home-original');
+    expect(markCustody).toHaveBeenCalledWith('home-original', 'send');
     // The recognized older Home contract is different from a missing probe:
     // valid input still delivers, but no local profile becomes portable identity.
     const legacyDelivery = vi.fn<(message: UserMessage) => boolean>(() => true);
@@ -1268,7 +1268,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
         }),
       }),
     }), 'send', { v: 1, kind: 'enqueue' });
-    expect(markPendingQueueMaterializedLocalId).toHaveBeenCalledWith('protected-local');
+    expect(markPendingQueueMaterializedLocalId).toHaveBeenCalledWith('protected-local', 'send');
   });
 
   it.each(['plain', 'e2ee'] as const)('rejects malformed protected authority in a %s Pending original instead of treating it as legacy', async mode => {
@@ -1651,6 +1651,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     { state: 'wrong-binding', mode: 'plain' },
   ] as const)('rechecks materialized Workflow input custody after host preparation ($state, $mode)', async ({ state, mode }) => {
     const socket = createSocketStub();
+    const steering = state === 'discarded-during-steer-commit';
     const localId = 'workflow-input-v2:queued-original';
     const request = { v: 2 as const, producer: 'workflow' as const, caller: { kind: 'host' as const },
       replyIntent: { mode: 'wait' as const }, workflow: { purpose: 'invocation' as const,
@@ -1682,7 +1683,9 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       return { ok: true, didMaterialize: true, localId, didWrite: false,
         pendingCount: 1, pendingVersion: 2, message: { id: null, seq: null, localId, messageRole: 'user',
           content, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
-          createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } } };
+          createdAt: 1_000, updatedAt: 1_000,
+          ...(steering ? { providerAction: 'steer', requestedAction: { v: 1, kind: 'steer_if_active' } } : { providerAction: 'send' }),
+          deliveryState: { mode: 'provider', unresolved: true } } };
     });
     axiosGetMock.mockImplementation(async (url: string) => {
       if (!url.includes('/messages/by-local-id/') || !finalContent) throw new Error(`Unexpected transport URL: ${url}`);
@@ -1707,7 +1710,11 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       getStoredContentCryptoContext: () => mode === 'plain' ? { mode, ctx: null } : { mode, ctx },
       getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
       applyPendingQueueState: () => true,
-      deliverMaterializedUserMessageToAgentQueue: message => { admittedMessage = message; return receive?.(message) === true; },
+      deliverMaterializedUserMessageToAgentQueue: (message, providerAction, requestedAction) => {
+        admittedMessage = message;
+        return receive?.({ ...message, ...(providerAction ? { pendingProviderAction: providerAction } : {}),
+          ...(requestedAction ? { pendingRequestedAction: requestedAction } : {}) }) === true;
+      },
     });
     const session = createMutableApiSessionClientFixture({ sessionId: 's1',
       metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), overrides: {
@@ -1728,8 +1735,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     const nativeSteer = vi.fn(async () => {});
     const rejectSteer = vi.fn();
     registerPermissionModeMessageQueueBinding({ session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
-      ...(state === 'discarded-during-steer-commit' ? { inFlightSteer: {
-        isTurnInFlight: () => true, supportsInFlightSteer: () => true, readActivePermissionMode: () => 'default' as const,
+      ...(steering ? { inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true, readActivePermissionMode: () => request.permission.requestedPermissionCeiling,
         steerText: nativeSteer, registerProviderAcceptedEffect() {}, rejectPromptBeforeProvider: rejectSteer,
         prepareHostContext: async () => ({ updates: [], acknowledgeAccepted() {},
           commitWorkerUpdateEvents: async () => { discarded = true; } }),
@@ -1738,9 +1745,10 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       } } : {}),
     });
     await expect(api.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({ type: 'materialized', localId });
-    if (state === 'discarded-during-steer-commit') {
+    if (steering) {
       await vi.waitFor(() => expect(discarded).toBe(true));
       await new Promise<void>(resolve => setImmediate(resolve));
+      expect(finalAdmissionRead).toBe(true);
       expect(nativeSteer).not.toHaveBeenCalled();
       expect(rejectSteer).not.toHaveBeenCalled();
       expect(queue.size()).toBe(0);
