@@ -50,7 +50,8 @@ export function resolvePreReleaseCheckPlan({
   const isCliPath = (path) => path.startsWith('apps/cli/');
   const cliOnlyHotfix = hotfixPush && changedPaths.length > 0 && changedPaths.every(isCliPath);
   const packagedCliMatrix = CLI_BINARY_TARGETS
-    .filter(({ os }) => !cliOnlyHotfix || os !== 'darwin')
+    // The Darwin signing job executes the native ARM64 archive.
+    .filter(({ os, arch }) => !(cliOnlyHotfix && os === 'darwin' && arch === 'arm64'))
     .map(({ os, arch }) => {
       const target = `${os}-${arch}`;
       const runner = packagedCliRunners[target];

@@ -6,6 +6,7 @@ import { join, matchesGlob } from 'node:path';
 import test from 'node:test';
 import YAML from 'yaml';
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { resolveReleaseArtifactSmokeEligibility } from '../pipeline/release/publishing/artifact-smoke-compatibility.mjs';
 import { resolvePreReleaseCheckPlan } from '../pipeline/release/resolve-source-validation-plan.mjs';
 import { requiredReleaseCiLanes, validateCiLaneSummary } from '../pipeline/release/verify-existing-ci.mjs';
 import { CLI_BINARY_TARGETS } from '../../packages/cli-common/src/componentArtifacts/targets.ts';
@@ -164,12 +165,20 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
   const filters = YAML.parse(planner.steps.find((step) => step.id === 'changes').with.filters);
   const cli = 'apps/cli/src/index.ts';
   const allTargets = CLI_BINARY_TARGETS.map(({ os, arch }) => `${os}-${arch}`);
+  const release = YAML.parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
+  assert.equal(release.jobs.release_node_darwin['runs-on'], 'macos-15');
+  const signingRunner = { platform: 'darwin', arch: 'arm64' };
+  const needsCiSmoke = allTargets.filter((target) => !resolveReleaseArtifactSmokeEligibility({
+    archiveName: `happier-v1.2.3-${target}.tar.gz`,
+    runner: signingRunner,
+  }).eligible);
+  assert.ok(needsCiSmoke.length < allTargets.length, 'the signing runner must execute the native archive');
   const sha = 'a'.repeat(40);
   const plans = [
     ['push', 'dev', [cli], true, allTargets],
     ['push', 'main', [cli], true, allTargets],
     ['pull_request', 'hotfix/test', [cli], true, allTargets],
-    ['push', 'hotfix/test', [cli], false, allTargets.filter((target) => !target.startsWith('darwin-'))],
+    ['push', 'hotfix/test', [cli], false, needsCiSmoke],
     ['push', 'hotfix/test', [cli, 'apps/ui/app.config.js'], true, allTargets],
     ['push', 'hotfix/test', [cli, 'yarn.lock'], true, allTargets],
   ];
@@ -194,6 +203,9 @@ test('hotfix planning skips redundant CLI-only work and keeps other selected evi
       ? evaluate(packagedCli.strategy.matrix, {}, { ci_plan: { outputs } })
       : packagedCli.strategy.matrix;
     assert.deepEqual(matrix.include.map(({ target }) => target).sort(), targets.slice().sort(), `${event} ${ref} ${paths}`);
+    for (const { target, runner } of matrix.include) {
+      if (target === 'darwin-x64') assert.equal(runner, 'macos-15-intel');
+    }
     assert.equal(outputs.run_ui_e2e, String(runUiE2e), `${event} ${ref} ${paths}`);
 
     if (event !== 'push' || !ref.startsWith('hotfix/')) continue;
