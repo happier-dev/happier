@@ -158,12 +158,13 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
             || receipt.mode !== principal.storageMode || receipt.contentPublicKeyFingerprint !== (principal.accountEncryptionCurrentness?.contentPublicKeyFingerprint ?? null)) throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Review Comment preparation is no longer current");
         const prepared = receipt.prepared;
         const submitted = new Map(request.records.map((record) => [record.commentId, record]));
-        if (!prepared.replayed && (submitted.size !== request.records.length || submitted.size !== prepared.records.length)) throw new ReviewCommentOperationError("review_comment_invalid_request", "Review Comment prepared records did not match commit");
+        if (!prepared.replayed && (submitted.size !== request.records.length || submitted.size !== prepared.records.filter(record => record.event).length)) throw new ReviewCommentOperationError("review_comment_invalid_request", "Review Comment prepared records did not match commit");
         const persists: ReviewCommentCanonicalCommitParams[] = [];
         if (!prepared.replayed) for (const record of prepared.records) {
+            if (!record.event) continue;
             const candidate = submitted.get(record.structural.id);
             const expectedType = receipt.mode === "plain" ? "plain" : "encrypted";
-            if (!candidate || !record.event || !candidate.eventEnvelope || candidate.sensitiveEnvelope.t !== expectedType || candidate.eventEnvelope.t !== expectedType
+            if (!candidate || !candidate.eventEnvelope || candidate.sensitiveEnvelope.t !== expectedType || candidate.eventEnvelope.t !== expectedType
                 || (!record.structural.reviewId && receipt.mode === "e2ee" && (candidate.sensitiveEnvelope.t !== "encrypted" || candidate.eventEnvelope.t !== "encrypted"
                 || !isAccountScopedBlobCiphertextForKind({ ciphertext: candidate.sensitiveEnvelope.c, kind: "review_comment_sensitive" })
                 || !isAccountScopedBlobCiphertextForKind({ ciphertext: candidate.eventEnvelope.c, kind: "review_comment_event_sensitive" })))) throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Review Comment record and event must match the admitted content mode");
@@ -203,11 +204,19 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
         const comments: ReviewCommentStoredSourceV1[] = [];
         const failed = [...receipt.prepared.failed];
         if (receipt.request.mutation.actionId === "reviews.comments.bulkTransition") {
-            const results = await store.commitCanonicalBatch(persists);
-            results.forEach((result, index) => {
-                if ('error' in result) failed.push({ commentId: persists[index]!.comment.id, errorCode: result.error.code, error: result.error.message });
+            const results = persists.length ? await store.commitCanonicalBatch(persists) : [];
+            let writeIndex = 0;
+            for (const record of receipt.prepared.records) {
+                if (!record.event) {
+                    comments.push(record.previous!);
+                    continue;
+                }
+                const result = results[writeIndex++]!;
+                if ('error' in result) failed.push({ commentId: record.structural.id, errorCode: result.error.code, error: result.error.message });
                 else comments.push(result.comment);
-            });
+            }
+        } else if (persists.length === 0) {
+            comments.push(receipt.prepared.records[0]!.previous!);
         } else for (const persist of persists) {
             if (receipt.request.mutation.actionId === "reviews.comments.create") {
                 const result = await store.createCanonical(createPersist(persist, receipt.request.mutation, receipt.request.createRequestFingerprint!));
@@ -264,18 +273,18 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
     async function applyPlain(principal: ReviewCommentPrincipal, mutation: ReviewCommentStructuralMutationV1, input: Record<string, unknown>, createRequestFingerprint?: string) {
         if ((principal.storageMode ?? "plain") !== "plain") throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Encrypted comments require canonical prepared transport");
         const prepared = await prepareInternal(principal, { v: 1, mutation, contentCommitment: "plain", ...(createRequestFingerprint ? { createRequestFingerprint } : {}) }, runtime);
-        const comments: ReviewCommentV1[] = [];
+        const comments: Array<ReviewCommentV1 | undefined> = [];
         const failed = [...prepared.failed];
         let parent: ReviewCommentV1 | undefined;
         const bulkPersists: ReviewCommentCanonicalCommitParams[] = [];
-        const bulkComments: ReviewCommentV1[] = [];
+        const bulkCommentPositions: number[] = [];
         for (const record of prepared.records) {
             const opened = record.previous ? await openReviewCommentSensitiveMigrationSourceV1(record.previous) : undefined;
             if (opened && opened.status !== "available") throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Plain review record could not be opened");
             const previous = opened?.status === "available" ? opened.comment : undefined;
             if (mutation.actionId === "reviews.comments.reply") parent = previous;
-            if (prepared.replayed) {
-                if (!previous) throw new ReviewCommentOperationError("review_comment_not_found", "Replay comment missing");
+            if (!record.event) {
+                if (!previous) throw new ReviewCommentOperationError("review_comment_not_found", "Unchanged comment missing");
                 if (mutation.actionId === "reviews.comments.create" && mutation.input.appearance && previous.reviewId) await store.recordAppearance({ ...mutation.input.appearance, reviewId: previous.reviewId, commentId: previous.id });
                 comments.push(previous); continue;
             }
@@ -288,7 +297,7 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
             const eventEnvelope = input.eventEnvelope === undefined ? undefined : StoredJsonContentEnvelopeSchema.parse(input.eventEnvelope);
             if (eventEnvelope?.t === "encrypted") throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Plain mutations require plain event envelopes");
             const persist = { ...principal, comment: record.structural, sensitiveEnvelope: envelope,
-                event: { ...record.event!, event: { ...reviewCommentMutationInputWithoutEventEnvelopeV1(input), ...(prepared.bulkActionId ? { bulkActionId: prepared.bulkActionId } : {}) } },
+                event: { ...record.event, event: { ...reviewCommentMutationInputWithoutEventEnvelopeV1(input), ...(prepared.bulkActionId ? { bulkActionId: prepared.bulkActionId } : {}) } },
                 ...(mutation.actionId === "reviews.comments.reply" ? { parentCurrentness: { commentId: mutation.input.parentCommentId, serverRevision: mutation.input.expectedParentServerRevision } } : {}),
                 eventEnvelope,
                 requestBinding: buildReviewCommentEventRequestBindingV1({ accountId: principal.accountId, reviewId: record.structural.reviewId, projectId: record.structural.projectId, workspace: record.structural.workspace, actor: principal.actor, actionId: mutation.actionId, input }),
@@ -300,7 +309,9 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
                 comments.push(openedResult.comment);
                 if (result.replayed) prepared.replayed = true;
             } else if (mutation.actionId === "reviews.comments.bulkTransition") {
-                bulkPersists.push(persist); bulkComments.push(openedNew.comment);
+                bulkPersists.push(persist);
+                bulkCommentPositions.push(comments.length);
+                comments.push(openedNew.comment);
             } else {
                 await store.commitCanonical(persist);
                 comments.push(openedNew.comment);
@@ -309,11 +320,13 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
         if (bulkPersists.length) {
             const results = await store.commitCanonicalBatch(bulkPersists);
             results.forEach((result, index) => {
-                if ('error' in result) failed.push({ commentId: bulkPersists[index]!.comment.id, errorCode: result.error.code, error: result.error.message });
-                else comments.push(bulkComments[index]!);
+                if ('error' in result) {
+                    failed.push({ commentId: bulkPersists[index]!.comment.id, errorCode: result.error.code, error: result.error.message });
+                    comments[bulkCommentPositions[index]!] = undefined;
+                }
             });
         }
-        return { comments, parent, replayed: prepared.replayed, failed, bulkActionId: prepared.bulkActionId };
+        return { comments: comments.filter(comment => comment !== undefined), parent, replayed: prepared.replayed, failed, bulkActionId: prepared.bulkActionId };
     }
     return { prepare, commit, commitCreateBatch, applyPlain };
 }

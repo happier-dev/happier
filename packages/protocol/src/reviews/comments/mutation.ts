@@ -249,7 +249,13 @@ export function deriveReviewCommentStructuralMutationV1(params: Readonly<{
       if (mutation.actionId === 'reviews.comments.transition' || mutation.actionId === 'reviews.comments.bulkTransition') {
         const input = mutation.input;
         if (current.state !== input.expectedState) mutationError('review_comment_conflict', 'Review comment state did not match');
-        if (current.state !== input.toState || (!('reviewTriageStatus' in input && input.reviewTriageStatus))) {
+        const triageStatus = input.reviewTriageStatus;
+        if (current.state === input.toState && triageStatus && current.reviewTriageStatus === triageStatus
+            && !input.hasReason && !input.evidenceCount) {
+          records.push({ structural: current });
+          continue;
+        }
+        if (current.state !== input.toState || !triageStatus) {
           if (!reviewCommentTransitionAllowedV1(current.state, input.toState)) mutationError('review_comment_invalid_transition', 'Review comment transition is invalid');
         }
         if (current.state !== input.toState && reviewCommentStateTransitionRequiresEvidenceV1(input.toState) && !input.hasReason && !input.evidenceCount) {
@@ -260,7 +266,7 @@ export function deriveReviewCommentStructuralMutationV1(params: Readonly<{
           && !(lastDismissal.transitionedBy.kind === 'user' && params.actor.kind === 'user')
           && !reviewCommentActorsEqualV1(lastDismissal.transitionedBy, params.actor);
         structural = { ...structural, state: input.toState,
-          ...('reviewTriageStatus' in input && input.reviewTriageStatus ? { reviewTriageStatus: input.reviewTriageStatus } : {}),
+          ...(triageStatus ? { reviewTriageStatus: triageStatus } : {}),
           flags: { ...current.flags, ...(disputed ? { disputed: true } : {}) },
           transitionHistory: [...current.transitionHistory, transition(input.toState, structural.serverRevision, current.state, bulkActionId)],
         };

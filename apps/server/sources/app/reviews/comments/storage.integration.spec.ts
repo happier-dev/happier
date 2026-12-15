@@ -608,17 +608,34 @@ describe("review comment durable storage", () => {
                 expectedServerRevision: edited.serverRevision, disposition: "working", clientMutationId: "crud-disposition" }));
             const evidenced = commentFrom(await run("reviews.comments.attachEvidence", { workspace, commentId: disposed.id,
                 expectedServerRevision: disposed.serverRevision, evidence: [{ kind: "reasoning", message: "PRIVATE-evidence" }], clientMutationId: "crud-evidence" }));
+            const deferred = commentFrom(await run("reviews.comments.transition", { workspace, commentId: evidenced.id,
+                expectedState: "open", toState: "open", expectedServerRevision: evidenced.serverRevision,
+                reviewTriageStatus: "defer", clientMutationId: "defer-first" }));
+            const eventCount = () => db.reviewCommentEvent.count({ where: { commentId: deferred.id } });
+            const beforeRepeatedDecision = await eventCount();
+            const mixed = ReviewCommentBulkTransitionResponseV1Schema.parse(await run("reviews.comments.bulkTransition", {
+                workspace, commentIds: [second.id, deferred.id],
+                expectedServerRevisions: { [second.id]: second.serverRevision, [deferred.id]: deferred.serverRevision },
+                expectedState: "open", toState: "open", reviewTriageStatus: "defer", clientMutationId: "defer-mixed",
+            }));
+            expect(mixed.failed).toEqual([]);
+            expect(mixed.updated).toEqual([
+                expect.objectContaining({ id: second.id, state: "open", reviewTriageStatus: "defer", serverRevision: second.serverRevision + 1 }),
+                deferred,
+            ]);
+            expect(await eventCount()).toBe(beforeRepeatedDecision);
+            const [secondDeferred] = mixed.updated;
             let interleaved = false;
             const bulk = ReviewCommentBulkTransitionResponseV1Schema.parse(await executeReviewCommentTransportV1({
                 actionId: "reviews.comments.bulkTransition", context, actor, randomBytes,
-                input: { workspace, commentIds: [evidenced.id, second.id], expectedServerRevisions: { [evidenced.id]: evidenced.serverRevision, [second.id]: second.serverRevision },
+                input: { workspace, commentIds: [deferred.id, second.id], expectedServerRevisions: { [deferred.id]: deferred.serverRevision, [second.id]: secondDeferred!.serverRevision },
                     expectedState: "open", toState: "dismissed", reason: "PRIVATE-dismiss", clientMutationId: "crud-bulk" },
                 request: async (request) => {
                     const response = await app.inject({ method: "POST", url: request.path, headers: { "x-test-user-id": account.id }, payload: request.body });
                     expect(response.statusCode, response.body).toBe(200);
                     if (!interleaved && request.path.endsWith("/prepare")) {
                         interleaved = true;
-                        await run("reviews.comments.setDisposition", { workspace, commentId: second.id, expectedServerRevision: second.serverRevision,
+                        await run("reviews.comments.setDisposition", { workspace, commentId: second.id, expectedServerRevision: secondDeferred!.serverRevision,
                             disposition: "working", clientMutationId: "crud-race" });
                     }
                     return response.json();
@@ -631,7 +648,7 @@ describe("review comment durable storage", () => {
             expect(redacted).toMatchObject({ body: "", edits: [], flags: { redacted: true } });
             const wrongScope = await app.inject({ method: "POST", url: "/v1/reviews/comments/mutations/prepare", headers: { "x-test-user-id": account.id },
                 payload: { v: 1, contentCommitment: "a".repeat(43), mutation: projectReviewCommentStructuralMutationV1("reviews.comments.setDisposition", {
-                    workspace: { ...workspace, path: "/other" }, commentId: second.id, expectedServerRevision: 2, disposition: "working", clientMutationId: "wrong-scope" }) } });
+                    workspace: { ...workspace, path: "/other" }, commentId: second.id, expectedServerRevision: secondDeferred!.serverRevision + 1, disposition: "working", clientMutationId: "wrong-scope" }) } });
             expect(wrongScope.statusCode).toBe(409);
             expect(wrongScope.json()).toMatchObject({ error: "review_comment_conflict" });
             const rows = await db.$queryRaw<Array<Record<string, unknown>>>`SELECT anchor_json, anchor_file_path, body_envelope_json, snapshot_envelope_json, edits_json, evidence_json, transitions_json, metadata_json, tombstone_json FROM review_comments WHERE account_id = ${account.id}`;

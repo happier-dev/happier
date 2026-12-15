@@ -254,7 +254,7 @@ async function sealPreparedMutation(params: MutationParams, state: ReturnType<ty
         if (actionId === 'reviews.comments.reply')
             parent = previous;
         if (!record.event)
-            return undefined; // Equivalent-create replay uses the existing bound ciphertext, not a resealed event.
+            return undefined; // Unchanged records keep their existing bound ciphertext.
         const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: logicalInput, prepared: record, previous });
         const resource = params.context.resource;
         const plainSensitive = resource ? sealReviewCommentSensitiveEnvelopeV1({ structural: record.structural, sensitive, mode: 'plain' }) : null;

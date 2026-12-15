@@ -101,9 +101,17 @@ it('persists Review decisions and appearances and publishes only real changes to
     const dismissed = await operations.transition({ ...principal, input: { reviewId, commentId: created.comment.id,
         expectedState: 'open', toState: 'dismissed', expectedServerRevision: 1, reviewTriageStatus: 'reject',
         reason: 'Not reachable', clientMutationId: 'decision' } });
+    const laterPrincipal = { ...principal, reviewAccess: { ...access, level: 'edit' as const },
+        accountId: recipientId, actor: { kind: 'user' as const, userId: recipientId } };
+    const audienceChanges = () => db.accountChange.findMany({ where: { kind: 'artifact', entityId: reviewId }, orderBy: { accountId: 'asc' } });
+    const beforeRepeatedDecision = await audienceChanges();
+    const repeatedDecision = await operations.transition({ ...laterPrincipal, input: { reviewId, commentId: created.comment.id,
+        expectedState: 'dismissed', toState: 'dismissed', expectedServerRevision: dismissed.comment.serverRevision,
+        reviewTriageStatus: 'reject', clientMutationId: 'choose-ignore-again' } });
+    expect(repeatedDecision.comment).toEqual(dismissed.comment);
+    expect(await audienceChanges()).toEqual(beforeRepeatedDecision);
     const laterInput = { ...input, appearance: { roundOrdinal: 2, runId: 'run-two', reviewerId: 'claude', machineId: 'machine-two', sessionId: 'session-two' },
         clientMutationId: 'second-appearance' };
-    const laterPrincipal = { ...principal, accountId: recipientId, actor: { kind: 'user' as const, userId: recipientId } };
     const appearanceReads: string[] = [];
     const stopObserving = observePrismaRequests(db, { before: request => {
         if (request.action === 'queryRaw') {
