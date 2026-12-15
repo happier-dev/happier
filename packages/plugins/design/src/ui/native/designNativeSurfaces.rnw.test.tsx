@@ -4,6 +4,7 @@
  * Studio opening is one `openSurface` to the hosted `design-studio` page with its route and, from a Project, its facts.
  */
 import { act } from 'react';
+import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
@@ -916,6 +917,7 @@ describe('Design Home (native)', () => {
 describe('Project Design tab (native)', () => {
   const source = {
     id: 'landing-source',
+    owner: { kind: 'account', accountId: 'person' },
     revision: 3,
     name: '/tmp/happier/landing',
     audience: [],
@@ -928,7 +930,7 @@ describe('Project Design tab (native)', () => {
         revision: { kind: 'published', bodyVersion: 2 },
       },
     ],
-  };
+  } satisfies ProjectSourceV1;
   const system = {
     v: 1,
     kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -960,7 +962,7 @@ describe('Project Design tab (native)', () => {
       rootPath: '/tmp/happier/landing',
       createdAtMs: 1,
     },
-  } as unknown as SurfaceContext['target'];
+  } satisfies SurfaceContext['target'];
   const LAUNCH = {
     project: {
       projectKey: 'landing',
@@ -1139,6 +1141,9 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).toContain('Hero');
     const repoRow = [...document.querySelectorAll('button, [role="button"]')].find(row => row.textContent?.includes('Launch checkout'));
     expect(repoRow?.querySelector('[data-glyph="edit"]')).toBeTruthy();
+    expect(repoRow?.textContent).toContain(ref.path);
+    expect(repoRow?.textContent).toContain('In repo');
+    expect(view.text().indexOf('In repository')).toBeLessThan(view.text().indexOf('Account Works'));
     await view.pressStarting('Launch checkout');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toEqual([
       { id: DESIGN_ACTION_IDS.listRepo, input: { workspaceId: 'checkout', machineId: 'machine' } },

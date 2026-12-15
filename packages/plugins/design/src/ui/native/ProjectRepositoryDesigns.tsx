@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useState } from 'react';
-import { EmptyState, ErrorState, Icon, Item, ItemGroup, List, LoadingState, usePluginSurfaceActivity, useProjectRepositoryCatalogChanges } from '@happier-dev/plugin-ui';
+import { Badge, EmptyState, ErrorState, Icon, Item, ItemGroup, List, LoadingState, usePluginSurfaceActivity, useProjectRepositoryCatalogChanges } from '@happier-dev/plugin-ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { z } from 'zod/v4';
 
@@ -54,7 +54,10 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
   }, [active, attempt, hostApi, machineId, workspaceId]);
 
   const renderWork = useCallback((work: RepoWork) => (
-    <Item title={work.title} icon={<Icon name="edit" size="small" />} showChevron onPress={() => onOpen(work.ref)} />
+    <Item title={work.title} subtitle={work.ref.path} identifier="subtitle"
+      icon={<Icon name="edit" size="small" />} showChevron onPress={() => onOpen(work.ref)}>
+      <Badge tone="neutral">In repo</Badge>
+    </Item>
   ), [onOpen]);
 
   return (

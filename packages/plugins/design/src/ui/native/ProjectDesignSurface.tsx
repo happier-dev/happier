@@ -818,15 +818,6 @@ export function ProjectDesignPage({
           onChange={(next) => void updateProjectBreakpoints(next)}
           onAlwaysInclude={(next) => void setAlwaysInclude(next)}
         />
-        <WorksSection
-          works={works}
-          covers={covers}
-          busy={busy}
-          onOpen={(id) => go(designStudioWorkPath(id))}
-          onCreate={() => setCreateWorkOpen(true)}
-          onMore={() => void loadWorks(works.cursor)}
-          onRetry={() => void loadWorks()}
-        />
         {project.checkout ? (
           <ProjectRepositoryDesigns
             key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.checkout.serverId,
@@ -836,6 +827,15 @@ export function ProjectDesignPage({
             onOpen={openRepoWork}
           />
         ) : null}
+        <WorksSection
+          works={works}
+          covers={covers}
+          busy={busy}
+          onOpen={(id) => go(designStudioWorkPath(id))}
+          onCreate={() => setCreateWorkOpen(true)}
+          onMore={() => void loadWorks(works.cursor)}
+          onRetry={() => void loadWorks()}
+        />
       </Stack>
       {createWorkOpen ? (
         <DesignCreateWorkSheet
