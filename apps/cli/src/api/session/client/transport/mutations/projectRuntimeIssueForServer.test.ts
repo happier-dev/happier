@@ -3,7 +3,6 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readSessionRuntimeIssueNativeAuthAgentId, resolveSessionRuntimeIssueSignInRecovery } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { projectRuntimeIssueForServer } from './projectRuntimeIssueForServer';
 
 describe('server runtime issue credential recovery', () => {
@@ -16,7 +15,7 @@ describe('server runtime issue credential recovery', () => {
 
         expect(published).toMatchObject({ code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'droid',
             failureCause: { phase: 'client_start', failureReason: 'authentication_required', providerErrorCode: -32000 } });
-        expect(published.sanitizedPreview).toBe(SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE.auth_error);
+        expect(published.sanitizedPreview).toBe('Sign in to Factory Droid or choose a Factory Droid account.');
         expect(readSessionRuntimeIssueNativeAuthAgentId(published)).toBe('droid');
         expect(resolveSessionRuntimeIssueSignInRecovery(published, 'qa-machine')).toEqual({
             kind: 'agent_sign_in', machineId: 'qa-machine', agentId: 'droid',
