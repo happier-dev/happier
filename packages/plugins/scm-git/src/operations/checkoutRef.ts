@@ -17,7 +17,7 @@ export const checkoutGitRef: NonNullable<WorkspaceIntegrationHandlers['checkoutR
         errorCode: snapshot.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
         error: snapshot.error ?? 'Failed to inspect configured checkout remote' };
     const fetched = await fetchGitRemoteCheckoutRef({ context: input.context, snapshot: snapshot.snapshot,
-        remoteRef: input.ref, publicWithoutSignIn: true, ...(input.signal ? { signal: input.signal } : {}) });
+        remoteRef: input.ref, ...(input.signal ? { signal: input.signal } : {}) });
     if (!fetched.success) return fetched;
     let commit: string;
     try {

@@ -32,7 +32,7 @@ function isLocalRepositoryUrl(url: string): boolean {
 const authRequired = (): ScmExecResult => ({ success: false, exitCode: 128, stdout: '',
     stderr: 'fatal: Authentication failed: connect a Git account with repository access and use HTTPS.' });
 
-/** `publicWithoutSignIn`: someone with no account for this host may read a repository the provider sees as public. */
+/** `publicWithoutSignIn`: someone with no account for this host may read (fetch, pull) a repository the provider sees as public. */
 async function resolveRemoteAccess(remote: string, url: string, publicWithoutSignIn = false): Promise<Readonly<{ authorizationHeader?: string }> | null> {
     const registry = await resolveDefaultPullRequestStatusProjectionRegistry();
     const runtimeServices = readCurrentHostingProviderRuntimeServices();
@@ -70,8 +70,6 @@ async function resolveRemoteAccess(remote: string, url: string, publicWithoutSig
  */
 async function runGitRemoteWithRequesterAccount(input: Readonly<{
     remote: string | undefined; direction: 'fetch' | 'push'; command: Parameters<typeof runScmCommand>[0];
-    /** Opening a repository: the same rule as its clone. Ordinary fetches still need the person's account. */
-    publicWithoutSignIn?: true;
 }>, transport: NonNullable<NonNullable<ReturnType<typeof readCurrentBackendRuntimeServices>>['repositoryTransport']>): Promise<ScmExecResult> {
     const config = (key: string) => runScmCommand({ ...input.command, args: ['config', '--get-all', key] });
     let remote = input.remote;
@@ -85,7 +83,8 @@ async function runGitRemoteWithRequesterAccount(input: Readonly<{
     const configured = urls.success ? urls.stdout.split(/\r?\n/).map(url => url.trim()).filter(Boolean) : [];
     if (configured.length === 1 && isLocalRepositoryUrl(configured[0])) return runScmCommand(input.command);
     if (configured.length !== 1 || !configured[0].startsWith('https://')) return authRequired();
-    const access = await resolveRemoteAccess(remote, configured[0], input.publicWithoutSignIn);
+    // Reading follows the clone's rule; a push always needs the person's own account.
+    const access = await resolveRemoteAccess(remote, configured[0], input.direction === 'fetch');
     if (!access) return authRequired();
     return transport.run({ repositories: [{ url: configured[0], ...access }],
         command: { ...input.command, args: input.command.args, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } });
@@ -94,8 +93,6 @@ async function runGitRemoteWithRequesterAccount(input: Readonly<{
 /** Every Git network command of the backend: the connected account where the host requires one. */
 export async function runGitRemoteCommand(input: Readonly<{
     remote: string | undefined; direction: 'fetch' | 'push'; command: Parameters<typeof runScmCommand>[0];
-    /** Opening a repository: the same rule as its clone. Ordinary fetches still need the person's account. */
-    publicWithoutSignIn?: true;
 }>): Promise<ScmExecResult> {
     const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
     if (transport?.requesterAccountOnly) return runGitRemoteWithRequesterAccount(input, transport);

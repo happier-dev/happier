@@ -168,10 +168,12 @@ function ownerFromAnotherDeviceContext(): RpcHandlerContext {
   };
 }
 
-async function setup() {
+/** `visibility`: what the hosting provider reports for the repository to a request without a sign-in. */
+async function setup(input: Readonly<{ visibility?: 'public' | 'private' }> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'happier-guest-hosting-'));
+  // A public repository's forge serves only requests without a sign-in.
   const forge = await startGitSmartHttpFixture({
-    authorization: basic(GUEST_TOKEN),
+    ...(input.visibility === 'public' ? {} : { authorization: basic(GUEST_TOKEN) }),
     branch: 'main',
   });
   onTestFinished(async () => {
@@ -193,7 +195,7 @@ async function setup() {
 
   // Stand-in at the hosting provider's HTTP boundary: Git smart HTTP for the repository, REST for pull requests.
   const providerRequests: {
-    kind: 'git' | 'api';
+    kind: 'git' | 'api' | 'repository';
     authorization: string | null;
   }[] = [];
   const realFetch = globalThis.fetch;
@@ -214,6 +216,12 @@ async function setup() {
           `${forge.url}/${url.slice(REPOSITORY_URL.length + 1)}`,
           init,
         );
+      }
+      if (url === 'https://api.github.com/repos/guest/project') {
+        providerRequests.push({ kind: 'repository', authorization: headers.get('authorization') });
+        if (input.visibility !== 'public' && !headers.get('authorization')) return new Response(null, { status: 404 });
+        return Response.json({ full_name: 'guest/project', html_url: REPOSITORY_URL.slice(0, -4), clone_url: REPOSITORY_URL,
+          visibility: input.visibility ?? 'private', default_branch: 'main' });
       }
       if (url.startsWith('https://api.github.com/repos/guest/project/pulls')) {
         providerRequests.push({
@@ -480,7 +488,7 @@ describe("a guest on someone else's Machine uses their own hosting account", () 
     expect(fixture.prepared).toEqual(['guest']);
   });
 
-  it('(2) a guest with no connected account, or no admitted Account custody, gets the typed authentication refusal and no network call', async () => {
+  it('(2) a guest with no connected account, or no admitted Account custody, gets the typed authentication refusal for a private repository, and no Git request', async () => {
     const fixture = await setup();
     for (const context of [
       admittedContext('unconnected'),
@@ -505,9 +513,26 @@ describe("a guest on someone else's Machine uses their own hosting account", () 
         SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
       );
     }
-    expect(fixture.providerRequests).toEqual([]);
+    // The guest with no account gets one unsigned visibility read for the fetch. Without admitted
+    // custody no account can be read, so the refusal comes first. Push never asks.
+    expect(fixture.providerRequests).toEqual([{ kind: 'repository', authorization: null }]);
     expect(fixture.calls).toEqual([]);
     expect(await fixture.helperInvoked()).toBe(false);
+  });
+
+  it('(2c) a guest with no connected account fetches a public repository without any sign-in, and still cannot push', async () => {
+    const fixture = await setup({ visibility: 'public' });
+    const context = admittedContext('unconnected');
+    const fetched = await fixture.call(RPC_METHODS.SCM_REMOTE_FETCH, { cwd: '.', remote: 'origin' }, context);
+    expect(fetched.success, JSON.stringify(fetched)).toBe(true);
+    const pushed = await fixture.call(RPC_METHODS.SCM_REMOTE_PUSH, pushRequest, context);
+    expect(pushed.errorCode).toBe(SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED);
+    const git = fixture.providerRequests.filter((request) => request.kind === 'git');
+    expect(git.length).toBeGreaterThan(0);
+    expect(fixture.providerRequests.every((request) => request.authorization === null)).toBe(true);
+    expect(fixture.calls).toEqual([]);
+    expect(await fixture.helperInvoked()).toBe(false);
+    expect(fixture.forge.requests.some((request) => request.hadAuthorizationHeader)).toBe(false);
   });
 
   it("(4)(6) another guest and the Machine owner cannot cause a request that uses this guest's credential", async () => {

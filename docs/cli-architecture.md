@@ -31,7 +31,7 @@ repository the hosting provider reports as public over HTTPS without any sign-in
 The provider's `describeCloneTargets` decides that. A chosen account they don't
 have, an account that can't be opened, an account the host refuses, a private
 repository and every push end in "authentication required". Happier never retries
-without a sign-in. Ordinary fetch and pull still need the guest's own account.
+without a sign-in. Fetch and pull follow the same rule.
 
 ## Project launch environment composition (0.3 development)
 
