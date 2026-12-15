@@ -1,7 +1,6 @@
 // @ts-check
 
 import { execFileSync } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
 import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,9 +11,10 @@ import {
   inspectImmutableReleaseCandidate,
   resolveImmutableCandidateIdentity,
 } from '../release/lib/immutable-release-candidate.mjs';
+import { assertReleaseSnapshotCurrent, parseRelease, readReleaseSnapshotById } from './lib/gh-release-commands.mjs';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
 import {
-  downloadReleaseAssetWithRetry, fileSha256, isTransientReleaseTransportError, runReleaseAssetUpload, uploadReleaseAssets,
+  downloadReleaseAssetById, fileSha256, isTransientReleaseTransportError, runReleaseAssetUpload, uploadReleaseAssets,
 } from './lib/release-asset-transfer.mjs';
 
 const ghCommandTimeoutMs = 10 * 60_000;
@@ -97,31 +97,6 @@ function isExplicitHttpNotFound(error) {
   return /\(HTTP 404\)(?:\s|$)/.test(output) || /HTTP\/\S+\s+404(?:\s|$)/.test(output);
 }
 
-/**
- * @param {string} cmd
- * @param {string[]} args
- * @param {string} destination
- * @param {{ env?: Record<string, string>; dryRun?: boolean; cwd?: string; timeoutMs: number }} opts
- */
-function runToFile(cmd, args, destination, opts) {
-  const printable = `${cmd} ${args.map((arg) => (arg.includes(' ') ? JSON.stringify(arg) : arg)).join(' ')}`;
-  if (opts.dryRun) {
-    console.log(`[dry-run] ${printable}`);
-    return;
-  }
-  const output = openSync(destination, 'w');
-  try {
-    execFileSync(cmd, args, {
-      cwd: opts.cwd ?? process.cwd(),
-      env: { ...process.env, ...(opts.env ?? {}) },
-      stdio: ['ignore', output, 'pipe'],
-      timeout: opts.timeoutMs,
-    });
-  } finally {
-    closeSync(output);
-  }
-}
-
 function commandFailureOutput(error) {
   if (!error || typeof error !== 'object') return String(error ?? '');
   const commandError = /** @type {{ message?: unknown; stdout?: unknown; stderr?: unknown }} */ (error);
@@ -197,24 +172,6 @@ function findDraftReleasesByTagPrefix({ repo, tagPrefix, env, dryRun }) {
   });
 }
 
-function parseRelease(raw, label) {
-  const value = String(raw ?? '').trim();
-  if (!value) return null;
-  try {
-    const release = JSON.parse(value);
-    return {
-      id: String(release.id ?? '').trim(),
-      tagName: String(release.tag_name ?? '').trim(),
-      name: String(release.name ?? ''),
-      body: String(release.body ?? ''),
-      prerelease: release.prerelease === true,
-      draft: release.draft === true,
-    };
-  } catch {
-    fail(`GitHub returned invalid release metadata for ${label}.`);
-  }
-}
-
 function readReleaseByTag({ repo, tag, env, dryRun }) {
   return parseRelease(run('gh', ['api', `repos/${repo}/releases/tags/${tag}`], {
     env,
@@ -246,49 +203,16 @@ function originalReleaseName(name, backupTag) {
   return name.startsWith(prefix) ? name.slice(prefix.length) : name;
 }
 
-function readReleaseAssetRows({ repo, releaseId, env, dryRun }) {
-  const raw = run('gh', [
-    'api', `repos/${repo}/releases/${releaseId}`,
-    '--jq', '.assets[] | [.id, .name, (.digest // "")] | @tsv',
-  ], { env, dryRun }).trim();
-  return raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
-    const separator = line.indexOf('\t');
-    if (separator <= 0) fail(`Invalid release asset row: ${line}`);
-    const id = line.slice(0, separator);
-    const [name, digest] = line.slice(separator + 1).split('\t');
-    if (!/^[A-Za-z0-9._-]+$/u.test(id) || !name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
-      fail(`Invalid release asset row: ${line}`);
-    }
-    return { id, name, digest };
-  });
-}
-
-function assetRowsEqual(left, right) {
-  return left.length === right.length
-    && left.every((entry, index) => entry.id === right[index]?.id && entry.name === right[index]?.name && entry.digest === right[index]?.digest);
+function readReleaseAssetRows(options) {
+  const snapshot = readReleaseSnapshotById(run, options);
+  if (!snapshot && !options.dryRun) fail(`GitHub release ${options.releaseId} no longer exists.`);
+  return snapshot?.assets ?? [];
 }
 
 function readReleaseSnapshotByTag({ repo, tag, env, dryRun }) {
   const release = readReleaseByTag({ repo, tag, env, dryRun });
   if (!release) return null;
-  return { release, assets: readReleaseAssetRows({ repo, releaseId: release.id, env, dryRun }) };
-}
-
-function readReleaseSnapshotById({ repo, releaseId, env, dryRun }) {
-  const release = readReleaseById({ repo, releaseId, env, dryRun });
-  if (!release) return null;
-  return { release, assets: readReleaseAssetRows({ repo, releaseId, env, dryRun }) };
-}
-
-function assertReleaseSnapshotCurrent({ repo, snapshot, expectedTag, expectedDraft, env }) {
-  const current = readReleaseSnapshotById({ repo, releaseId: snapshot.release.id, env, dryRun: false });
-  if (!current
-    || current.release.tagName !== expectedTag
-    || current.release.draft !== expectedDraft
-    || !assetRowsEqual(current.assets, snapshot.assets)) {
-    fail(`GitHub release ${snapshot.release.id} changed while its assets were being audited.`);
-  }
-  return current;
+  return readReleaseSnapshotById(run, { repo, releaseId: release.id, env, dryRun });
 }
 
 async function uploadReleaseAssetWithRetry({
@@ -425,16 +349,8 @@ function deleteReleaseIfPresent({ repo, releaseId, env, dryRun }) {
 
 /** @param {{ repo: string; assets: ReturnType<typeof readReleaseAssetRows>; destination: string; env: Record<string, string>; dryRun: boolean }} input */
 async function downloadReleaseAssetsById({ repo, assets, destination, env, dryRun }) {
-  for (const { id: assetId, name } of assets) {
-    await downloadReleaseAssetWithRetry({
-      name: `${name} (asset ${assetId})`,
-      download: (timeoutMs) => runToFile('gh', [
-        'api',
-        `repos/${repo}/releases/assets/${assetId}`,
-        '-H',
-        'Accept: application/octet-stream',
-      ], join(destination, name), { env, dryRun, timeoutMs }),
-    });
+  for (const asset of assets) {
+    await downloadReleaseAssetById({ repo, asset, destination: join(destination, asset.name), env, dryRun });
   }
 }
 
@@ -495,7 +411,7 @@ async function auditReleaseById({
   publicKey,
   env,
 }) {
-  const snapshot = readReleaseSnapshotById({ repo, releaseId, env, dryRun: false });
+  const snapshot = readReleaseSnapshotById(run, { repo, releaseId, env, dryRun: false });
   if (!snapshot || snapshot.release.tagName !== expectedTag || snapshot.release.draft !== expectedDraft) {
     fail(`GitHub release ${releaseId} no longer identifies ${expectedTag}.`);
   }
@@ -523,7 +439,7 @@ async function auditReleaseById({
       await rm(destination, { recursive: true, force: true });
     }
   }
-  assertReleaseSnapshotCurrent({ repo, snapshot, expectedTag, expectedDraft, env });
+  assertReleaseSnapshotCurrent(run, { repo, snapshot, expectedTag, expectedDraft, env });
 }
 
 async function main() {
@@ -600,7 +516,7 @@ async function main() {
         env: ghEnv,
         dryRun: false,
       });
-      assertReleaseSnapshotCurrent({
+      assertReleaseSnapshotCurrent(run, {
         repo,
         snapshot: immutableSnapshot,
         expectedTag: sourceTag,

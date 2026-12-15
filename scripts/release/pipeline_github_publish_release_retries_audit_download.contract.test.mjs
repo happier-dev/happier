@@ -25,30 +25,30 @@ test(`immutable release audit retries a failed download without re-uploading: ${
   const ghPath = resolve(binDir, 'gh');
   fs.writeFileSync(ghPath, `#!/usr/bin/env node
 const fs = require('node:fs');
-const path = require('node:path');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(ghLog)}, \`gh \${args.join(' ')}\\n\`);
 
-if (args[0] === 'release' && args[1] === 'view' && args.includes('isDraft')) {
-  process.stdout.write('false');
+if (args[0] === 'release' && args[1] === 'view') {
+  process.stdout.write('55');
   process.exit(0);
 }
-if (args[0] === 'release' && args[1] === 'view' && args.includes('assets')) {
-  process.stdout.write('asset.txt\\n');
+if (args[0] === 'api' && args[1].includes('/git/ref/tags/')) {
+  console.log('0123456789abcdef0123456789abcdef01234567');
   process.exit(0);
 }
-if (args[0] === 'release' && args[1] === 'view') process.exit(0);
-if (args[0] === 'release' && args[1] === 'download') {
+if (args[0] === 'api' && args[1].endsWith('/releases/55')) {
+  console.log(JSON.stringify({ id: 55, tag_name: 'server-v0.2.10-dev.test', draft: false, assets: [{ id: 8, name: 'asset.txt' }] }));
+  process.exit(0);
+}
+
+if (args[0] === 'api' && args[1].endsWith('/releases/assets/8')) {
   const count = Number(fs.readFileSync(${JSON.stringify(downloadCount)}, 'utf8')) + 1;
   fs.writeFileSync(${JSON.stringify(downloadCount)}, String(count));
   if (count === 1) {
     process.stderr.write(${JSON.stringify(downloadError + '\n')});
     process.exit(1);
   }
-  const destination = args[args.indexOf('--dir') + 1];
-  fs.mkdirSync(destination, { recursive: true });
-  fs.copyFileSync(${JSON.stringify(asset)}, path.join(destination, 'asset.txt'));
-  process.exit(0);
+  process.stdout.write(fs.readFileSync(${JSON.stringify(asset)}));
 }
 if (args[0] === 'api') process.exit(0);
 process.exit(0);
@@ -88,7 +88,7 @@ process.exit(0);
 
   const log = fs.readFileSync(ghLog, 'utf8');
   assert.equal(
-    log.match(/gh release download server-v0\.2\.10-dev\.test /g)?.length ?? 0,
+    log.match(/gh api repos\/test\/test\/releases\/assets\/8 /g)?.length ?? 0,
     2,
     'the fallback audit retries the failed download and verifies the returned bytes',
   );

@@ -1,8 +1,8 @@
 // @ts-check
 
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { closeSync, createReadStream, openSync } from 'node:fs';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -119,4 +119,25 @@ export async function downloadReleaseAssetWithRetry({ name, policy = resolveRele
 /** @param {unknown} error */
 export function isAlreadyUploadedReleaseAssetError(error) {
   return /already exists/i.test(formatExecError(error));
+}
+
+/** @param {{ repo: string; asset: { id: string; name: string }; destination: string; env: Record<string, string>; dryRun?: boolean; policy?: ReturnType<typeof resolveReleaseAssetTransferPolicy> }} input */
+export async function downloadReleaseAssetById({ repo, asset, destination, env, dryRun, policy }) {
+  const args = ['api', `repos/${repo}/releases/assets/${asset.id}`, '-H', 'Accept: application/octet-stream'];
+  if (dryRun) {
+    console.log(`[dry-run] gh ${args.join(' ')}`);
+    return;
+  }
+  await downloadReleaseAssetWithRetry({
+    name: `${asset.name} (asset ${asset.id})`,
+    policy,
+    download: (timeoutMs) => {
+      const output = openSync(destination, 'w');
+      try {
+        execFileSync('gh', args, { env: { ...process.env, ...env }, stdio: ['ignore', output, 'pipe'], timeout: timeoutMs });
+      } finally {
+        closeSync(output);
+      }
+    },
+  });
 }

@@ -23,15 +23,22 @@ test('pipeline GitHub release retries a stalled asset transfer after its transfe
   const ghPath = resolve(binDir, 'gh');
   fs.writeFileSync(ghPath, `#!/usr/bin/env node
 const fs = require('node:fs');
-const path = require('node:path');
 const args = process.argv.slice(2);
 const logFile = ${JSON.stringify(ghLog)};
 const firstUploadMarker = ${JSON.stringify(firstUploadMarker)};
 const asset = ${JSON.stringify(asset)};
 fs.appendFileSync(logFile, \`gh \${args.join(' ')}\\n\`);
 
-if (args[0] === 'release' && args[1] === 'view' && args.includes('isDraft')) {
-  process.stdout.write('true');
+if (args[0] === 'release' && args[1] === 'view') {
+  process.stdout.write('55');
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1].includes('/git/ref/tags/')) {
+  console.log('0123456789abcdef0123456789abcdef01234567');
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1].endsWith('/releases/55')) {
+  console.log(JSON.stringify({ id: 55, tag_name: 'cli-v0.2.10-dev.test', draft: true, assets: fs.existsSync(firstUploadMarker) ? [{ id: 8, name: 'asset.txt' }] : [] }));
   process.exit(0);
 }
 
@@ -45,11 +52,8 @@ if (args[0] === 'release' && args[1] === 'upload') {
   process.exit(0);
 }
 
-if (args[0] === 'release' && args[1] === 'download') {
-  const dirIndex = args.indexOf('--dir');
-  const destination = args[dirIndex + 1];
-  fs.mkdirSync(destination, { recursive: true });
-  fs.copyFileSync(asset, path.join(destination, path.basename(asset)));
+if (args[0] === 'api' && args[1].endsWith('/releases/assets/8')) {
+  process.stdout.write(fs.readFileSync(asset));
 }
 `, { encoding: 'utf8', mode: 0o755 });
 

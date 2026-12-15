@@ -51,6 +51,7 @@ upload_attempts="$(node -e "const s=JSON.parse(process.argv[1]); process.stdout.
 
 if [ "$1" = "release" ] && [ "$2" = "view" ]; then
   if [ "$created" = "true" ]; then
+    echo 55
     exit 0
   fi
   exit 1
@@ -71,18 +72,16 @@ if [ "$1" = "release" ] && [ "$2" = "upload" ]; then
   exit 0
 fi
 
-if [ "$1" = "release" ] && [ "$2" = "download" ]; then
-  destination=""
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--dir" ]; then destination="$2"; break; fi
-    shift
-  done
-  mkdir -p "$destination"
-  cp ${JSON.stringify(asset)} "$destination"/
-  exit 0
-fi
-
 if [ "$1" = "api" ]; then
+  case "$2" in
+    */git/ref/tags/*) echo '0123456789abcdef0123456789abcdef01234567' ;;
+    */releases/55)
+      assets='[]'
+      if [ "$upload_attempts" = "2" ]; then assets='[{"id":8,"name":"asset.txt"}]'; fi
+      printf '{"id":55,"tag_name":"stack-v0.2.0-preview.test","draft":true,"assets":%s}\n' "$assets"
+      ;;
+    */releases/assets/8) cat ${JSON.stringify(asset)} ;;
+  esac
   exit 0
 fi
 

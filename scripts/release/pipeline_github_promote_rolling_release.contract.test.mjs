@@ -327,37 +327,35 @@ if [ "$1" = "api" ]; then
         if [ "$draft_value" = "false" ]; then : > ${JSON.stringify(publishedState)}; rm -f ${JSON.stringify(draftState)}; fi
         if [ "$draft_value" = "true" ]; then : > ${JSON.stringify(draftState)}; fi
       else
-        case "$*" in
-          *"@tsv"*)
-            for file in ${JSON.stringify(staging)}/*; do
-              [ -e "$file" ] || continue
-              name="$(basename "$file")"
-              printf '77-%s\\t%s' "$name" "$name"
-              if [ "\${HAPPIER_TEST_ASSET_DIGESTS:-0}" = "1" ] && echo "$*" | grep -q "\.digest"; then
-                digest="$(openssl dgst -sha256 -r "$file")"
-                printf '\\tsha256:%s' "\${digest%% *}"
-              fi
-              printf '\\n'
-            done ;;
-          *) printf '{"id":77,"tag_name":"%s","name":"staging","body":"","prerelease":true,"draft":%s}\\n' "$(cat ${JSON.stringify(release77Tag)})" "$([ -f ${JSON.stringify(draftState)} ] && echo true || echo false)" ;;
-        esac
+        printf '{"id":77,"tag_name":"%s","name":"staging","body":"","prerelease":true,"draft":%s,"assets":[' "$(cat ${JSON.stringify(release77Tag)})" "$([ -f ${JSON.stringify(draftState)} ] && echo true || echo false)"
+        separator=""
+        for file in ${JSON.stringify(staging)}/*; do
+          [ -e "$file" ] || continue
+          name="$(basename "$file")"
+          printf '%s{"id":"77-%s","name":"%s"' "$separator" "$name" "$name"
+          if [ "\${HAPPIER_TEST_ASSET_DIGESTS:-0}" = "1" ]; then
+            digest="$(openssl dgst -sha256 -r "$file")"
+            printf ',"digest":"sha256:%s"' "\${digest%% *}"
+          fi
+          printf '}'
+          separator=","
+        done
+        printf ']}\n'
       fi
       ;;
     *releases/55*)
-      if echo "$*" | grep -q '@tsv'; then
-        count="$(cat ${JSON.stringify(sourceAssetReadCounter)})"; count=$((count + 1)); printf '%s' "$count" > ${JSON.stringify(sourceAssetReadCounter)}
-        first=1
-        for file in ${JSON.stringify(source)}/*; do
-          [ -e "$file" ] || continue
-          name="$(basename "$file")"
-          prefix=55
-          if [ "\${HAPPIER_TEST_SWAP_SOURCE_ASSET_ID:-0}" = "1" ] && [ "$count" -gt 1 ] && [ "$first" = "1" ]; then prefix=56; fi
-          printf '%s-%s\t%s\n' "$prefix" "$name" "$name"
-          first=0
-        done
-      else
-        printf '{"id":55,"tag_name":"server-v1.2.3-preview.4","name":"Immutable Server","body":"","prerelease":true,"draft":false}\n'
-      fi
+      count="$(cat ${JSON.stringify(sourceAssetReadCounter)})"; count=$((count + 1)); printf '%s' "$count" > ${JSON.stringify(sourceAssetReadCounter)}
+      printf '{"id":55,"tag_name":"server-v1.2.3-preview.4","name":"Immutable Server","body":"","prerelease":true,"draft":false,"assets":['
+      separator=""
+      for file in ${JSON.stringify(source)}/*; do
+        [ -e "$file" ] || continue
+        name="$(basename "$file")"
+        prefix=55
+        if [ "\${HAPPIER_TEST_SWAP_SOURCE_ASSET_ID:-0}" = "1" ] && [ "$count" -gt 1 ] && [ -z "$separator" ]; then prefix=56; fi
+        printf '%s{"id":"%s-%s","name":"%s"}' "$separator" "$prefix" "$name" "$name"
+        separator=","
+      done
+      printf ']}\n'
       ;;
     *releases/88*)
       if echo "$*" | grep -q -- "-X DELETE"; then
@@ -379,8 +377,6 @@ if [ "$1" = "api" ]; then
         [ -n "$name" ] && printf '%s' "$name" > ${JSON.stringify(release1Name)}
       elif echo "$*" | grep -q -- "-X DELETE"; then
         rm -f ${JSON.stringify(release1Tag)} ${JSON.stringify(release1Name)} ${JSON.stringify(rolling)}/*
-      elif echo "$*" | grep -q '@tsv'; then
-        for file in ${JSON.stringify(rolling)}/*; do [ -e "$file" ] || continue; name="$(basename "$file")"; printf '1-%s\\t%s\\n' "$name" "$name"; done
       else
         if [ ! -f ${JSON.stringify(release1Tag)} ] \
           && [ "\${HAPPIER_TEST_FAIL_DELETE_CONFIRM_READ:-0}" = "1" ] \
@@ -390,7 +386,15 @@ if [ "$1" = "api" ]; then
           exit 1
         fi
         [ -f ${JSON.stringify(release1Tag)} ] || not_found
-        printf '{"id":1,"tag_name":"%s","name":"%s","body":"previous notes","prerelease":true,"draft":false}\\n' "$(cat ${JSON.stringify(release1Tag)})" "$(cat ${JSON.stringify(release1Name)})"
+        printf '{"id":1,"tag_name":"%s","name":"%s","body":"previous notes","prerelease":true,"draft":false,"assets":[' "$(cat ${JSON.stringify(release1Tag)})" "$(cat ${JSON.stringify(release1Name)})"
+        separator=""
+        for file in ${JSON.stringify(rolling)}/*; do
+          [ -e "$file" ] || continue
+          name="$(basename "$file")"
+          printf '%s{"id":"1-%s","name":"%s"}' "$separator" "$name" "$name"
+          separator=","
+        done
+        printf ']}\n'
       fi
       ;;
     *"-X POST repos/test/test/git/refs "*)

@@ -23,15 +23,22 @@ test('an immutable upload retry accepts the asset its timed-out attempt already 
   const ghPath = resolve(binDir, 'gh');
   fs.writeFileSync(ghPath, `#!/usr/bin/env node
 const fs = require('node:fs');
-const path = require('node:path');
 const args = process.argv.slice(2);
 const logFile = ${JSON.stringify(ghLog)};
 const firstUploadMarker = ${JSON.stringify(firstUploadMarker)};
 const asset = ${JSON.stringify(asset)};
 fs.appendFileSync(logFile, \`gh \${args.join(' ')}\\n\`);
 
-if (args[0] === 'release' && args[1] === 'view' && args.includes('isDraft')) {
-  process.stdout.write('true');
+if (args[0] === 'release' && args[1] === 'view') {
+  process.stdout.write('55');
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1].includes('/git/ref/tags/')) {
+  console.log('0123456789abcdef0123456789abcdef01234567');
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1].endsWith('/releases/55')) {
+  console.log(JSON.stringify({ id: 55, tag_name: 'cli-v0.2.10-dev.test', draft: true, assets: fs.existsSync(firstUploadMarker) ? [{ id: 8, name: 'asset.txt' }] : [] }));
   process.exit(0);
 }
 
@@ -48,11 +55,8 @@ if (args[0] === 'release' && args[1] === 'upload') {
   process.exit(0);
 }
 
-if (args[0] === 'release' && args[1] === 'download') {
-  const dirIndex = args.indexOf('--dir');
-  const destination = args[dirIndex + 1];
-  fs.mkdirSync(destination, { recursive: true });
-  fs.copyFileSync(asset, path.join(destination, path.basename(asset)));
+if (args[0] === 'api' && args[1].endsWith('/releases/assets/8')) {
+  process.stdout.write(fs.readFileSync(asset));
 }
 `, { encoding: 'utf8', mode: 0o755 });
 
@@ -92,6 +96,6 @@ if (args[0] === 'release' && args[1] === 'download') {
     2,
     'expected one retry after the timed-out transfer',
   );
-  assert.match(log, /gh release download cli-v0\.2\.10-dev\.test .*--pattern asset\.txt/, 'expected the landed asset to be audited');
-  assert.match(log, /gh release edit cli-v0\.2\.10-dev\.test .*--draft=false/, 'expected the audited draft to be published');
+  assert.match(log, /gh api repos\/test\/test\/releases\/assets\/8 -H Accept: application\/octet-stream/, 'expected the landed asset to be audited');
+  assert.match(log, /gh api -X PATCH repos\/test\/test\/releases\/55 -F draft=false -f make_latest=false/, 'expected the audited draft to be published');
 });
