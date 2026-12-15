@@ -35,6 +35,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
 import { startAutomationWorker } from './automationWorker';
 import { acquireWorkflowRequesterCredentials, listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
   retainWorkflowRequesterCredentials } from '../workflows/requesterCustody';
+import { createMachineAccessReadFixture } from '../workflows/machineAccessRead.testkit';
 import { writePrivateOwnerFile } from '../privateBearerFile';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
@@ -51,12 +52,13 @@ import { createCapabilitiesService } from '@/capabilities/service';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 
-const { mockGet, mockPost, mockIsAxiosError, mockCreate, mockLifecycleGet, mockExecutionRunRpc, mockWarn, mockDebug } = vi.hoisted(() => ({
+const { mockGet, mockPost, mockIsAxiosError, mockCreate, mockLifecycleGet, mockMachineAccessGet, mockExecutionRunRpc, mockWarn, mockDebug } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPost: vi.fn(),
   mockIsAxiosError: vi.fn(() => true),
   mockCreate: vi.fn(),
   mockLifecycleGet: vi.fn(),
+  mockMachineAccessGet: vi.fn(),
   mockExecutionRunRpc: vi.fn(),
   mockWarn: vi.fn(),
   mockDebug: vi.fn(),
@@ -107,8 +109,11 @@ vi.mock('axios', async importOriginal => {
   const actual = await importOriginal<typeof import('axios')>();
   const client = {
     ...actual.default,
-    get: (url: string, ...args: unknown[]) => url.endsWith('/worker/run-lifecycle')
-      ? mockLifecycleGet(url, ...args) : mockGet(url, ...args),
+    get: (url: string, ...args: unknown[]) => {
+      if (url.endsWith('/worker/run-lifecycle')) return mockLifecycleGet(url, ...args);
+      // Home's Machine access read gates every retained-custody use.
+      return /\/v1\/machines\/[^/?]+\/access(?:\?|$)/.test(url) ? mockMachineAccessGet(url, ...args) : mockGet(url, ...args);
+    },
     // The real claim executor confirms its lease before admission. Model that
     // HTTP endpoint separately from each test's claim/settlement responses.
     post: (url: string, ...args: unknown[]) => {
@@ -234,6 +239,10 @@ describe('automationWorker', () => {
     migrationBoundary.readCredentials.mockReset().mockImplementation(() => migrationBoundary.credentials);
     freshSpawnBoundary.mockReset();
     mockLifecycleGet.mockReset().mockResolvedValue({ data: { sources: [] } });
+    // These fixtures' guests hold Full access to the custodian's Machine.
+    mockMachineAccessGet.mockReset().mockImplementation(async (url: string) => ({ status: 200, data: createMachineAccessReadFixture({
+      machineId: decodeURIComponent(new URL(url).pathname.split('/')[3] ?? ''), custodianAccountId: 'custodian',
+      effectiveAccessClass: 'full' }) }));
     mockExecutionRunRpc.mockReset();
     mockWarn.mockReset();
     mockDebug.mockReset();
@@ -473,6 +482,40 @@ describe('automationWorker', () => {
       expect(await acquireWorkflowRequesterCredentials({ ...attribution, happyHomeDir, scopeId: legacy.sessionId,
         homeServerIdentityId, serverHttpBaseUrl: 'https://api.example.test' })).toBeNull();
       expect(mockPost.mock.calls.some(([, , options]) => options.headers.Authorization === 'Bearer legacy-token')).toBe(false);
+    } finally { worker.stop(); }
+  });
+
+  it.each([
+    ['Restricted', { status: 200, data: createMachineAccessReadFixture({ machineId: 'machine-1', custodianAccountId: 'custodian',
+      effectiveAccessClass: 'restricted' }) }],
+    ['no grant', { status: 403, data: { error: 'machine_access_denied' } }],
+  ] as const)('reports a %s guest wake without claiming through its retained custody', async (_access, accessResponse) => {
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-restricted-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: 'guest-trigger', attribution,
+      homeServerIdentityId: 'srv_guest_home', credentials: { token: 'guest-token', encryption: null } });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    mockMachineAccessGet.mockResolvedValue(accessResponse);
+    mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/requester-custody-unavailable') ? { recorded: true }
+      : url.endsWith('/workflow-storage') ? { runs: [] } : { run: null, automation: null, accountCurrentness: null } }));
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_guest_home', requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+    try {
+      await worker.catchUp();
+      worker.handleServerUpdate({ id: 'restricted-guest-wake', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'guest-run', automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: 'guest-trigger' },
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/guest-run/requester-custody-unavailable')));
+      expect(mockMachineAccessGet).toHaveBeenCalledWith(expect.stringContaining('/v1/machines/machine-1/access?includeAccessClass=1'),
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer guest-token' }) }));
+      expect(mockPost.mock.calls.filter(([url, , options]) => String(url).endsWith('/runs/claim')
+        && options.headers.Authorization === 'Bearer guest-token')).toEqual([]);
     } finally { worker.stop(); }
   });
 

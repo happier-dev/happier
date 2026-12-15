@@ -36,6 +36,7 @@ import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalAct
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { acquireWorkflowApprovalRequester, retainWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
+import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 
 it.each([
   { sealed: false, mode: 'plain' as const, workflow: true },
@@ -348,11 +349,8 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
     const machineId = 'shared-machine';
     // HTTP is the only boundary: the Run's retained custody belongs to the guest.
     registerAccountHomeHttp(app, { accountId: 'guest', serverId: homeId });
-    app.get('/v1/machines/:machineId/access', async () => {
-      const custodian = { accountId: 'owner', displayName: 'Machine owner' };
-      return { machineId, custodian, access: { custodian, role: 'use', resourceMode: 'plain',
-        accessState: 'ready', effectiveAccessClass: 'full' }, canManage: false, grants: [], ownDirectGrant: false, ownAccessSources: [] };
-    });
+    app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
+      machineId, custodianAccountId: 'owner', effectiveAccessClass: 'full' }));
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
       const url = new URL(resource instanceof Request ? resource.url : String(resource));
       if (url.origin !== endpoint) throw new Error('Unexpected Home');

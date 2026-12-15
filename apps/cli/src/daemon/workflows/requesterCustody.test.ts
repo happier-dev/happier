@@ -13,17 +13,15 @@ import type { StoredCredentials } from '@/persistence';
 import { createRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
 import { retainWorkflowRequesterCredentials, acquireWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from './requesterCustody';
 import * as requesterCustody from './requesterCustody';
+import { createMachineAccessReadFixture } from './machineAccessRead.testkit';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const wire = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: wire.io }));
 
 function registerFullMachineAccess(app: ReturnType<typeof fastify>) {
-  app.get('/v1/machines/machine/access', async () => {
-    const custodian = { accountId: 'custodian', displayName: 'Machine owner' };
-    return { machineId: 'machine', custodian, access: { custodian, role: 'use', resourceMode: 'plain',
-      accessState: 'ready', effectiveAccessClass: 'full' }, canManage: false, grants: [], ownDirectGrant: false, ownAccessSources: [] };
-  });
+  app.get('/v1/machines/machine/access', async () => createMachineAccessReadFixture({
+    machineId: 'machine', custodianAccountId: 'custodian', effectiveAccessClass: 'full' }));
 }
 
 function publishedProfileAutomation(id: string, machineId: string, triggerIds: readonly string[]) {
@@ -89,7 +87,6 @@ it('rechecks the Home class before spending previously retained Automation crede
   const directory = await mkdtemp(join(tmpdir(), 'workflow-requester-effective-class-'));
   const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
   const binding = { ...attribution, happyHomeDir: directory, scopeId: 'trigger', serverHttpBaseUrl: origin };
-  const custodian = { accountId: 'custodian', displayName: 'Machine owner' };
   let effectiveAccessClass: 'full' | 'restricted' | undefined = 'full';
   app.get('/v1/account/profile', async () => ({ id: attribution.accountId }));
   app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, updatedAt: 1,
@@ -97,9 +94,9 @@ it('rechecks the Home class before spending previously retained Automation crede
   app.get('/v1/machines/machine/access', async request => {
     expect(request.headers.authorization).toBe('Bearer guest-token');
     expect(request.query).toEqual({ includeAccessClass: '1' });
-    return { machineId: attribution.machineId, custodian, access: { custodian, role: 'use', resourceMode: 'plain',
-      accessState: 'ready', effectiveAccessClass }, canManage: false, grants: [], ownDirectGrant: false,
-      ownAccessSources: [{ principal: { kind: 'team', teamId: 'team' }, displayName: 'Team' }] };
+    return createMachineAccessReadFixture({ machineId: attribution.machineId, custodianAccountId: 'custodian',
+      ...(effectiveAccessClass ? { effectiveAccessClass } : {}),
+      ownAccessSources: [{ principal: { kind: 'team', teamId: 'team' }, displayName: 'Team' }] });
   });
   await app.ready();
   const restore = installAxiosFastifyAdapter({ app, origin });
