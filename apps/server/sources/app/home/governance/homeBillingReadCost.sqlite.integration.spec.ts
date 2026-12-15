@@ -2,14 +2,17 @@ import { randomUUID } from 'node:crypto';
 
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { encodeKeysetCursorV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { writeProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
 import { readAccountEntitlementPageInTx } from '@/app/plans/accountPlanEntitlement';
 import { formatUtcUsagePeriod } from '@/app/plans/hostedUsageBucket';
 import { listHomeBillingPeopleInTx, listHomeBillingQueueInTx, previewHomeBillingBulkInTx } from './homeGovernanceService';
+import { resyncHomeBilling } from './resyncHomeBilling';
 
 let harness: LightSqliteHarness;
 
@@ -103,3 +106,167 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
         expect(selectedNear.result.nextCursor).toBeNull();
     } finally { await client.$disconnect(); }
 });
+
+it('fuses page 1 into the single countHomeBillingQueueInTx pass on includeCounts: true with byte-identical results', async () => {
+    const now = new Date('2026-12-10T12:00:00.000Z');
+    const tag = `f0-queue-fuse-${randomUUID().slice(0, 8)}`;
+    const owner = await db.account.create({ data: { publicKey: `pk-${tag}-owner`, homeRole: 'owner' } });
+    const healthyPaid = Array.from({ length: 240 }, (_, index) => ({
+        id: `${tag}-paid-${String(index).padStart(4, '0')}`,
+        publicKey: `pk-${tag}-paid-${index}`,
+        plan: 'pro',
+        planSource: 'polar',
+    }));
+    const pastDueTail = [
+        { id: 'ff000000-0000-4000-8000-000000000001', publicKey: `pk-${tag}-pd-1`, plan: 'pro', planSource: 'polar' },
+        { id: 'ff000000-0000-4000-8000-000000000002', publicKey: `pk-${tag}-pd-2`, plan: 'pro', planSource: 'polar' },
+    ];
+    const createdAccountIds = [owner.id, ...healthyPaid.map(r => r.id), ...pastDueTail.map(r => r.id)];
+    const createdCacheKeys: string[] = [];
+
+    const healthyHealth = {
+        lastVerifiedAt: now.toISOString(), statuses: ['active'], livePlanSubscriptionCount: 1,
+        pastDue: false, cancelling: false, cancelAt: null,
+    };
+    const pastDueHealth = {
+        lastVerifiedAt: now.toISOString(), statuses: ['past_due'], livePlanSubscriptionCount: 1,
+        pastDue: true, cancelling: false, cancelAt: null,
+    };
+
+    try {
+        for (let i = 0; i < healthyPaid.length; i += 200) {
+            await db.account.createMany({ data: healthyPaid.slice(i, i + 200) });
+        }
+        await db.account.createMany({ data: pastDueTail });
+        const cacheRows = [
+            ...Array.from({ length: 600 }, (_, i) => ({ key: `unrelated.${tag}.${String(i).padStart(4, '0')}`, value: 'x' })),
+            ...healthyPaid.map(row => ({
+                key: `billing.provider-plan-candidates.v1:${row.id}`,
+                value: JSON.stringify({
+                    v: 1, verified: true,
+                    candidates: [{ planId: 'pro', source: 'polar', endsAtMs: null, renews: true, voiceBillingBlocked: false }],
+                    queue: { polar: healthyHealth, revenueCat: null },
+                }),
+            })),
+        ];
+        for (const entry of cacheRows) createdCacheKeys.push(entry.key);
+        for (let i = 0; i < cacheRows.length; i += 200) {
+            await db.simpleCache.createMany({ data: cacheRows.slice(i, i + 200) });
+        }
+        await inTx(async tx => {
+            for (const row of pastDueTail) {
+                createdCacheKeys.push(`billing.provider-plan-candidates.v1:${row.id}`);
+                await writeProviderPlanCandidatesInTx(tx, row.id, [{
+                    planId: 'pro', source: 'polar', endsAt: null, renews: true, voiceBillingBlocked: false,
+                }], true, { polar: pastDueHealth, revenueCat: null });
+            }
+        });
+
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        const statements: string[] = [];
+        onDbClientQuery(client, event => statements.push(event.query));
+        await client.$connect();
+        try {
+            // Baseline single pass (includeCounts: false, limit: 2)
+            statements.length = 0;
+            const page1NoCounts = await client.$transaction(tx => listHomeBillingQueueInTx(tx, {
+                actorAccountId: owner.id, env, now, issuesOnly: true, limit: 2, includeCounts: false,
+            }));
+            expect(page1NoCounts.status).toBe('ok');
+            if (page1NoCounts.status !== 'ok') throw new Error(page1NoCounts.code);
+            const noCountsSelects = statements.filter(s => /^\s*(SELECT|WITH)\b/i.test(s));
+            const noCountsEvidence = noCountsSelects.filter(s => s.includes('AS "providerValue"')).length;
+
+            // Fused single pass (includeCounts: true, limit: 2)
+            statements.length = 0;
+            const page1WithCounts = await client.$transaction(tx => listHomeBillingQueueInTx(tx, {
+                actorAccountId: owner.id, env, now, issuesOnly: true, limit: 2, includeCounts: true,
+            }));
+            expect(page1WithCounts.status).toBe('ok');
+            if (page1WithCounts.status !== 'ok') throw new Error(page1WithCounts.code);
+            const withCountsSelects = statements.filter(s => /^\s*(SELECT|WITH)\b/i.test(s));
+            const withCountsEvidence = withCountsSelects.filter(s => s.includes('AS "providerValue"')).length;
+
+            // Byte-identical page 1 items and nextCursor
+            expect(page1WithCounts.result.items).toEqual(page1NoCounts.result.items);
+            expect(page1WithCounts.result.nextCursor).toBe(page1NoCounts.result.nextCursor);
+            expect(page1WithCounts.result.nextCursor).not.toBeNull();
+
+            // Walk remaining pages via cursor and verify counts match full enumeration
+            const walked = [...page1WithCounts.result.items];
+            let nextCursor = page1WithCounts.result.nextCursor;
+            while (nextCursor) {
+                const next = await client.$transaction(tx => listHomeBillingQueueInTx(tx, {
+                    actorAccountId: owner.id, env, now, issuesOnly: true, limit: 2, cursor: nextCursor,
+                }));
+                expect(next.status).toBe('ok');
+                if (next.status !== 'ok') throw new Error(next.code);
+                walked.push(...next.result.items);
+                nextCursor = next.result.nextCursor;
+            }
+            expect(page1WithCounts.result.counts?.all).toBe(walked.length);
+            expect(walked.map(i => i.accountId)).toEqual(expect.arrayContaining(pastDueTail.map(r => r.id)));
+
+            // Exact limit === totalIssues yields nextCursor: null and identical items + counts
+            const exactLimit = await client.$transaction(tx => listHomeBillingQueueInTx(tx, {
+                actorAccountId: owner.id, env, now, issuesOnly: true, limit: walked.length, includeCounts: true,
+            }));
+            expect(exactLimit.status).toBe('ok');
+            if (exactLimit.status !== 'ok') throw new Error(exactLimit.code);
+            expect(exactLimit.result.items).toEqual(walked);
+            expect(exactLimit.result.nextCursor).toBeNull();
+            expect(exactLimit.result.counts).toEqual(page1WithCounts.result.counts);
+
+            // Fused pass runs ONCE instead of running page 1 twice:
+            // On an un-fused two-pass implementation, withCountsEvidence >= noCountsEvidence + singlePassEvidence (2x).
+            // With fusion, withCountsEvidence runs a single pass covering the entire queue.
+            statements.length = 0;
+            await client.$transaction(tx => listHomeBillingQueueInTx(tx, {
+                actorAccountId: owner.id, env, now, issuesOnly: true, limit: 100, includeCounts: false,
+            }));
+            const singleFullPassSelects = statements.filter(s => /^\s*(SELECT|WITH)\b/i.test(s));
+            const singleFullPassEvidence = singleFullPassSelects.filter(s => s.includes('AS "providerValue"')).length;
+            console.log('HOME_BILLING_QUEUE_FUSE_COUNTS', JSON.stringify({
+                noCountsSelects: noCountsSelects.length,
+                noCountsEvidence,
+                singleFullPassSelects: singleFullPassSelects.length,
+                singleFullPassEvidence,
+                withCountsSelects: withCountsSelects.length,
+                withCountsEvidence,
+            }));
+            expect(withCountsEvidence).toBe(singleFullPassEvidence);
+            expect(withCountsSelects.length).toBeLessThan(noCountsSelects.length + singleFullPassSelects.length - 1);
+
+            // Verify resyncHomeBilling({ queue: true }) still discovers every resyncable account
+            const refreshed: string[] = [];
+            vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+                const url = new URL(input instanceof Request ? input.url : input);
+                const ref = url.searchParams.get('metadata[reference_id]');
+                if (ref) refreshed.push(ref);
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            });
+            try {
+                const resynced = await resyncHomeBilling({
+                    actorAccountId: owner.id,
+                    env: { ...env, POLAR_ACCESS_TOKEN: 'fixture-token', POLAR_SERVER: 'sandbox' },
+                    queue: true,
+                });
+                expect(resynced.status).toBe('ok');
+                expect(refreshed).toEqual(expect.arrayContaining(pastDueTail.map(r => r.id)));
+            } finally {
+                vi.unstubAllGlobals();
+            }
+        } finally {
+            await client.$disconnect();
+        }
+    } finally {
+        await db.homeAdministrationEvent.deleteMany({ where: { actorAccountId: owner.id } });
+        for (let i = 0; i < createdCacheKeys.length; i += 200) {
+            await db.simpleCache.deleteMany({ where: { key: { in: createdCacheKeys.slice(i, i + 200) } } });
+        }
+        for (let i = 0; i < createdAccountIds.length; i += 200) {
+            await db.account.deleteMany({ where: { id: { in: createdAccountIds.slice(i, i + 200) } } });
+        }
+    }
+}, 60_000);

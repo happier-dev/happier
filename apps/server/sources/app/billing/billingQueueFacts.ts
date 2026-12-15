@@ -46,6 +46,22 @@ function projectBillingEvidence(row: BillingEvidence): BillingQueueFacts {
     return { accountId: row.accountId, provider, vault, issueReasons: [...issues] };
 }
 
+/**
+ * Derive an exclusive B-tree upper bound for a versioned SimpleCache prefix ending in `.v<0-8>:`.
+ *
+ * Incrementing the version digit (`v1:` -> `v2:`) relies on a primary-weight collation step
+ * (`'1' < '2'`) rather than punctuation (`:` -> `;`), so the range covers every valid suffix
+ * across PostgreSQL (`C`, `en_US.UTF-8`, `und-x-icu`), SQLite (`BINARY`), and MySQL
+ * (`utf8mb4_unicode_ci`, `utf8mb4_0900_ai_ci`) while `LIKE` filters non-prefix keys in `[v1:, v2:)`.
+ */
+function versionedSimpleCachePrefixUpperBound(prefix: string): string {
+    const match = /^(.*\.v)([0-8]):$/.exec(prefix);
+    if (!match) {
+        throw new Error(`Expected versioned SimpleCache prefix ending in .v<0-8>:, received ${prefix}`);
+    }
+    return `${match[1]}${Number(match[2]) + 1}:`;
+}
+
 async function readBillingEvidenceInTx(tx: Tx, input: Readonly<{
     accountIds?: readonly string[];
     afterAccountId?: string;
@@ -56,26 +72,68 @@ async function readBillingEvidenceInTx(tx: Tx, input: Readonly<{
     const cacheKey = (prefix: string) => mysql ? sql.sql`CONCAT(${prefix}, ${accountId})` : sql.sql`${prefix} || ${accountId}`;
     const knownPayer = sql.sql`(COALESCE(account.${id("plan")}, '') <> ''
         AND COALESCE(account.${id("planSource")}, '') NOT IN ('', 'manual', 'team'))`;
-    const markerIds = (prefix: string) => sql.sql`SELECT SUBSTRING(${id("key")}, LENGTH(${prefix}) + 1)
-        FROM ${id("SimpleCache")} WHERE ${id("key")} LIKE ${prefix + "%"}`;
-    const source = input.accountIds
-        ? sql.sql`${accountId} IN (${sql.join(input.accountIds)})`
-        : sql.sql`${accountId} IN (
-            SELECT account.${id("id")} FROM ${id("Account")} account
-            WHERE account.${id("plan")} IS NOT NULL AND ${knownPayer}
-            UNION ALL ${markerIds(providerPlanCandidatesKeyPrefix)}
-            UNION ALL ${markerIds(backupVaultLapseKeyPrefix)}
-        )`;
+    if (input.accountIds) {
+        if (input.accountIds.length === 0) return [];
+        return await tx.$queryRaw<BillingEvidence[]>(sql.sql`
+            SELECT ${accountId} AS ${id("accountId")}, ${knownPayer} AS ${id("knownPayer")},
+                provider.${id("value")} AS ${id("providerValue")}, vault.${id("value")} AS ${id("vaultValue")}
+            FROM ${id("Account")} account
+            LEFT JOIN ${id("SimpleCache")} provider ON provider.${id("key")} = ${cacheKey(providerPlanCandidatesKeyPrefix)}
+            LEFT JOIN ${id("SimpleCache")} vault ON vault.${id("key")} = ${cacheKey(backupVaultLapseKeyPrefix)}
+            WHERE ${accountId} IN (${sql.join(input.accountIds)})
+                ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND ${accountId} > ${input.afterAccountId}`}
+            ORDER BY ${accountId} ASC
+            ${input.take === undefined ? sql.sql`` : sql.sql`LIMIT ${input.take}`}
+        `);
+    }
+
+    const afterAccountId = input.afterAccountId;
+    const take = input.take;
+    const knownPayerArm = sql.sql`
+        SELECT ${accountId} AS ${id("accountId")}
+        FROM ${id("Account")} account
+        WHERE account.${id("plan")} IS NOT NULL AND ${knownPayer}
+            ${afterAccountId === undefined ? sql.sql`` : sql.sql`AND ${accountId} > ${afterAccountId}`}
+        ${take === undefined ? sql.sql`` : sql.sql`ORDER BY ${accountId} ASC LIMIT ${take}`}
+    `;
+    const markerArm = (prefix: string) => {
+        const upper = versionedSimpleCachePrefixUpperBound(prefix);
+        const lowerPredicate = afterAccountId === undefined
+            ? sql.sql`marker.${id("key")} >= ${prefix}`
+            : sql.sql`marker.${id("key")} > ${`${prefix}${afterAccountId}`}`;
+        return sql.sql`
+            SELECT ${accountId} AS ${id("accountId")}
+            FROM ${id("SimpleCache")} marker
+            INNER JOIN ${id("Account")} account
+                ON ${accountId} = SUBSTRING(marker.${id("key")}, LENGTH(${prefix}) + 1)
+            WHERE ${lowerPredicate}
+              AND marker.${id("key")} < ${upper}
+              AND marker.${id("key")} LIKE ${prefix + "%"}
+              ${afterAccountId === undefined ? sql.sql`` : sql.sql`AND ${accountId} > ${afterAccountId}`}
+            ${take === undefined ? sql.sql`` : sql.sql`ORDER BY marker.${id("key")} ASC LIMIT ${take}`}
+        `;
+    };
     return await tx.$queryRaw<BillingEvidence[]>(sql.sql`
+        WITH candidates AS (
+            SELECT ${id("accountId")} FROM (${knownPayerArm}) known_payers
+            UNION
+            SELECT ${id("accountId")} FROM (${markerArm(providerPlanCandidatesKeyPrefix)}) provider_markers
+            UNION
+            SELECT ${id("accountId")} FROM (${markerArm(backupVaultLapseKeyPrefix)}) vault_markers
+        ),
+        selected AS (
+            SELECT ${id("accountId")}
+            FROM candidates
+            ORDER BY ${id("accountId")} ASC
+            ${take === undefined ? sql.sql`` : sql.sql`LIMIT ${take}`}
+        )
         SELECT ${accountId} AS ${id("accountId")}, ${knownPayer} AS ${id("knownPayer")},
             provider.${id("value")} AS ${id("providerValue")}, vault.${id("value")} AS ${id("vaultValue")}
-        FROM ${id("Account")} account
+        FROM selected
+        INNER JOIN ${id("Account")} account ON ${accountId} = selected.${id("accountId")}
         LEFT JOIN ${id("SimpleCache")} provider ON provider.${id("key")} = ${cacheKey(providerPlanCandidatesKeyPrefix)}
         LEFT JOIN ${id("SimpleCache")} vault ON vault.${id("key")} = ${cacheKey(backupVaultLapseKeyPrefix)}
-        WHERE ${source}
-            ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND ${accountId} > ${input.afterAccountId}`}
         ORDER BY ${accountId} ASC
-        ${input.take === undefined ? sql.sql`` : sql.sql`LIMIT ${input.take}`}
     `);
 }
 

@@ -235,15 +235,25 @@ async function readHomeBillingQueuePageInTx(tx: Tx, input: HomeBillingQueueSelec
     };
 }
 
-async function countHomeBillingQueueInTx(tx: Tx, input: Pick<HomeBillingQueueSelection, "env" | "now">): Promise<HomeBillingQueueCountsV1> {
+type HomeBillingQueuePage = Awaited<ReturnType<typeof readHomeBillingQueuePageInTx>>;
+
+async function countHomeBillingQueueInTx(tx: Tx, input: Pick<HomeBillingQueueSelection, "env" | "now"> & Readonly<{
+    firstPageLimit?: number;
+}>): Promise<Readonly<{ counts: HomeBillingQueueCountsV1; firstPage?: HomeBillingQueuePage }>> {
     const byIssue = Object.fromEntries(HomeBillingQueueIssueV1Schema.options.map(issue => [issue, 0])) as HomeBillingQueueCountsV1["byIssue"];
     let all = 0;
     let resyncable = 0;
     let afterAccountId: string | undefined;
+    let firstPage: HomeBillingQueuePage | undefined;
     do {
         const page = await readHomeBillingQueuePageInTx(tx, {
             env: input.env, now: input.now, issuesOnly: true, limit: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, afterAccountId,
         });
+        if (firstPage === undefined && input.firstPageLimit !== undefined) {
+            const items = page.items.slice(0, input.firstPageLimit);
+            const hasMore = page.items.length > input.firstPageLimit || page.nextAfterId !== undefined;
+            firstPage = { items, nextAfterId: hasMore ? items.at(-1)?.accountId : undefined };
+        }
         for (const item of page.items) {
             all++;
             for (const issue of item.issueReasons) byIssue[issue]++;
@@ -251,7 +261,7 @@ async function countHomeBillingQueueInTx(tx: Tx, input: Pick<HomeBillingQueueSel
         }
         afterAccountId = page.nextAfterId;
     } while (afterAccountId !== undefined);
-    return { all, byIssue, resyncable };
+    return { counts: { all, byIssue, resyncable }, ...(firstPage ? { firstPage } : {}) };
 }
 
 /** Counts are opt-in and span all issues. Only returned rows need display profiles. */
@@ -275,14 +285,18 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: HomeBillingQueueSe
     const afterId = cursor?.status === "ok" && cursor.parts.length === 1
         ? readKeysetCursorIdV1(cursor.parts[0]) : null;
     if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" } as const;
-    const page = await readHomeBillingQueuePageInTx(tx, {
+    const reuseCountFirstPage = Boolean(input.includeCounts && !afterId && input.issuesOnly && !input.issue);
+    const counted = reuseCountFirstPage
+        ? await countHomeBillingQueueInTx(tx, { env: input.env, now: input.now, firstPageLimit: limit })
+        : undefined;
+    const page = counted?.firstPage ?? await readHomeBillingQueuePageInTx(tx, {
         ...input, limit, ...(afterId ? { afterAccountId: afterId } : {}),
     });
     const accounts = page.items.length === 0 ? [] : await tx.account.findMany({
         where: { id: { in: page.items.map(item => item.accountId) } }, select: HOME_BILLING_PERSON_ROW_SELECT,
     });
     const byId = new Map(accounts.map(row => [row.id, row]));
-    const counts = input.includeCounts ? await countHomeBillingQueueInTx(tx, input) : undefined;
+    const counts = counted?.counts ?? (input.includeCounts ? (await countHomeBillingQueueInTx(tx, input)).counts : undefined);
     return { status: "ok", result: {
         items: page.items.flatMap((item) => {
             const account = byId.get(item.accountId);

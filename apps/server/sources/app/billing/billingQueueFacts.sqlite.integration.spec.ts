@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { backupVaultLapseKey, backupVaultLapseKeyPrefix } from "@/app/backupVault/lapseWindow";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import type { PolarClient } from "./polarClient";
 import type { RevenueCatClient } from "./revenueCatClient";
+import { providerPlanCandidatesKeyPrefix, writeProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { reconcileBillingForRef } from "./reconcileBilling";
 import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "./billingQueueFacts";
 
@@ -180,4 +183,169 @@ describe("Billing queue facts", () => {
         expect(factsRead.rows[10]?.provider.state).toBe("recovery_needed");
         expect(factsRead.rows[1049]?.accountId).toBe(accountIds[1049]);
     });
+
+    it("uses SimpleCache PK range seek (zero SCAN SimpleCache), matches bare LIKE across all character classes, and skips orphaned cache keys", async () => {
+        const now = new Date("2026-12-10T12:00:00Z");
+        const tag = `z-w100a1-${randomUUID().slice(0, 8)}`;
+        const healthyPaid = Array.from({ length: 240 }, (_, i) => ({
+            id: `${tag}-h-${String(i).padStart(4, "0")}`,
+            publicKey: `pk-${tag}-h-${i}`,
+            plan: "pro",
+            planSource: "polar",
+        }));
+        const specialIssueIds = [
+            `${tag}-00-UPPER_CASE`,
+            `${tag}-01-lower_case`,
+            `${tag}-02-digits-0123456789`,
+            `${tag}-03-punct.a:b/c-d_e`,
+            `${tag}-zz-pastdue-tail`,
+            `${tag}-zz-vault-lapsed`,
+        ];
+        const createdAccountIds = [...healthyPaid.map(row => row.id), ...specialIssueIds];
+        const createdCacheKeys: string[] = [];
+
+        const healthyHealth = {
+            lastVerifiedAt: now.toISOString(),
+            statuses: ["active"],
+            livePlanSubscriptionCount: 1,
+            pastDue: false,
+            cancelling: false,
+            cancelAt: null,
+        };
+        const pastDueHealth = {
+            lastVerifiedAt: now.toISOString(),
+            statuses: ["past_due"],
+            livePlanSubscriptionCount: 1,
+            pastDue: true,
+            cancelling: false,
+            cancelAt: null,
+        };
+
+        try {
+            for (let i = 0; i < healthyPaid.length; i += 200) {
+                await db.account.createMany({ data: healthyPaid.slice(i, i + 200) });
+            }
+            await db.account.createMany({
+                data: specialIssueIds.map(id => ({
+                    id,
+                    publicKey: `pk-${id}`,
+                    plan: id.endsWith("pastdue-tail") ? "pro" : null,
+                    planSource: id.endsWith("pastdue-tail") ? "polar" : null,
+                })),
+            });
+
+            const unrelatedCache = Array.from({ length: 800 }, (_, i) => ({
+                key: `unrelated.${tag}.${String(i).padStart(4, "0")}`,
+                value: "x",
+            }));
+            const orphanCache = Array.from({ length: 100 }, (_, i) => ({
+                key: `${providerPlanCandidatesKeyPrefix}${tag}-00-0-orphan-${String(i).padStart(4, "0")}`,
+                value: JSON.stringify({
+                    v: 1,
+                    verified: false,
+                    candidates: [{ planId: "pro", source: "polar", endsAtMs: null, renews: true, voiceBillingBlocked: false }],
+                }),
+            }));
+            const nearBoundaryNoise = [
+                { key: `billing.provider-plan-candidates.v0:${tag}-noise`, value: "{}" },
+                { key: `billing.provider-plan-candidates.v10:${tag}-noise`, value: "{}" },
+                { key: `billing.provider-plan-candidates.v1;${tag}-noise`, value: "{}" },
+                { key: `billing.provider-plan-candidates.v2:${tag}-noise`, value: "{}" },
+                { key: `backup-vault.lapsed-at.v10:${tag}-noise`, value: now.toISOString() },
+                { key: `backup-vault.lapsed-at.v1;${tag}-noise`, value: now.toISOString() },
+            ];
+            const healthyCache = healthyPaid.map(row => ({
+                key: `${providerPlanCandidatesKeyPrefix}${row.id}`,
+                value: JSON.stringify({
+                    v: 1,
+                    verified: true,
+                    candidates: [{ planId: "pro", source: "polar", endsAtMs: null, renews: true, voiceBillingBlocked: false }],
+                    queue: { polar: healthyHealth, revenueCat: null },
+                }),
+            }));
+            const allBatchCache = [...unrelatedCache, ...orphanCache, ...nearBoundaryNoise, ...healthyCache];
+            for (const entry of allBatchCache) createdCacheKeys.push(entry.key);
+            for (let i = 0; i < allBatchCache.length; i += 200) {
+                await db.simpleCache.createMany({ data: allBatchCache.slice(i, i + 200) });
+            }
+
+            await inTx(async tx => {
+                for (const id of specialIssueIds.slice(0, 4)) {
+                    createdCacheKeys.push(`${providerPlanCandidatesKeyPrefix}${id}`);
+                    await writeProviderPlanCandidatesInTx(tx, id, [{
+                        planId: "plus", source: "polar", endsAt: null, renews: true, voiceBillingBlocked: false,
+                    }], false);
+                }
+                const tailId = specialIssueIds[4]!;
+                createdCacheKeys.push(`${providerPlanCandidatesKeyPrefix}${tailId}`);
+                await writeProviderPlanCandidatesInTx(tx, tailId, [{
+                    planId: "pro", source: "polar", endsAt: null, renews: true, voiceBillingBlocked: false,
+                }], true, { polar: pastDueHealth, revenueCat: null });
+            });
+            const vaultKey = backupVaultLapseKey(specialIssueIds[5]!);
+            createdCacheKeys.push(vaultKey);
+            await db.simpleCache.create({ data: { key: vaultKey, value: now.toISOString() } });
+
+            // 1. Exact key-set equivalence between old bare LIKE and new [v1:, v2:) + LIKE on SQLite
+            for (const [prefix, upper] of [
+                [providerPlanCandidatesKeyPrefix, "billing.provider-plan-candidates.v2:"],
+                [backupVaultLapseKeyPrefix, "backup-vault.lapsed-at.v2:"],
+            ] as const) {
+                const oldLike = await db.$queryRawUnsafe<Array<{ key: string }>>(
+                    `SELECT "key" FROM "SimpleCache" WHERE "key" LIKE ? ORDER BY "key" ASC`,
+                    `${prefix}%`,
+                );
+                const newRange = await db.$queryRawUnsafe<Array<{ key: string }>>(
+                    `SELECT "key" FROM "SimpleCache" WHERE "key" >= ? AND "key" < ? AND "key" LIKE ? ORDER BY "key" ASC`,
+                    prefix, upper, `${prefix}%`,
+                );
+                expect(newRange.map(r => r.key)).toEqual(oldLike.map(r => r.key));
+            }
+
+            // 2. Capture SQL and verify EXPLAIN QUERY PLAN uses SimpleCache PK index range (zero SCAN SimpleCache)
+            const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+            const queries: Array<{ query: string; params: string }> = [];
+            onDbClientQuery(client, event => queries.push({ query: event.query, params: event.params }));
+            await client.$connect();
+            try {
+                const page1 = await client.$transaction(tx => readBillingQueueIssueFactsInTx(tx, {
+                    afterAccountId: `${tag}-`,
+                    take: 3,
+                }));
+                const page2 = await client.$transaction(tx => readBillingQueueIssueFactsInTx(tx, {
+                    afterAccountId: page1.at(-1)?.accountId,
+                    take: 10,
+                }));
+                expect([...page1, ...page2].map(row => row.accountId)).toEqual(specialIssueIds);
+
+                const evidenceQueries = queries.filter(q => /^\s*(SELECT|WITH)\b/i.test(q.query) && q.query.includes('"providerValue"'));
+                expect(evidenceQueries.length).toBeGreaterThan(0);
+                for (const stmt of evidenceQueries) {
+                    const params = JSON.parse(stmt.params) as unknown[];
+                    const plan = await client.$queryRawUnsafe<Array<{ detail: string }>>(
+                        `EXPLAIN QUERY PLAN ${stmt.query}`,
+                        ...params,
+                    );
+                    const details = plan.map(row => row.detail);
+                    expect(
+                        details.some(detail => /\bSCAN\b.*SimpleCache/i.test(detail)),
+                        `Unexpected full-table SCAN on SimpleCache:\n${details.join("\n")}`,
+                    ).toBe(false);
+                    expect(
+                        details.some(detail => /\bSEARCH\b.*SimpleCache.*key>[=]?\? AND key<\?/i.test(detail)),
+                        `Expected indexed range SEARCH on SimpleCache:\n${details.join("\n")}`,
+                    ).toBe(true);
+                }
+            } finally {
+                await client.$disconnect();
+            }
+        } finally {
+            for (let i = 0; i < createdCacheKeys.length; i += 200) {
+                await db.simpleCache.deleteMany({ where: { key: { in: createdCacheKeys.slice(i, i + 200) } } });
+            }
+            for (let i = 0; i < createdAccountIds.length; i += 200) {
+                await db.account.deleteMany({ where: { id: { in: createdAccountIds.slice(i, i + 200) } } });
+            }
+        }
+    }, 60_000);
 });
