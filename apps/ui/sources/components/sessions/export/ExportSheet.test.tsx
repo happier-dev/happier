@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { BlobReader, ZipReader } from '@zip.js/zip.js';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -67,6 +68,13 @@ function stepStates(
       state.checked ? 'done' : state.selected ? 'current' : 'pending';
   }
   return states;
+}
+
+async function zipEntryNames(bytes: Uint8Array<ArrayBuffer>): Promise<string[]> {
+  const reader = new ZipReader(new BlobReader(new Blob([bytes])), { useWebWorkers: false, useCompressionStream: false });
+  const names = (await reader.getEntries()).map((entry) => entry.filename);
+  await reader.close();
+  return names;
 }
 
 describe('ExportSheet', () => {
@@ -197,5 +205,41 @@ describe('ExportSheet', () => {
     const hint = texts[texts.length - 1];
     expect(typeof inkOf(label!)).toBe('string');
     expect(inkOf(label!)).not.toBe(inkOf(hint!));
+  });
+
+  it('saves the named sessions, then only the one that failed when asked again', async () => {
+    const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://export-sheet.test',
+      accountId: 'export-owner', currentAccount: true, accountEncryptionMode: 'plain' });
+    const answerSession = (id: string) => homes.answer(serverId, `GET /v2/sessions/${id}`, {
+      body: createPlainSessionByIdResponseFixture(createSessionFixture({ id, encryptionMode: 'plain', currentStorageState: 'hosted' })),
+    });
+    for (const id of ['leaving-a', 'leaving-b']) {
+      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: id, scope: 'all' })}`, {
+        body: { messages: [], nextBeforeSeq: null, hasMore: false },
+      });
+    }
+    answerSession('leaving-a');
+    homes.answer(serverId, 'GET /v2/sessions/leaving-b', { status: 503, body: { error: 'unavailable' } });
+    const saved: string[][] = [];
+    native.handoff.mockImplementation(async ({ fileUri }) => {
+      saved.push(await zipEntryNames(Uint8Array.from(native.fileSystem!.files.get(fileUri)!)));
+      return { canceled: false };
+    });
+
+    const { ExportSheet } = await import('./ExportSheet');
+    const screen = await renderScreen(
+      <ExportSheet onClose={() => {}} initialScope="sessions" serverId={serverId} sessionIds={['leaving-a', 'leaving-b']} />,
+    );
+    await screen.pressByTestIdAsync('export-sheet-start');
+    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-done')).not.toBeNull());
+    expect(screen.getTextContent()).toMatch(/happier-export-\d{4}-\d{2}-\d{2}-2-sessions\.zip/);
+    expect(screen.findByTestId('export-sheet-failed')).not.toBeNull();
+
+    answerSession('leaving-b');
+    await screen.pressByTestIdAsync('export-sheet-retry-failed');
+    await vi.waitFor(() => expect(saved).toHaveLength(2));
+    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-done')).not.toBeNull());
+    expect(screen.findByTestId('export-sheet-failed')).toBeNull();
+    expect(saved).toEqual([['leaving-a.md', 'README.txt'], ['leaving-b.md', 'README.txt']]);
   });
 });

@@ -1488,6 +1488,9 @@ export const ca: TranslationStructure = {
         leavesStaysInList: ({ date }: { date: string }) => `Surt del Cloud el ${date} · continua a la teva llista`,
         leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 sessió surt de Happier Cloud' : `${count} sessions surten de Happier Cloud`),
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} de ${limit} fixades`,
+        exportThese: ({ count }: { count: number }) => (count === 1 ? 'Exporta aquesta' : `Exporta aquestes ${count}`),
+        planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} les conserva ${period}`,
+        planKeepsAll: ({ plan }: { plan: string }) => `${plan} ho conserva tot`,
     },
     transcriptExport: {
         session: "Exporta aquesta sessió",
@@ -1495,6 +1498,7 @@ export const ca: TranslationStructure = {
         localUnavailable: "La transcripció local no està disponible en aquest dispositiu",
         retry: "Torna-ho a provar",
         everything: "Exporta-ho tot",
+        sessions: ({ count }: { count: number }) => (count === 1 ? 'Exporta 1 sessió' : `Exporta ${count} sessions`),
         prepareConversion: "Prepara la conversió al núvol",
         directDisabled: "Les sessions directes estan desactivades.",
         scopeLabel: 'Què vols exportar',

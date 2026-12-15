@@ -26194,6 +26194,9 @@ const enKeepOrLetGo = {
         leavesStaysInList: ({ date }: { date: string }) => `Leaves Cloud on ${date} · stays in your list`,
         leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 session is leaving Happier Cloud' : `${count} sessions are leaving Happier Cloud`),
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} of ${limit} pins used`,
+        exportThese: ({ count }: { count: number }) => (count === 1 ? 'Export this one' : `Export these ${count}`),
+        planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} keeps them for ${period}`,
+        planKeepsAll: ({ plan }: { plan: string }) => `${plan} keeps everything`,
     };
 
 const enTranscriptExport = {
@@ -26202,6 +26205,7 @@ const enTranscriptExport = {
         localUnavailable: "Local transcript unavailable on this machine",
         retry: "Try these again",
         everything: "Export everything",
+        sessions: ({ count }: { count: number }) => (count === 1 ? 'Export 1 session' : `Export ${count} sessions`),
         prepareConversion: "Prepare cloud conversion",
         directDisabled: "Direct sessions are turned off.",
         scopeLabel: 'What to export',

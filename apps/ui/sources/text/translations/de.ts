@@ -1300,6 +1300,9 @@ export const de: TranslationStructure = {
         leavesStaysInList: ({ date }: { date: string }) => `Verlässt die Cloud am ${date} · bleibt in deiner Liste`,
         leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 Session verlässt Happier Cloud' : `${count} Sessions verlassen Happier Cloud`),
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} von ${limit} angeheftet`,
+        exportThese: ({ count }: { count: number }) => (count === 1 ? 'Diese exportieren' : `Diese ${count} exportieren`),
+        planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} behält sie ${period}`,
+        planKeepsAll: ({ plan }: { plan: string }) => `${plan} behält alles`,
     },
     transcriptExport: {
         session: "Diese Sitzung exportieren",
@@ -1307,6 +1310,7 @@ export const de: TranslationStructure = {
         localUnavailable: "Lokales Transkript auf diesem Gerät nicht verfügbar",
         retry: "Erneut versuchen",
         everything: "Alles exportieren",
+        sessions: ({ count }: { count: number }) => (count === 1 ? '1 Sitzung exportieren' : `${count} Sitzungen exportieren`),
         prepareConversion: "Cloud-Konvertierung vorbereiten",
         directDisabled: "Direkte Sitzungen sind deaktiviert.",
         scopeLabel: 'Was exportieren',

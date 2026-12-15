@@ -20,7 +20,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 
-type ScopeKind = 'selection' | 'session' | 'everything';
+type ScopeKind = 'selection' | 'session' | 'sessions' | 'everything';
 
 export type ExportSheetProps = CustomModalInjectedProps &
   Readonly<{
@@ -29,6 +29,8 @@ export type ExportSheetProps = CustomModalInjectedProps &
     serverId?: string | null;
     /** The transcript messages picked in the session, by seq; offers "Selected". */
     selectedSeqs?: readonly number[] | null;
+    /** A batch the opener names (the sessions leaving Happier Cloud); the sheet exports exactly these. */
+    sessionIds?: readonly string[] | null;
     initialScope: ScopeKind;
     /** Sessions on the cloud, when the opener already knows it; turns "everything" progress into a bar. */
     totalSessions?: number | null;
@@ -58,7 +60,11 @@ type Phase =
 const CHOOSE: Phase = { kind: 'choose' };
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
 
-function scopeTitle(kind: ScopeKind): string {
+/** Both write one zip with a file per session. */
+const isArchive = (scope: ScopeKind) => scope === 'sessions' || scope === 'everything';
+
+function scopeTitle(kind: ScopeKind, sessionCount: number): string {
+  if (kind === 'sessions') return t('transcriptExport.sessions', { count: sessionCount });
   if (kind === 'selection') return t('transcriptExport.selection');
   if (kind === 'session') return t('transcriptExport.session');
   return t('transcriptExport.everything');
@@ -72,20 +78,20 @@ function exportSteps(
   scope: ScopeKind,
   run: Running,
 ): readonly StepProgressItem[] {
-  const everything = scope === 'everything';
+  const archive = isArchive(scope);
   const determinate =
-    everything && run.total !== null && run.total > 0 && run.done <= run.total;
+    archive && run.total !== null && run.total > 0 && run.done <= run.total;
   const reading = run.phase === 'reading';
   return [
     {
       id: 'read',
       testID: 'export-step-read',
-      label: everything
+      label: archive
         ? t('transcriptExport.stepReadEverything')
         : t('transcriptExport.stepReadSession'),
       state: reading ? 'current' : 'done',
       detail:
-        everything && reading
+        archive && reading
           ? determinate
             ? t('transcriptExport.progressOf', {
                 done: run.done,
@@ -104,7 +110,7 @@ function exportSteps(
     {
       id: 'save',
       testID: 'export-step-save',
-      label: everything
+      label: archive
         ? t('transcriptExport.stepSaveArchive')
         : t('transcriptExport.stepSaveFile'),
       state: reading ? 'pending' : 'current',
@@ -114,7 +120,7 @@ function exportSteps(
 
 /**
  * The one export surface (plans program, lab round 3 "Export"): this session, the selected messages,
- * or everything, as Markdown or JSON, with or without subagent transcripts. It runs the `session.export`
+ * a named batch of sessions, or everything, as Markdown or JSON, with or without subagent transcripts. It runs the `session.export`
  * Action, the same owner an agent reaches, so a file is read, named and saved one way. Everything shows
  * live progress and ends with a retry of only the sessions that could not be read. Closing the sheet
  * cancels a run in flight.
@@ -122,14 +128,16 @@ function exportSteps(
 export function ExportSheet(props: ExportSheetProps) {
   const { theme } = useUnistyles();
   const selectedSeqs = props.selectedSeqs ?? null;
+  const sessionIds = props.sessionIds ?? null;
   const scopes = React.useMemo(() => {
+    if (sessionIds) return ['sessions'] as const;
     const available: ScopeKind[] = [];
     if (props.sessionId && selectedSeqs && selectedSeqs.length > 0)
       available.push('selection');
     if (props.sessionId) available.push('session');
     available.push('everything');
     return available;
-  }, [props.sessionId, selectedSeqs]);
+  }, [props.sessionId, selectedSeqs, sessionIds]);
   const [scope, setScope] = React.useState<ScopeKind>(
     scopes.includes(props.initialScope) ? props.initialScope : scopes[0]!,
   );
@@ -147,24 +155,20 @@ export function ExportSheet(props: ExportSheetProps) {
       runRef.current?.abort();
       const controller = new AbortController();
       runRef.current = controller;
-      // The bar needs a known end: the failed ids on a retry, the opener's count otherwise.
-      const total =
-        scope !== 'everything'
-          ? null
-          : retrySessionIds
-            ? retrySessionIds.length
-            : (props.totalSessions ?? null);
+      const only = retrySessionIds ?? (scope === 'sessions' ? sessionIds : null);
+      // The bar needs a known end: the named sessions, the opener's count otherwise.
+      const total = isArchive(scope)
+        ? (only?.length ?? props.totalSessions ?? null)
+        : null;
       let done = 0;
       setPhase({ kind: 'running', phase: 'reading', done, total });
       const input =
-        scope === 'everything'
+        isArchive(scope)
           ? {
               all: true as const,
               format,
               includeSubagents,
-              ...(retrySessionIds
-                ? { retrySessionIds: [...retrySessionIds] }
-                : {}),
+              ...(only ? { retrySessionIds: [...only] } : {}),
             }
           : {
               sessionId: props.sessionId!,
@@ -234,6 +238,7 @@ export function ExportSheet(props: ExportSheetProps) {
       props.totalSessions,
       scope,
       selectedSeqs,
+      sessionIds,
     ],
   );
 
@@ -246,7 +251,7 @@ export function ExportSheet(props: ExportSheetProps) {
   const title =
     phase.kind === 'done'
       ? t('transcriptExport.readyTitle')
-      : scopeTitle(scope);
+      : scopeTitle(scope, sessionIds?.length ?? 0);
   const subtitle =
     phase.kind === 'done'
       ? t('transcriptExport.readySubtitle')
@@ -303,7 +308,7 @@ export function ExportSheet(props: ExportSheetProps) {
             ) : null}
           </View>
         ) : null}
-        {scope === 'everything' ? (
+        {isArchive(scope) ? (
           <Text variant="meta" style={styles.caption}>
             {t('transcriptExport.progressCount', { count: phase.exported })}
           </Text>
@@ -377,7 +382,7 @@ export function ExportSheet(props: ExportSheetProps) {
           {format === 'json'
             ? t('transcriptExport.formatJsonHint')
             : t('transcriptExport.formatMarkdownHint')}
-          {scope === 'everything' ? ` ${t('transcriptExport.zippedHint')}` : ''}
+          {isArchive(scope) ? ` ${t('transcriptExport.zippedHint')}` : ''}
         </Text>
       </View>
       {/* A plain row on the sheet's own inset: an ItemGroup brings its own page margin. */}

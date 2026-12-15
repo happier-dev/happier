@@ -130,4 +130,32 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
             tree?.unmount();
         });
     });
+
+    it('leaves the keys alone while another dialog is in front of the deck', async () => {
+        const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const onAdvance = vi.fn();
+        const onBack = vi.fn();
+        const fakeWindow = installFakeWindow();
+        const deck = (inFront: boolean) => (
+            <PluginSurfaceFocusEligibilityProvider active={inFront}>
+                <StoryDeckKeyboardShortcuts onAdvance={onAdvance} onBack={onBack} />
+            </PluginSurfaceFocusEligibilityProvider>
+        );
+
+        let tree: renderer.ReactTestRenderer | null = null;
+        act(() => { tree = renderer.create(deck(false)); });
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight' }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowLeft' }));
+        expect(onAdvance).not.toHaveBeenCalled();
+        expect(onBack).not.toHaveBeenCalled();
+
+        act(() => { tree!.update(deck(true)); });
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight' }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowLeft' }));
+        expect(onAdvance).toHaveBeenCalledTimes(1);
+        expect(onBack).toHaveBeenCalledTimes(1);
+
+        act(() => { tree?.unmount(); });
+    });
 });

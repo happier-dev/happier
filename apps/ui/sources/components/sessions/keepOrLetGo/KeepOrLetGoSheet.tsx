@@ -13,9 +13,10 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { CenteredInfoTile } from '@/components/ui/lists/CenteredInfoTile';
 import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { StoryDeckFooterActions } from '@/components/ui/storyDeck/StoryDeckFooterActions';
-import { formatPinLimit } from '@/components/plans/planSurfaceCopy';
+import { formatPinLimit, formatRetentionPeriod } from '@/components/plans/planSurfaceCopy';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -40,6 +41,7 @@ import { getSessionMachineLabel } from '@/utils/sessions/machineDisplayNames';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { showExportSheet } from '../export/ExportSheet';
 import { KeepStack, type KeepStackItem, type KeepStackOutcome } from './KeepStack';
 import { formatAllSetSummary, formatLeavingBatchTitle, formatLeavingCardLine, formatLeavingDate, type LeavingLocalCopy } from './keepOrLetGoCopy';
 import { dismissLeavingNotice, keepLeavingSession } from './keepOrLetGoActions';
@@ -86,10 +88,19 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderLeftColor: theme.colors.border.default,
         paddingLeft: 12,
     },
+    // One line where the sheet has the room; on a phone the export drops under the pins.
     foot: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-        textAlign: 'center',
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        columnGap: theme.space.s16,
+        rowGap: theme.space.s8,
+    },
+    footExport: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
     },
     check: {
         width: 48,
@@ -231,19 +242,59 @@ export function KeepOrLetGoFrame(props: Readonly<{
     return <View style={[stylesheet.body, { paddingHorizontal: gutter }]}>{props.children}</View>;
 }
 
-/** Pins used of the plan's limit, under the walk: what a Keep costs. Absent where plans are not shown. */
 const selectPinsUsed = (entry: AccountPlanEntry) => entry.data?.usage.pinnedSessions ?? null;
 const selectPinLimit = (entry: AccountPlanEntry) => entry.data?.limits.pinnedSessions ?? null;
 
-function KeepPinsFoot() {
+/** The first plan this Home offers that keeps sessions longer than the Account's own, in words; null when none does. */
+function selectLongerHistory({ data }: AccountPlanEntry): string | null {
+    const current = data?.limits.sessionRetentionDays ?? null;
+    if (current === null) return null;
+    // Offers run low to high; no limit keeps the longest.
+    const longer = data?.offers?.plans.find(({ limits }) => limits.sessionRetentionDays === null || limits.sessionRetentionDays > current);
+    if (!longer) return null;
+    const days = longer.limits.sessionRetentionDays;
+    return days === null
+        ? t('keepOrLetGo.planKeepsAll', { plan: longer.name })
+        : t('keepOrLetGo.planKeepsFor', { plan: longer.name, period: formatRetentionPeriod(days) });
+}
+
+/** What a Keep costs: the pins used of the plan's limit. A plan without a limit has nothing to run out of. */
+function KeepPinsUsed() {
     const used = useAccountPlan(selectPinsUsed);
     const limit = useAccountPlan(selectPinLimit);
-    // A plan without a pin limit has nothing to run out of.
     if (used === null || limit === null) return null;
     return (
-        <Text testID="keep-or-let-go-pins" style={stylesheet.foot}>
+        <Text testID="keep-or-let-go-pins" style={stylesheet.message}>
             {t('keepOrLetGo.pinsUsed', { used: formatPinLimit(used), limit: formatPinLimit(limit) })}
         </Text>
+    );
+}
+
+function LongerHistory() {
+    const line = useAccountPlan(selectLongerHistory);
+    return line ? <Text testID="keep-or-let-go-longer-history" style={stylesheet.message}>{` · ${line}`}</Text> : null;
+}
+
+/** Under the walk (lab sp2 "Keep or let go"): the pins a Keep spends, and the ways to have these sessions without one. */
+function KeepFoot(props: Readonly<{ view: LeavingSessionsView; plansEnabled: boolean }>) {
+    const { sessions, serverId } = props.view;
+    const exportThese = React.useCallback(() => {
+        showExportSheet({ initialScope: 'sessions', serverId, sessionIds: sessions.map(({ id }) => id) });
+    }, [serverId, sessions]);
+    return (
+        <View style={stylesheet.foot}>
+            {props.plansEnabled ? <KeepPinsUsed /> : null}
+            <View style={stylesheet.footExport}>
+                <TextLinkButton
+                    presentation="inline"
+                    size="meta"
+                    label={t('keepOrLetGo.exportThese', { count: sessions.length })}
+                    onPress={exportThese}
+                    testID="keep-or-let-go-export"
+                />
+                {props.plansEnabled ? <LongerHistory /> : null}
+            </View>
+        </View>
     );
 }
 
@@ -505,7 +556,7 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
             progress={walking ? { decided, total: items.length } : undefined}
         >
             {body}
-            {walking && plansEnabled && !preview ? <KeepPinsFoot /> : null}
+            {walking && view && !preview ? <KeepFoot view={view} plansEnabled={plansEnabled} /> : null}
         </KeepOrLetGoFrame>
     );
 }

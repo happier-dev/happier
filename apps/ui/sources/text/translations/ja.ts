@@ -1505,6 +1505,9 @@ export const ja: TranslationStructure = {
         leavesStaysInList: ({ date }: { date: string }) => `${date} にクラウドを離れます · リストに残ります`,
         leavingSessionsCount: ({ count }: { count: number }) => `${count} 件のセッションが Happier Cloud を離れます`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${limit} 件中 ${used} 件をピン留め中`,
+        exportThese: ({ count }: { count: number }) => (count === 1 ? 'この 1 件をエクスポート' : `この ${count} 件をエクスポート`),
+        planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} なら ${period}間保存`,
+        planKeepsAll: ({ plan }: { plan: string }) => `${plan} ならすべて保存`,
     },
     transcriptExport: {
         session: "このセッションをエクスポート",
@@ -1512,6 +1515,7 @@ export const ja: TranslationStructure = {
         localUnavailable: "このマシンではローカルトランスクリプトを利用できません",
         retry: "再試行",
         everything: "すべてエクスポート",
+        sessions: ({ count }: { count: number }) => (count === 1 ? '1 件のセッションをエクスポート' : `${count} 件のセッションをエクスポート`),
         prepareConversion: "クラウドへの変換を準備",
         directDisabled: "ダイレクトセッションは無効です。",
         scopeLabel: '書き出す範囲',

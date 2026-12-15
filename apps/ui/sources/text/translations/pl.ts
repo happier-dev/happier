@@ -1534,6 +1534,9 @@ export const pl: TranslationStructure = {
         leavesStaysInList: ({ date }: { date: string }) => `Opuszcza chmurę ${date} · zostaje na Twojej liście`,
         leavingSessionsCount: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'sesja opuszcza', few: 'sesje opuszczają', many: 'sesji opuszcza' })} Happier Cloud`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} z ${limit} przypiętych`,
+        exportThese: ({ count }: { count: number }) => (count === 1 ? 'Eksportuj tę sesję' : `Eksportuj te sesje (${count})`),
+        planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} przechowuje je przez ${period}`,
+        planKeepsAll: ({ plan }: { plan: string }) => `${plan} przechowuje wszystko`,
     },
     transcriptExport: {
         session: "Eksportuj tę sesję",
@@ -1541,6 +1544,7 @@ export const pl: TranslationStructure = {
         localUnavailable: "Lokalny zapis rozmowy jest niedostępny na tym urządzeniu",
         retry: "Spróbuj ponownie",
         everything: "Eksportuj wszystko",
+        sessions: ({ count }: { count: number }) => (count === 1 ? 'Eksportuj 1 sesję' : `Eksportuj sesje (${count})`),
         prepareConversion: "Przygotuj konwersję do chmury",
         directDisabled: "Sesje bezpośrednie są wyłączone.",
         scopeLabel: 'Co wyeksportować',

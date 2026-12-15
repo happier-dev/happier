@@ -2,6 +2,8 @@ import * as React from 'react';
 
 import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 
+import { usePluginSurfaceFocusEligibilityStore } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+
 export type StoryDeckKeyboardShortcutsProps = Readonly<{
     onAdvance: () => void;
     onBack?: () => void;
@@ -13,14 +15,18 @@ export type StoryDeckKeyboardShortcutsProps = Readonly<{
  *   - Right / Enter -> advance
  *   - Left          -> back
  *   - Escape        -> dismiss
+ *
+ * A deck under another dialog, or on a page that is not in front, leaves the keys alone.
  */
 export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProps) {
+    const surface = usePluginSurfaceFocusEligibilityStore();
     React.useEffect(() => {
         const w = (globalThis as { window?: Window }).window;
         if (!w || typeof w.addEventListener !== 'function') return;
 
         const handler = (event: KeyboardEvent) => {
             if (event.defaultPrevented) return;
+            if (surface.read()?.effective === false) return;
             if (event.isComposing === true) return;
             if (isHappierTextEntryTarget(event.target)) return;
             if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -51,7 +57,7 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
         return () => {
             w.removeEventListener('keydown', handler);
         };
-    }, [props.onAdvance, props.onBack, props.onDismiss]);
+    }, [props.onAdvance, props.onBack, props.onDismiss, surface]);
 
     return null;
 }

@@ -100,6 +100,7 @@ describe('KeepOrLetGoSheet', () => {
     let plansEnabled: boolean;
     let keepResponse: (id: string) => Response;
     let planUsage: number;
+    let planOffers: unknown;
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     let restoreActionLoader: (() => void) | undefined;
 
@@ -110,6 +111,7 @@ describe('KeepOrLetGoSheet', () => {
         leavingContinuation = undefined;
         plansEnabled = false;
         planUsage = 3;
+        planOffers = undefined;
         keepResponse = (sessionId) => Response.json({ pin: { sessionId, sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } });
         restoreActionLoader = await installRealActionExecutorModuleLoader();
         connection = await restoreServerAccountForTest({
@@ -128,6 +130,7 @@ describe('KeepOrLetGoSheet', () => {
                         usage: { pinnedSessions: planUsage, artifactStorageBytes: null },
                         supporter: { active: false, since: null, number: null, recurringSince: null },
                         supporterRing: false,
+                        ...(planOffers ? { offers: planOffers } : {}),
                     });
                 }
                 const keep = /^\/v2\/sessions\/([^/]+)\/retention\/keep$/.exec(path);
@@ -503,5 +506,43 @@ describe('KeepOrLetGoSheet', () => {
         await flush();
         expect(planReads()).toBeGreaterThan(readsBefore);
         expect(screen.getTextContent()).toContain('4 of 50 pins used');
+    });
+
+    it('offers the whole leaving batch as an export, and says which plan keeps these sessions longer', async () => {
+        plansEnabled = true;
+        resetServerFeaturesClientForTests();
+        const plan = (id: string, name: string, sessionRetentionDays: number | null) => ({
+            id, name, prices: [],
+            limits: { sessionRetentionDays, subagentRetentionDays: 7, toolOutputRetentionDays: null, pinnedSessions: 50, artifactStorageBytes: null },
+        });
+        planOffers = { baseLimits: null, graceDays: 0, teams: null, supporter: null, portalUrl: null,
+            plans: [plan('lite', 'Lite', 60), plan('plus', 'Plus', 365), plan('max', 'Max', null)] };
+        leavingPayload = seedSessions(sessionIds(3));
+        const screen = await renderScreen(
+            <ModalProvider><LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider></ModalProvider>,
+            { wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider> },
+        );
+        await vi.waitFor(() => expect(screen.findByTestId('leaving-foot')).not.toBeNull());
+        await screen.pressByTestIdAsync('leaving-foot-review');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Plus keeps them for 1 year'));
+        expect(screen.getTextContent()).toContain('3 of 50 pins used');
+        expect(screen.getTextContent()).toContain('Export these 3');
+
+        await screen.pressByTestIdAsync('keep-or-let-go-export');
+        await vi.waitFor(() => expect(screen.findByTestId('export-sheet-choose')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Export 3 sessions');
+        // The walk waits underneath; nothing was decided by opening the export.
+        expect(screen.findByTestId('keep-stack-keep')).not.toBeNull();
+        expect(serverWrites()).toEqual([]);
+    });
+
+    it('exports from a Home without plans, with no pins or plan line', async () => {
+        leavingPayload = seedSessions(sessionIds(2));
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+
+        expect(screen.getTextContent()).toContain('Export these 2');
+        expect(screen.findByTestId('keep-or-let-go-pins')).toBeNull();
+        expect(screen.findByTestId('keep-or-let-go-longer-history')).toBeNull();
     });
 });

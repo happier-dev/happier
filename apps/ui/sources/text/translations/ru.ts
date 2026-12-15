@@ -1535,6 +1535,9 @@ export const ru: TranslationStructure = {
         leavesStaysInList: ({ date }: { date: string }) => `Покинет облако ${date} · останется в вашем списке`,
         leavingSessionsCount: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'сессия покидает', few: 'сессии покидают', many: 'сессий покидают' })} Happier Cloud`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} из ${limit} закреплено`,
+        exportThese: ({ count }: { count: number }) => (count === 1 ? 'Экспортировать этот сеанс' : `Экспортировать эти сеансы (${count})`),
+        planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} хранит их ${period}`,
+        planKeepsAll: ({ plan }: { plan: string }) => `${plan} хранит всё`,
     },
     transcriptExport: {
         session: "Экспортировать этот сеанс",
@@ -1542,6 +1545,7 @@ export const ru: TranslationStructure = {
         localUnavailable: "Локальная история недоступна на этом устройстве",
         retry: "Повторить попытку",
         everything: "Экспортировать всё",
+        sessions: ({ count }: { count: number }) => (count === 1 ? 'Экспортировать 1 сеанс' : `Экспортировать сеансы (${count})`),
         prepareConversion: "Подготовить перенос в облако",
         directDisabled: "Прямые сеансы отключены.",
         scopeLabel: 'Что экспортировать',

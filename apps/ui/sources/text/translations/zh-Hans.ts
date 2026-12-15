@@ -1521,6 +1521,9 @@ export const zhHans: TranslationStructure = {
         leavesStaysInList: ({ date }: { date: string }) => `${date} 离开云端 · 仍在你的列表中`,
         leavingSessionsCount: ({ count }: { count: number }) => `${count} 个会话即将离开 Happier Cloud`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `已置顶 ${used} / ${limit}`,
+        exportThese: ({ count }: { count: number }) => (count === 1 ? '导出这 1 个' : `导出这 ${count} 个`),
+        planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} 可保留 ${period}`,
+        planKeepsAll: ({ plan }: { plan: string }) => `${plan} 可全部保留`,
     },
     transcriptExport: {
         session: "导出此会话",
@@ -1528,6 +1531,7 @@ export const zhHans: TranslationStructure = {
         localUnavailable: "此设备上无法访问本地记录",
         retry: "重试",
         everything: "导出全部",
+        sessions: ({ count }: { count: number }) => (count === 1 ? '导出 1 个会话' : `导出 ${count} 个会话`),
         prepareConversion: "准备转换到云端",
         directDisabled: "已关闭直连会话。",
         scopeLabel: '导出范围',

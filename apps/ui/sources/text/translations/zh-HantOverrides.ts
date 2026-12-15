@@ -1502,6 +1502,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         leavesStaysInList: ({ date }: { date: string }) => `${date} 離開雲端 · 仍在你的清單中`,
         leavingSessionsCount: ({ count }: { count: number }) => `${count} 個工作階段即將離開 Happier Cloud`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `已釘選 ${used} / ${limit}`,
+        exportThese: ({ count }: { count: number }) => (count === 1 ? '匯出這 1 個' : `匯出這 ${count} 個`),
+        planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} 可保留 ${period}`,
+        planKeepsAll: ({ plan }: { plan: string }) => `${plan} 可全部保留`,
     },
     transcriptExport: {
         session: '匯出此工作階段',
@@ -1509,6 +1512,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         localUnavailable: '此裝置無法存取本機記錄',
         retry: '重試',
         everything: '匯出全部',
+        sessions: ({ count }: { count: number }) => (count === 1 ? '匯出 1 個工作階段' : `匯出 ${count} 個工作階段`),
         prepareConversion: '準備轉換至雲端',
         directDisabled: '已關閉直連工作階段。',
         scopeLabel: '匯出範圍',
