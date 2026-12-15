@@ -55,5 +55,5 @@ export const POSTHOG_KEY = import.meta.env.VITE_POSTHOG_KEY ?? '';
  */
 export const SITE = 'happier.dev' as const;
 
-/** localStorage key holding a visitor's refusal. The only key we ever write. */
+/** localStorage key holding a visitor's refusal. The only key analytics writes. */
 export const OPT_OUT_STORAGE_KEY = 'happier:analytics';

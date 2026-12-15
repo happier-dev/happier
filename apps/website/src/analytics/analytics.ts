@@ -160,8 +160,9 @@ export function readOptOut(): boolean {
  * BeforeSendFn returning null discards the event before it is queued
  * (@posthog/types capture.d.ts:88).
  *
- * This writes ONE localStorage key. That write is the single piece of storage
- * this site ever puts on a device, and it exists only to remember a refusal —
+ * This writes ONE localStorage key, the only storage analytics puts on a device.
+ * The site's other functional keys are listed in the privacy policy's website
+ * analytics section. This one exists only to remember a refusal —
  * the same "strictly necessary" carve-out that lets a consent banner remember
  * that you said no.
  */

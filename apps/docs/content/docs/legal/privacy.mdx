@@ -66,7 +66,7 @@ We use PostHog, in its **EU region**, to understand how the app is used. You can
 
 **What is sent.**
 
-- **App events.** Things like: the app was opened, an account was created or restored, a message was sent (not its content), a permission request was answered yes or no, a screen was opened (the screen's name, with any IDs removed, once per visit), a setting was changed, and whether a source-control action succeeded or failed (a fixed error code such as `COMMAND_FAILED`, never the error text, file paths or branch names).
+- **App events.** Things like: the app was opened, an account was created or restored, a message was sent (not its content), a permission request was answered yes or no, a screen was opened (the screen's name, with any IDs removed, the first time it is opened in each app session), a setting was changed, and whether a source-control action succeeded or failed (a fixed error code such as `COMMAND_FAILED`, never the error text, file paths or branch names).
 - **Settings, as coarse values.** The app sends the state of your settings so we can see which features people use. Values are reduced to on/off, a choice from a fixed list, a range, a count, or "set / not set". Text you type, paths, URLs, API keys and other secrets are never sent, only whether they are set.
 - **Server kind.** Every event carries a `server_kind` property saying whether the app is connected to Happier Cloud or to a self-hosted server: just `cloud` or `self_hosted`. Never the server's address.
 - **Device and app information:** which Happier app sent the event (desktop, web, iOS or Android), and what PostHog collects by default: app version, device type and model, operating system and version, language, time zone and screen size.
@@ -83,7 +83,7 @@ On happier.dev, docs.happier.dev and guides.happier.dev:
 - **First-party only.** Analytics requests go to a path on the site you are reading and are forwarded to PostHog from our own server.
 - **IP addresses.** Client IP addresses are discarded on arrival. A coarse country and region derived from the address is kept.
 - **What is recorded.** Which pages were viewed, in which language, and which links and buttons were clicked. Never the contents of a form, and never anything you type.
-- **Opt-out and functional storage.** There is a switch in the footer of every page. Analytics itself writes no cookie or visitor ID; the sites write only functional browser storage (`localStorage` / `sessionStorage`) for your analytics opt-out, theme choice, language preference, homepage intro state, and supporter checkout handoff, plus the short-lived Discord sign-in cookie described below.
+- **Opt-out and functional storage.** There is a switch in the footer of every page. Analytics itself writes no cookie or visitor ID; the sites write only functional browser storage (`localStorage` / `sessionStorage`) for your analytics opt-out, theme choice, language preference, homepage intro state and display choices, your progress through the checklist on the tools page, and supporter checkout handoff, plus the short-lived Discord sign-in cookie described below.
 
 The navigation and public walls on happier.dev request public counters and opted-in supporter/contributor lists from `happier.dev` and `stats.happier.dev`. A server-side request to GitHub refreshes the repository star count. The contributors page loads contributor avatars directly from GitHub (`avatars.githubusercontent.com`), so GitHub sees your IP address and browser details when you view it.
 
@@ -318,7 +318,7 @@ These services process some data on Happier's side. Each one is off until you tu
 
 ## Your Rights
 
-You can delete sessions in the app and export them as Markdown or JSON when export is available. To request account deletion, a copy of your data or a correction, or to ask us to restrict or stop processing, write to [hello@happier.dev](mailto:hello@happier.dev). A copy of encrypted content stays encrypted and can be read on your paired devices. You can also complain to your local data protection authority or to the [Swiss Federal Data Protection and Information Commissioner](https://www.edoeb.admin.ch/en).
+You can delete sessions in the app and export them as Markdown or JSON when export is available. You can delete your account yourself under Settings > Account. To request account deletion, a copy of your data or a correction, or to ask us to restrict or stop processing, write to [hello@happier.dev](mailto:hello@happier.dev). A copy of encrypted content stays encrypted and can be read on your paired devices. You can also complain to your local data protection authority or to the [Swiss Federal Data Protection and Information Commissioner](https://www.edoeb.admin.ch/en).
 
 ## Changes to This Policy
 
