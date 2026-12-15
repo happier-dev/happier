@@ -6,6 +6,9 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, openEncryptedDataKeyEn
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { readArtifactAudienceFactsV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ArtifactSharedFolderKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -225,6 +228,95 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await request(owner, 'DELETE', `/v1/artifact-folders/${root}/access/grants`, { principal: teamPrincipal })).statusCode).toBe(200);
             await expectRefusedEverywhere(reader);
             expect(await reviewList(reader)).toMatchObject({ items: [] });
+        });
+    });
+
+    it('addresses the widget owner only when the inherited roster level changes', async () => {
+        const [owner, editor, otherEditor, admin] = await Promise.all(Array.from({ length: 4 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Widget collaborators' } });
+        await db.teamMembership.createMany({ data: [
+            { accountId: owner.id, teamId: team.id, role: 'owner' },
+            { accountId: editor.id, teamId: team.id, role: 'member' },
+            { accountId: otherEditor.id, teamId: team.id, role: 'member' },
+            { accountId: admin.id, teamId: team.id, role: 'member' },
+        ] });
+        const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const widget = await db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, kind: deriveArtifactStoredKindV1({ kind: WIDGET_DEFINITION_ARTIFACT_KIND_V1 }),
+            header: plain({ kind: WIDGET_DEFINITION_ARTIFACT_KIND_V1, v: 1, title: 'Folder widget' }),
+            body: plain({ body: 'Widget contents' }), writtenByOthers: false,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
+        } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const request = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object, actor = owner) =>
+                app.inject({ method, url, headers: { 'x-test-user-id': actor.id,
+                    'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
+                    ...(payload === undefined ? {} : { payload }) });
+            const folderResponse = await request('POST', '/v1/artifact-folders', { name: 'Widgets' });
+            expect(folderResponse.statusCode, folderResponse.body).toBe(200);
+            const folderId = folderResponse.json<{ id: string }>().id;
+            expect((await request('PUT', `/v1/artifacts/${widget.id}/folder`, { folderId })).statusCode).toBe(200);
+            const changeGrant = (accessLevel: 'edit' | 'view', accountId = editor.id) => request('PUT', `/v1/artifact-folders/${folderId}/access/grants`, {
+                principal: { kind: 'account', accountId }, accessLevel,
+            });
+            const roster = async () => {
+                const response = await request('GET', `/v1/artifacts/${widget.id}/access/grants`);
+                expect(response.statusCode, response.body).toBe(200);
+                return ArtifactAccessGrantsListResponseV1Schema.parse(response.json());
+            };
+            const widgetAudience = () => readArtifactAudienceFactsV1({
+                current: { artifactId: widget.id, ownerAccountId: owner.id, access: 'owner', publicAudience: 'none' },
+                readGrants: roster,
+            });
+            const cursor = async (accountId: string) => (await db.accountChange.findUnique({
+                where: { accountId_kind_entityId: { accountId, kind: 'artifact', entityId: widget.id } },
+                select: { cursor: true },
+            }))?.cursor ?? 0n;
+
+            const granted = await changeGrant('edit');
+            expect(granted.statusCode, granted.body).toBe(200);
+            await expect(widgetAudience()).resolves.toEqual({ shared: true, othersCanWrite: true });
+            const ownerBefore = await cursor(owner.id);
+            const editorBefore = await cursor(editor.id);
+
+            const downgraded = await changeGrant('view');
+            expect(downgraded.statusCode, downgraded.body).toBe(200);
+            await expect(widgetAudience()).resolves.toEqual({ shared: true, othersCanWrite: false });
+            expect(await cursor(editor.id)).toBeGreaterThan(editorBefore);
+            const ownerAfter = await cursor(owner.id);
+            expect.soft(ownerAfter, 'the owner needs an addressed wake for the changed inherited roster').toBeGreaterThan(ownerBefore);
+
+            expect((await changeGrant('view')).statusCode).toBe(200);
+            expect(await cursor(owner.id)).toBe(ownerAfter);
+
+            expect((await changeGrant('edit')).statusCode).toBe(200);
+            expect((await changeGrant('edit', otherEditor.id)).statusCode).toBe(200);
+            const ownerWithTwoEditors = await cursor(owner.id);
+            const editorWithTwoEditors = await cursor(editor.id);
+            expect((await changeGrant('view')).statusCode).toBe(200);
+            expect((await roster()).inheritedAudienceAccess).toBe('edit');
+            expect(await cursor(editor.id)).toBeGreaterThan(editorWithTwoEditors);
+            expect(await cursor(owner.id)).toBe(ownerWithTwoEditors);
+
+            expect((await request('PUT', `/v1/artifacts/${widget.id}/folder`, { folderId: null })).statusCode).toBe(200);
+            const directAdmin = await request('PUT', `/v1/artifacts/${widget.id}/access/grants`, {
+                artifactId: widget.id, principal: { kind: 'account', accountId: admin.id }, accessLevel: 'admin',
+            });
+            expect(directAdmin.statusCode, directAdmin.body).toBe(200);
+            const adminFolder = await request('POST', '/v1/artifact-folders', { name: 'Admin widgets' }, admin);
+            expect(adminFolder.statusCode, adminFolder.body).toBe(200);
+            expect((await roster()).inheritedAudienceAccess ?? null).toBeNull();
+            const ownerBeforeAdminMove = await cursor(owner.id);
+            const adminBeforeMove = await cursor(admin.id);
+            const moved = await request('PUT', `/v1/artifacts/${widget.id}/folder`, {
+                folderId: adminFolder.json<{ id: string }>().id,
+            }, admin);
+            expect(moved.statusCode, moved.body).toBe(200);
+            expect((await roster()).inheritedAudienceAccess).toBe('edit');
+            expect(await cursor(admin.id)).toBe(adminBeforeMove);
+            expect.soft(await cursor(owner.id), 'the Artifact owner receives the wake for another Account’s move')
+                .toBeGreaterThan(ownerBeforeAdminMove);
         });
     });
 

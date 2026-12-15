@@ -20,7 +20,8 @@ import { storageSql } from '@/storage/storageSql';
 import { acquireArtifactPublicationLocksInTx } from './artifactAccessService';
 import { artifactVisibleWhere } from './artifactClassification';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
-import { artifactAccessFactsSelect, artifactGrantFacts, withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
+import { artifactAccessFactsSelect, artifactGrantFacts, resolveArtifactInheritedAudienceAccessFromFacts,
+    withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { artifactFolderDescendantIdsSql, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx, resolveArtifactSharedFolderAccess,
     type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 
@@ -66,7 +67,7 @@ export async function createArtifactSharedFolderInTx(tx: Tx, input: FolderActor 
 async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActor & Readonly<{
     before: readonly ArtifactAccessFacts[]; after: readonly ArtifactAccessFacts[];
 }>): Promise<KeyPreparation[]> {
-    const old = new Map(input.before.map(row => [row.id, artifactGrantFacts(row)]));
+    const old = new Map(input.before.map(row => [row.id, row]));
     const preparation: KeyPreparation[] = [];
     const recipientsByArtifactId = new Map<string, readonly string[]>();
     const actionIndexTargets: Array<Readonly<{
@@ -78,7 +79,7 @@ async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActo
         const previous = old.get(row.id);
         if (!previous) continue;
         const facts = artifactGrantFacts(row);
-        const oldLevels = resolveResourceGrantAudienceLevelsFromFacts(previous);
+        const oldLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(previous));
         const levels = resolveResourceGrantAudienceLevelsFromFacts(facts);
         const previousAudience = [...oldLevels.keys()];
         const audience = [...levels.keys()];
@@ -86,6 +87,9 @@ async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActo
         const withdrawn = previousAudience.filter(accountId => !levels.has(accountId));
         const changeRecipients = [...new Set([...previousAudience, ...audience])].filter(accountId =>
             oldLevels.get(accountId) !== levels.get(accountId));
+        if (resolveArtifactInheritedAudienceAccessFromFacts(previous) !== resolveArtifactInheritedAudienceAccessFromFacts(row)) {
+            changeRecipients.push(row.accountId);
+        }
         if (withdrawn.length > 0) {
             afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: row.id }));
         }
