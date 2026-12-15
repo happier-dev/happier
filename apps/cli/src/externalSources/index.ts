@@ -32,3 +32,4 @@ export * from './importInbox';
 export * from './legacyImport';
 export * from './service';
 export * from './rpcHandlers';
+export * from './hookConfigMigration';
