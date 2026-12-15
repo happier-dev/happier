@@ -61,6 +61,16 @@
         "types": "./dist/mcp/launchers/stdioMcpServerLauncher.d.mts",
         "default": "./dist/mcp/launchers/stdioMcpServerLauncher.mjs"
       }
+    },
+    "./externalSources/importInboxWorker": {
+      "require": {
+        "types": "./dist/externalSources/importInboxWorker.d.cts",
+        "default": "./dist/externalSources/importInboxWorker.cjs"
+      },
+      "import": {
+        "types": "./dist/externalSources/importInboxWorker.d.mts",
+        "default": "./dist/externalSources/importInboxWorker.mjs"
+      }
     }
   },
   "bin": {
