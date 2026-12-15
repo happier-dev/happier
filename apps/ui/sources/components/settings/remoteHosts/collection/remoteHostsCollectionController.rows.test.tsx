@@ -16,7 +16,8 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 beforeEach(() => installHomeGovernanceBoundaries(home));
 let currentPathname = '/';
-const navigationBoundary = createExpoRouterMock({ pathname: () => currentPathname });
+const navigation = { setOptions: vi.fn() };
+const navigationBoundary = createExpoRouterMock({ pathname: () => currentPathname, navigation });
 vi.doMock('expo-router', () => navigationBoundary.module);
 const modalBoundary = createModalModuleMock();
 vi.doMock('@/modal', () => modalBoundary.module);
@@ -46,7 +47,7 @@ const { useRemoteHostsCollectionController, RemoteHostsCollectionProvider } = aw
 const { RemoteHostPage } = await import('./RemoteHostPage');
 const { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-const { RemoteHostsCollectionList, RemoteHostsSettingsIndex, AddRemoteHostButton } = await import('./RemoteHostsCollection');
+const { RemoteHostsCollectionList, RemoteHostsSettingsIndex } = await import('./RemoteHostsCollection');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { refreshRemoteHostCatalog, resetRemoteHostCatalogEngineForTests } = await import('@/sync/engine/settings/remoteHostCatalogEngine');
 const { SharedSavedSecretCreateInputV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
@@ -552,17 +553,44 @@ it('uses Account Action policy before navigating from add and saved-host afforda
   }
 });
 
-it('draws the add control where the phone navigation bar mounts it, outside the collection provider', async () => {
-  // The bar mounts page-supplied header controls in the navigator tree, above the screen's providers:
-  // the control takes the page's callback and reads no page context.
-  const onAdd = vi.fn();
-  const screen = await renderScreen(<AddRemoteHostButton onAdd={onAdd} />);
-  try {
-    await screen.pressByTestIdAsync('settings.remoteHosts.add');
-    expect(onAdd).toHaveBeenCalledOnce();
-  } finally {
-    await screen.unmount();
+it('offers adding a host in words in the phone page menu, which mounts outside the collection provider', async () => {
+  const serverId = await home.addHome({ name: 'Phone Home', serverUrl: 'https://remote-host-phone.test', accountId: 'account' });
+  const scope = { serverId, accountId: 'account' };
+  // Like the Account Action tests here: this Account lets the app run the add Action without asking first.
+  const settings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'remote_hosts.add': ['ui'] } } };
+  resetRemoteHostCatalogSnapshotsForTests();
+  storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse(settings) });
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+  applyRemoteHostCatalogSnapshot(scope, { status: 'ready', revision: 4, hosts: [], diagnostics: [] }, true);
+  home.answer(serverId, '/v2/account/settings', { body: { version: 4, content: { t: 'plain', v: settings } } });
+  home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 4 }) });
+  home.answer(serverId, '/v2/account/settings/history', { body: { snapshots: [] } });
+  home.answer(serverId, '/v1/account/entity-rows/profiles/transfer', { body: { status: 'absent' } });
+  home.answer(serverId, '/v1/account/entity-rows/remote-hosts', { body: { status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, hosts: [] } } } });
+  currentPathname = '/settings/remote-hosts';
+  navigation.setOptions.mockClear();
+  navigationBoundary.spies.push.mockClear();
+  modalBoundary.spies.alert.mockClear();
+  const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
+  function PhonePage() {
+    const controller = useRemoteHostsCollectionController({ availability: 'available', runner: getDefaultSystemTaskRunner(),
+      secretMaterialAllowed: false, remoteSshMachineSetupAllowed: false, nativeSshTransportAllowed: false, supportsWholeRowPress: false });
+    return <RemoteHostsCollectionProvider value={controller}>
+      <NavigationTitleChromeProvider showsTitle><RemoteHostsSettingsIndex /></NavigationTitleChromeProvider>
+    </RemoteHostsCollectionProvider>;
   }
+  await renderInCollectionLayout(<PhonePage />, 'stacked');
+  await vi.waitFor(() => { expect(getRemoteHostCatalogSnapshot(scope)?.stale).toBe(false); });
+  const options = navigation.setOptions.mock.calls.map(([value]) => value as { headerRight?: () => React.ReactElement })
+    .findLast(value => value.headerRight)!;
+  const bar = await renderScreen(options.headerRight!());
+  const menu = bar.tree.root.findAll(node => typeof node.type !== 'string' && Array.isArray(node.props.actions))[0]!;
+  expect(menu.props.content).toBeUndefined();
+  expect(menu.props.actions.map((action: { title: string }) => action.title)).toEqual([t('settings.remoteHostsAddHost')]);
+  await act(async () => { await menu.props.actions[0].onSelect(); });
+  await vi.waitFor(() => { expect({ opened: navigationBoundary.spies.push.mock.calls, refused: modalBoundary.spies.alert.mock.calls })
+    .toEqual({ opened: [['/settings/remote-hosts/new']], refused: [] }); }, { timeout: 10_000 });
+  resetRemoteHostCatalogSnapshotsForTests();
 });
 
 it('does not land an unavailable or partial catalog as a verified empty collection', async () => {

@@ -269,7 +269,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
         {/* Without a rail beside it (a phone) the page carries the collection's "+", so a pool, a gateway or a
             Secret can be added before the first account. */}
         {!canAdd || compact ? <SettingsPageHeader description={!canAdd ? t('settings.connectedServicesSubtitle') : undefined}
-          actions={compact ? addMenu('connected-services-index:first-run-add-menu', 'connected-services-index:first-run-connect') : undefined} /> : null}
+          navigationTrailing={compact ? addMenu('connected-services-index:first-run-add-menu', 'connected-services-index:first-run-connect') : undefined} /> : null}
         {banner}
         {canAdd ? <ItemGroup surface="none">{connectMore}</ItemGroup> : !projectionFailed ? (
           <View style={styles.firstRun}>

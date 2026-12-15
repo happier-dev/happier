@@ -15,13 +15,18 @@ export function useProfileBulkSelection() {
     return useListMultiSelectionController({ scopeKey: JSON.stringify(['profiles', scope?.serverId, scope?.accountId]), rows: 'collection' });
 }
 
-export function ProfileSelectionToggle({ store }: Readonly<{ store: ListMultiSelectionStore }>) {
-    const selection = useListMultiSelectionStoreSnapshot(store);
+/** The toggle as a plain element, for a page header: a phone folds it into its "⋯" and never mounts it. */
+export function profileSelectionToggle(store: ListMultiSelectionStore, selection: ReturnType<ListMultiSelectionStore['getSnapshot']>): React.ReactElement | null {
     if (selection.eligibleKeys.size === 0) return null;
     const label = selection.isSelectionMode ? t('common.done') : t('sessionsList.selectionSelect');
     return <IconButton testID="settings.profiles.selection.toggle" variant="plain"
         iconName={selection.isSelectionMode ? 'x' : 'check-square'} accessibilityLabel={label} tooltip={label}
         onPress={() => { if (selection.isSelectionMode) store.exit(); else store.enter(); }} />;
+}
+
+/** The rail's toggle, which follows the selection without re-rendering the rail. */
+export function ProfileSelectionToggle({ store }: Readonly<{ store: ListMultiSelectionStore }>) {
+    return profileSelectionToggle(store, useListMultiSelectionStoreSnapshot(store));
 }
 
 /** The collection's ordinary delete owner retains approvals, mutation semantics and per-profile failure causes. */

@@ -9,6 +9,7 @@ import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
+import type { HeaderFoldedChooser } from '@/components/ui/layout/NavigationHeaderActions';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ITEM_ROW_PADDING_HORIZONTAL } from '@/components/ui/lists/itemDensityMetrics';
 import { useResolvedItemDensity } from '@/components/ui/lists/useResolvedItemDensity';
@@ -40,7 +41,7 @@ const POPOVER_WIDTH_PX = 400;
 const POPOVER_MAX_HEIGHT_PX = 800;
 const SECTIONS: readonly WorkBoardSectionV1[] = ['needs_you', 'running', 'my_machines'];
 
-export const BoardSettingsButton = React.memo(function BoardSettingsButton(props: Readonly<{
+export const BoardSettingsButton = Object.assign(React.memo(function BoardSettingsButton(props: Readonly<{
     board: WorkBoardV1;
     homes: BoardHomes;
     pickedCards: readonly BoardCard[];
@@ -125,6 +126,16 @@ export const BoardSettingsButton = React.memo(function BoardSettingsButton(props
             ) : null}
         </View>
     );
+}), {
+    // In a phone's "⋯" the settings are one row; this button stays mounted by the bar and opens its own sheet.
+    happierHeaderFold: (props: Readonly<{ onOpenChange: (open: boolean) => void }>): HeaderFoldedChooser<object> => ({
+        id: 'board-header.settings',
+        testID: 'board-header.settings',
+        title: t('boards.header.settings'),
+        icon: 'gear',
+        onOpen: () => props.onOpenChange(true),
+        controlledOpen: () => ({}),
+    }),
 });
 
 const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Readonly<{

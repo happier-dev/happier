@@ -1,9 +1,8 @@
-import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { usePageCreateButton } from '@/components/navigation/mobile/chrome/usePageCreateButton';
 import * as React from 'react';
 import { useGlobalSearchParams, usePathname, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { View } from 'react-native';
@@ -41,24 +40,14 @@ import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark } from '@hap
  * The collection's "+": a new Team, shown only where a Home in view offers creation to this viewer,
  * and disabled until that answer is current.
  */
-export const TeamsCollectionAddButton = React.memo(function TeamsCollectionAddButton(props: Readonly<{
+export function useTeamsCollectionAddButton(input: Readonly<{
+    shown: boolean;
     canCreate: boolean;
     onPress: () => void;
-}>) {
-    usePublishPageCreateAction(props.canCreate ? { label: t('teams.directory.newTeam'), testID: 'teams-directory-new', onPress: props.onPress } : null);
-    return (
-        <IconButton
-            testID="teams-directory-new"
-            shortcutCommandId="session.new"
-            iconName="plus"
-            accessibilityLabel={t('teams.directory.newTeam')}
-            tooltip={t('teams.directory.newTeam')}
-            variant="plain"
-            disabled={!props.canCreate}
-            onPress={props.onPress}
-        />
-    );
-});
+}>): React.ReactElement | null {
+    return usePageCreateButton(input.shown
+        ? { label: t('teams.directory.newTeam'), testID: 'teams-directory-new', disabled: !input.canCreate, onPress: input.onPress } : null);
+}
 
 /** The new Team being set up in the detail pane, titled as its name is typed. */
 const TeamDraftRow = React.memo(function TeamDraftRow() {
@@ -104,6 +93,8 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
         const result = runGuardedNavigation(() => router.replace(href as never));
         if (result !== true) fireAndForget(result, { tag: 'TeamsCollectionRail.open' });
     }, [router]);
+    const addButton = useTeamsCollectionAddButton({ shown: collection.showCreateTeam && sourceHint === null,
+        canCreate: collection.canCreateTeam, onPress: () => open(teamsCreatePath()) });
     const openTeam = React.useCallback((address: TeamAddress) => {
         open(sourceHint ? teamCredentialCreatePath(address, sourceHint) : teamDetailPath(address));
     }, [open, sourceHint]);
@@ -195,9 +186,7 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
             testID="teams-collection-rail"
             title={t('teams.title')}
             count={collection.activeCount}
-            headerAction={collection.showCreateTeam && sourceHint === null ? (
-                <TeamsCollectionAddButton canCreate={collection.canCreateTeam} onPress={() => open(teamsCreatePath())} />
-            ) : undefined}
+            headerAction={addButton}
             search={searchable ? {
                 testID: 'teams-directory-search',
                 value: query,

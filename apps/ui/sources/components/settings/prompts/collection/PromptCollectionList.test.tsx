@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderInCollectionLayout, type CollectionLayoutHarnessMode } from '@/dev/testkit';
+import { renderInCollectionLayout, renderScreen, type CollectionLayoutHarnessMode } from '@/dev/testkit';
 import {
     installPromptTemplatesCommonModuleMocks,
     promptTemplatesRouterPushSpy,
@@ -11,6 +11,7 @@ import {
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const routerReplaceSpy = vi.hoisted(() => vi.fn());
+const navigation = vi.hoisted(() => ({ setOptions: vi.fn() }));
 const pathnameState = vi.hoisted(() => ({ value: '/settings/prompts/templates' }));
 
 installPromptTemplatesCommonModuleMocks({
@@ -43,6 +44,7 @@ installPromptTemplatesCommonModuleMocks({
         const routerMock = createExpoRouterMock({
             router: { push: promptTemplatesRouterPushSpy, replace: routerReplaceSpy },
             pathname: () => pathnameState.value,
+            navigation,
         });
         return routerMock.module;
     },
@@ -104,6 +106,29 @@ describe('PromptCollectionIndex', () => {
         await act(async () => {
             screen.findByTestId('promptLibrary.collection.template.add')?.props.onPress();
         });
+        expect(promptTemplatesRouterPushSpy).toHaveBeenCalledWith('/settings/prompts/templates/new');
+    });
+
+    it('on a phone, offers New template in words in the page menu and to the tab bar\'s "+"', async () => {
+        const { PromptCollectionIndex } = await import('./PromptCollectionList');
+        const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
+        const { readPageCreateAction } = await import('@/components/navigation/mobile/chrome/pageCreateAction');
+        const { t } = await import('@/text');
+        navigation.setOptions.mockClear();
+        await renderInCollectionLayout(
+            <NavigationTitleChromeProvider showsTitle><PromptCollectionIndex kind="template" /></NavigationTitleChromeProvider>, 'stacked');
+        const options = navigation.setOptions.mock.calls.map(([value]) => value as { headerRight?: () => React.ReactElement }).findLast(value => value.headerRight)!;
+        // The navigator mounts the bar outside the page.
+        const bar = await renderScreen(options.headerRight!());
+        const menu = bar.tree.root.findAll(node => typeof node.type !== 'string' && Array.isArray(node.props.actions))[0]!;
+        expect(menu.props.content).toBeUndefined();
+        expect(menu.props.actions.map((action: { title: string }) => action.title)).toEqual([t('promptLibrary.surface.addTemplate')]);
+        await act(async () => { await menu.props.actions[0].onSelect(); });
+        expect(promptTemplatesRouterPushSpy).toHaveBeenCalledWith('/settings/prompts/templates/new');
+        // Nothing of the page is mounted in the closed menu, so the page itself lends the bar's "+" its action.
+        promptTemplatesRouterPushSpy.mockClear();
+        expect(readPageCreateAction()).toMatchObject({ label: t('promptLibrary.surface.addTemplate') });
+        await act(async () => { readPageCreateAction()!.onPress(); });
         expect(promptTemplatesRouterPushSpy).toHaveBeenCalledWith('/settings/prompts/templates/new');
     });
 

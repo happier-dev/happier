@@ -22,7 +22,7 @@ import { TeamRow } from './TeamRow';
 import { teamCredentialCreatePath, teamDetailPath, teamsCreatePath, type TeamCredentialSourceHint } from './teamsRoutes';
 import type { TeamsDirectoryRow, TeamsDirectoryUnavailableHome } from './teamsDirectoryViewState';
 import { teamsDirectoryHomeAction, teamsDirectoryHomeReason, teamsUnavailableHomeReason, teamsUnavailableHomeStateKind } from './teamsDirectoryViewState';
-import { TeamsCollectionAddButton } from './collection/TeamsCollectionRail';
+import { useTeamsCollectionAddButton } from './collection/TeamsCollectionRail';
 import {
     readLastVisitedTeamsCollectionTeam,
     readTeamCredentialSourceHint,
@@ -238,6 +238,8 @@ const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage(props: Readonl
     );
 
     const createTeam = React.useCallback(() => router.push(teamsCreatePath() as never), [router]);
+    const addButton = useTeamsCollectionAddButton({ shown: collection.showCreateTeam && sourceHint === null,
+        canCreate: collection.canCreateTeam, onPress: createTeam });
     const rows = useTeamsDirectoryRows({ collection, sourceHint, openTeam, createTeam, waiting });
 
     const renderRow = React.useCallback(
@@ -257,12 +259,7 @@ const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage(props: Readonl
                         testID="teams-directory-header"
                         title={sourceHint ? t('teams.credentials.create.title') : t('teams.title')}
                         description={sourceHint ? t('teams.directory.chooseTeamToShare') : t('teams.pages.directory')}
-                        actions={collection.showCreateTeam && sourceHint === null ? (
-                            <TeamsCollectionAddButton
-                                canCreate={collection.canCreateTeam}
-                                onPress={() => router.push(teamsCreatePath() as never)}
-                            />
-                        ) : undefined}
+                        actions={addButton}
                     />
                     {collection.searchable ? (
                         <CompactSearchField

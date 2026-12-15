@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { HappierPageOperation } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -70,7 +71,7 @@ type AddToBoardControlProps = Readonly<{
 }>;
 
 /** Only the opener moves into phone navigation; the Board retains the Add surface. */
-export const AddToBoardButton = React.memo(function AddToBoardButton(props: AddToBoardControlProps) {
+export const AddToBoardButton = Object.assign(React.memo(function AddToBoardButton(props: AddToBoardControlProps) {
     const { theme } = useUnistyles();
     return <View ref={props.anchorRef} collapsable={false}>
         <RoundButton
@@ -82,6 +83,10 @@ export const AddToBoardButton = React.memo(function AddToBoardButton(props: AddT
             onPress={() => props.onOpenChange(!props.open)}
         />
     </View>;
+}), {
+    happierPageOperation: (props: AddToBoardControlProps): HappierPageOperation => ({
+        id: 'board-header.add', testID: 'board-header.add', title: t('boards.header.add'), onPress: () => props.onOpenChange(true),
+    }),
 });
 
 export const AddToBoardPopover = React.memo(function AddToBoardPopover(props: AddToBoardControlProps & Readonly<{

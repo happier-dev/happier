@@ -8,6 +8,7 @@ import {
     type HappierPressableProps,
     type HappierPressableRole,
     useHappierMaterialColorResolver,
+    type HappierPageOperation,
 } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
@@ -425,3 +426,18 @@ export function IconButton(props: Readonly<{
         </HappierPressable>
     );
 }
+
+/**
+ * Folded into a page's phone menu an icon alone says nothing, so the row says the button's accessible name. A button
+ * that opens its own surface stays a button: that surface is anchored to it.
+ */
+IconButton.happierPageOperation = (props: Parameters<typeof IconButton>[0]): HappierPageOperation | null =>
+    props.hasPopup || props.expanded !== undefined ? null : {
+        id: props.testID ?? props.accessibilityLabel,
+        title: props.accessibilityLabel,
+        ...(props.testID === undefined ? {} : { testID: props.testID }),
+        ...(props.tone === 'danger' ? { destructive: true } : {}),
+        ...(props.disabled ? { disabled: true } : {}),
+        ...(props.busy ? { pending: true } : {}),
+        onPress: () => props.onPress(),
+    };

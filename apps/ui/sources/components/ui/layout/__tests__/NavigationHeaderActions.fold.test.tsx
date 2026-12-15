@@ -14,6 +14,7 @@ const { useNavigationHeaderActions } = await import('../NavigationHeaderActions'
 const { PageHeaderMenu, PageHeaderStateSwitch } = await import('../PageHeaderEntityParts');
 const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { ToolbarButton } = await import('@/components/ui/buttons/ToolbarButton');
+const { IconButton } = await import('@/components/ui/buttons/IconButton');
 const { SectionActionButton } = await import('@/components/ui/lists/SectionActionButton');
 const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
 // The bar is a size scope around one row of controls; its children are that row's.
@@ -69,6 +70,29 @@ it('folds a page\'s header operations into rows of the one phone menu, in their 
         await menu!.props.actions[0]!.onSelect();
         expect(pause).toHaveBeenCalledTimes(1);
         expect(runAgain).toHaveBeenCalledTimes(1);
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+it('folds an icon-only page action into a row in the words of its accessible name (DESIGN-15 R4)', async () => {
+    const add = vi.fn();
+    const actions = <View><IconButton testID="add" iconName="plus" accessibilityLabel="New template" variant="plain" onPress={add} /></View>;
+    function Publisher() {
+        useNavigationHeaderActions({ enabled: true, primary: null, actions });
+        return null;
+    }
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<Publisher />));
+        const options = navigation.setOptions.mock.calls.at(-1)?.[0] as { headerRight: () => React.ReactElement<{ children: React.ReactNode }> };
+        const menu = React.Children.toArray(barOf(options.headerRight()))
+            .find((child): child is React.ReactElement<React.ComponentProps<typeof PageHeaderMenu>> => React.isValidElement(child) && child.type === PageHeaderMenu);
+        expect(menu!.props.content).toBeUndefined();
+        expect(menu!.props.actions).toMatchObject([{ testID: 'add', title: 'New template' }]);
+        await menu!.props.actions[0]!.onSelect();
+        expect(add).toHaveBeenCalledTimes(1);
     } finally {
         await act(async () => root.unmount());
     }

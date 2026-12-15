@@ -21,7 +21,7 @@ import { useProfilesCollection, type ProfilesCollection } from './useProfilesCol
 import { profileRailStatus } from './profileColumnAdapter';
 import { resolveHappierCollectionInitialKey, useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
-import { ProfileBulkSelection, ProfileSelectionToggle, useProfileBulkSelection } from './ProfileBulkSelection';
+import { ProfileBulkSelection, profileSelectionToggle, useProfileBulkSelection } from './ProfileBulkSelection';
 import { SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 
 /**
@@ -142,7 +142,7 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
                             selection={collection.administrationTargetSelection}
                             testIDPrefix="settings.profiles.administration.target"
                         />
-                        <ProfileSelectionToggle store={selectionStore} />
+                        {profileSelectionToggle(selectionStore, selection)}
                         </>
                     )}
                 />

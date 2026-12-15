@@ -1,10 +1,9 @@
-import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { usePageCreateButton } from '@/components/navigation/mobile/chrome/usePageCreateButton';
 import * as React from 'react';
 import { View } from 'react-native';
 import { Redirect, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -99,37 +98,17 @@ export const RemoteHostsActiveTask = React.memo(function RemoteHostsActiveTask()
     );
 });
 
-/**
- * The collection's "+": a new host starts as a draft in the collection, with its editor as the page.
- * Built in the page tree: the phone bar mounts it outside the collection provider, so the page hands it
- * the callback from `useAddRemoteHost` and it reads no page context.
- */
-export const AddRemoteHostButton = React.memo(function AddRemoteHostButton(props: Readonly<{ onAdd: () => void }>) {
-    return (
-        <IconButton
-            testID="settings.remoteHosts.add"
-            shortcutCommandId="session.new"
-            iconName="plus"
-            accessibilityLabel={t('settings.remoteHostsAddHost')}
-            tooltip={t('settings.remoteHostsAddHost')}
-            variant="plain"
-            onPress={props.onAdd}
-        />
-    );
-});
-
-/** The page's add-host action, also published as the phone bar's "+" while the page is in front. */
-function useAddRemoteHost(replace: boolean): () => void {
+/** The collection's "+": the page's own add-host action, lent to the phone bar's "+" while the page is in front. */
+function useAddRemoteHostButton(replace: boolean): React.ReactElement | null {
     const router = useRouter();
     const collection = useRemoteHostsCollection();
-    const addHost = () => { void collection.openHost(null, href => replace ? router.replace(href as never) : router.push(href as never)); };
-    usePublishPageCreateAction({ label: t('settings.remoteHostsAddHost'), testID: 'settings.remoteHosts.add', onPress: addHost });
-    return addHost;
+    return usePageCreateButton({ label: t('settings.remoteHostsAddHost'), testID: 'settings.remoteHosts.add',
+        onPress: () => { void collection.openHost(null, href => replace ? router.replace(href as never) : router.push(href as never)); } });
 }
 
-/** The rail's "+": it mounts in the page beside the open host, so it can call the hook where it draws. */
+/** The rail's "+": the same list also draws as the page, whose header owns the button there. */
 const AddRemoteHostRailAction = React.memo(function AddRemoteHostRailAction(props: Readonly<{ replace: boolean }>) {
-    return <AddRemoteHostButton onAdd={useAddRemoteHost(props.replace)} />;
+    return useAddRemoteHostButton(props.replace);
 });
 
 /**
@@ -252,13 +231,13 @@ export const RemoteHostsSettingsIndex = React.memo(function RemoteHostsSettingsI
 });
 
 const RemoteHostsIndexPage = React.memo(function RemoteHostsIndexPage() {
-    const addHost = useAddRemoteHost(false);
+    const addButton = useAddRemoteHostButton(false);
     return (
         <ItemList>
             <SettingsPageHeader
                 testID="settings.remoteHosts.header"
                 description={t('settingsRemoteHostsPage.pageDescription')}
-                actions={<AddRemoteHostButton onAdd={addHost} />}
+                actions={addButton}
             />
             <RemoteHostsCollectionList variant="page" />
         </ItemList>

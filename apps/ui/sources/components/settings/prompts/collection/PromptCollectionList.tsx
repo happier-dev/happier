@@ -1,4 +1,4 @@
-import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { usePageCreateButton } from '@/components/navigation/mobile/chrome/usePageCreateButton';
 import * as React from 'react';
 import { View } from 'react-native';
 import { Redirect, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -11,7 +11,6 @@ import {
     resolveSettingsNestedRouteName,
     type SettingsNestedNavigator,
 } from '@/components/settings/navigation/settingsRouteRegistry';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -151,28 +150,15 @@ function openHref(router: ReturnType<typeof useRouter>, href: string, replace: b
 }
 
 /** The collection's "+": a new item as a selected draft at the top of the list, its editor beside it. */
-export const PromptCollectionAddButton = React.memo(function PromptCollectionAddButton(props: Readonly<{
-    kind: PromptCollectionKind;
-}>) {
+function usePromptCollectionAddButton(kind: PromptCollectionKind): React.ReactElement | null {
     const router = useRouter();
     const pathname = usePathname();
-    const copy = collectionCopy(props.kind);
-    const route = resolvePromptCollectionRoute(props.kind, pathname);
+    const copy = collectionCopy(kind);
+    const route = resolvePromptCollectionRoute(kind, pathname);
     const besideDetail = useHappierCollectionLayout()?.mode === 'split' && route !== null && route.kind !== 'index';
-    const addPrompt = () => openHref(router, promptCollectionDraftHref(props.kind), besideDetail, 'PromptCollection.add');
-    usePublishPageCreateAction({ label: copy.add, testID: `${copy.testID}.add`, onPress: addPrompt });
-    return (
-        <IconButton
-            testID={`${copy.testID}.add`}
-            shortcutCommandId="session.new"
-            iconName="plus"
-            accessibilityLabel={copy.add}
-            tooltip={copy.add}
-            variant="plain"
-            onPress={addPrompt}
-        />
-    );
-});
+    return usePageCreateButton({ label: copy.add, testID: `${copy.testID}.add`,
+        onPress: () => openHref(router, promptCollectionDraftHref(kind), besideDetail, 'PromptCollection.add') });
+}
 
 const PromptCollectionDraftRow = React.memo(function PromptCollectionDraftRow(props: Readonly<{ kind: PromptCollectionKind }>) {
     const titles = useCollectionDraftTitle();
@@ -195,6 +181,7 @@ export const PromptCollectionRail = React.memo(function PromptCollectionRail(pro
     const copy = collectionCopy(props.kind);
     const [query, setQuery] = React.useState('');
     const collection = usePromptCollection(props.kind, query);
+    const addButton = usePromptCollectionAddButton(props.kind);
     const route = resolvePromptCollectionRoute(props.kind, pathname);
     const selectedId = route?.kind === 'item' ? route.id : null;
     React.useEffect(() => {
@@ -225,7 +212,7 @@ export const PromptCollectionRail = React.memo(function PromptCollectionRail(pro
             testID={`${copy.testID}.rail`}
             title={copy.title}
             count={collection.status === 'ready' && !collection.stale ? collection.total : undefined}
-            headerAction={<PromptCollectionAddButton kind={props.kind} />}
+            headerAction={addButton}
             search={collection.total > SEARCH_THRESHOLD ? {
                 testID: `${copy.testID}.search`,
                 value: query,
@@ -316,6 +303,7 @@ const PromptCollectionLanding = React.memo(function PromptCollectionLanding(prop
 /** The list as a page, where no rail shows (phones, narrow windows). */
 const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Readonly<{ kind: PromptCollectionKind }>) {
     const router = useRouter();
+    const addButton = usePromptCollectionAddButton(props.kind);
     const copy = collectionCopy(props.kind);
     const [query, setQuery] = React.useState('');
     const collection = usePromptCollection(props.kind, query);
@@ -325,7 +313,7 @@ const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Rea
             <SettingsPageHeader
                 testID={`${copy.testID}.header`}
                 description={copy.description}
-                actions={<PromptCollectionAddButton kind={props.kind} />}
+                actions={addButton}
             />
             <PromptCollectionReadState kind={props.kind} collection={collection} />
             {collection.total > SEARCH_THRESHOLD ? (
