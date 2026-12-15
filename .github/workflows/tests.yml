@@ -248,7 +248,11 @@ jobs:
       run_cli: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli == 'true' || steps.unmatched.outputs.cli == 'true' ) }}
       run_stack: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' ) }}
       run_shared_packages: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.unmatched.outputs.shared_packages == 'true' ) }}
-      run_build_smoke: ${{ (github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.changed == 'true' }}
+      run_build_smoke: ${{ steps.build_smoke.outputs.run }}
+      build_smoke_hstack: ${{ steps.build_smoke.outputs.hstack }}
+      build_smoke_ui_web: ${{ steps.build_smoke.outputs.ui_web }}
+      build_smoke_website: ${{ steps.build_smoke.outputs.website }}
+      build_smoke_docs: ${{ steps.build_smoke.outputs.docs }}
       run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' ) }}
       run_network_transfer: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.network_transfer == 'true'))) }}
       run_server_db_contract: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server_db_contract == 'true' ) }}
@@ -341,6 +345,34 @@ jobs:
               - 'package.json'
               - 'yarn.lock'
               - 'tsconfig*.json'
+            build_smoke_shared:
+              - '.github/workflows/tests.yml'
+              - 'scripts/postinstall/**'
+            build_smoke_hstack:
+              - 'scripts/pipeline/release/build-hstack-binaries.mjs'
+            build_smoke_ui_web:
+              - 'scripts/pipeline/run.mjs'
+              - 'scripts/pipeline/release/build-ui-web-bundle.mjs'
+              - 'scripts/pipeline/release/lib/*ui-web*'
+              - 'scripts/pipeline/expo/**'
+            build_smoke_binary_tools:
+              - 'scripts/pipeline/release/lib/**'
+              - 'scripts/ensureCliCommonDistModule.mjs'
+              - 'packages/cli-common/**'
+            build_smoke_website:
+              - 'apps/website/**'
+            build_smoke_docs:
+              - 'apps/docs/**'
+              - 'apps/website/src/data/downloads.json'
+              - 'apps/cli/src/cli/commandRegistry.ts'
+              - 'apps/server/sources/app/api/utils/apiRateLimitCatalog.ts'
+              - 'apps/server/sources/app/features/catalog/featureEnvSchema.ts'
+              - 'apps/ui/sources/agents/providers/**'
+              - 'apps/ui/sources/keyboard/commands.ts'
+              - 'apps/ui/sources/sync/domains/features/registry/uiFeatureRegistry.ts'
+              - 'apps/ui/sources/text/translations/en.ts'
+              - 'packages/agents/**'
+              - 'packages/protocol/**'
             ui_e2e:
               - 'apps/ui/**'
               - 'apps/bootstrap/**'
@@ -422,6 +454,12 @@ jobs:
           CLASSIFIED_PATHS_SERVER: ${{ steps.changes.outputs.server_files }}
           CLASSIFIED_PATHS_CLI: ${{ steps.changes.outputs.cli_files }}
           CLASSIFIED_PATHS_STACK: ${{ steps.changes.outputs.stack_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_SHARED: ${{ steps.changes.outputs.build_smoke_shared_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_HSTACK: ${{ steps.changes.outputs.build_smoke_hstack_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_UI_WEB: ${{ steps.changes.outputs.build_smoke_ui_web_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_BINARY_TOOLS: ${{ steps.changes.outputs.build_smoke_binary_tools_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_WEBSITE: ${{ steps.changes.outputs.build_smoke_website_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_DOCS: ${{ steps.changes.outputs.build_smoke_docs_files }}
           CLASSIFIED_PATHS_UI_E2E: ${{ steps.changes.outputs.ui_e2e_files }}
           CLASSIFIED_PATHS_NETWORK_TRANSFER: ${{ steps.changes.outputs.network_transfer_files }}
           CLASSIFIED_PATHS_SERVER_DB_CONTRACT: ${{ steps.changes.outputs.server_db_contract_files }}
@@ -432,6 +470,24 @@ jobs:
           CLASSIFIED_PATHS_E2E_CORE: ${{ steps.changes.outputs.e2e_core_files }}
           CLASSIFIED_PATHS_TYPECHECK: ${{ steps.changes.outputs.typecheck_files }}
         run: node scripts/ci/classify-source-ci-paths.mjs --github-output "$GITHUB_OUTPUT"
+
+      - name: Select production build smoke products
+        id: build_smoke
+        env:
+          ALL_BUILDS: ${{ (inputs.select_jobs_explicitly && inputs.run_build_smoke) || (!inputs.select_jobs_explicitly && (steps.unmatched.outputs.all == 'true' || (github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || ((github.event_name != 'push' || !startsWith(github.ref_name, 'hotfix/')) && steps.changes.outputs.changed == 'true') || steps.changes.outputs.all == 'true' || steps.changes.outputs.build_smoke_shared == 'true')) }}
+          HSTACK: ${{ steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' || steps.changes.outputs.build_smoke_hstack == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
+          UI_WEB: ${{ steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
+          WEBSITE: ${{ steps.changes.outputs.build_smoke_website == 'true' }}
+          DOCS: ${{ steps.changes.outputs.build_smoke_docs == 'true' }}
+        run: |
+          if [ "$ALL_BUILDS" = true ]; then
+            HSTACK=true UI_WEB=true WEBSITE=true DOCS=true
+          fi
+          run=false
+          if [ "$HSTACK" = true ] || [ "$UI_WEB" = true ] || [ "$WEBSITE" = true ] || [ "$DOCS" = true ]; then
+            run=true
+          fi
+          printf '%s\n' "run=$run" "hstack=$HSTACK" "ui_web=$UI_WEB" "website=$WEBSITE" "docs=$DOCS" >> "$GITHUB_OUTPUT"
 
       - name: Validate notes and version metadata against the exact checked baseline
         id: notes
@@ -1821,24 +1877,25 @@ jobs:
 
       - name: Run HStack build smoke
         id: hstack-build
+        if: ${{ !cancelled() && needs.ci_plan.outputs.build_smoke_hstack == 'true' }}
         continue-on-error: true
         run: node --test apps/stack/scripts/self_host_binary_smoke.integration.test.mjs
 
       - name: Build UI web bundle
         id: ui-web-build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.ci_plan.outputs.build_smoke_ui_web == 'true' }}
         continue-on-error: true
         run: node scripts/pipeline/run.mjs release-build-ui-web-bundle --secrets-source env --channel preview --version 0.0.0-ci.${{ github.run_id }}
 
       - name: Build website
         id: website-build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.ci_plan.outputs.build_smoke_website == 'true' }}
         continue-on-error: true
         run: yarn workspace @happier-dev/website build
 
       - name: Build docs
         id: docs-build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.ci_plan.outputs.build_smoke_docs == 'true' }}
         continue-on-error: true
         run: yarn workspace docs build
 
@@ -1846,12 +1903,16 @@ jobs:
         id: require-build-smoke-checks
         if: ${{ always() }}
         env:
+          HSTACK_BUILD_SELECTED: ${{ needs.ci_plan.outputs.build_smoke_hstack }}
           HSTACK_BUILD_OUTCOME: ${{ steps.hstack-build.outcome }}
+          UI_WEB_BUILD_SELECTED: ${{ needs.ci_plan.outputs.build_smoke_ui_web }}
           UI_WEB_BUILD_OUTCOME: ${{ steps.ui-web-build.outcome }}
+          WEBSITE_BUILD_SELECTED: ${{ needs.ci_plan.outputs.build_smoke_website }}
           WEBSITE_BUILD_OUTCOME: ${{ steps.website-build.outcome }}
+          DOCS_BUILD_SELECTED: ${{ needs.ci_plan.outputs.build_smoke_docs }}
           DOCS_BUILD_OUTCOME: ${{ steps.docs-build.outcome }}
         run: |
-          if [ "$HSTACK_BUILD_OUTCOME" != "success" ] || [ "$UI_WEB_BUILD_OUTCOME" != "success" ] || [ "$WEBSITE_BUILD_OUTCOME" != "success" ] || [ "$DOCS_BUILD_OUTCOME" != "success" ]; then
+          if { [ "$HSTACK_BUILD_SELECTED" = true ] && [ "$HSTACK_BUILD_OUTCOME" != success ]; } || { [ "$UI_WEB_BUILD_SELECTED" = true ] && [ "$UI_WEB_BUILD_OUTCOME" != success ]; } || { [ "$WEBSITE_BUILD_SELECTED" = true ] && [ "$WEBSITE_BUILD_OUTCOME" != success ]; } || { [ "$DOCS_BUILD_SELECTED" = true ] && [ "$DOCS_BUILD_OUTCOME" != success ]; }; then
             echo "Build smoke failed: hstack=$HSTACK_BUILD_OUTCOME ui_web=$UI_WEB_BUILD_OUTCOME website=$WEBSITE_BUILD_OUTCOME docs=$DOCS_BUILD_OUTCOME" >&2
             exit 1
           fi

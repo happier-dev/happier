@@ -2,9 +2,9 @@ import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, matchesGlob, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -420,7 +420,6 @@ test('the source-CI classifier fail-closes shared tooling and reaches direct roo
   assert.match(workflow.jobs.ci_plan.outputs.run_cli, /steps\.unmatched\.outputs\.cli == 'true'/);
   assert.match(workflow.jobs.ci_plan.outputs.run_stack, /steps\.unmatched\.outputs\.stack == 'true'/);
   assert.match(workflow.jobs.ci_plan.outputs.run_shared_packages, /steps\.unmatched\.outputs\.shared_packages == 'true'/);
-  assert.match(workflow.jobs.ci_plan.outputs.run_build_smoke, /steps\.changes\.outputs\.changed == 'true'/);
   assert.match(workflow.jobs['shared-packages-unit'].if, /needs\.ci_plan\.outputs\.run_shared_packages == 'true'/);
 
   assert.match(workflow.jobs['shared-packages-unit'].steps.map((step) => step.run ?? '').join('\n'), /yarn -s test:shared-packages:local/u);
@@ -433,7 +432,7 @@ test('the source-CI classifier fail-closes shared tooling and reaches direct roo
   assert.equal(unmatchedStep.env.CHANGED_PATHS_JSON, '${{ steps.changes.outputs.changed_files }}');
   assert.equal(unmatchedStep.env.DOCUMENTATION_PATHS_JSON, '${{ steps.changes.outputs.documentation_files }}');
   for (const [name, output] of Object.entries(workflow.jobs.ci_plan.outputs)) {
-    if (!name.startsWith('run_') || output.includes('steps.pre_release.outputs.')) continue;
+    if (!name.startsWith('run_') || name === 'run_build_smoke' || output.includes('steps.pre_release.outputs.')) continue;
     assert.match(output, /steps\.unmatched\.outputs\.all == 'true'/);
   }
 });
@@ -473,4 +472,71 @@ test('ordinary protected pushes cover complete source while hotfixes always prov
       `${outputName} should remain path-selected rather than expanding ordinary source CI into release/deep certification`,
     );
   }
+});
+
+test('hotfix production smoke runs only builds whose inputs changed', async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
+  const { ci_plan: planner, 'build-smoke': job } = workflow.jobs;
+  const filters = YAML.parse(planner.steps.find((step) => step.id === 'changes').with.filters);
+  const github = { event_name: 'push', ref_name: 'hotfix/example' };
+  const builds = ['hstack-build', 'ui-web-build', 'website-build', 'docs-build'];
+  const scratch = mkdtempSync(join(tmpdir(), 'ci-build-smoke-selection-'));
+  try {
+    for (const [path, expected, options = {}] of [
+      ['apps/cli/src/index.ts', []],
+      ['apps/website/src/page.tsx', ['website-build']],
+      ['apps/docs/content/docs/start.mdx', ['docs-build']],
+      ['apps/ui/app.config.js', ['ui-web-build']],
+      ['apps/stack/scripts/self_host.mjs', ['hstack-build']],
+      ['apps/website/src/data/downloads.json', ['website-build', 'docs-build']],
+      ['packages/transfers/src/index.ts', ['hstack-build', 'ui-web-build'], { ui: true, stack: true }],
+      ['yarn.lock', builds],
+      ['new-build-tool.js', builds, { all: true }],
+      ['apps/cli/src/index.ts', builds, { normalPush: true }],
+      ['apps/cli/src/index.ts', builds, { pullRequest: true }],
+      ['apps/cli/src/index.ts', builds, { explicit: true }],
+    ]) {
+      const inputs = { select_jobs_explicitly: Boolean(options.explicit), run_build_smoke: Boolean(options.explicit) };
+      const event = options.normalPush ? { ...github, ref_name: 'dev' }
+        : options.pullRequest ? { ...github, event_name: 'pull_request' } : github;
+      const outputs = Object.fromEntries(Object.entries(filters).map(([name, globs]) => [
+        name, String(globs.some((glob) => matchesGlob(path, glob))),
+      ]));
+      const steps = { changes: { outputs }, unmatched: { outputs: {
+        all: String(Boolean(options.all)), stack: String(Boolean(options.stack)), ui: String(Boolean(options.ui)),
+      } } };
+      for (const step of planner.steps.filter((step) => step.id === 'build_smoke')) {
+        const outputFile = join(scratch, 'github-output');
+        writeFileSync(outputFile, '');
+        const env = Object.fromEntries(Object.entries(step.env).map(([key, value]) => [
+          key, String(evaluate(value, inputs, {}, event, steps)),
+        ]));
+        const selection = spawnSync('bash', ['-e', '-c', step.run], {
+          env: { ...process.env, ...env, GITHUB_OUTPUT: outputFile }, encoding: 'utf8',
+        });
+        assert.equal(selection.status, 0, selection.stderr);
+        steps[step.id] = { outputs: Object.fromEntries(readFileSync(outputFile, 'utf8').trim().split('\n').map((line) => line.split('='))) };
+      }
+      const needs = { ci_plan: { outputs: Object.fromEntries(Object.entries(planner.outputs)
+        .filter(([name]) => name === 'run_build_smoke' || name.startsWith('build_smoke_'))
+        .map(([name, value]) => [name, String(evaluate(value, inputs, {}, event, steps))])) } };
+      const selected = evaluate(job.if, inputs, needs, event)
+        ? job.steps.filter((step) => builds.includes(step.id) && (!step.if || evaluate(step.if, inputs, needs, event))).map((step) => step.id)
+        : [];
+      assert.deepEqual(selected, expected, path);
+      if (!selected.length) continue;
+      const verdict = job.steps.at(-1);
+      const outcomes = Object.fromEntries(builds.map((id) => [id, { outcome: selected.includes(id) ? 'success' : 'skipped' }]));
+      for (const [firstOutcome, status] of [['success', 0], ['skipped', 1], ['failure', 1]]) {
+        outcomes[selected[0]].outcome = firstOutcome;
+        const env = Object.fromEntries(Object.entries(verdict.env).map(([key, value]) => [
+          key, String(evaluate(value.replace(/steps\.([a-z-]+)\./g, "steps['$1']."), inputs, needs, event, outcomes)),
+        ]));
+        const actual = spawnSync('bash', ['-e', '-c', verdict.run], {
+          env: { ...process.env, ...env }, encoding: 'utf8',
+        });
+        assert.equal(actual.status, status, actual.stderr);
+      }
+    }
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
