@@ -54,6 +54,7 @@ describe('purchaseFlow', () => {
     let portal: () => Response;
     let referral: () => Response | Promise<Response>;
     let storeSupporter: () => Response;
+    let lookupFacts: object;
 
     beforeEach(() => {
         resetAccountPlanResourceForTests();
@@ -66,6 +67,7 @@ describe('purchaseFlow', () => {
         checkout = () => Response.json({ url: 'https://polar.sh/checkout/session-1' });
         referral = () => Response.json({ kind: 'none' });
         storeSupporter = () => Response.json({ ok: true });
+        lookupFacts = legacyLookup;
         portal = () => Response.json({ error: 'billing_customer_missing' }, { status: 404 });
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
@@ -77,7 +79,7 @@ describe('purchaseFlow', () => {
                 return new Response(JSON.stringify({ record: supporterRecord }), { status: 200 });
             }
             if (url.endsWith('/v1/account/supporter') && method === 'PUT') return storeSupporter();
-            if (url.endsWith('/v1/supporter/lookup')) return Response.json(legacyLookup);
+            if (url.endsWith('/v1/supporter/lookup')) return Response.json(lookupFacts);
             if (url.endsWith('/v1/billing/refresh')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
             if (url.endsWith('/v1/billing/checkout')) return checkout();
             if (url.endsWith('/v1/billing/referral-offer')) return referral();
@@ -312,6 +314,14 @@ describe('purchaseFlow', () => {
         storeSupporter = () => Response.json({ error }, { status: 409 });
         const result = await applySupporterCode(CODE);
         expect(supporterCodeApplyError(`supporter_code_${result}`)).toBe(t(copyKey));
+    });
+
+    it('refuses a refunded code as its own cause and leaves the Account without it', async () => {
+        await upsertAndActivateServer({ serverUrl: 'http://self.example.test' });
+        lookupFacts = { ...facts, revokedAt: 2 };
+        const result = await applySupporterCode(CODE);
+        expect(supporterCodeApplyError(`supporter_code_${result}`)).toBe(t('planSurface.codeRevoked'));
+        expect(calls.filter((call) => call.method === 'PUT')).toEqual([]);
     });
 
     it('asks the server for a signed-in portal first, and opens the public email-code portal where it has none', async () => {

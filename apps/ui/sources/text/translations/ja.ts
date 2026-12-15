@@ -1847,6 +1847,7 @@ export const ja: TranslationStructure = {
         codeNotFound: 'そのコードはまだ見つかりません。購入を完了したばかりの場合は、1 分ほどしてからもう一度お試しください。',
         codeConflict: 'このアカウントにはすでに別のサポーターコードがあります。',
         codeInUse: 'この Home の別のアカウントがすでにこのサポーターコードを使用しています。',
+        codeRevoked: 'このコードの購入は返金済みのため、適用できません。',
         thanksTitle: 'ありがとうございます。',
         thanksTitleNamed: ({ name }: { name: string }) => `${name}さん、ありがとうございます。`,
         thanksBody: ({ number }: { number: string }) => `あなたはサポーター No. ${number} です。パックはずっとあなたのものです。`,

@@ -1756,6 +1756,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         codeNotFound: '暫時找不到這個代碼。如果你剛完成購買，請過一分鐘再試。',
         codeConflict: '此帳號已有另一個支持者代碼。',
         codeInUse: '此 Home 中的另一個帳號已在使用此支持者代碼。',
+        codeRevoked: '此代碼的購買已退款，因此無法套用。',
         thanksTitle: '謝謝你。',
         thanksTitleNamed: ({ name }: { name: string }) => `謝謝你，${name}。`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 號支持者。禮包永久屬於你。`,

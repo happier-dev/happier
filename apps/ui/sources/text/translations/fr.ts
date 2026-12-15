@@ -1813,6 +1813,7 @@ export const fr: TranslationStructure = {
         codeNotFound: 'Nous ne trouvons pas encore ce code. Si tu viens de finaliser l’achat, réessaie dans une minute.',
         codeConflict: 'Ce compte a déjà un autre code de soutien.',
         codeInUse: 'Un autre compte sur ce Home utilise déjà ce code de soutien.',
+        codeRevoked: 'L’achat lié à ce code a été remboursé, il ne peut donc pas être appliqué.',
         thanksTitle: 'Merci.',
         thanksTitleNamed: ({ name }: { name: string }) => `Merci, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Ton numéro de soutien est le ${number}. Le pack est à toi pour toujours.`,

@@ -1882,6 +1882,7 @@ export const ru: TranslationStructure = {
         codeNotFound: 'Мы пока не нашли этот код. Если вы только что завершили оформление, попробуйте ещё раз через минуту.',
         codeConflict: 'У этого аккаунта уже есть другой код сторонника.',
         codeInUse: 'Другой аккаунт в этом Home уже использует этот код сторонника.',
+        codeRevoked: 'Покупка по этому коду была возвращена, поэтому его нельзя применить.',
         thanksTitle: 'Спасибо.',
         thanksTitleNamed: ({ name }: { name: string }) => `Спасибо, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Ваш номер сторонника — ${number}. Набор остаётся у вас навсегда.`,

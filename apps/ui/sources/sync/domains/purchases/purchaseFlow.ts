@@ -41,7 +41,7 @@ import * as z from 'zod/mini';
 
 export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached';
 type PurchaseOpenResult = CheckoutOpenResult | Readonly<{ checkoutId: string }> | Readonly<{ storePurchaseCompleted: true }>;
-export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'conflict' | 'in_use' | 'failed';
+export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'revoked' | 'conflict' | 'in_use' | 'failed';
 
 type PurchaseTransport = Readonly<{ request: ServerFetch; signal?: AbortSignal }>;
 
@@ -397,6 +397,11 @@ async function settleSupporterCodeFromCloud(shouldContinue: () => boolean, code:
     if (!facts) return 'pending';
     await putAccountSupporter({ code, facts }, transport?.request, transport?.signal);
     if (!shouldContinue()) return;
+    return supporterCodeStatusOf(facts);
+}
+
+/** What Cloud's facts say about a code: the one reading for Check again and for a pasted code. */
+function supporterCodeStatusOf(facts: NonNullable<Awaited<ReturnType<typeof postSupporterLookup>>>): SupporterCodeStatusV1 {
     if (facts.revokedAt !== null) return 'revoked';
     // Gifts and GitHub claims can arrive on the same code. Only purchase facts confirm the Supporter offer.
     return facts.number !== null && isSupporterPurchaseKind(facts.kind) ? 'applied' : 'pending';
@@ -445,6 +450,8 @@ export async function applySupporterCode(input: string): Promise<SupporterCodeAp
     try {
         const facts = await postSupporterLookup(HAPPIER_CLOUD_ORIGIN, parsed.data);
         if (!facts) return 'not_found';
+        // A refunded purchase never joins the Account, so it can't block a later code.
+        if (supporterCodeStatusOf(facts) === 'revoked') return 'revoked';
         if (!currentness.isCurrent()) return 'failed';
         await putAccountSupporter({ code: parsed.data, facts });
     } catch (error) {

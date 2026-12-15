@@ -1643,6 +1643,7 @@ export const de: TranslationStructure = {
         codeNotFound: 'Wir konnten diesen Code noch nicht finden. Wenn du den Kauf gerade abgeschlossen hast, versuch es in einer Minute noch einmal.',
         codeConflict: 'Dieses Konto hat bereits einen anderen Unterstützer-Code.',
         codeInUse: 'Ein anderes Konto auf diesem Home verwendet diesen Unterstützer-Code bereits.',
+        codeRevoked: 'Der Kauf zu diesem Code wurde erstattet, daher kann er nicht angewendet werden.',
         thanksTitle: 'Danke.',
         thanksTitleNamed: ({ name }: { name: string }) => `Danke, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Du bist Unterstützer Nr. ${number}. Das Paket gehört dir.`,

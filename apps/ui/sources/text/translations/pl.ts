@@ -1881,6 +1881,7 @@ export const pl: TranslationStructure = {
         codeNotFound: 'Nie możemy jeszcze znaleźć tego kodu. Jeśli właśnie zakończono zakup, spróbuj ponownie za minutę.',
         codeConflict: 'To konto ma już inny kod wspierającego.',
         codeInUse: 'Inne konto w tym Home używa już tego kodu wspierającego.',
+        codeRevoked: 'Zakup powiązany z tym kodem został zwrócony, więc nie można go zastosować.',
         thanksTitle: 'Dziękujemy.',
         thanksTitleNamed: ({ name }: { name: string }) => `Dziękujemy, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Twój numer wspierającego to ${number}. Pakiet zostaje z Tobą.`,

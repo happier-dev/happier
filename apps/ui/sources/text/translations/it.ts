@@ -1863,6 +1863,7 @@ export const it: TranslationStructure = {
         codeNotFound: 'Non troviamo ancora questo codice. Se hai appena completato l’acquisto, riprova tra un minuto.',
         codeConflict: 'Questo account ha già un altro codice sostenitore.',
         codeInUse: 'Un altro account su questo Home usa già questo codice sostenitore.',
+        codeRevoked: 'L’acquisto di questo codice è stato rimborsato, quindi non può essere applicato.',
         thanksTitle: 'Grazie.',
         thanksTitleNamed: ({ name }: { name: string }) => `Grazie, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Sei il sostenitore N. ${number}. Il pacchetto resta tuo.`,

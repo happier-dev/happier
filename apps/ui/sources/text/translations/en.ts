@@ -26540,6 +26540,7 @@ const enPlanSurface = {
         codeNotFound: 'We couldn’t find that code yet. If you just finished checkout, try again in a minute.',
         codeConflict: 'This account already has a different supporter code.',
         codeInUse: 'Another account on this Home already uses this supporter code.',
+        codeRevoked: 'This code’s purchase was refunded, so it can’t be applied.',
         thanksTitle: 'Thank you.',
         thanksTitleNamed: ({ name }: { name: string }) => `Thank you, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `You’re supporter No. ${number}. The pack is yours to keep.`,
