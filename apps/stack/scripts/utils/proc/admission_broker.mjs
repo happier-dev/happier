@@ -714,6 +714,17 @@ export function createAdmissionBroker({ root,
     return request.cpuCost === undefined || request.cpuCost === 'host' || request.cpuCost === 'workers'
       || (Number.isSafeInteger(request.cpuCost) && request.cpuCost > 0);
   }
+  function validCompilerBudget(request) {
+    const budget = request.compilerBudget;
+    return budget === undefined || (budget && !request.compilerMemoryMeasurement
+      && isTypeScriptCompilationClass(request.resourceClass ?? request.className)
+      && Number.isSafeInteger(budget.reserveKiB) && budget.reserveKiB >= 0
+      && (budget.scopeLimitKiB === undefined || (Number.isSafeInteger(budget.scopeLimitKiB) && budget.scopeLimitKiB > 0)));
+  }
+  function validHostMemoryFloor(request) {
+    return request.autoHostMemoryFloorKiB === undefined
+      || (Number.isSafeInteger(request.autoHostMemoryFloorKiB) && request.autoHostMemoryFloorKiB >= 0);
+  }
   function minimumCpuCores(item) {
     return item.floorOptions ? Math.min(...item.floorOptions.map(option => accountedCpuCores(item, option.workers))) : accountedCpuCores(item);
   }
@@ -1408,7 +1419,7 @@ export function createAdmissionBroker({ root,
     const startAt = simulateServiceOrder(now, meanMs);
     for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs, entry.cores, entry.hostRequest);
     return Math.ceil(startAt(arrival?.floorKiB ?? (queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1),
-      undefined, arrival?.cores ?? 0));
+      undefined, arrival?.cores ?? 0, arrival && hostMemoryFloorAchievable(arrival) ? arrival : undefined));
   }
   /** Use the head's earliest projected CPU and memory grant. Outside CPU
    * pressure can lift or be bypassed by the head. Slots with unknown or
@@ -1926,24 +1937,31 @@ export function createAdmissionBroker({ root,
         return;
       }
       if (request.kind === 'sample') {
-        // Placement names the routed command's identity and gets the floor this broker
-        // would reserve for it (the same owner as acquire), never the class floor.
         const identity = request.identity;
         const valid = identity && typeof identity.resourceClass === 'string' && typeof identity.component === 'string'
           && typeof identity.entry === 'string' && Number.isSafeInteger(identity.floorKiB) && identity.floorKiB > 0
-          && Array.isArray(identity.projects) && identity.projects.every(project => typeof project === 'string');
+          && Array.isArray(identity.projects) && identity.projects.every(project => typeof project === 'string')
+          && validCompilerBudget(identity) && validHostMemoryFloor(identity);
         const snapshot = observedStatus();
         const named = valid ? { resourceClass: identity.resourceClass, className: identity.resourceClass,
-          component: identity.component, entry: identity.entry, projects: identity.projects, floorKiB: identity.floorKiB } : undefined;
-        const identityFloorKiB = named && recordedIdentityFloorKiB(named);
-        // Placement compares hosts by when this command would start here: after
-        // the waiters its own service rank puts ahead of it, at its own floor.
-        const now = Date.now();
-        const rank = named && headPriorityRank(named);
-        send(socket, { kind: 'sample', ...(request.includeQueue === true ? { queue: queueSnapshot() } : {}),
-          ...(named ? { identityFloorKiB, expectedStartMs: projectedArrivalStartMs(now, { ...named, floorKiB: identityFloorKiB,
-            cores: HEAVYWEIGHT_COMMAND_RESOURCES[identity.resourceClass]?.cpuCores ?? 1,
-            arrivedAt: now, arrivalOrder: Infinity, queueFirst: false, ownPriority: rank, headPriority: rank }) } : {}) }, snapshot);
+          component: identity.component, entry: identity.entry, projects: identity.projects, floorKiB: identity.floorKiB,
+          compilerBudget: identity.compilerBudget, autoHostMemoryFloorKiB: identity.autoHostMemoryFloorKiB } : undefined;
+        let placement;
+        if (named) {
+          const hasWorkerPolicy = named.compilerBudget !== undefined || named.autoHostMemoryFloorKiB !== undefined;
+          sizeWaitingItem(named);
+          const identityMemoryCapacityFits = memoryCapacityFits(named);
+          // Keep the historical identity floor for callers sampling history
+          // without a worker policy, such as scoped coherence selection.
+          const identityFloorKiB = hasWorkerPolicy ? minimumFloor(named) : named.floorKiB;
+          const now = Date.now();
+          const rank = headPriorityRank(named);
+          placement = { identityFloorKiB, identityMemoryCapacityFits,
+            expectedStartMs: identityMemoryCapacityFits ? projectedArrivalStartMs(now, { ...named, floorKiB: identityFloorKiB,
+              cores: hasWorkerPolicy ? minimumCpuCores(named) : HEAVYWEIGHT_COMMAND_RESOURCES[identity.resourceClass]?.cpuCores ?? 1,
+              arrivedAt: now, arrivalOrder: Infinity, queueFirst: false, ownPriority: rank, headPriority: rank }) : null };
+        }
+        send(socket, { kind: 'sample', ...(request.includeQueue === true ? { queue: queueSnapshot() } : {}), ...placement }, snapshot);
         socket.end(); return;
       }
       if (request.kind === 'check') {
@@ -2044,17 +2062,12 @@ export function createAdmissionBroker({ root,
       }
       if (!validCpuRequest(request) || !validDuration(request)
         || request.kind !== 'acquire' || item || !Number.isSafeInteger(request.floorKiB) || request.floorKiB <= 0
-        || (request.compilerBudget !== undefined && (!request.compilerBudget || request.compilerMemoryMeasurement
-          || !isTypeScriptCompilationClass(request.resourceClass ?? request.className)
-          || !Number.isSafeInteger(request.compilerBudget.reserveKiB) || request.compilerBudget.reserveKiB < 0
-          || (request.compilerBudget.scopeLimitKiB !== undefined && (!Number.isSafeInteger(request.compilerBudget.scopeLimitKiB)
-            || request.compilerBudget.scopeLimitKiB <= 0))))
+        || !validCompilerBudget(request)
         || (request.compilerMemoryMeasurement !== undefined && (request.compilerMemoryMeasurement !== true
           || !isTypeScriptCompilationClass(request.resourceClass ?? request.className)))
         || (request.queueFirst !== undefined && typeof request.queueFirst !== 'boolean')
         || (request.arrivedAt !== undefined && (!Number.isSafeInteger(request.arrivedAt) || request.arrivedAt < 0))
-        || (request.autoHostMemoryFloorKiB !== undefined
-          && (!Number.isSafeInteger(request.autoHostMemoryFloorKiB) || request.autoHostMemoryFloorKiB < 0))
+        || !validHostMemoryFloor(request)
         || (request.minimumFreeBytes !== undefined
           && (!Number.isSafeInteger(request.minimumFreeBytes) || request.minimumFreeBytes < 0))
         || (request.requireDiskFloor === true && (request.minimumFreeBytes === undefined || !request.cacheBaseDir))

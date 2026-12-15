@@ -5526,6 +5526,52 @@ for (const queueFirst of [false, true]) test(`the ${queueFirst ? 'recent queue-f
   await (await head.admit()).release();
 });
 
+test('named compiler placement uses the same hard capacity as acquire and keeps a transient wait eligible', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  let hostTotalMemoryKiB = 31_954_856;
+  let availableKiB = 20 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: availableKiB, totalMemoryKiB: 24 * gib,
+      hostAvailableMemoryKiB: availableKiB, hostTotalMemoryKiB }),
+  });
+  const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
+    projects: ['.'], floorKiB: 17 * gib };
+  const input = reserveKiB => ({ ...identity, compilerBudget: { reserveKiB } });
+  const sample = async reserveKiB => {
+    const client = spawn(process.execPath, [fileURLToPath(new URL('./admission_client.mjs', import.meta.url)),
+      '--sample', `--root=${root}`, `--class=${identity.resourceClass}`, `--floor-kib=${identity.floorKiB}`,
+      '--identity-arg=node', '--identity-arg=compiler.mjs', '--projects=.'],
+    { env: { ...process.env, HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB: String(reserveKiB) }, stdio: ['ignore', 'pipe', 'inherit'] });
+    const close = once(client, 'close');
+    const chunks = [];
+    for await (const chunk of client.stdout) chunks.push(chunk);
+    assert.equal((await close)[0], 0);
+    return JSON.parse(Buffer.concat(chunks).toString());
+  };
+  const ask = (reserveKiB, options = {}) => acquire(root, identity.floorKiB, t,
+    { ...input(reserveKiB), className: 'compilation', ...options });
+
+  assert.equal((await (await ask(0)).next()).reason, 'HSTACK_MEMORY_CAPACITY');
+  assert.equal((await sample(0)).identityMemoryCapacityFits, false, '17 GiB exceeds half of linux1 physical RAM');
+
+  hostTotalMemoryKiB = 40 * gib;
+  assert.equal((await (await ask(25 * gib)).next()).reason, 'HSTACK_MEMORY_CAPACITY');
+  assert.equal((await sample(25 * gib)).identityMemoryCapacityFits, false, 'the physical host cannot hold the compiler and reserve');
+
+  hostTotalMemoryKiB = 125 * gib;
+  availableKiB = 10 * gib;
+  const waiting = await ask(25 * gib);
+  const placement = await sample(25 * gib);
+  assert.equal(placement.waitingCount, 1);
+  assert.equal(placement.identityMemoryCapacityFits, true, 'low available memory only delays the job');
+  assert.equal(placement.identityFloorKiB, 20.5 * gib);
+
+  availableKiB = 64 * gib;
+  const grant = await waiting.admit();
+  assert.equal(grant.reserved.floorKiB, placement.identityFloorKiB);
+  await grant.release();
+});
+
 test('a protected compiler with an untimed holder lends only the surplus after its grant', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   const clock = captureRecoveryClock(t);

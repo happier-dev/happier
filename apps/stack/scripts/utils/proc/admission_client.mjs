@@ -1032,13 +1032,18 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     cwd: resolve(repoDir, value('identity-cwd') ?? '.'), command: identityArgs[0], args: identityArgs.slice(1) }) : {};
   const projects = value('projects')?.split('\n').filter(Boolean);
   if (options.some(option => ['--sample', '--queue-snapshot', '--active-count', '--waiting-count', '--unreserved-memory', '--check'].includes(option))) {
+    const resourceClass = value('class');
+    const reserveKiB = Number(process.env.HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB ?? NaN);
+    const workerMemoryPolicy = Number.isSafeInteger(reserveKiB) && reserveKiB >= 0
+      ? isTypeScriptCompilationClass(resourceClass) ? { compilerBudget: { reserveKiB } } : { autoHostMemoryFloorKiB: reserveKiB }
+      : {};
     const sample = await requestAdmissionSample(root, options.includes('--check')
       ? { kind: 'check', className: value('class'), floorKiB: Number(value('floor-kib')),
         cpuCost: resolveAdmissionCpuCost(value('class')) }
       // Placement's sample for a routed command: the broker answers the floor it would reserve for this identity.
       : { kind: 'sample', ...(options.includes('--queue-snapshot') ? { includeQueue: true } : {}),
-        ...(identity.entry !== undefined && value('class') ? { identity: { ...identity,
-        resourceClass: value('class'), floorKiB: Number(value('floor-kib')), projects: projects ?? [] } } : {}) });
+        ...(identity.entry !== undefined && resourceClass ? { identity: { ...identity, ...workerMemoryPolicy,
+          resourceClass, floorKiB: Number(value('floor-kib')), projects: projects ?? [] } } : {}) });
     if (options.includes('--check')) process.exitCode = sample.kind === 'admitted' ? 0 : 1;
     else {
       const selected = options.includes('--active-count') ? sample.activeCount

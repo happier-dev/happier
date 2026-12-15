@@ -145,17 +145,18 @@ run_remote_ssh_probe() {
 }
 
 score_load_sample() {
-  # Physical eligibility is the worker broker's own HSTACK_MEMORY_CAPACITY
-  # bound: its admission ceiling (host memory clamped to the jobs slice, field
-  # 25). Achievable memory below the floor is a wait the broker keeps queued,
-  # so it orders candidates instead of refusing them. The floor is the one that
-  # broker would reserve for this command's identity (field 27) when it reported one.
+  # A named worker sample supplies the broker's hard-capacity verdict (29),
+  # including compiler headroom and the host reserve. Older and unnamed
+  # samples retain the physical and jobs-slice bounds. Current pressure
+  # orders eligible candidates and leaves temporary waits admissible.
   printf '%s\n' "$1" | awk -v heavy="${2-0}" -v minimum_capacity="${3-0}" '
     {
       if ($1 <= 0 || $2 < 0) exit
       if (minimum_capacity > 0 && $27 ~ /^[0-9]+$/ && $27 > 0) minimum_capacity = $27
-      if (minimum_capacity > 0 && $8 < minimum_capacity) exit
-      if (minimum_capacity > 0 && $25 ~ /^[0-9]+$/ && $25 < minimum_capacity) exit
+      if (minimum_capacity > 0) {
+        if ($29 == "0") exit
+        if ($29 != "1" && ($8 < minimum_capacity || ($25 ~ /^[0-9]+$/ && $25 < minimum_capacity))) exit
+      }
       ratio = $3
       if ($8 > 0) ratio = $7 / $8
       # Linux admission already accounts for services and unused live-owner
@@ -1722,11 +1723,12 @@ queued_cpu=unknown
 ceiling_memory=unknown
 expected_start=unknown
 identity_floor=unknown
-worktree_waiters=unknown"
+worktree_waiters=unknown
+identity_capacity=unknown"
   if [ "$heavyweight_placement_required" -eq 1 ]; then
     probe="$probe
 if [ \"\$platform\" = linux ]; then
-  budget=\$($(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
+  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=$(quote_remote "$sample_host_reserve") $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
   achievable_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"achievableMemoryKiB\":\([0-9][0-9]*\).*/\1/p')
   [ -n \"\$achievable_memory\" ] || achievable_memory=unknown
   unreserved_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"unreservedMemoryKiB\":\(-\{0,1\}[0-9][0-9]*\).*/\1/p')
@@ -1746,6 +1748,10 @@ if [ \"\$platform\" = linux ]; then
   [ -n \"\$expected_start\" ] || expected_start=unknown
   identity_floor=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"identityFloorKiB\":\([0-9][0-9]*\).*/\1/p')
   [ -n \"\$identity_floor\" ] || identity_floor=unknown
+  case \$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"identityMemoryCapacityFits\":\(true\|false\).*/\1/p') in
+    true) identity_capacity=1 ;;
+    false) identity_capacity=0 ;;
+  esac
 fi"
   fi
   probe="$probe
@@ -1761,7 +1767,7 @@ dependency_busy=\$(node --input-type=module -e $(quote_remote "$dependency_probe
 worktree_waiters=\$(node --input-type=module -e $(quote_remote "$worktree_queue_probe") $(quote_remote "$remote_executor_repo/packages/cli-common/workspaceBundleLock.mjs") \"\$HOME/\"$(quote_remote "$HSTACK_EXEC_GIT_WORKER_LOCK_SCOPE")) || worktree_waiters=unknown"
   fi
   probe="$probe
-printf '%s %s %s %s %s %s %s %s %s %s %s %s\\n' \"\$unreserved_memory\" \"\$dependency_busy\" \"\$achievable_memory\" \"\$queued_memory\" \"\$total_cpu\" \"\$reserved_cpu\" \"\$unreserved_cpu\" \"\$queued_cpu\" \"\$ceiling_memory\" \"\$expected_start\" \"\$identity_floor\" \"\$worktree_waiters\""
+printf '%s %s %s %s %s %s %s %s %s %s %s %s %s\\n' \"\$unreserved_memory\" \"\$dependency_busy\" \"\$achievable_memory\" \"\$queued_memory\" \"\$total_cpu\" \"\$reserved_cpu\" \"\$unreserved_cpu\" \"\$queued_cpu\" \"\$ceiling_memory\" \"\$expected_start\" \"\$identity_floor\" \"\$worktree_waiters\" \"\$identity_capacity\""
   remote_command="${path_setup}cd -- $(quote_remote "$remote_cwd") && $availability && { ${capability_setup}bash -lc $(quote_remote "$probe") && printf '%s\\n' \"\$runtime_worker_target\"; }"
   remote_sample=$(run_remote_ssh_probe "$remote_command" "$@")
   remote_sample_status=$?
@@ -1823,9 +1829,15 @@ read_fresh_cache() {
     # command/cwd/runtime contract. Preserve the first 20 telemetry fields.
     cached_command_key=$(printf '%s\n' "$cached_sample" | awk '{print $NF}')
     [ "$cached_command_key" = "$command_key" ] || return 1
-    # Probes of other file lists share this observation; the identity floor (field 27,
-    # stored as floor:identity) serves only the identity it was measured for.
-    cached_sample=$(printf '%s\n' "$cached_sample" | awk -v key="$placement_identity_key" '{split($27, floor, ":"); $27 = (key != "" && floor[2] == key && floor[1] ~ /^[0-9]+$/) ? floor[1] : "unknown"; print}')
+    # Other identities reuse host telemetry. The floor key guards both the
+    # identity floor and its verdict. In old rows field 29 is the worker target.
+    cached_sample=$(printf '%s\n' "$cached_sample" | awk -v key="$placement_identity_key" '{
+      split($27, floor, ":")
+      matches = key != "" && floor[2] == key && floor[1] ~ /^[0-9]+$/
+      $27 = matches ? floor[1] : "unknown"
+      if (NF >= 31 && !matches) $29 = "unknown"
+      print
+    }')
     if [ "$heavyweight_placement_required" -eq 1 ] && printf '%s\n' "$cached_sample" | awk '$16 == "linux" && ($17 == "" || $20 == "" || $20 == "unknown") {exit 0} {exit 1}'; then
       return 1
     fi
@@ -1885,6 +1897,11 @@ probe_target() {
   fi
   if [ -n "$heavyweight_placement_class" ]; then
     command_key="$command_key:$heavyweight_placement_class"
+  fi
+  sample_host_reserve=
+  if [ -n "$placement_identity_key" ]; then
+    sample_host_reserve=$(execution_target_host_memory_floor_kib "$number")
+    command_key="$command_key:reserve:$sample_host_reserve"
   fi
   cache_path="$cache_dir/$name.cache"
   now=$(date +%s)
@@ -1972,7 +1989,7 @@ EOF
     # instead of erasing them: an erased queue read as zero backlog and drew all
     # heavy work to that worker (2026-11-17 nl1: 83 waiting, nl3 0).
     telemetry_previous=$(sed -n '1p' "$telemetry_cache" 2>/dev/null || true)
-    telemetry=$(printf '%s\n' "$sample" | awk -v heavy="$heavyweight_placement_required" -v previous="$telemetry_previous" '{for(i=1;i<=15;i++){if($i !~ /^[0-9]+([.][0-9]+)?$/)$i=0} platform=($16=="linux"||$16=="darwin")?$16:"unknown"; if (!heavy && $19 !~ /^[0-9]+$/ && split(previous, kept, " ") >= 20 && kept[16] == platform && kept[19] ~ /^[0-9]+$/) {for(i=17;i<=26;i++) $i=(i in kept ? kept[i] : "")} printf "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,platform,($17==""?$7:$17),($18==""?0:$18),($19==""?"unknown":$19),($20==""?(heavy?0:"unknown"):$20); for(i=21;i<=28;i++) printf " %s", ($i ~ /^[0-9]+$/ ? $i : "unknown"); printf "\n"}')
+    telemetry=$(printf '%s\n' "$sample" | awk -v heavy="$heavyweight_placement_required" -v previous="$telemetry_previous" '{for(i=1;i<=15;i++){if($i !~ /^[0-9]+([.][0-9]+)?$/)$i=0} platform=($16=="linux"||$16=="darwin")?$16:"unknown"; if (!heavy && $19 !~ /^[0-9]+$/ && split(previous, kept, " ") >= 20 && kept[16] == platform && kept[19] ~ /^[0-9]+$/) {for(i=17;i<=26;i++) $i=(i in kept ? kept[i] : "")} printf "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,platform,($17==""?$7:$17),($18==""?0:$18),($19==""?"unknown":$19),($20==""?(heavy?0:"unknown"):$20); for(i=21;i<=29;i++) printf " %s", ($i ~ /^[0-9]+$/ ? $i : "unknown"); printf "\n"}')
     telemetry_temporary=$(create_cache_temporary "$telemetry_cache" 2>/dev/null || true)
     if [ -n "$telemetry_temporary" ]; then
       printf '%s\n' "$telemetry" > "$telemetry_temporary" && \

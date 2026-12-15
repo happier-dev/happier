@@ -2993,6 +2993,28 @@ test('AUTO sizes a heavy command by the floor each worker\'s broker would reserv
   }
 });
 
+test('exact compiler placement skips a hard-capacity refusal and keeps a temporarily busy worker', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const floor = gibKiB(17);
+  const linux1 = placementSample({ totalKiB: 31_954_856, availableKiB: gibKiB(24), unreservedKiB: gibKiB(24),
+    ceilingKiB: gibKiB(24), identityFloorKiB: floor, expectedStartMs: 0 });
+  const nl3 = placementSample({ totalKiB: gibKiB(125), availableKiB: gibKiB(16), unreservedKiB: gibKiB(8),
+    ceilingKiB: gibKiB(100), identityFloorKiB: floor, expectedStartMs: 600_000 });
+  // SSH supplies the broker's identity-scoped hard-capacity answer (field 29).
+  const fixture = await placementFleet(t, { linux1: linux1 + ' 0 0', nl3: nl3 + ' 0 1' });
+  const args = ['--select-git-worker', '--', './apps/stack/bin/hstack-exec',
+    '--heavyweight-admission', '--class=compilation', '--identity-cwd=.', '--projects=.',
+    '--identity-arg=node', '--identity-arg=scripts/workspaces/commitPackageTypecheck.mjs',
+    '--', 'true'];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = spawnSync('/bin/sh', [launcher, ...args], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'nl3\n', result.stderr);
+    assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=linux1 reason=memory-capacity/);
+  }
+});
+
 test('routed admission carries the authoritative checkout tree across a Git-free mirror', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await placementFleet(t, {
     nl1: placementSample({ availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16) }),

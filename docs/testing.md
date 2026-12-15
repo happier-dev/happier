@@ -309,8 +309,13 @@ The development Linux heavyweight broker samples resources when an arrival has
 no existing memory-waiting demand, on slot releases, after disk reclamation and
 on shared recovery ticks. Further arrivals
 share that observation while memory demand is queued; withdrawing an unreserved
-waiter does not resample capacity. Placement and status reuse the same sample. Queued clients
-block on sockets; they do not start their own process-tree census, filesystem
+waiter does not resample capacity. Placement and status reuse the same sample.
+Named worker placement sends the target's configured host reserve. The broker
+sizes the command by the same identity and hard memory limits as acquisition
+and returns whether the host can ever fit it. A physically eligible host with
+low available memory remains eligible and queues the work. Older brokers
+continue to supply the host and jobs-slice ceilings.
+Queued clients block on sockets; they do not start their own process-tree census, filesystem
 waiter record or catch-up poll. Relevant workspace-resource changes wake only
 blocked demand that consumes those resources. Replacing the launcher affects new
 invocations; already-running shells retain their parsed code.
