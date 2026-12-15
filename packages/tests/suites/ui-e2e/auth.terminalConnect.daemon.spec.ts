@@ -18,6 +18,7 @@ import {
   type CreatedSessionFromNewSessionComposer,
 } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 
+import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 
 let rowServerId: string;
@@ -26,6 +27,7 @@ const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessi
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
 test.describe('ui e2e: auth + terminal connect', () => {
+  test.use(secretBearingBrowserCapturePolicy);
   test.describe.configure({ mode: 'serial', timeout: 420_000 });
 
   const suiteDir = run.testDir('auth-terminal-connect-suite');
@@ -220,36 +222,21 @@ test.describe('ui e2e: auth + terminal connect', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('creates an account, approves terminal connect, then daemon becomes online', async ({ page }, testInfo) => {
+  test('creates an account, approves terminal connect, then daemon becomes online', async ({ page }) => {
     test.setTimeout(420_000);
     if (!server || !ui) throw new Error('missing server/ui fixtures');
     if (!uiBaseUrl) throw new Error('missing ui base url');
-
-    const pageConsole: string[] = [];
-    const pageErrors: string[] = [];
-    const requestFailures: string[] = [];
-    const responseErrors: string[] = [];
-
-    page.on('console', (msg) => pageConsole.push(`[${msg.type()}] ${msg.text()}`));
-    page.on('pageerror', (err) => pageErrors.push(String(err)));
-    page.on('requestfailed', (request) => {
-      const failure = request.failure();
-      requestFailures.push(`${request.method()} ${request.url()} ${failure ? `-> ${failure.errorText}` : ''}`.trim());
-    });
-    page.on('response', (response) => {
-      const status = response.status();
-      if (status >= 400) responseErrors.push(`${status} ${response.request().method()} ${response.url()}`);
-    });
 
     const testDir = resolve(join(suiteDir, 't1-create-connect-daemon'));
     await mkdir(testDir, { recursive: true });
 
     let cliLogin: StartedCliTerminalConnect | null = null;
-    let thrown: unknown = null;
+    let stage = 'opening the fixture Account';
     try {
       await page.goto(uiBaseUrl, { waitUntil: 'domcontentloaded' });
       await ensureAccountReadyForConnect({ page, timeoutMs: 120_000 });
 
+      stage = 'starting CLI sign-in';
       cliLogin = await startCliAuthLoginForTerminalConnect({
         testDir,
         cliHomeDir,
@@ -264,6 +251,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
         },
       });
 
+      stage = 'opening and approving the terminal link';
       await page.goto(cliLogin.connectUrl, { waitUntil: 'domcontentloaded' });
       await expect(page.getByTestId('terminal-connect-approve')).toHaveCount(1, { timeout: 60_000 });
       await page.getByTestId('terminal-connect-approve').click();
@@ -275,6 +263,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
       fakeClaudeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
       fakeClaudePath = fakeClaudeFixturePath();
 
+      stage = 'starting the paired daemon';
       daemon = await startTestDaemon({
         testDir,
         happyHomeDir: cliHomeDir,
@@ -305,50 +294,26 @@ test.describe('ui e2e: auth + terminal connect', () => {
         )
         .toBe(true);
 
+      stage = 'reading the fixture recovery key';
       accountSecretKeyFormatted = await readAccountSecretKeyFromSettings(page, uiBaseUrl);
-    } catch (error) {
-      thrown = error;
-      throw error;
+    } catch {
+      throw new Error(`Terminal Connect witness stopped while ${stage}`);
     } finally {
       await cliLogin?.stop().catch(() => {});
-      if (thrown) {
-        const diagnostic =
-          `# Browser diagnostics\n\n` +
-          `## Console\n\n${pageConsole.length ? pageConsole.join('\n') : '(none)'}\n\n` +
-          `## Page errors\n\n${pageErrors.length ? pageErrors.join('\n') : '(none)'}\n\n` +
-          `## Request failures\n\n${requestFailures.length ? requestFailures.join('\n') : '(none)'}\n\n` +
-          `## Response errors\n\n${responseErrors.length ? responseErrors.join('\n') : '(none)'}\n`;
-        await testInfo.attach('browser-diagnostics.md', { body: diagnostic, contentType: 'text/markdown' });
-      }
     }
   });
 
-  test('restores the same account using secret key', async ({ page }, testInfo) => {
+  test('restores the same account using secret key', async ({ page }) => {
     test.setTimeout(300_000);
     if (!ui) throw new Error('missing ui fixture');
     if (!uiBaseUrl) throw new Error('missing ui base url');
     if (!accountSecretKeyFormatted) throw new Error('missing account secret key from prior test');
 
-    const pageConsole: string[] = [];
-    const pageErrors: string[] = [];
-    const requestFailures: string[] = [];
-    const responseErrors: string[] = [];
-
-    page.on('console', (msg) => pageConsole.push(`[${msg.type()}] ${msg.text()}`));
-    page.on('pageerror', (err) => pageErrors.push(String(err)));
-    page.on('requestfailed', (request) => {
-      const failure = request.failure();
-      requestFailures.push(`${request.method()} ${request.url()} ${failure ? `-> ${failure.errorText}` : ''}`.trim());
-    });
-    page.on('response', (response) => {
-      const status = response.status();
-      if (status >= 400) responseErrors.push(`${status} ${response.request().method()} ${response.url()}`);
-    });
-
-    let thrown: unknown = null;
+    let stage = 'restoring the fixture Account';
     try {
       await restoreAccountUsingSecretKey(page, uiBaseUrl, accountSecretKeyFormatted, { postRestorePath: '/new' });
 
+      stage = 'creating the first Session';
       const prompt = `UI_E2E_MESSAGE_${run.runId}`;
       const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
       createdSession = await createSessionFromNewSessionComposer({
@@ -362,25 +327,8 @@ test.describe('ui e2e: auth + terminal connect', () => {
 
       await expect(getVisibleSessionComposer(page)).toHaveCount(1, { timeout: 180_000 });
       await expect.poll(async () => transcriptMessageLocator(page).count(), { timeout: 180_000 }).toBeGreaterThan(1);
-    } catch (error) {
-      thrown = error;
-      throw error;
-    } finally {
-      if (thrown) {
-        const diagnostic =
-          `# Browser diagnostics\n\n` +
-          `## Console\n\n${pageConsole.length ? pageConsole.join('\n') : '(none)'}\n\n` +
-          `## Page errors\n\n${pageErrors.length ? pageErrors.join('\n') : '(none)'}\n\n` +
-          `## Request failures\n\n${requestFailures.length ? requestFailures.join('\n') : '(none)'}\n\n` +
-          `## Response errors\n\n${responseErrors.length ? responseErrors.join('\n') : '(none)'}\n`;
-        await testInfo.attach('browser-diagnostics.md', { body: diagnostic, contentType: 'text/markdown' });
-
-        if (fakeClaudeLogPath) {
-          await testInfo
-            .attach('fake-claude.jsonl', { path: fakeClaudeLogPath, contentType: 'text/plain' })
-            .catch(() => {});
-        }
-      }
+    } catch {
+      throw new Error(`Terminal Connect witness stopped while ${stage}`);
     }
   });
 
@@ -389,14 +337,18 @@ test.describe('ui e2e: auth + terminal connect', () => {
     if (!server) throw new Error('missing server fixture');
     if (!uiBaseUrl) throw new Error('missing ui base url');
 
-    await ensureAuthenticatedAccount(page, uiBaseUrl);
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/agents/codex`);
-    const backendModeRow = page.getByTestId('settings-provider-field-codexBackendMode');
-    await expect(backendModeRow).toHaveCount(1, { timeout: 60_000 });
-    await expect(backendModeRow).toContainText('ACP', { timeout: 60_000 });
+    try {
+      await ensureAuthenticatedAccount(page, uiBaseUrl);
+      await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/agents/codex`);
+      const backendModeRow = page.getByTestId('settings-provider-field-codexBackendMode');
+      await expect(backendModeRow).toHaveCount(1, { timeout: 60_000 });
+      await expect(backendModeRow).toContainText('ACP', { timeout: 60_000 });
+    } catch {
+      throw new Error('Terminal Connect witness stopped while checking the default Codex backend');
+    }
   });
 
-  test('daemon can reconnect and UI preserves a queued follow-up', async ({ page }, testInfo) => {
+  test('daemon can reconnect and UI preserves a queued follow-up', async ({ page }) => {
     test.setTimeout(420_000);
     if (!ui) throw new Error('missing ui fixture');
     if (!server) throw new Error('missing server fixture');
@@ -407,30 +359,15 @@ test.describe('ui e2e: auth + terminal connect', () => {
     if (!daemon) throw new Error('missing daemon from prior test');
     if (!fakeClaudePath) throw new Error('missing fake Claude path from prior test');
 
-    const pageConsole: string[] = [];
-    const pageErrors: string[] = [];
-    const requestFailures: string[] = [];
-    const responseErrors: string[] = [];
-
-    page.on('console', (msg) => pageConsole.push(`[${msg.type()}] ${msg.text()}`));
-    page.on('pageerror', (err) => pageErrors.push(String(err)));
-    page.on('requestfailed', (request) => {
-      const failure = request.failure();
-      requestFailures.push(`${request.method()} ${request.url()} ${failure ? `-> ${failure.errorText}` : ''}`.trim());
-    });
-    page.on('response', (response) => {
-      const status = response.status();
-      if (status >= 400) responseErrors.push(`${status} ${response.request().method()} ${response.url()}`);
-    });
-
     const testDir = resolve(join(suiteDir, 't3-daemon-reconnect'));
     await mkdir(testDir, { recursive: true });
 
-    let thrown: unknown = null;
+    let stage = 'restoring the fixture Account and reopening its Session';
     try {
       await restoreAccountUsingSecretKey(page, uiBaseUrl, accountSecretKeyFormatted);
       await reloadCreatedSessionFromNewSessionComposer({ page, session: createdSession });
 
+      stage = 'restarting the paired daemon';
       const machineId = readLatestMachineIdFromServerLightDb({ suiteDir });
       await daemon.stop();
       daemon = null;
@@ -470,6 +407,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
       await reloadCreatedSessionFromNewSessionComposer({ page, session: createdSession });
       await expect(getVisibleSessionComposer(page)).toHaveCount(1, { timeout: 120_000 });
 
+      stage = 'checking the queued follow-up';
       const followup = `UI_E2E_MESSAGE_RECONNECT_${run.runId}`;
       const composer = getVisibleSessionComposer(page);
       await expect(composer).toHaveCount(1, { timeout: 120_000 });
@@ -479,50 +417,24 @@ test.describe('ui e2e: auth + terminal connect', () => {
       // process. Keep the follow-up visible until the session is resumed.
       await expect(page.locator('[data-testid^="pendingMessages.message:"]', { hasText: followup })).toBeVisible({ timeout: 60_000 });
       await expect(page.getByRole('button', { name: 'Pending messages · Queued' })).toBeVisible({ timeout: 60_000 });
-    } catch (error) {
-      thrown = error;
-      throw error;
-    } finally {
-      if (thrown) {
-        const diagnostic =
-          `# Browser diagnostics\n\n` +
-          `## Console\n\n${pageConsole.length ? pageConsole.join('\n') : '(none)'}\n\n` +
-          `## Page errors\n\n${pageErrors.length ? pageErrors.join('\n') : '(none)'}\n\n` +
-          `## Request failures\n\n${requestFailures.length ? requestFailures.join('\n') : '(none)'}\n\n` +
-          `## Response errors\n\n${responseErrors.length ? responseErrors.join('\n') : '(none)'}\n`;
-        await testInfo.attach('browser-diagnostics.md', { body: diagnostic, contentType: 'text/markdown' });
-      }
+    } catch {
+      throw new Error(`Terminal Connect witness stopped while ${stage}`);
     }
   });
 
-  test('selects the existing session from the list', async ({ page }, testInfo) => {
+  test('selects the existing session from the list', async ({ page }) => {
     test.setTimeout(420_000);
     if (!ui) throw new Error('missing ui fixture');
     if (!uiBaseUrl) throw new Error('missing ui base url');
     if (!accountSecretKeyFormatted) throw new Error('missing account secret key from prior test');
     if (!createdSessionId) throw new Error('missing session id from prior test');
 
-    const pageConsole: string[] = [];
-    const pageErrors: string[] = [];
-    const requestFailures: string[] = [];
-    const responseErrors: string[] = [];
-
-    page.on('console', (msg) => pageConsole.push(`[${msg.type()}] ${msg.text()}`));
-    page.on('pageerror', (err) => pageErrors.push(String(err)));
-    page.on('requestfailed', (request) => {
-      const failure = request.failure();
-      requestFailures.push(`${request.method()} ${request.url()} ${failure ? `-> ${failure.errorText}` : ''}`.trim());
-    });
-    page.on('response', (response) => {
-      const status = response.status();
-      if (status >= 400) responseErrors.push(`${status} ${response.request().method()} ${response.url()}`);
-    });
-
-    let thrown: unknown = null;
+    let stage = 'restoring the fixture Account';
     try {
       await restoreAccountUsingSecretKey(page, uiBaseUrl, accountSecretKeyFormatted);
 
       await page.goto(`${uiBaseUrl}/`, { waitUntil: 'domcontentloaded' });
+      stage = 'opening the existing Session';
       const sessionItem = page.getByTestId(rowTestId(createdSessionId));
       await expect(sessionItem).toHaveCount(1, { timeout: 120_000 });
       await sessionItem.click();
@@ -533,64 +445,31 @@ test.describe('ui e2e: auth + terminal connect', () => {
           return `${url.pathname}${url.search}`;
         }, { timeout: 60_000 })
         .toMatch(new RegExp(`^/session/${createdSessionId}(?:\\?.*)?$`));
-    } catch (error) {
-      thrown = error;
-      throw error;
-    } finally {
-      if (thrown) {
-        const diagnostic =
-          `# Browser diagnostics\n\n` +
-          `## Console\n\n${pageConsole.length ? pageConsole.join('\n') : '(none)'}\n\n` +
-          `## Page errors\n\n${pageErrors.length ? pageErrors.join('\n') : '(none)'}\n\n` +
-          `## Request failures\n\n${requestFailures.length ? requestFailures.join('\n') : '(none)'}\n\n` +
-          `## Response errors\n\n${responseErrors.length ? responseErrors.join('\n') : '(none)'}\n`;
-        await testInfo.attach('browser-diagnostics.md', { body: diagnostic, contentType: 'text/markdown' });
-
-        if (fakeClaudeLogPath) {
-          await testInfo
-            .attach('fake-claude.jsonl', { path: fakeClaudeLogPath, contentType: 'text/plain' })
-            .catch(() => {});
-        }
-      }
+    } catch {
+      throw new Error(`Terminal Connect witness stopped while ${stage}`);
     }
   });
 
-  test('terminal-connect link redirects to welcome when logged out, then can be approved after restore', async ({ page, browser }, testInfo) => {
+  test('terminal-connect link redirects to welcome when logged out, then can be approved after restore', async ({ page, browser }) => {
     test.setTimeout(420_000);
     if (!server || !ui) throw new Error('missing server/ui fixtures');
     if (!uiBaseUrl) throw new Error('missing ui base url');
-    if (!accountSecretKeyFormatted) {
-      await ensureAuthenticatedAccount(page, uiBaseUrl);
-      if (!accountSecretKeyFormatted) {
-        throw new Error('missing account secret key after ensureAuthenticatedAccount');
-      }
-    }
-
-    const pageConsole: string[] = [];
-    const pageErrors: string[] = [];
-    const requestFailures: string[] = [];
-    const responseErrors: string[] = [];
-
-    const ctx = await browser.newContext();
-    const loggedOutPage = await ctx.newPage();
-
-    loggedOutPage.on('console', (msg) => pageConsole.push(`[${msg.type()}] ${msg.text()}`));
-    loggedOutPage.on('pageerror', (err) => pageErrors.push(String(err)));
-    loggedOutPage.on('requestfailed', (request) => {
-      const failure = request.failure();
-      requestFailures.push(`${request.method()} ${request.url()} ${failure ? `-> ${failure.errorText}` : ''}`.trim());
-    });
-    loggedOutPage.on('response', (response) => {
-      const status = response.status();
-      if (status >= 400) responseErrors.push(`${status} ${response.request().method()} ${response.url()}`);
-    });
+    let ctx: Awaited<ReturnType<typeof browser.newContext>> | undefined;
 
     const testDir = resolve(join(suiteDir, 't5-terminal-connect-unauth'));
     await mkdir(testDir, { recursive: true });
 
     let cliLogin: StartedCliTerminalConnect | null = null;
-    let thrown: unknown = null;
+    let stage = 'preparing the fresh browser for recovery';
     try {
+      if (!accountSecretKeyFormatted) {
+        await ensureAuthenticatedAccount(page, uiBaseUrl);
+        if (!accountSecretKeyFormatted) throw new Error('missing account recovery key');
+      }
+      ctx = await browser.newContext();
+      const loggedOutPage = await ctx.newPage();
+
+      stage = 'starting CLI sign-in';
       cliLogin = await startCliAuthLoginForTerminalConnect({
         testDir,
         cliHomeDir,
@@ -604,37 +483,31 @@ test.describe('ui e2e: auth + terminal connect', () => {
         },
       });
 
+      stage = 'opening the terminal link while signed out';
       const connectUrl = cliLogin.connectUrl;
       await loggedOutPage.goto(connectUrl, { waitUntil: 'domcontentloaded' });
       await waitForLoggedOutTerminalConnectEntry(loggedOutPage);
 
       // Restore account. The app should automatically open the pending terminal connect approval screen.
+      stage = 'restoring the fixture Account';
       await restoreAccountUsingSecretKey(loggedOutPage, uiBaseUrl, accountSecretKeyFormatted, { postRestorePath: null });
 
       // Some welcome variants return to account settings after restore; revisiting the connect URL is the stable contract.
+      stage = 'reopening the pending terminal approval';
       await gotoDomContentLoadedWithRetries(loggedOutPage, connectUrl, 120_000);
       const approve = loggedOutPage.getByTestId('terminal-connect-approve');
       await expect(approve).toHaveCount(1, { timeout: 120_000 });
 
+      stage = 'approving and returning from Connect';
       await loggedOutPage.getByTestId('terminal-connect-approve').click();
       await cliLogin.waitForSuccess();
       await loggedOutPage.getByTestId('terminal-connect-continue').click();
       await expect(loggedOutPage).not.toHaveURL(/\/terminal(?:\/connect)?(?:\?|$)/);
-    } catch (error) {
-      thrown = error;
-      throw error;
+    } catch {
+      throw new Error(`Terminal Connect witness stopped while ${stage}`);
     } finally {
       await cliLogin?.stop().catch(() => {});
-      await ctx.close().catch(() => {});
-      if (thrown) {
-        const diagnostic =
-          `# Browser diagnostics\n\n` +
-          `## Console\n\n${pageConsole.length ? pageConsole.join('\n') : '(none)'}\n\n` +
-          `## Page errors\n\n${pageErrors.length ? pageErrors.join('\n') : '(none)'}\n\n` +
-          `## Request failures\n\n${requestFailures.length ? requestFailures.join('\n') : '(none)'}\n\n` +
-          `## Response errors\n\n${responseErrors.length ? responseErrors.join('\n') : '(none)'}\n`;
-        await testInfo.attach('browser-diagnostics.md', { body: diagnostic, contentType: 'text/markdown' });
-      }
+      await ctx?.close().catch(() => {});
     }
   });
 });
