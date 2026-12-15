@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 
-import { resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentation';
+import { isHappierTextEntryTarget, resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentation';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 import { getKeyboardCommand, resolveKeyboardCommands } from './commands';
@@ -473,11 +473,7 @@ export function isKeyboardTargetHidden(target: EventTarget | null): boolean {
 export function readKeyboardContextFromEventTarget(target: EventTarget | null): KeyboardContext {
     const element = target as HTMLElement | null;
     const tagName = String(element?.tagName ?? '').toLowerCase();
-    const isEditableTarget = tagName === 'input'
-        || tagName === 'textarea'
-        || tagName === 'select'
-        || element?.isContentEditable === true
-        || element?.closest?.('[contenteditable="true"], [role="textbox"], [data-keyboard-shortcuts-owned="true"]') != null;
+    const isEditableTarget = isHappierTextEntryTarget(element);
     return {
         isEditableTarget,
         isComposerTarget: isEditableTarget && element?.closest?.('[data-testid="session-composer-input"], [data-testid="new-session-composer-input"]') != null,

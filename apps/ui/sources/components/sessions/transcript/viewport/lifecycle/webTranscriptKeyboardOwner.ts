@@ -1,3 +1,5 @@
+import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
+
 import { withWebTranscriptScrollElementOnly } from '../../webTranscriptScrollMetrics';
 
 export type WebTranscriptKeyboardVerticalDirection = 'toward-start' | 'toward-end';
@@ -54,12 +56,8 @@ function resolveKeyboardVerticalDirection(
     return 'toward-end';
 }
 
-const TRANSCRIPT_VIEWPORT_KEYBOARD_EXCLUSION_SELECTOR = [
-    'input',
-    'textarea',
-    'select',
-    '[contenteditable]:not([contenteditable="false"])',
-    '[role="textbox"]',
+// Beyond where the person types, an open overlay keeps its own keys.
+const TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR = [
     'dialog',
     '[role="dialog"]',
     '[role="menu"]',
@@ -68,17 +66,10 @@ const TRANSCRIPT_VIEWPORT_KEYBOARD_EXCLUSION_SELECTOR = [
 ].join(', ');
 
 function isExcludedKeyboardTarget(target: unknown): boolean {
-    const candidate = target as Readonly<{
-        isContentEditable?: unknown;
-        tagName?: unknown;
-        closest?: (selector: string) => unknown;
-    }> | null | undefined;
-    if (!candidate) return false;
-    if (candidate.isContentEditable === true) return true;
-    const tagName = typeof candidate.tagName === 'string' ? candidate.tagName.toLowerCase() : '';
-    if (tagName === 'input' || tagName === 'textarea' || tagName === 'select') return true;
-    return typeof candidate.closest === 'function'
-        && candidate.closest(TRANSCRIPT_VIEWPORT_KEYBOARD_EXCLUSION_SELECTOR) !== null;
+    if (isHappierTextEntryTarget(target)) return true;
+    const candidate = target as Readonly<{ closest?: (selector: string) => unknown }> | null | undefined;
+    return typeof candidate?.closest === 'function'
+        && candidate.closest(TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR) !== null;
 }
 
 function isNode(target: EventTarget | null): target is Node {

@@ -273,6 +273,25 @@ describe('every funnel, wherever its list stands (delta 29)', () => {
     expect(document.querySelector('input[placeholder="Add filter…"]')).not.toBeNull();
   });
 
+  it('leaves an F typed into a code editor to the editor (an editor host that is a textbox, not contenteditable)', async () => {
+    await mountColumn([]);
+    // Monaco on Chromium types through EditContext: its focus target is a plain div with role="textbox".
+    const editor = document.createElement('div');
+    editor.setAttribute('role', 'textbox');
+    editor.tabIndex = 0;
+    const line = document.createElement('span');
+    editor.append(line);
+    document.body.append(editor);
+    try {
+      for (const target of [editor, line]) {
+        await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true, composed: true })); });
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+      }
+    } finally {
+      editor.remove();
+    }
+  });
+
   it('opens a token\'s operator in place, offering is and is not, the field\'s unsupported one disabled', async () => {
     const fixture = await mountColumn([]);
     await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Status is' })); });

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readHappierTextEntryKind } from '@happier-dev/plugin-ui/presentation';
 
 import { restoreFocusToBestTarget, useFocusReturnFallbackRef, type FocusReturnRef, type FocusReturnTarget } from './focusReturn';
 
@@ -109,21 +110,6 @@ export function isEscapeKeyEvent(event: unknown): boolean {
         && keyboardEvent.nativeEvent?.keyCode !== 229;
 }
 
-function isEditableEscapeTarget(target: unknown): boolean {
-    if (!target || typeof target !== 'object') return false;
-    const element = target as {
-        tagName?: unknown;
-        isContentEditable?: boolean;
-        closest?: (selector: string) => unknown;
-    };
-    const tagName = String(element.tagName ?? '').toLowerCase();
-    return tagName === 'input'
-        || tagName === 'textarea'
-        || tagName === 'select'
-        || element.isContentEditable === true
-        || element.closest?.('[contenteditable="true"], [data-keyboard-shortcuts-owned="true"]') != null;
-}
-
 function stopEscapeEvent(event: unknown): void {
     const stoppable = event as {
         preventDefault?: () => void;
@@ -220,7 +206,10 @@ export function dispatchEscapeToLayerStack(event: unknown): boolean {
     if (!isEscapeKeyEvent(event)) return false;
     if (isEscapeEventHandled(event)) return false;
     const target = (event as { target?: unknown } | null | undefined)?.target;
-    const editableTarget = isEditableEscapeTarget(target);
+    // A code editor keeps Escape for its own widgets through its own layer (useMonacoEscapeLayer); past those,
+    // Escape reaches the enclosing pane, so here only a field or an editable region holds it.
+    const textEntry = readHappierTextEntryKind(target);
+    const editableTarget = textEntry !== null && textEntry !== 'codeEditor';
 
     // The Collection publishes its live mode; its row keyboard owner clears it.
     // Let that target receive the event before pane dismissal, while dialogs

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
 
 import {
     ESCAPE_LAYER_PRIORITIES,
@@ -71,6 +72,21 @@ describe('escape layer stack', () => {
 
         unregisterBlocked();
         unregisterAllowed();
+    });
+
+    it('lets Escape from a code editor reach the enclosing pane, while a field keeps it', () => {
+        const pane = vi.fn(() => true);
+        const unregister = registerEscapeLayer({ priority: 10, onEscape: pane });
+        // Monaco on Chromium: a plain div with role="textbox", and the line under the caret inside it.
+        const editorLine = new JSDOM('<div role="textbox" tabindex="0"><span>select 1</span></div>').window.document.querySelector('span');
+        try {
+            expect(dispatchEscapeToLayerStack({ key: 'Escape', target: { tagName: 'TEXTAREA' } })).toBe(false);
+            expect(pane).not.toHaveBeenCalled();
+            expect(dispatchEscapeToLayerStack({ key: 'Escape', target: editorLine, preventDefault: vi.fn(), stopPropagation: vi.fn() })).toBe(true);
+            expect(pane).toHaveBeenCalledTimes(1);
+        } finally {
+            unregister();
+        }
     });
 
     it('includes registered layers and blockers in max priority', () => {

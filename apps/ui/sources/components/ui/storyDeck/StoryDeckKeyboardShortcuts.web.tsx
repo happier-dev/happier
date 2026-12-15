@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { isEditableKeyboardTarget } from '@/components/ui/keyboard/isEditableKeyboardTarget';
+import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 
 export type StoryDeckKeyboardShortcutsProps = Readonly<{
     onAdvance: () => void;
@@ -22,7 +22,7 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
         const handler = (event: KeyboardEvent) => {
             if (event.defaultPrevented) return;
             if (event.isComposing === true) return;
-            if (isEditableKeyboardTarget(event.target)) return;
+            if (isHappierTextEntryTarget(event.target)) return;
             if (event.metaKey || event.ctrlKey || event.altKey) return;
             switch (event.key) {
                 case 'ArrowRight':

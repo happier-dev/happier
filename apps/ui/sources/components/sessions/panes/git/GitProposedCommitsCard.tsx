@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { CommitProposal } from '@/components/sessions/files/commits/commitProposal';
@@ -11,7 +11,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { isEditableKeyboardTarget } from '@/components/ui/keyboard/isEditableKeyboardTarget';
 import { t } from '@/text';
 
 /**
@@ -44,7 +43,7 @@ export const GitProposedCommitsCard = React.memo(function GitProposedCommitsCard
         const w = (globalThis as { window?: Window }).window;
         if (!w || typeof w.addEventListener !== 'function') return;
         const handler = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape' || event.defaultPrevented || isEditableKeyboardTarget(event.target)) return;
+            if (event.key !== 'Escape' || event.defaultPrevented || isHappierTextEntryTarget(event.target)) return;
             onClearSelection();
         };
         w.addEventListener('keydown', handler);

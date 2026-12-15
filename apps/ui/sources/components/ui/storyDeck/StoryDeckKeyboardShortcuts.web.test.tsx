@@ -90,6 +90,28 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         });
     });
 
+    it('does not advance from inside a code editor, whose typing target is a textbox rather than a field', async () => {
+        const { JSDOM } = await import('jsdom');
+        const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
+        const onAdvance = vi.fn();
+        const fakeWindow = installFakeWindow();
+        // Monaco on Chromium types through EditContext: its focus target is a plain div with role="textbox".
+        const line = new JSDOM('<div role="textbox" tabindex="0"><span>select 1</span></div>').window.document.querySelector('span');
+
+        let tree: renderer.ReactTestRenderer | null = null;
+        act(() => {
+            tree = renderer.create(<StoryDeckKeyboardShortcuts onAdvance={onAdvance} />);
+        });
+
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'Enter', target: line }));
+
+        expect(onAdvance).not.toHaveBeenCalled();
+
+        act(() => {
+            tree?.unmount();
+        });
+    });
+
     it('does not advance while text composition owns the key event', async () => {
         const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
         const onAdvance = vi.fn();

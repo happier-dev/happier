@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { isEditableKeyboardTarget } from '@/components/ui/keyboard/isEditableKeyboardTarget';
+import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * Submenu hover intent (pointer only; touch opens on tap). A row must hold the pointer this long before
@@ -140,7 +140,7 @@ export function handleSubmenuBackKey(event: unknown, back: () => void): boolean 
   };
   if ((keyEvent.nativeEvent?.key ?? keyEvent.key) !== 'ArrowLeft') return false;
   if (keyEvent.defaultPrevented || keyEvent.isDefaultPrevented?.()) return false;
-  if (isEditableKeyboardTarget(keyEvent.target)) return false;
+  if (isHappierTextEntryTarget(keyEvent.target)) return false;
   keyEvent.preventDefault?.();
   back();
   return true;

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 import { Animated, Platform, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -80,13 +81,6 @@ export function TranscriptJumpAttention(props: Readonly<{
 
 export const TRANSCRIPT_MESSAGE_CURSOR_TEST_ID = 'transcript-message-cursor';
 
-function isEditableElement(element: Element | null): boolean {
-    if (!element) return false;
-    const tag = element.tagName.toLowerCase();
-    return tag === 'input' || tag === 'textarea' || (element as HTMLElement).isContentEditable === true
-        || element.closest('[contenteditable="true"], [role="textbox"]') != null;
-}
-
 /**
  * The cursor's message holds real keyboard focus on web, so screen readers announce it and the keyboard owner
  * reads a non-editable target. Moving into a text field outside a dialog (clicking the composer) ends the cursor;
@@ -111,7 +105,7 @@ function useMessageCursorFocus(focused: boolean, forwardedRef: React.Ref<View> |
         element.focus({ preventScroll: true });
         const onBlur = (event: FocusEvent) => {
             const next = event.relatedTarget as Element | null;
-            if (isEditableElement(next) && !next?.closest('[role="dialog"], [aria-modal="true"]')) clearTranscriptMessageCursor();
+            if (isHappierTextEntryTarget(next) && !next?.closest('[role="dialog"], [aria-modal="true"]')) clearTranscriptMessageCursor();
         };
         element.addEventListener('blur', onBlur);
         return () => {

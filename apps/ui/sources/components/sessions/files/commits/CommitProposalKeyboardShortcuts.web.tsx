@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { isEditableKeyboardTarget } from '@/components/ui/keyboard/isEditableKeyboardTarget';
+import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 
 export type CommitProposalKeyboardShortcutsProps = Readonly<{
     /** Only while the Commits view is in front, editable, and a change has focus. */
@@ -24,7 +24,7 @@ export function CommitProposalKeyboardShortcuts(props: CommitProposalKeyboardSho
         const handler = (event: KeyboardEvent) => {
             if (event.defaultPrevented || event.isComposing === true) return;
             if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-            if (isEditableKeyboardTarget(event.target)) return;
+            if (isHappierTextEntryTarget(event.target)) return;
             const digit = /^Digit([0-9])$/.exec(event.code)?.[1];
             if (digit !== undefined) {
                 event.preventDefault();

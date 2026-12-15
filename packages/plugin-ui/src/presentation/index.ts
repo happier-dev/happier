@@ -9,6 +9,8 @@ export { resolveHappierThemeSurfaceStyle } from './themeSurface.js';
 export { beginThemeSurfaceInspection, createThemeSurfaceInspectionBinding } from './themeSurfaceInspection.js';
 // Host-only: panes and overlays can enter the first control without collecting every eligible target.
 export { findFirstWebFocusableElement } from './interaction/webFocusableElements.js';
+// Host-only: the one "is the person typing here" decision, shared by the app keyboard owners.
+export { isHappierTextEntryTarget, readHappierTextEntryKind } from './interaction/textEntryTarget.js';
 // Host-only: whether the enclosing field is read-only, for host controls drawn inside a HappierField (R4-2).
 export { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, useHappierFieldReadOnly } from './form/fieldReadOnly.js';
 export * from './index.public.js';
