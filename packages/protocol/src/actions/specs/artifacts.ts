@@ -145,8 +145,7 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.update' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(id === 'artifact.public_link.comments.reply' || id === 'artifact.public_link.comments.set_hidden'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
-    title: ARTIFACT_ACTION_COPY[id][0], description: id === 'artifact.export' || id === 'artifact.revisions.trim' || id === STORAGE_INVENTORY_READ_ACTION_ID_V1 ? ARTIFACT_ACTION_COPY[id][1]
-      : 'Read, publish and manage ordinary Account Artifacts through their mode-aware store.',
+    title: ARTIFACT_ACTION_COPY[id][0], description: ARTIFACT_ACTION_COPY[id][1],
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
     // Agent issuance uses the answering App; a person at the CLI uses Account placement.
     requiredAuthority: 'account_automation', executionPlacement:

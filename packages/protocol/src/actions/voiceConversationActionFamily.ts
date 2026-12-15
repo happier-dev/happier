@@ -271,7 +271,7 @@ function createVoiceConversationActionSpecs() {
     'ui.voice_global.history.export': 'Export Voice History', 'ui.voice_global.history.clear': 'Clear Voice History',
   }[id],
   description: id === 'ui.voice_global.say.start' || id === 'ui.voice_global.say.stop' || isVoiceHistoryActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
-    || id.startsWith('ui.voice_global.conversations.') ? VOICE_CONVERSATION_ACTION_SUMMARIES[id]
+    || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id.startsWith('ui.voice_global.conversations.') ? VOICE_CONVERSATION_ACTION_SUMMARIES[id]
     : 'Use the answering client’s existing Voice lifecycle, input, recovery and Inbox Brief owners. Mutations require the captured attempt identity; navigation cannot retarget them. Local Voice and host-tool realtime may decide pending requests when Voice agent can approve requests is enabled (the default); when off, a tap is required. Native Codex Realtime cannot decide: tap the request or switch to Local Voice. Confirm outcomes only from canonical request state.',
   safety: id === 'ui.voice_global.start' || id === 'ui.voice_global.recover' || id === 'ui.voice_global.hold_begin'
     || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'

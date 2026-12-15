@@ -25,9 +25,7 @@ const ARTIFACT_FOLDER_ACTION_COPY = {
 
 export const ARTIFACT_FOLDER_ACTION_SPECS_V1: ArtifactFolderActionSpec[] = lazyActionSpecArray(() => ARTIFACT_FOLDER_ACTION_IDS_V1.map(id => ({
   id, approval: { result: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'none' : 'required' }, title: ARTIFACT_FOLDER_ACTION_COPY[id][0],
-  description: id === 'artifact.folders.list'
-    ? 'Read your personal folder tree. Pass artifactIds to include placements for accessible Artifacts. A null folderId means the Artifact is unfiled.'
-    : 'Organize Artifacts in your personal folder tree without changing document contents or sharing.',
+  description: ARTIFACT_FOLDER_ACTION_COPY[id][1],
   safety: 'safe', sideEffectClass: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'read' : 'write',
   requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: true },

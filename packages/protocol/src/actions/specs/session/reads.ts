@@ -580,7 +580,7 @@ function createSessionDiscoveryActionSpecs() {
     id: 'session.messages.recent.get', executionPlacement: 'machine', sideEffectClass: 'read', approval: {result: 'required'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Get recent messages',
-    description: 'DEPRECATED: use session_transcript_get. Returns semantic transcript items with cleaner pagination.',
+    description: 'DEPRECATED: Read recent messages in a Session. For semantic messages and clearer pagination, use the Session transcript Action.',
     safety: 'safe',
     placements: [],
     bindings: { voiceClientToolName: 'getSessionRecentMessages', mcpToolName: 'session_messages_recent_get' },

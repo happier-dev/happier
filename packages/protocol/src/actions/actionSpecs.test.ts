@@ -2935,7 +2935,7 @@ describe('Action Spec Registry', () => {
   });
 
   it('marks old transcript/session-history actions as deprecated aliases', () => {
-    expect(getActionSpec('session.messages.recent.get').description).toContain('DEPRECATED: use session_transcript_get');
+    expect(getActionSpec('session.messages.recent.get').description).toMatch(/^DEPRECATED:/);
     expect(getActionSpec('session.history.get').description).toContain('DEPRECATED: use session_events_get');
   });
 
