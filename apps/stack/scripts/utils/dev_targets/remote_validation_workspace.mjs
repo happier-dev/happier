@@ -12,6 +12,7 @@ import { writeJsonAtomic } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 import { resolveRemoteValidationPreparationComponents } from './validation_preparation_policy.mjs';
 export { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
+export { sourceTestNativeScope } from './compiler_test_suites.mjs';
 
 // The explicit batch prepares producers on this worker before invoking its reader.
 async function prepareTypecheckBatch({ repoDir, componentRelativeDirs, batchReader, env, signal }) {

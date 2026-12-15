@@ -8,7 +8,7 @@ import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/depe
 import { runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
 import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
-import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
+import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './lib/testFileNames.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const toolingRoot = resolve(dirname(entry), '../..');
@@ -63,7 +63,7 @@ async function assertWorkerDisk(scratch) {
   if (availableBytes < floor) throw new Error(`Worker scratch has ${availableBytes} bytes free; ${floor} required`);
 }
 
-async function runAdmittedPhase([name, tree, revision, expected, requestedAt], signal) {
+async function runAdmittedPhase([name, tree, revision, expected, requestedAt, selection], signal) {
   const { component, preparationComponent, requiredTools, command, tests } = await readWorkerRequest();
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
@@ -81,12 +81,19 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt], s
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
       if (tests.length || cli || preparationComponent === 'apps/ui') {
-        const { prepareRemoteValidationWorkspace } = await import(pathToFileURL(
+        const { prepareRemoteValidationWorkspace, sourceTestNativeScope } = await import(pathToFileURL(
           join(source, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs'),
         ).href);
+        let preparationScope;
+        if (cli && !tests.length) preparationScope = 'host-native';
+        else if (cli && selection === '--regular-tests') {
+          // Only the submitted tree knows its target consumers. Older trees prepare all targets.
+          preparationScope = sourceTestNativeScope?.(preparationComponent,
+            tests.map(file => join(cwd, file)), join(source, preparationComponent));
+        }
         await prepareRemoteValidationWorkspace({ repoDir: source, componentRelativeDir: preparationComponent,
           validationKind: 'source-test', focusedTest: true, requiredTools,
-          preparationScope: cli && !tests.length ? 'host-native' : undefined, env, signal });
+          preparationScope, env, signal });
       }
       const report = tests.length ? join(scratch, `${name}.json`) : '';
       await runTest({ phase: name, expected: Number(expected), cwd, report, tests, command, component,
@@ -111,6 +118,7 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
   // Judge both sets of inputs from the transferred objects before either phase
   // queues. The frozen lockfile check materializes only dependency inputs.
   let checkedDependencyTree;
+  const regularTestTrees = new Set();
   for (const tree of new Set(phases.map(phase => phase.tree))) {
     signal.throwIfAborted();
     if (!commits.has(tree)) throw new Error(`Tree ${tree} is absent from the transferred Git ref`);
@@ -120,6 +128,10 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
       const files = new Set(rows.filter(row => /^\d+ blob /u.test(row)).map(row => row.slice(row.indexOf('\t') + 1)));
       const missing = paths.find(path => !files.has(path));
       if (missing) throw new Error(`Test file ${missing} is absent from ${tree}`);
+      // Git also stores symlinks as blobs. Their names need not identify the test Vitest loads.
+      if (rows.every(row => !row || row.startsWith('100')) && paths.every(path => TEST_FILE_RE.test(path))) {
+        regularTestTrees.add(tree);
+      }
     }
     if (!checkedDependencyTree || git(repository, ['diff', '--name-only', '--no-renames', '-z', checkedDependencyTree, tree])
       .split('\0').some(file => DEPENDENCY_INPUT.test(file))) {
@@ -136,6 +148,7 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
       `--identity-cwd=${component}`, '--projects=.', ...command.map(arg => `--identity-arg=${arg}`),
       `--judged-trees=${tree}`, ...tests.map(file => `--judged-file=${join(component, file)}`), '--',
       process.execPath, entry, '--admitted', name, tree, commits.get(tree), String(expected), String(Date.now()),
+      ...(regularTestTrees.has(tree) ? ['--regular-tests'] : []),
     ], { cwd: toolingRoot, signal });
     if (status !== 0) throw new Error(`${name} validation ended with status ${status}`);
   }

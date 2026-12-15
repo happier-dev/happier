@@ -83,6 +83,11 @@ function selectsAnyFile(files, filters, packageRoot) {
   });
 }
 
+export function sourceTestNativeScope(component, filters, packageRoot) {
+  const targets = SESSION_TARGET_TEST_FILES[component];
+  if (targets && filters.length && !selectsAnyFile(targets, filters, packageRoot)) return 'host-native';
+}
+
 const requireVitest = createRequire(new URL('../../../../../apps/ui/package.json', import.meta.url));
 export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skipCompilerSetup = false, env = process.env) {
   if (facts.admissionWrapper === '1') return;
@@ -95,10 +100,9 @@ export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skip
   const filters = await readVitestFileFilters(facts, env);
   if (!filters.length) return;
   const packageRoot = posix.join(repoRoot.replaceAll('\\', '/'), facts.component);
-  const sessionTargetTests = SESSION_TARGET_TEST_FILES[facts.component];
-  if (policy.kind === 'source-test' && sessionTargetTests && !policy.preparationScope
-    && !selectsAnyFile(sessionTargetTests, filters, packageRoot)) {
-    policy.preparationScope = 'host-native';
+  if (policy.kind === 'source-test' && !policy.preparationScope) {
+    const scope = sourceTestNativeScope(facts.component, filters, packageRoot);
+    if (scope) policy.preparationScope = scope;
   }
   const selectedCompiler = Boolean(suite) && selectsAnyFile(suite.compilerFiles, filters, packageRoot);
   if (policy.compilerSuite === '1' && !selectedCompiler) {

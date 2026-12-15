@@ -145,6 +145,14 @@ test('rejects a patch that cannot apply exactly and a component outside the tree
   assert.equal(git('write-tree'), inheritedIndex);
 });
 
+function prepareCliWorkerFixture(repo) {
+  writeFileSync(join(repo, 'apps/cli/package.json'), '{"name":"cli-fixture"}');
+  // The selected CLI tree also supplies the Server provider generator.
+  const proc = join(repo, 'apps/stack/scripts/utils/proc');
+  mkdirSync(proc, { recursive: true });
+  writeFileSync(join(proc, 'pm.mjs'), 'export async function ensureServerGeneratedProviderOutputs() {}');
+}
+
 async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [] } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource });
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
@@ -253,7 +261,7 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   const { start, git, remote, ref, request } = await workerFixture(t, {
     component: 'apps/cli/src',
     setupSource(repo) {
-      writeFileSync(join(repo, 'apps/cli/package.json'), '{"name":"cli-fixture"}');
+      prepareCliWorkerFixture(repo);
       const directory = join(repo, 'apps/stack/scripts/utils/dev_targets');
       mkdirSync(directory, { recursive: true });
       writeFileSync(join(directory, 'remote_validation_workspace.mjs'), `
@@ -303,6 +311,56 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   assert.ok(scratch, output);
   assert.equal(existsSync(scratch), false);
   assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '');
+});
+
+workerTest('named CLI tests prepare host helpers and include target helpers only for possible placed Sessions', async t => {
+  const workspace = new URL('../../apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs', import.meta.url);
+  for (const [component, tests, expected, legacy] of [
+    ['apps/cli', ['src/unit.test.ts', 'src/attached.integration.test.ts'], 'host-native'],
+    ['apps/cli/src', ['unit.test.ts', 'subprocess/supervision/sessionHolder.target.test.ts'], 'all'],
+    ['apps/cli/src', ['unit.test.ts'], 'host-native'],
+    ['apps/cli', ['src/alias.test.ts'], 'all'],
+    ['apps/cli', ['src/legacy.test.ts'], 'all', true],
+    ['apps/cli', ['src/unknown'], 'all'],
+  ]) await t.test(`${component} ${tests.join(' ')}`, async t => {
+    const { start } = await workerFixture(t, {
+      component, tests,
+      setupSource(repo) {
+        prepareCliWorkerFixture(repo);
+        for (const file of tests) {
+          mkdirSync(join(repo, component, file, '..'), { recursive: true });
+          if (file === 'src/alias.test.ts') {
+            const target = 'subprocess/supervision/sessionHolder.target.test.ts';
+            mkdirSync(join(repo, component, 'src', target, '..'), { recursive: true });
+            writeFileSync(join(repo, component, 'src', target), '');
+            symlinkSync(target, join(repo, component, file));
+          } else writeFileSync(join(repo, component, file), '');
+        }
+        // The worker loads the preparation entry point shipped by the selected tree.
+        const directory = join(repo, 'apps/stack/scripts/utils/dev_targets');
+        mkdirSync(directory, { recursive: true });
+        writeFileSync(join(directory, 'remote_validation_workspace.mjs'), `
+          ${legacy ? '' : `import * as workspace from '${workspace.href}';
+            export const sourceTestNativeScope = workspace.sourceTestNativeScope;`}
+          export async function prepareRemoteValidationWorkspace({ preparationScope, requiredTools }) {
+            console.log('NATIVE_TOOLS=' + requiredTools + ':' + (preparationScope ?? 'all'));
+          }
+        `);
+      },
+    });
+    let output = '';
+    const result = await start([process.execPath, '-e', `
+      const fs = require('node:fs');
+      const args = process.argv.slice(1);
+      const report = args.find(arg => arg.startsWith('--outputFile.json=')).split('=')[1];
+      process.exitCode = fs.readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
+      const status = process.exitCode ? 'failed' : 'passed';
+      fs.writeFileSync(report, JSON.stringify({ numFailedTests: process.exitCode, numPassedTests: 1 - process.exitCode,
+        testResults: args.filter(arg => ${JSON.stringify(tests)}.includes(arg)).map(name => ({ name, assertionResults: [{ status }] })) }));
+    `, '--', ...tests], undefined, data => { output += data; });
+    assert.equal(result.status, 0, output);
+    assert.deepEqual(output.match(/^NATIVE_TOOLS=.+$/gmu), Array(2).fill('NATIVE_TOOLS=go:' + expected));
+  });
 });
 
 workerTest('removes a RED tree with read-only directories and still runs GREEN', async t => {
