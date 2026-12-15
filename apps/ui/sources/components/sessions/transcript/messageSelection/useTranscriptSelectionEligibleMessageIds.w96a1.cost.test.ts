@@ -355,7 +355,7 @@ describe('W96A-1 useTranscriptSelectionEligibleMessageIds idle gate + transcript
         const streamingCheckSpy = vi.spyOn(selectableTextModule, 'isAgentTextMessageActivelyStreamingForSelection');
         const Boundary = resolveBoundaryComponent();
 
-        let latestState: TranscriptMessageSelectionSnapshot | null = null;
+        let latestState = null as TranscriptMessageSelectionSnapshot | null;
         let latestActions: TranscriptMessageSelectionActions | null = null;
         let latestFirstRowSelected = false;
         let probeRenders = 0;

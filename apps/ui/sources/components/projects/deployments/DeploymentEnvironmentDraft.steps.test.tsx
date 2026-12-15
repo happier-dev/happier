@@ -43,6 +43,8 @@ const { DeploymentEnvironmentDraft } =
   await import('./DeploymentEnvironmentDraft');
 type DeploymentDraftFrame =
   import('./DeploymentEnvironmentDraft').DeploymentDraftFrame;
+type DeploymentDraftSteps =
+  import('./DeploymentEnvironmentDraft').DeploymentDraftStepsHost;
 const { useDeploymentProjectChoice } =
   await import('./DeploymentProjectChoice');
 const { captureLazyActionAccountContext } =
@@ -1253,8 +1255,6 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const steps: DeploymentDraftSteps = {
         onFrame: (next) => { frames.push(next); },
         onExit: () => {},
-        onDeploying: () => {},
-        onOpenEnvironment: () => {},
       };
       const actions = {
         ...real,
@@ -1275,8 +1275,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       };
       function SteppedDraft() {
         const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
-        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} serverId={serverId}
-          projectChoice={projectChoice} source={null} sourceRevision={1}
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime}
+          projectChoice={projectChoice} source={null} sourceId={null}
           definitionKind="compose" phone={false} actions={actions} steps={steps}
           onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
       }
@@ -1352,8 +1352,6 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const steps: DeploymentDraftSteps = {
         onFrame: (next) => { frames.push(next); },
         onExit: () => {},
-        onDeploying: () => {},
-        onOpenEnvironment: () => {},
       };
       const actions = {
         ...real,
@@ -1374,8 +1372,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       };
       function SteppedDraft() {
         const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
-        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} serverId={serverId}
-          projectChoice={projectChoice} source={null} sourceRevision={1}
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime}
+          projectChoice={projectChoice} source={null} sourceId={null}
           definitionKind="compose" phone={false} actions={actions} steps={steps}
           onApprovalRequested={() => {}} onSaved={(...args) => { opened.push(args); }} onDiscard={() => {}} />;
       }

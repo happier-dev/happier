@@ -66,7 +66,8 @@ describe('BrowserTabGroupsPage', () => {
     });
 
     it('does not carry the previous Machine’s groups across a Session handoff', async () => {
-        const secondMachine = Promise.withResolvers<unknown>();
+        let resolveSecondMachine!: (value: unknown) => void;
+        const secondMachine = { promise: new Promise<unknown>(resolve => { resolveSecondMachine = resolve; }), resolve: (value: unknown) => resolveSecondMachine(value) };
         const disconnected = { status: 'disconnected', attachedTabCount: 0 };
         const executeAction = vi.fn(async (_actionId: string, input: unknown) => ({
             ok: true,

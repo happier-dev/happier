@@ -270,6 +270,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
           initialTab="settings"
           anchorRef={React.useRef(null)}
           onChange={() => {}}
+          onInsertPromptValue={() => {}}
           onClose={() => {}}
           renderStepTab={null}
           settings={null}

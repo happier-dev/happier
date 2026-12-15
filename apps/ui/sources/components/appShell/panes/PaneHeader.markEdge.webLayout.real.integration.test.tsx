@@ -42,7 +42,7 @@ async function measureHeader(width: number) {
   const { PaneHeader } = await import('./PaneHeader');
   host = document.createElement('div');
   document.body.appendChild(host);
-  installWebLayoutBridge(host);
+  installWebLayoutBridge();
   root = createRoot(host);
   await act(async () => {
     root!.render(

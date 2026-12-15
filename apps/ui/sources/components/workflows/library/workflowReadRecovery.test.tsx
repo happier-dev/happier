@@ -246,7 +246,7 @@ describe('Workflow sibling read recovery', () => {
                 fromOccurrencePath: occurrences[1]!.invocationPath, sourceAttemptId: occurrences[1]!.index.id,
             } : null);
             return <WorkflowStepIoOverlay draftStore={draftStore} blockId="analyze" editable compact initialTab="settings"
-                anchorRef={React.useRef(null)} onChange={() => {}} onClose={() => {}} renderStepTab={null} settings={null}
+                anchorRef={React.useRef(null)} onChange={() => {}} onInsertPromptValue={() => {}} onClose={() => {}} renderStepTab={null} settings={null}
                 runId={runId} runChoices={[]} onSelectRun={() => {}} runDefinition={definition} runHistory={history} runLifetime={lifetime}
                 debugCut={cut} onSelectDebugOccurrence={occurrence => { onSelectDebugOccurrence(occurrence); setCut(occurrence); }}
                 canSeedRun pinScope={{ scope, workflowId: sourceArtifactId }} onTestStep={onTestStep} testIDPrefix="editor" />;

@@ -407,7 +407,7 @@ describe('CaptureSelectionLayer.web W100C-7 reflow cost contract', () => {
     it('uses ResizeObserver for label dimensions when available so 60 drag moves perform at most 1 synchronous label read and disconnects cleanly on unmount', async () => {
         const observed: Element[] = [];
         const disconnect = vi.fn();
-        let activeCallback: ResizeObserverCallback | null = null;
+        let activeCallback = null as ResizeObserverCallback | null;
         class FakeResizeObserver {
             callback: ResizeObserverCallback;
             constructor(callback: ResizeObserverCallback) {
