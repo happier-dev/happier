@@ -8,6 +8,7 @@ import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createProjectSessionRuntimeFixture } from '../testkit/projectSessionRuntimeFixture';
 import { readHostAccountExecutionIdentity } from '../agentIsolation/agentIsolationAccountCustody';
 import { createRequesterSessionCredentialCustody } from './requesterSessionCredentials';
@@ -122,4 +123,31 @@ it.each([
     // The thin attachment path can borrow ready Settings from its exact Home.
     // Missing currentness evidence or a foreign incumbent requires a private snapshot.
     expect(settingsReads() - beforeSettings).toBe(needsPrivateSettings ? 1 : 0);
+  });
+
+it.each([
+  { signIn: 'restricted_machine', ownerAccountId: 'guest', admitted: false },
+  { signIn: 'restricted_machine', ownerAccountId: undefined, admitted: false },
+  { signIn: 'restricted_machine', ownerAccountId: 'requester', admitted: true },
+  { signIn: 'terminal', ownerAccountId: 'guest', admitted: false },
+  { signIn: 'terminal', ownerAccountId: undefined, admitted: true },
+] as const)("runs an Agent as the Machine's Account only in its own Session ($signIn, owner $ownerAccountId)",
+  async ({ signIn, ownerAccountId, admitted }) => {
+    const homeServerIdentityId = 'srv_canonical-owner-home';
+    const fixture = await createProjectSessionRuntimeFixture({ serverId: 'owner-profile', serverUrl: 'https://session-home.test',
+      homeServerIdentityId, readAdditionalHttpResponse: async url => url.endsWith('/v2/sessions/placed-session')
+        // Home shows a Restricted sign-in each Session placed on its Machine as that Session's owner sees it.
+        ? { status: 200, data: { session: createSessionRecordFixture({ id: 'placed-session', encryptionMode: 'plain', metadata: '{}',
+          dataEncryptionKey: null, share: null, ...(ownerAccountId ? { ownerAccountId } : {}) }) } } : undefined });
+    const { attribution, serverHttpBaseUrl } = fixture.bootstrap;
+    const { accountId, machineId, installationId, serverId } = attribution;
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, jti: 'machine-sign-in',
+      provenance: { v: 1, kind: signIn, authority: 'account_automation' },
+      ...(signIn === 'restricted_machine' ? { restrictedMachine: { v: 1, homeId: homeServerIdentityId, machineId, installationId } } : {}),
+    })).toString('base64url')}.signature`;
+    await writeStoredCredentialsForServerId(serverId, { token, encryption: null });
+    const custody = await captureOrdinaryRequesterSessionAccountCustodyForHost({ happyHomeDir: fixture.directory, serverId,
+      serverHttpBaseUrl, sessionId: 'placed-session', machineId, hostHomeServerIdentityId: homeServerIdentityId,
+      sessionCustodianAccountId: accountId, credentials: { token, encryption: null }, isCurrent: fixture.isHomeCurrent });
+    expect(custody?.attribution ?? null).toEqual(admitted ? attribution : null);
   });

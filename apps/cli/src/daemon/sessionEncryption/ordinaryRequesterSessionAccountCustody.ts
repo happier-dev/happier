@@ -75,7 +75,7 @@ export async function readOrdinaryRequesterSessionAccountCustodyForHost(
     || captured.hostAccountAgent.custodianAccountId !== input.sessionCustodianAccountId
     || readAccountIdFromToken(input.credentials.token) !== captured.hostAccountAgent.accountId
     || !await input.isCurrent())) return null;
-  const identity = captured ? selectHostAccountExecutionIdentityForSession({ kind: 'agent',
+  const identity = captured ? selectHostAccountExecutionIdentityForSession({ kind: 'agent', token: input.credentials.token,
     hostAccount: captured.hostAccountAgent, hostHomeServerIdentityId: input.hostHomeServerIdentityId,
     sessionId: input.sessionId, session: captured.session })
     : await resolveRequesterSessionExecutionIdentityForHost({ ...input, runtimeContext: null });

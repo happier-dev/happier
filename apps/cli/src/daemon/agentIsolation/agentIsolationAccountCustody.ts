@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readPublishedMachineRow, readPublishedMachineRowWithLegacyOwnerProof } from '@/api/machine/readPublishedMachineRow';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -9,7 +10,7 @@ import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity,
   type HostRequesterExecutionIdentityInput } from './agentIsolationLaunchPolicy';
 
-type SessionOwnershipProjection = Readonly<Pick<RawSessionRecord, 'id' | 'effectiveAccess' | 'share' | 'metadataLayoutVersion'>>;
+type SessionOwnershipProjection = Readonly<Pick<RawSessionRecord, 'id' | 'ownerAccountId' | 'effectiveAccess' | 'share' | 'metadataLayoutVersion'>>;
 /** The exact bearer read captured by this invocation's Session admission. */
 export type AdmittedSessionOwnerRead = Readonly<{
   token: string;
@@ -18,16 +19,23 @@ export type AdmittedSessionOwnerRead = Readonly<{
 }>;
 
 /** The HTTP producer and already-admitted receiver qualify the same exact raw
- * Session. Captured rows never mint Account/Machine custody or private birth. */
+ * Session. Captured rows never mint Account/Machine custody or private birth.
+ * Home answers a Restricted sign-in with every Session placed on its Machine, seen as that Session's owner sees it,
+ * so the 'owner' role alone never makes it this Account's. */
 export function selectHostAccountExecutionIdentityForSession(input: Readonly<{
   kind: 'agent' | 'automation';
+  /** The sign-in that read the Session. */
+  token: string;
   hostAccount: NonNullable<HostRequesterExecutionIdentityInput['hostAccountAgent']>;
   hostHomeServerIdentityId: string | null | undefined;
   sessionId: string;
   session: SessionOwnershipProjection | null;
 }>): HostRequesterExecutionIdentity {
+  const ownerAccountId = input.session?.ownerAccountId;
   if (!input.sessionId || !input.session || input.session.id !== input.sessionId
-    || readSessionAccessProjectionRoleV1(input.session) !== 'owner') {
+    || readSessionAccessProjectionRoleV1(input.session) !== 'owner'
+    || (ownerAccountId === undefined ? readRestrictedMachineCredentialScope(input.token) !== undefined
+      : ownerAccountId !== input.hostAccount.accountId)) {
     return { kind: 'unknown', reason: 'session_requester_unavailable' };
   }
   return selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: input.hostHomeServerIdentityId,
@@ -108,7 +116,7 @@ export async function readHostAccountExecutionIdentity(input: Readonly<{
       }
       input.signal?.throwIfAborted();
       if (!await input.isCurrent() || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) return unavailable();
-      return selectHostAccountExecutionIdentityForSession({ kind: input.kind, hostAccount: custody,
+      return selectHostAccountExecutionIdentityForSession({ kind: input.kind, token: credentials.token, hostAccount: custody,
         hostHomeServerIdentityId: input.hostHomeServerIdentityId, sessionId: exactSession.sessionId, session });
     }
     return selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: input.hostHomeServerIdentityId,
