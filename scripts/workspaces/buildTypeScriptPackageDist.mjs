@@ -14,6 +14,7 @@ import {
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -55,6 +56,7 @@ const DIST_BUILD_WORKER_FLAG = '--happier-dist-build-worker';
 const DIST_BUILD_RESULT_PREFIX = '\u001ehappier-dist-build-result:';
 const PERSISTENT_COMPILER_WORK_DIR_NAME = '.happier';
 const PERSISTENT_COMPILER_WORK_SUBDIR = 'typescript-package-build';
+const DIST_PROJECT_FILE = 'tsconfig.dist.json';
 
 function rand() {
   return Math.random().toString(16).slice(2);
@@ -255,7 +257,7 @@ function withOutputCompilerArgs(args, outputDir, tsBuildInfoFile) {
 export async function withDistProjectCompilerArgs(args, compilerWorkTree) {
   const { workDir } = compilerWorkTree;
   const distConfig = createDistTypeScriptProjectConfig(compilerWorkTree);
-  const distProjectPath = join(workDir, 'tsconfig.dist.json');
+  const distProjectPath = join(workDir, DIST_PROJECT_FILE);
   const contents = `${JSON.stringify(distConfig, null, 2)}\n`;
   if (!existsSync(distProjectPath) || readFileSync(distProjectPath, 'utf8') !== contents) {
     await writeFile(distProjectPath, contents);
@@ -300,6 +302,11 @@ function resolvePersistentCompilerWorkTree({ packageDir, compilerArgs, outputMod
     outputDir: join(workDir, 'dist'),
     tsBuildInfoFile: join(workDir, '.tsbuildinfo'),
     projectPath,
+    // Every capture has fresh config timestamps. Keep one completed project
+    // per work tree and identify the authored config by its captured bytes.
+    completedProject: outputMode === 'captured'
+      ? join(workDir, `tsconfig.${createHash('sha256').update(readFileSync(projectPath)).digest('hex').slice(0, 20)}.json`)
+      : null,
   };
 }
 
@@ -318,6 +325,15 @@ function authenticatedPackageLockLease(lockPath, env) {
   if (!Array.isArray(leases)) throw new Error('Package dist worker requires inherited workspace leases');
   return [env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD, ...leases].find(value =>
     workspaceLockLeaseTargetsPath(lockPath, value) && callerHoldsWorkspaceBundleLock(lockPath, value));
+}
+
+function lockedCaptureSource(packageDir, packageJson, env) {
+  const capture = env.HAPPIER_STACK_REPO_DIR;
+  const source = env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
+  if (!capture || !source || resolve(capture) === resolve(source) || !isDescendantPath(capture, packageDir)) return null;
+  const sourcePackage = resolve(source, relative(capture, packageDir));
+  const lock = resolveWorkspacePackageBuildLockPath(sourcePackage, packageJson);
+  return authenticatedPackageLockLease(lock, env) ? sourcePackage : null;
 }
 
 async function runAdmittedPackageDistBuild({ packageDir, args, env, stdio, lockPath, admissionClass, errorLabel }) {
@@ -391,6 +407,7 @@ function compilerCacheNeedsReset({
   projectPath,
   compilerOutputDir,
   tsBuildInfoFile,
+  completedProject,
 }) {
   if (!existsSync(tsBuildInfoFile)) {
     return existsSync(compilerOutputDir);
@@ -409,20 +426,17 @@ function compilerCacheNeedsReset({
   }
 
   try {
-    const projectStat = statSync(projectPath, { bigint: true });
-    const cacheStat = statSync(tsBuildInfoFile, { bigint: true });
-    const projectChangedAt = projectStat.ctimeNs > projectStat.mtimeNs
-      ? projectStat.ctimeNs
-      : projectStat.mtimeNs;
-    const cacheChangedAt = cacheStat.ctimeNs > cacheStat.mtimeNs
-      ? cacheStat.ctimeNs
-      : cacheStat.mtimeNs;
-    if (projectChangedAt > cacheChangedAt) return true;
-  } catch {
-    return true;
-  }
-
-  try {
+    if (completedProject) {
+      // A killed emitter can leave new JS beside its previous build info.
+      // The generated project remains in progress until pruning finishes.
+      if (!existsSync(completedProject) || existsSync(join(dirname(completedProject), DIST_PROJECT_FILE))) return true;
+    } else {
+      const project = statSync(projectPath, { bigint: true });
+      const cache = statSync(tsBuildInfoFile, { bigint: true });
+      const projectChangedAt = project.ctimeNs > project.mtimeNs ? project.ctimeNs : project.mtimeNs;
+      const cacheChangedAt = cache.ctimeNs > cache.mtimeNs ? cache.ctimeNs : cache.mtimeNs;
+      if (projectChangedAt > cacheChangedAt) return true;
+    }
     readTypeScriptBuildInputFileNames(tsBuildInfoFile);
   } catch {
     return true;
@@ -437,6 +451,7 @@ async function preparePersistentCompilerWorkTree(compilerWorkTree, { packageDir,
     projectPath: compilerWorkTree.projectPath,
     compilerOutputDir: compilerWorkTree.outputDir,
     tsBuildInfoFile: compilerWorkTree.tsBuildInfoFile,
+    completedProject: compilerWorkTree.completedProject,
   })) {
     await rm(compilerWorkTree.workDir, { recursive: true, force: true });
   }
@@ -665,10 +680,12 @@ export async function buildTypeScriptPackageDist({
       errorLabel: `${packageJson?.name ?? resolvedPackageDir} workspace dist build lock`,
     });
   }
+  const sourcePackage = explicitOutputDir && !checkOnly
+    ? lockedCaptureSource(resolvedPackageDir, packageJson, commandEnv) : null;
   const persistentCompilerWorkTree = resolvePersistentCompilerWorkTree({
     packageDir: resolvedPackageDir,
     compilerArgs: effectiveCompilerArgs,
-    outputMode: explicitOutputDir ? 'staged' : 'promoted',
+    outputMode: sourcePackage ? 'captured' : explicitOutputDir ? 'staged' : 'promoted',
   });
   const stagedBuildTargetsPackageLock = explicitOutputDir && workspaceLockLeaseTargetsPath(
     lockPath,
@@ -678,7 +695,7 @@ export async function buildTypeScriptPackageDist({
   // may safely reuse its incremental compiler tree. A standalone staged build
   // has no owner serializing that mutable tree, so keep its compiler state
   // private to the build instead of racing another staged publisher.
-  const isolateCompilerState = explicitOutputDir && !stagedBuildTargetsPackageLock;
+  const isolateCompilerState = explicitOutputDir && !stagedBuildTargetsPackageLock && !sourcePackage;
   const compilerWorkTree = isolateCompilerState
     ? await createIsolatedCompilerWorkTree(persistentCompilerWorkTree)
     : persistentCompilerWorkTree;
@@ -735,6 +752,9 @@ export async function buildTypeScriptPackageDist({
       if (checkOnly) return { outputDir: stagedDistDir, promoted: false, checked: true };
 
       await pruneRetiredCompilerOutputs({ packageDir: resolvedPackageDir, compilerWorkTree, compilerArgs });
+      if (compilerWorkTree.completedProject) {
+        await rename(join(compilerWorkTree.workDir, DIST_PROJECT_FILE), compilerWorkTree.completedProject);
+      }
       await copyDirectoryContents(compilerWorkTree.outputDir, stagedDistDir);
       // HAPPIER_WORKSPACE_DIST_OUTPUT_DIR is an outer publisher's temporary
       // destination. Its tree is renamed into `dist`, so source-map paths must
@@ -783,6 +803,17 @@ export async function buildTypeScriptPackageDist({
   };
 
   if (explicitOutputDir) {
+    if (sourcePackage) {
+      // Keep compiler paths relative to the private input view. Only the exact
+      // source package's authenticated publisher can mount its mutable state.
+      const cache = join(sourcePackage, PERSISTENT_COMPILER_WORK_DIR_NAME, PERSISTENT_COMPILER_WORK_SUBDIR);
+      const mount = dirname(compilerWorkTree.workDir);
+      await mkdir(cache, { recursive: true });
+      await mkdir(dirname(mount), { recursive: true });
+      await symlink(cache, mount, process.platform === 'win32' ? 'junction' : 'dir');
+      // The capture removes this link with its other dependency mounts.
+      return await runBuild(commandEnv);
+    }
     if (!stagedBuildTargetsPackageLock) return await runBuild(commandEnv);
     return await withWorkspaceBundleLockImpl(
       ({ heldLockValue }) => runBuild({

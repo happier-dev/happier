@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
-import { cp, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { registerHooks } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
@@ -1134,6 +1134,7 @@ test('buildTypeScriptPackageDist keeps TypeScript incremental metadata out of pr
 
 test('buildTypeScriptPackageDist isolates concurrent staged compiler work trees under an unrelated outer lock', async (t) => {
   const packageDir = await createPackageFixture(t, 'build-ts-package-persistent-cache');
+  const source = await createPackageFixture(t, 'build-ts-package-persistent-cache');
   await writeFile(join(packageDir, 'src', 'index.ts'), 'export const built = true;\n', 'utf-8');
   const stagedOutputs = [join(packageDir, '.stage-one'), join(packageDir, '.stage-two')];
   const compilerRuns = [];
@@ -1144,7 +1145,8 @@ test('buildTypeScriptPackageDist isolates concurrent staged compiler work trees 
         packageDir,
         args: ['-p', 'tsconfig.json'],
         outputDir,
-        env: { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue },
+        env: { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue,
+          HAPPIER_STACK_REPO_DIR: packageDir, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: source },
         stdio: 'ignore',
         resolveTypeScriptCliInvocationImpl: () => ({ command: 'tsc', argsPrefix: [] }),
         runCommandImpl: (_command, args) => {
@@ -1429,9 +1431,8 @@ test('buildTypeScriptPackageDist permits an incremental repeat but does not repl
   assert.equal(isCurrent(), false);
 });
 
-test('native strict package promotion checks identical QA output and preserves the emitted UI and internal closure', async (t) => {
-  const fixtureDir = await createPackageFixtureWithUiArtifacts(t, 'native-strict-promotion');
-  const repoDir = await mkdtemp(join(tmpdir(), 'happier-native-strict-promotion-'));
+async function createNativePublicationFixture(t, fixtureDir) {
+  const repoDir = await mkdtemp(join(tmpdir(), 'happier-native-publication-'));
   t.after(() => rm(repoDir, { recursive: true, force: true }));
   const packageDir = join(repoDir, 'packages/example');
   await mkdir(dirname(packageDir), { recursive: true });
@@ -1445,6 +1446,93 @@ test('native strict package promotion checks identical QA output and preserves t
   }
   const packageJson = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
   const config = JSON.parse(await readFile(join(packageDir, 'tsconfig.json'), 'utf8'));
+  return { repoDir, packageDir, packageJson, config };
+}
+
+test('captured package builds reuse unchanged emits and publish the same changed declaration as a clean compiler', async (t) => {
+  const { repoDir, packageDir, packageJson, config } = await createNativePublicationFixture(t,
+    await createPackageFixture(t, 'native-captured-emit'));
+  await writeJson(join(packageDir, 'package.json'), { ...packageJson, scripts: { build: 'node build.mjs' } });
+  Object.assign(config.compilerOptions, { incremental: true, sourceMap: true, declarationMap: true });
+  await writeJson(join(packageDir, 'tsconfig.json'), config);
+  const index = join(packageDir, 'src/index.ts');
+  const sibling = join(packageDir, 'src/stable.ts');
+  await writeFile(index, 'export const value = 1;\n');
+  await writeFile(sibling, 'export const stable = true;\n');
+  const dist = join(packageDir, 'dist');
+  const passes = [];
+  let compilerDist;
+  let inProgressProject;
+  let interrupt = false;
+  const options = { args: ['-p', 'tsconfig.json', '--listEmittedFiles'], stdio: 'ignore' };
+  const build = () => ensureWorkspacePackagesBuiltByName(repoDir, [packageJson.name], {
+    quiet: true, buildMode: 'source-dev',
+    env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: '',
+      HAPPIER_STACK_CANONICAL_HOME_DIR: repoDir },
+    workspaceBuildBoundary: {
+      prepareEnv: async (_dir, env) => ({ ...env }),
+      runPackageBuild: (buildDir, { env }) => buildTypeScriptPackageDist({
+        ...options, packageDir: buildDir, env, outputDir: env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR,
+        async runCommandImpl(command, args, commandOptions) {
+          compilerDist = await realpath(args[args.indexOf('--outDir') + 1]);
+          const project = await realpath(args[args.indexOf('--project') + 1]);
+          inProgressProject = { project, bytes: await readFile(project) };
+          if (interrupt) return { status: 1 };
+          const result = await runCaptureResult(command, args, { ...commandOptions, stdio: undefined });
+          const emitted = result.out.split(/\r?\n/u).filter(line => line.startsWith('TSFILE:'));
+          passes.push(emitted.map(line => line.replaceAll('\\', '/').split('/').at(-1)));
+          t.diagnostic(JSON.stringify({ emitted: passes.at(-1), durationMs: result.durationMs }));
+          return { status: result.exitCode, signal: result.signal };
+        },
+      }),
+    },
+  });
+  await build();
+  await writeFile(index, 'export const value = "changed";\n');
+  await build();
+  assert.ok(passes[0].includes('stable.d.ts'));
+  assert.ok(passes[1].includes('index.d.ts'));
+  assert.ok(!passes[1].includes('stable.d.ts'), 'recapturing sources should not re-emit the unchanged sibling');
+  const clean = join(repoDir, 'clean');
+  await buildTypeScriptPackageDist({ ...options, packageDir, outputDir: clean,
+    env: { HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev' } });
+  for (const file of await readdir(clean)) {
+    assert.deepEqual(await readFile(join(dist, file)), await readFile(join(clean, file)), file);
+  }
+  await rm(sibling);
+  await build();
+  assert.deepEqual((await readdir(compilerDist)).filter(name => name.startsWith('stable.')), []);
+  assert.equal(existsSync(join(dist, 'stable.d.ts')), false);
+  await writeFile(sibling, 'export const stable = false;\n');
+  await rm(join(compilerDist, 'index.d.ts'));
+  await build();
+  assert.ok(passes.at(-1).includes('index.d.ts'), 'an incomplete compiler tree requires a fresh emit');
+  // Whole-process termination can strand newer JS beside old build info.
+  // Preserve the compiler's real in-progress project left by that interruption.
+  const lastGreen = await hashFixtureDist(dist);
+  await writeFile(inProgressProject.project, inProgressProject.bytes);
+  await writeFile(join(compilerDist, 'index.js'), 'export const value = "interrupted";\n');
+  await writeFile(sibling, 'export const stable = 2;\n');
+  await build();
+  assert.equal(await hashFixtureDist(dist), lastGreen, 'a partial emit cannot contaminate the next sibling-only change');
+  await writeFile(index, 'export const value = false;\n');
+  interrupt = true;
+  await assert.rejects(build(), /TypeScript package build failed/);
+  assert.equal(existsSync(compilerDist), false);
+  assert.equal(await hashFixtureDist(dist), lastGreen);
+  interrupt = false;
+  await build();
+  assert.ok(passes.at(-1).includes('stable.d.ts'), 'a failed build cannot seed a partial retry');
+  assert.match(await readFile(join(dist, 'index.d.ts'), 'utf8'), /value = false/);
+  await writeJson(join(packageDir, 'tsconfig.json'), { ...config, exclude: ['src/stable.ts'] });
+  await build();
+  assert.equal(existsSync(join(dist, 'stable.d.ts')), false, 'a changed project retires excluded declarations');
+  assert.deepEqual((await build()).built, [], 'unchanged inputs still reuse the published result');
+});
+
+test('native strict package promotion checks identical QA output and preserves the emitted UI and internal closure', async (t) => {
+  const { repoDir, packageDir, packageJson, config } = await createNativePublicationFixture(t,
+    await createPackageFixtureWithUiArtifacts(t, 'native-strict-promotion'));
   // Inherited noCheck must never bypass a strict promotion; the exact dist
   // project still excludes authored type tests, as its emitter does.
   config.compilerOptions.noCheck = true;
