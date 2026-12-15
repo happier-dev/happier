@@ -9142,6 +9142,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             showAll: '顯示全部',
             count: ({ count }: { count: number }) => `${count}`,
             partialCount: ({ count }: { count: number }) => `至少 ${count} 個`,
+            retainedCount: ({ count }: { count: number }) => `上次載入 ${count} 個`,
         },
         lockedSection: '已鎖定的區段',
         unavailableSection: '無法使用的區段',

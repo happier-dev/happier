@@ -732,7 +732,9 @@ function listChangedSessionListQueryMemberships(
     for (const queryKey of new Set([...Object.keys(previous), ...Object.keys(next)])) {
         const before = previous[queryKey];
         const after = next[queryKey];
-        if (before === after) continue;
+        if (before === after || (before && after
+            && before.sessionIds === after.sessionIds && before.lastKnown === after.lastKnown
+            && before.serverId === after.serverId && before.accountId === after.accountId)) continue;
         if (before) changed.push(before);
         if (after) changed.push(after);
     }
@@ -955,7 +957,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             && previous.accountId === membership.accountId
             && areStringArraysEqual(previous.sessionIds, membership.sessionIds)
         ) {
-            return state;
+            if (previous.coverage === membership.coverage) return state;
+            membership = { ...membership, sessionIds: previous.sessionIds };
         }
         return {
             ...state,

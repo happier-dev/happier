@@ -279,7 +279,7 @@ describe('SessionListQueryHomeController', () => {
         const rows = ['one', 'two', 'three'];
         const committed: (readonly string[] | null)[] = [];
         const controller = createSessionListQueryHomeController({ serverId: 'home-a',
-            commitMembership: (_key, ids) => { committed.push(ids); },
+            commitMembership: (_key, ids) => { if (committed.at(-1) !== ids) committed.push(ids); },
             fetchPage: async () => result([...rows]) });
         try {
             await controller.update({ query: QUERY_A, selected: true, online: true, supported: true });
@@ -304,6 +304,41 @@ describe('SessionListQueryHomeController', () => {
             expect(changed.filter((address, index) => address !== original[index])).toHaveLength(1);
             expect(membershipChanges).toBe(1);
             expect(committed).toHaveLength(2);
+        } finally { controller.dispose(); }
+    });
+
+    it('publishes the exhausted base corpus to passive readers and retains it through failure and Archive', async () => {
+        const published = new Map<string, { ids: readonly string[]; coverage: string | undefined }>();
+        let failed = false;
+        let requests = 0;
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a',
+            commitMembership: (key, ids, coverage?: string) => {
+                if (ids) published.set(key, { ids, coverage });
+                else published.delete(key);
+            },
+            fetchPage: async (request) => {
+                requests++;
+                if (failed) throw new Error('Home unreachable');
+                if (request.source.kind === 'query' && request.source.body.storage === 'archived') return result(['archived']);
+                return request.cursor ? result(['last']) : result(['first'], { nextCursor: 'tail', hasNext: true });
+            },
+        });
+        const input = { query: QUERY_A, selected: true, online: true, supported: true } as const;
+        try {
+            await controller.update(input);
+            expect(published.get(KEY_A)).toEqual({ ids: ['first'], coverage: 'partial' });
+            await controller.loadNext();
+            const full = published.get(KEY_A);
+            expect(full).toEqual({ ids: ['first', 'last'], coverage: 'complete' });
+            failed = true;
+            await controller.refresh();
+            expect(published.get(KEY_A)).toEqual({ ids: full?.ids, coverage: 'retained' });
+            expect(published.get(KEY_A)?.ids).toBe(full?.ids);
+            failed = false;
+            await controller.update({ ...input, query: QUERY_ARCHIVED });
+            expect(published.get(KEY_ARCHIVED)).toEqual({ ids: ['archived'], coverage: 'complete' });
+            expect(published.get(KEY_A)).toEqual({ ids: full?.ids, coverage: 'retained' });
+            expect(requests).toBe(4);
         } finally { controller.dispose(); }
     });
 

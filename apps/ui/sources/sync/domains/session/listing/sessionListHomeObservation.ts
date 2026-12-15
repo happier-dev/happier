@@ -1,6 +1,7 @@
 import { areServerProfileIdentifiersEquivalent } from '../../server/serverProfiles';
 import { readSessionListRowsForServerId, type SessionListRowStateByServerId } from './sessionListRowStateLookup';
-import { canSessionListOrdinaryPageAnswerQuery, type SessionListQueryHomeState } from './sessionListQueryController';
+import type { SessionListQueryHomeState } from './sessionListQueryController';
+import { canSessionListOrdinaryPageAnswerQuery } from './sessionListQuerySelection';
 import type { SessionListFailure } from './sessionListFailure';
 import { matchSessionBotFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { SessionBotFilterV1, SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';

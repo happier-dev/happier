@@ -12179,6 +12179,7 @@ const enSessionsList = {
     showAll: 'Show all sessions',
     count: ({ count }: { count: number }) => `${count}`,
     partialCount: ({ count }: { count: number }) => `At least ${count}`,
+    retainedCount: ({ count }: { count: number }) => `${count} last loaded`,
   },
   lockedSection: 'Locked section',
   unavailableSection: 'Unavailable section',

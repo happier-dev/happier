@@ -10832,6 +10832,7 @@ export const zhHans: TranslationStructure = {
             showAll: '显示全部',
             count: ({ count }: { count: number }) => `${count}`,
             partialCount: ({ count }: { count: number }) => `至少 ${count} 个`,
+            retainedCount: ({ count }: { count: number }) => `上次加载 ${count} 个`,
         },
         lockedSection: '已锁定的分区',
         unavailableSection: '不可用的分区',

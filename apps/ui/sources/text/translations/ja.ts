@@ -11468,6 +11468,7 @@ localTailscale: {
             showAll: 'すべて表示',
             count: ({ count }: { count: number }) => `${count}`,
             partialCount: ({ count }: { count: number }) => `${count} 件以上`,
+            retainedCount: ({ count }: { count: number }) => `前回の読み込み ${count} 件`,
         },
         lockedSection: 'ロックされたセクション',
         unavailableSection: '利用できないセクション',

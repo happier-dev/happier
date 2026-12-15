@@ -18,13 +18,17 @@ import {
     type SessionListRowPlacementFacts,
 } from './sessionListQuerySelection';
 export { canSessionListOrdinaryPageAnswerQuery };
-import type { SessionListHomeObservation } from './sessionListHomeObservation';
+import { isSessionListQueryHomeCoverageComplete, type SessionListHomeObservation } from './sessionListHomeObservation';
+
+type SessionListQueryMembershipCoverage = 'complete' | 'partial' | 'retained';
 
 /** One strict-query corpus's applied membership as the store holds it. */
 export type SessionListQueryMembership = Readonly<{
     serverId: string;
     accountId: string;
     sessionIds: readonly string[];
+    /** In-process coverage of this exact applied corpus; warm rows alone have no frontier. */
+    coverage?: SessionListQueryMembershipCoverage;
     /**
      * Restored from this device's warm cache; no page has confirmed it in this process. It renders
      * only as retained (never complete coverage), an applied page always replaces it, and it is not
@@ -271,11 +275,11 @@ export function createSessionListQueryHomeController(params: Readonly<{
         signal: AbortSignal;
     }>): Promise<CompleteSessionListQueryCoverage | null>;
     /**
-     * Receives every change of the applied membership (`null` when access denial
+     * Receives changes to applied membership and coverage (`null` when access denial
      * withdraws it). The store is the rendered owner; this controller keeps only the
      * request and cursor lifecycle.
      */
-    commitMembership?(queryKey: string, sessionIds: readonly string[] | null): void;
+    commitMembership?(queryKey: string, sessionIds: readonly string[] | null, coverage?: SessionListQueryMembershipCoverage): void;
     now?: () => number;
 }>): SessionListQueryHomeController {
     const serverId = params.serverId.trim();
@@ -304,6 +308,8 @@ export function createSessionListQueryHomeController(params: Readonly<{
      * (latest placement per Session wins) instead of resurrecting a row that already left.
      */
     let placementsDuringRead: Map<string, Readonly<{ facts: SessionListRowPlacementFacts; readSortKey: (sessionId: string) => number | null }>> | null = null;
+    let committedIds: readonly string[] = [];
+    let committedCoverage: SessionListQueryMembershipCoverage | undefined;
     let state: SessionListQueryHomeState = {
         requestedQueryKey: '',
         appliedQueryKey: null,
@@ -341,11 +347,25 @@ export function createSessionListQueryHomeController(params: Readonly<{
         if (next === state && homeObservation === state.homeObservation) return;
         const previous = state;
         state = next.homeObservation === homeObservation ? next : { ...next, homeObservation };
-        if (input?.queryMembership !== 'rowOnly') {
-            if (next.appliedQueryKey && (next.appliedQueryKey !== previous.appliedQueryKey || next.addresses !== previous.addresses)) {
-                params.commitMembership?.(next.appliedQueryKey, next.addresses.map((address) => address.sessionId));
-            } else if (!next.appliedQueryKey && previous.appliedQueryKey) {
-                params.commitMembership?.(previous.appliedQueryKey, null);
+        if (params.commitMembership && input?.queryMembership !== 'rowOnly') {
+            if (next.appliedQueryKey) {
+                const differentCorpus = next.appliedQueryKey !== previous.appliedQueryKey;
+                const differentMembers = differentCorpus || next.addresses !== previous.addresses;
+                const current = next.phase === 'ready' && next.requestedQueryKey === next.appliedQueryKey;
+                const exhausted = isSessionListQueryHomeCoverageComplete({
+                    state: next, requestedQueryKey: next.appliedQueryKey, acceptRetained: true,
+                    query: next.requestedQueryKey === next.appliedQueryKey ? input?.query : undefined,
+                });
+                const coverage = exhausted ? current ? 'complete' : 'retained' : 'partial';
+                if (differentMembers) committedIds = next.addresses.map(address => address.sessionId);
+                if (differentMembers || coverage !== committedCoverage) {
+                    committedCoverage = coverage;
+                    params.commitMembership(next.appliedQueryKey, committedIds, coverage);
+                }
+            } else if (previous.appliedQueryKey) {
+                committedIds = [];
+                committedCoverage = undefined;
+                params.commitMembership(previous.appliedQueryKey, null);
             }
         }
         for (const listener of listeners) listener();
@@ -899,13 +919,14 @@ export function createSessionListQueryHomeController(params: Readonly<{
         },
         dispose: () => {
             if (disposed) return;
+            listeners.clear();
+            if (committedCoverage === 'complete') publishPhase(state.requestedQueryKey, 'not_selected');
             disposed = true;
             revision += 1;
             activeAbortController?.abort('session-list-query-controller-disposed');
             activeAbortController = null;
             inFlight = null;
             refreshQueued = false;
-            listeners.clear();
         },
     };
 }

@@ -9333,6 +9333,7 @@ export const ru: TranslationStructure = {
             showAll: 'Показать все',
             count: ({ count }: { count: number }) => `${count}`,
             partialCount: ({ count }: { count: number }) => `Не менее ${count}`,
+            retainedCount: ({ count }: { count: number }) => `Загружено ранее: ${count}`,
         },
         lockedSection: 'Заблокированный раздел',
         unavailableSection: 'Недоступный раздел',

@@ -546,9 +546,9 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                     readCorpusRevision: () => readSessionListQueryCorpusRevision(home.serverId),
                     // The store owns what the list shows; the controller commits each
                     // applied page under the exact Account it was read for.
-                    commitMembership: (queryKey, sessionIds) => storage.getState().commitSessionListQueryMembership(
+                    commitMembership: (queryKey, sessionIds, coverage) => storage.getState().commitSessionListQueryMembership(
                         queryKey,
-                        sessionIds ? { serverId: home.serverId, accountId, sessionIds } : null,
+                        sessionIds ? { serverId: home.serverId, accountId, sessionIds, coverage } : null,
                     ),
                 });
                 controllersRef.current.set(home.serverId, controller);

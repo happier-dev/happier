@@ -12,8 +12,11 @@ import { useSessionsLibraryCoverage } from './useSessionsLibraryCoverage';
 export function SessionsLibraryMenuCount() {
     const { coverage, count } = useSessionsLibraryCoverage(true);
     if (coverage === 'unknown') return null;
+    const label = coverage === 'partial' ? t('sessionsList.library.partialCount', { count })
+        : coverage === 'retained' ? t('sessionsList.library.retainedCount', { count })
+            : t('sessionsList.library.count', { count });
     return <Text testID="sessions-library:more-count" variant="meta" numberOfLines={1} style={styles.count}>
-        {t(coverage === 'partial' ? 'sessionsList.library.partialCount' : 'sessionsList.library.count', { count })}
+        {label}
     </Text>;
 }
 

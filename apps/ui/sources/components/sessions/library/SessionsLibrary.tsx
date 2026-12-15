@@ -317,7 +317,7 @@ export function SessionsLibrary() {
     const visibleWorkCount = projection.rows.filter(row => row.item.type !== 'header').length;
     const showEmptyFolders = grouped && !pruneForLibraryFilters && tab !== 'active'
         && (projection.hasFolderRows || projection.groups.some(group => isSessionSectionGroupKey(group.key)));
-    const base = useSessionsLibraryCoverage(active, !narrowed && tab !== 'archived' ? query?.statesByServerId : undefined);
+    const base = useSessionsLibraryCoverage(active);
     const { scene, showCreate } = composeSessionsLibraryScene({ tab, rows: visibleWorkCount, pending, hasNext, narrowed, base,
         incomplete: presentation?.kind !== 'ready' || !presentation.complete });
     const state = scene === 'noMatch' ? <SurfaceStateCard kind="empty" scene={scene} title={t('common.noMatches')}
