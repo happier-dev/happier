@@ -18,6 +18,7 @@ import type { ProviderRuntimeStateStore } from '../runtimeState';
 import { evaluateProviderModelLoadPreflight } from '../modelManagement/load';
 import { resolveProviderRuntimeCatalogSelectionObservation } from './runtimeCatalog';
 import type { ProviderRuntimeCatalogSelectionObservation, ProviderRuntimeModelProjectionReader } from './runtimeCatalog';
+import type { ProviderManagedSourceModelCatalogV1 } from '@happier-dev/protocol/rpc/providers';
 
 import {
   composeProviderBindingMaterialization,
@@ -461,7 +462,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   signal?: AbortSignal;
 }>): Promise<Readonly<
-  | { ok: true; attempt: ProviderSpawnAuthorizationAttempt }
+  | { ok: true; attempt: ProviderSpawnAuthorizationAttempt; managedSourceModelCatalogs?: readonly ProviderManagedSourceModelCatalogV1[] }
   | { ok: false; error: ProviderErrorV1 }
 >> {
   // Session/Run admission must not borrow an endpoint probe's wall cap. The
@@ -565,7 +566,9 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   }
   let managedPurposeBindingSnapshot = input.managedPurposeBindingSnapshot;
   let admittedSnapshot: ActiveAccountSettingsSnapshot | null = null;
-  const resolveCurrent = async (): Promise<ProviderSpawnAuthorizationResult> => {
+  const resolveCurrent = async (): Promise<ProviderSpawnAuthorizationResult & Readonly<{
+    managedSourceModelCatalogs?: readonly ProviderManagedSourceModelCatalogV1[];
+  }>> => {
     const admittedCatalog = await readProviderSpawnCatalogSnapshot({
       readSnapshot: getAccountSettingsSnapshot, expectedScopeKey: initialScopeKey, lifetime: admissionLifetime,
       connectionId: readSessionModelSelectionProviderConnectionId(input.selection), machineId: input.machineId,
@@ -812,7 +815,8 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
         }),
       };
     }
-    return authorization;
+    const managedSourceModelCatalogs = runtimeModelObservation?.managedSourceModelCatalogs;
+    return managedSourceModelCatalogs === undefined ? authorization : { ...authorization, managedSourceModelCatalogs };
   };
   const initial = await resolveCurrent();
   if (!initial.ok) return initial;
@@ -853,6 +857,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   };
   return {
     ok: true,
+    ...(initial.managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs: initial.managedSourceModelCatalogs }),
     attempt: createProviderSpawnAuthorizationAttempt({
       initial: initial.authorization,
       nativeHome: readLeasedAgentProviderNativeHome({ lease: input.lease, agentId: input.agentId }),

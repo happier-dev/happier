@@ -27,7 +27,7 @@ import { projectSessionModelRefToExecutionModelSelection } from "@happier-dev/pr
 import type { ProviderRuntimeBindingBasisV1 } from "@happier-dev/protocol";
 import { pluginSourceCustodyV1Equal } from "@happier-dev/protocol/plugins/runtime/sourceCustody";
 import { acquireAuthoritativePluginRuntimeRegistryLease } from "@/plugins/runtime/reload/runtimeLease";
-import { authorizeSessionModelTransitionProviderTargetWithLease, resolveDaemonSessionModelTransitionAuthority } from "@/providers/sessions/authorizeSessionModelTransitionTarget";
+import { authorizeSessionModelTransitionProviderTargetWithLease, readRetainedSessionManagedSourceModelCatalogs, resolveDaemonSessionModelTransitionAuthority } from "@/providers/sessions/authorizeSessionModelTransitionTarget";
 import { sameProviderRuntimeBindingBasis } from "@/providers/sessions/providerAuthorizationApplyPolicy";
 import { isRetainedManagedProviderSettingsGrantCurrent } from "@/providers/sessions/retainedManagedProviderPolicy";
 import { prepareProviderSettingsForCli } from "@/providers/settings/hydrate";
@@ -576,8 +576,19 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                     runnerSnapshotIdentity: runner.snapshotIdentity,
                   });
               }
+              const retainedSelection = tracked.spawnOptions?.modelSelection;
+              const modelCatalogs = retained.custody === 'daemonShared' && retainedSelection
+                ? await readRetainedSessionManagedSourceModelCatalogs({
+                  selection: retainedSelection,
+                  machineId: params.machineId,
+                  lease,
+                  snapshot: savedSecretOperationContext ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot(),
+                  runtimeBindingBasis: retainedBasis,
+                  signal,
+                }) : undefined;
               const created = await createRetainedInvocation({
                 accountAuthority: requireRequesterProviderAuthority(),
+                ...(modelCatalogs === undefined ? {} : { modelCatalogs }),
                 ...(retained.custody === 'daemonShared'
                   ? { sharedGateway: await resolveSharedGatewayBinding(scope.runtimeBindingBasis) }
                   : {}),
@@ -834,6 +845,9 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               identity,
               accountAuthority: requireRequesterProviderAuthority(),
               purposeBindings: runtimeBindingBasis.deployment.purposeBindings,
+              ...(authorization.managedSourceModelCatalogs === undefined ? {} : {
+                modelCatalogs: authorization.managedSourceModelCatalogs,
+              }),
               ...(runtimeBindingBasis.deployment.managedRuntime.sharing === 'connectionMachine'
                 ? { sharedGateway: await resolveSharedGatewayBinding(runtimeBindingBasis) }
                 : {}),

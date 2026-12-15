@@ -18,6 +18,7 @@ import { projectProviderConnectionBrokerApplication } from '@/providers/broker/p
 import { selectProviderConnectionDirectEndpoint, supportsTeamProviderConnectionDeployment } from '@/providers/broker/providerConnectionSource';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog } from './sourceCatalog';
+import { readCurrentManagedSourceModelCatalogs } from './catalog';
 import { projectProviderCatalogGatewaySlots } from '@/providers/catalog/assemble';
 
 type SourceInput = Readonly<{
@@ -123,6 +124,7 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
   const catalogs = projectProviderConnectionSourceModels({ ...input,
     agentTargetKey: input.request.agentTargetKey, application: input.request.application,
     includeDirectMaterialization: input.request.includeDirectMaterialization });
+  const managedSourceModelCatalogs = readCurrentManagedSourceModelCatalogs(context.catalogRuntimeRecord);
   if (input.request.application && catalogs.length === 0) {
     return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
   }
@@ -148,6 +150,7 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
           localId: record.source.definition.id }, definitionRevision: 1 } } : {}),
       },
       sourceRevision: catalog.sourceRevision, authorization: { authorized: true },
+      ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
       rows: visible.map(row => ({ ...sourceRows.get(row.descriptor.id)!, ref: row.ref })),
     }; }), currentSelectionRecovery: null });
 }

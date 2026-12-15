@@ -1,18 +1,19 @@
 import { readSessionModelRefProviderConnectionId, readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/protocol/providers/catalog/merge';
-import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionRequestV1, type DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionRequestV1, type DaemonProviderModelProjectionResponseV1, type ProviderManagedSourceModelCatalogV1 } from '@happier-dev/protocol/rpc/providers';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { createAccountConnectionModelProjectionRequest } from '../broker/applicationProjection';
-import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
+import { createProviderManagedPurposeBindingsEqualityKeyV1, createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import { createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
-import type { ProviderCatalogFingerprintV1, ProviderModelDescriptorV1, ProviderModelLoadStateV1, ProviderObservationAuthorizationFingerprintV1, ProviderRuntimeStateFileV1, ProviderSettingsV1, QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
+import type { ProviderCatalogFingerprintV1, ProviderModelDescriptorV1, ProviderModelLoadStateV1, ProviderObservationAuthorizationFingerprintV1, ProviderRuntimeBindingBasisV1, ProviderRuntimeStateFileV1, ProviderSettingsV1, QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 
-import { selectCurrentProviderCatalogRuntimeRecord } from '../modelManagement/catalog';
+import { readCurrentManagedSourceModelCatalogs, selectCurrentProviderCatalogRuntimeRecord } from '../modelManagement/catalog';
 import type { ProviderRuntimeStateStore } from '../runtimeState';
 import {
   resolveProviderConnectionForMachine,
+  resolveProviderConnectionSecurityFingerprintMatch,
   type ProviderContributionRegistryView,
   type ProviderEndpointDnsEvidence,
   type ResolvedProviderConnectionRecord,
@@ -41,6 +42,7 @@ export type ProviderRuntimeCatalogSelectionObservation = Readonly<{
   model: ProviderModelDescriptorV1 | null;
   loadState: ProviderModelLoadStateV1;
   additionalModels?: readonly ProviderModelDescriptorV1[];
+  managedSourceModelCatalogs?: readonly ProviderManagedSourceModelCatalogV1[];
 }>;
 
 /** Host-private exact Home/Account Machine RPC read; no credentials enter the
@@ -85,11 +87,13 @@ export function selectProviderRuntimeCatalogSelectionObservation(
         && candidate.key.modelId === input.modelId
       ))?.loadState ?? 'unknown'
     : 'unknown';
+  const managedSourceModelCatalogs = readCurrentManagedSourceModelCatalogs(record);
   return {
     model: model
       ? projectProviderCatalogProbeModelDescriptorV1(model)
       : null,
     loadState: modelLoadState,
+    ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
     ...(additionalModelIds ? {
       additionalModels: state.snapshot.models
         .filter((candidate) => additionalModelIds.includes(candidate.id))
@@ -127,6 +131,7 @@ type ResolveProviderRuntimeCatalogModelInput = Readonly<{
   runtimeStateStore?: Pick<ProviderRuntimeStateStore, 'read'>;
   resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
   managedPurposeBindingSnapshot?: QualifiedConnectedAccountPurposeBindingsV1;
+  retainedManagedBindingBasis?: ProviderRuntimeBindingBasisV1;
   additionalModelIds?: readonly string[];
   readModelProjection?: ProviderRuntimeModelProjectionReader;
   signal?: AbortSignal;
@@ -136,6 +141,7 @@ async function readProviderRuntimeCatalogSelectionProjection(
   input: ResolveProviderRuntimeCatalogModelInput,
   record: ResolvedProviderConnectionRecord,
   machineId: string,
+  localPurposeBindings?: QualifiedConnectedAccountPurposeBindingsV1,
 ): Promise<ProviderRuntimeCatalogSelectionObservation | null> {
   const connectionId = record.connectionId;
   const unavailable = () => createProviderErrorV1('provider_endpoint_unavailable', { connectionId, machineId });
@@ -167,12 +173,28 @@ async function readProviderRuntimeCatalogSelectionProjection(
     if (row.ref.agentTargetKey !== input.selection.ref.agentTargetKey || readSessionModelRefProviderConnectionId(row.ref) !== connectionId
       || row.descriptor.id !== row.ref.modelId || record.deployment.kind === 'managedLocal' && row.catalog.stale) throw unavailable();
   }
+  // The local source projection and the admitted runtime must refer to the
+  // same saved purpose targets, including the account behind each purpose.
+  const managedSourceModelCatalogs = localPurposeBindings
+    && record.deployment.kind === 'managedLocal'
+    && group.connectionRevision === record.connection.revision
+    && matchesManagedPurposeBindings(record.deployment.purposeBindingIntents, localPurposeBindings)
+    ? group.managedSourceModelCatalogs : undefined;
   return {
     model: primary ? ProviderModelDescriptorV1Schema.parse(primary.descriptor) : null,
     loadState: primary?.loadState ?? 'unknown',
+    ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
     ...(input.additionalModelIds ? { additionalModels: selected.filter(row => input.additionalModelIds!.includes(row.ref.modelId))
       .map(row => ProviderModelDescriptorV1Schema.parse(row.descriptor)) } : {}),
   };
+}
+
+function matchesManagedPurposeBindings(
+  current: QualifiedConnectedAccountPurposeBindingsV1,
+  admitted: QualifiedConnectedAccountPurposeBindingsV1,
+): boolean {
+  return createProviderManagedPurposeBindingsEqualityKeyV1(current)
+    === createProviderManagedPurposeBindingsEqualityKeyV1(admitted);
 }
 
 export async function resolveProviderRuntimeCatalogSelectionObservation(
@@ -192,6 +214,13 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
   });
   if (resolution.status !== 'resolved' || !resolution.record.authorization.authorized) return null;
   const record = resolution.record;
+  const retained = input.retainedManagedBindingBasis;
+  if (retained && (retained.deployment.kind !== 'managedLocal'
+    || record.deployment.kind !== 'managedLocal'
+    || !resolveProviderConnectionSecurityFingerprintMatch(record, retained.credentialAuthorization.connectionSecurityFingerprint).matches
+    || !matchesManagedPurposeBindings(record.deployment.purposeBindingIntents, retained.deployment.purposeBindings))) {
+    return null;
+  }
   const catalog = resolveProviderSourceCatalog(record);
   if (!('probes' in catalog) || catalog.probes.length === 0) return null;
 
@@ -267,7 +296,7 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
       return readProviderRuntimeCatalogSelectionProjection(input, record, placement.machineId);
     }
     if (input.readModelProjection) {
-      return readProviderRuntimeCatalogSelectionProjection(input, record, input.machineId);
+      return readProviderRuntimeCatalogSelectionProjection(input, record, input.machineId, purposeBindings);
     }
     const managedSources = endpointTemplates.map((endpointTemplate) => ({
       implementationIdentity: managedDeployment.implementationIdentity,

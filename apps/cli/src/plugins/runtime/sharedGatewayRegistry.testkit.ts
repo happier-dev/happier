@@ -38,6 +38,7 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
     catalog?: ProviderContributionV1['catalog'];
     catalogModels?: readonly ProviderCatalogProbeModelV1[];
     connectedAccountModels?: readonly Readonly<{ id: string; name: string }>[];
+    connectedAccountCatalogAgent?: Readonly<{ pluginId: string; localId: string }>;
     sourceEnvelopeTransport?: 'cpx-v1';
     holdResponseForInput?: string;
     upstreamUrl?: string;
@@ -49,8 +50,9 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
     const peerId = input.peerId ?? 'acme.unrelated-registry';
     const controller = input.controller ?? createPluginReloadController();
     const identity = { pluginId, localId: 'gateway' };
-    const purposeBindings = { v: 1 as const, bindings: [{ purpose: { consumer: identity, purpose: 'upstream' },
-        target: { kind: 'account' as const, account: { service: { pluginId, localId: 'accounts' }, accountId: 'upstream-account' } } }] };
+    const purposes = input.connectedAccountCatalogAgent ? ['upstream', 'empty-upstream', 'static-upstream'] : ['upstream'];
+    const purposeBindings = { v: 1 as const, bindings: purposes.map(purpose => ({ purpose: { consumer: identity, purpose },
+        target: { kind: 'account' as const, account: { service: { pluginId, localId: 'accounts' }, accountId: `${purpose}-account` } } })) };
     const readCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({
         token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.fixture`, encryption: null,
     });
@@ -92,8 +94,13 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
                     endpointTemplates: [{ id: 'api', protocol: 'openai-responses', baseUrl: 'https://example.test/v1',
                         capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'supported' } }],
                     catalog: input.catalog ?? { source: 'static', manualModelPolicy: 'allowed', staticModels: [{ id: 'example', name: 'Example' }] },
-                    connectedAccounts: [{ purpose: 'upstream', title: { key: 'upstream.title', fallback: 'Upstream account' }, service: 'accounts', required: false, materializationKinds: ['httpHeaders'], endpointTemplateIds: ['api'], ...(input.connectedAccountModels ? { staticModels: input.connectedAccountModels } : {}) }],
-                    requestAuthUses: [{ purpose: 'upstream', materialization: { kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'] } }],
+                    connectedAccounts: purposes.map(purpose => ({ purpose, title: { key: `${purpose}.title`, fallback: 'Upstream account' },
+                        service: 'accounts', required: false, materializationKinds: ['httpHeaders'], endpointTemplateIds: ['api'],
+                        ...(purpose === 'static-upstream' ? { staticModels: [{ id: 'static-only', name: 'Static only' }] }
+                            : input.connectedAccountModels ? { staticModels: input.connectedAccountModels } : {}),
+                        ...(purpose !== 'static-upstream' && input.connectedAccountCatalogAgent
+                            ? { catalogObservation: { agent: input.connectedAccountCatalogAgent } } : {}) })),
+                    requestAuthUses: purposes.map(purpose => ({ purpose, materialization: { kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'] } })),
                     managedRuntime: { kind: 'managed', sharing: 'connectionMachine', endpointTemplateIds: ['api'],
                         ...(input.sourceEnvelopeTransport ? { sourceEnvelopeTransport: input.sourceEnvelopeTransport } : {}),
                          } }],
@@ -119,7 +126,15 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
           upstream.on("error",()=>{if(!res.headersSent)res.writeHead(502);res.end()});
           res.on("close",()=>upstream.destroy());upstream.end(body);
         ` : `if(${input.holdResponseForInput === undefined ? 'true' : `input!==${JSON.stringify(input.holdResponseForInput)}`})res.end("ok")`;
-        const script = `const fs=require("node:fs");fs.writeFileSync(${JSON.stringify(join(directory, 'gateway-started'))},String(process.pid));fs.appendFileSync(${JSON.stringify(join(directory, 'gateway-starts'))},String(process.pid)+"\\n");require("node:http").createServer((req,res)=>{if(req.method==="POST"&&req.url==="/v1/responses"){let body="";req.on("data",chunk=>{body+=chunk});req.on("end",()=>{let input;try{input=JSON.parse(body).input}catch{}fs.appendFileSync(${JSON.stringify(join(directory, 'gateway-inputs'))},input+"\\n");${inference}});return;}if(req.url==="/v1/models"){res.setHeader("content-type","application/json");res.end(JSON.stringify({object:"list",data:${JSON.stringify(catalogModels.map(model => ({ ...model, object: 'model',
+        const catalogEvidenceRoute = input.connectedAccountCatalogAgent ? `
+          if(req.url==="/fixture/model-catalogs"){
+            const census=JSON.parse(fs.readFileSync(process.env.CONSUMER_ACCESS_PATH,"utf8"));
+            const consumer=census.consumers.find(entry=>"Bearer "+entry.token===req.headers.authorization);
+            if(!consumer){res.writeHead(403).end();return;}
+            res.end(JSON.stringify(consumer.modelCatalogs??null));return;
+          }
+        ` : '';
+        const script = `const fs=require("node:fs");fs.writeFileSync(${JSON.stringify(join(directory, 'gateway-started'))},String(process.pid));fs.appendFileSync(${JSON.stringify(join(directory, 'gateway-starts'))},String(process.pid)+"\\n");require("node:http").createServer((req,res)=>{${catalogEvidenceRoute}if(req.method==="POST"&&req.url==="/v1/responses"){let body="";req.on("data",chunk=>{body+=chunk});req.on("end",()=>{let input;try{input=JSON.parse(body).input}catch{}fs.appendFileSync(${JSON.stringify(join(directory, 'gateway-inputs'))},input+"\\n");${inference}});return;}if(req.url==="/v1/models"){res.setHeader("content-type","application/json");res.end(JSON.stringify({object:"list",data:${JSON.stringify(catalogModels.map(model => ({ ...model, object: 'model',
           ...(model.connectedAccountPurposes ? { happier_connected_account_purposes: model.connectedAccountPurposes,
             connectedAccountPurposes: undefined } : {}),
         })))} }));return;}res.end(req.url==="/pid"?String(process.pid):"ok")}).listen(Number(process.env.PORT),"127.0.0.1")`;

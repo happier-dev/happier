@@ -3,7 +3,8 @@ import axios from 'axios';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ProviderConnectionIdSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2Schema, ProviderCatalogRuntimeStateRecordV1Schema, ProviderConnectionIdSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -18,7 +19,7 @@ import { createRuntimeProviderConnectionServices } from '@/providers/connections
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
-import { authorizeSessionModelTransitionProviderTargetWithLease } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
+import { authorizeSessionModelTransitionProviderTargetWithLease, readRetainedSessionManagedSourceModelCatalogs } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -47,6 +48,11 @@ import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfile
 import { createRuntimeProviderProbeAuthorizationPort } from '@/providers/spawn/probePort';
 import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { resolveProviderSpawnAuthorization } from '@/providers/spawn/resolve';
+import { createAccountConnectionModelProjectionRequest } from '@/providers/broker/applicationProjection';
+import { readManagedServiceResponseJson } from '@/plugins/testkit/managedServiceResponse';
+import type { ResolvedManagedProviderRuntimeInvocationServices } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { isRetainedManagedProviderSettingsGrantCurrent } from '@/providers/sessions/retainedManagedProviderPolicy';
+import { readProviderSettingsForCli } from '@/providers/settings/read';
 
 const transport = vi.hoisted(() => ({ call: vi.fn<typeof callExactMachineRpc>() }));
 const socketBoundary = vi.hoisted(() => ({ io: vi.fn() }));
@@ -55,6 +61,179 @@ vi.mock('socket.io-client', () => ({ io: socketBoundary.io }));
 // daemons' catalog, authorization, managed process and endpoint owners are real.
 vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc: transport.call }));
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); transport.call.mockReset(); });
+
+it('carries saved observed Gateway membership through the local Session authorization', () =>
+  withConfiguredDaemonTestHome({ prefix: 'gateway-local-catalog-' }, async ({ homeDir }) => {
+    const identity = { pluginId: 'acme.shared-registry', localId: 'gateway' };
+    const purpose = { consumer: identity, purpose: 'upstream' };
+    const model = { id: 'observed-only', name: 'Observed only' };
+    const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+      physicalGateway: true, probeCatalog: true, observedAccountCatalog: true,
+      catalogModels: [{ ...model, connectedAccountPurposes: [purpose] }] });
+    try {
+      const gateway = fixture.gateway!;
+      let snapshot = fixture.snapshot;
+      setActiveAccountSettingsSnapshot(snapshot);
+      const acquireLease = async () => {
+        const lease = gateway.controller.tryAcquireRuntimeRegistry();
+        if (!lease) throw new Error('Expected installed Gateway registry');
+        return lease;
+      };
+      const resolveSharedGateway = createMachineSharedProviderGatewayResolver({ machineId: fixture.machineId,
+        readAccountId: () => 'account', readOrigin: async () => ({ serverIdentityId: 'home', machineId: fixture.machineId }) });
+      let upstreamModel = model;
+      const observeUpstream = vi.fn<import('@/providers/modelManagement/connectedAccountModelObservation').InvokeConnectedAccountNativeModels>(
+        async request => {
+          const bindings = ConnectedServiceBindingsV2Schema.parse(request.params?.connectedServices).bindingsByServiceId;
+          const availableModels = Object.values(bindings).some(binding =>
+            binding.source === 'connected' && binding.profileId === 'empty-upstream-account') ? [] : [upstreamModel];
+          return { ok: true, result: { availableModels, source: 'dynamic', agentId: fixture.agentId, supportsFreeform: false } };
+        },
+      );
+      const services = createRuntimeProviderModelManagementServices({
+        machineId: fixture.machineId, happyHomeDir: homeDir, getAccountSettingsSnapshot: () => snapshot,
+        featureGate: { isEnabled: () => true }, registry: fixture.contributes, acquireRuntimeLease: acquireLease,
+        resolveSharedGateway, managedCatalogRuntime: createProviderManagedCatalogRuntimePort({
+          happyHomeDir: homeDir, acquireRegistryLease: acquireLease, resolveSharedGateway,
+        }),
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
+        resolveManagedPurposeBindingIntentSelection: gateway.purposeBindingOwner.resolveBindingIntentSelection,
+        invokeConnectedAccountNativeModels: observeUpstream,
+        modelSettingsMutation: async () => { throw new Error('Unexpected model-settings mutation'); },
+      });
+      const source = { machineId: fixture.machineId, connectionId: fixture.record.connectionId };
+      await expect(services.probe(source, 'manual_refresh')).resolves.toMatchObject({ status: 'success' });
+      const projection = createAccountConnectionModelProjectionRequest({ ...source,
+        expectedConnectionSecurityFingerprint: fixture.connectionSecurityFingerprint,
+        agentTargetKey: fixture.agentTargetKey, refreshPolicy: 'current_only' });
+      const brokerControl = await services.projectModels(projection);
+      if (brokerControl.status !== 'success') throw new Error(JSON.stringify(brokerControl));
+      const observed = brokerControl.groups[0]?.managedSourceModelCatalogs;
+      expect(observed).toEqual([
+        { purpose, sourceRevision: expect.any(String), models: [model] },
+        { purpose: { consumer: identity, purpose: 'empty-upstream' }, sourceRevision: expect.any(String), models: [] },
+      ]);
+      const ref = {
+        agentTargetKey: fixture.agentTargetKey, providerConnectionId: fixture.record.connectionId, modelId: model.id,
+      };
+      const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref });
+      const launch = () => createRuntimeProviderSpawnAuthorizationAttempt({
+        selection, machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId,
+        lease: fixture.lease, getAccountSettingsSnapshot: () => snapshot,
+        resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
+        readModelProjection: (request, signal) => services.projectModels(request, signal),
+        materializationBaseDir: join(homeDir, 'spawn-materialization'),
+      });
+      const admitted = await launch();
+      expect(admitted).toMatchObject({ ok: true });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted));
+      try {
+        const binding = admitted.attempt.authorization.sessionBindingMetadata;
+        const sessionId = 'local-gateway-session';
+        const signal = new AbortController().signal;
+        const authorize = () => authorizeSessionModelTransitionProviderTargetWithLease({
+          sessionId, machineId: fixture.machineId, agentId: fixture.agentId,
+          agentTargetKey: fixture.agentTargetKey, lease: fixture.lease,
+          readModelProjection: (request, signal) => services.projectModels(request, signal),
+          input: { selection: ref, activeSelection: ref, activeSessionBindingMetadata: binding,
+            managedPurposeBindingSnapshot: binding.managedPurposeBindings },
+        });
+        const prepared = await authorize();
+        expect(prepared).toMatchObject({ model, managedSourceModelCatalogs: observed });
+        const readRetained = () => readRetainedSessionManagedSourceModelCatalogs({ selection,
+          machineId: fixture.machineId, lease: fixture.lease, snapshot, runtimeBindingBasis: prepared.runtimeBindingBasis, signal });
+        await expect(readRetained()).resolves.toEqual(observed);
+        expect(observeUpstream).toHaveBeenCalledTimes(2);
+
+        const sharedGateway = await resolveSharedGateway({ connectionId: source.connectionId, consumerId: sessionId, signal });
+        if (!sharedGateway || !binding.managedPurposeBindings) throw new Error('Expected local Gateway authority');
+        const start = async (invocation: ResolvedManagedProviderRuntimeInvocationServices | null | undefined) => {
+          if (invocation?.lifetime !== 'sharedConsumer') throw new Error('Expected admitted Gateway consumer');
+          return await invocation.sharedGatewayRuntime.runtime.start({
+            reason: 'sessionDemand', connectionId: source.connectionId, connectionRevision: binding.connectionRevision,
+            endpointTemplateIds: ['api'],
+          }, { connectedAccounts: invocation.connectedAccounts, managedServices: invocation.managedServices, signal });
+        };
+        const fresh = await fixture.lease.registry.createManagedProviderRuntimeInvocationServices?.({
+          identity, sharedGateway, purposeBindings: binding.managedPurposeBindings, modelCatalogs: prepared.managedSourceModelCatalogs,
+          operationClaim: { kind: 'sessionDemand', sessionId, runtimeBindingBasis: prepared.runtimeBindingBasis,
+            bindSessionCustody: async () => { throw new Error('Gateway should retain daemon custody'); } },
+          signal, isCurrent: () => !signal.aborted,
+        });
+        if (!fresh) throw new Error('Expected fresh Gateway runtime invocation');
+        const readConsumerCatalogs = async (service: Awaited<ReturnType<typeof start>>['service']) => {
+          const response = await service.request({ pathAndQuery: '/fixture/model-catalogs' });
+          expect(response.status).toBe(200);
+          return await readManagedServiceResponseJson(response);
+        };
+        try {
+          const first = await start(fresh);
+          try {
+            await expect(readConsumerCatalogs(first.service)).resolves.toEqual(observed);
+            upstreamModel = { ...model, name: 'Refreshed observed model' };
+            await expect(services.probe(source, 'manual_refresh')).resolves.toMatchObject({ status: 'success' });
+            // An admitted consumer keeps its original catalog after another probe.
+            await expect(readConsumerCatalogs(first.service)).resolves.toEqual(observed);
+          } finally { await first.service.dispose(); }
+        } finally { await fresh.cleanup(); }
+        const refreshed = await readRetained();
+        expect(refreshed).toEqual([
+          { purpose, sourceRevision: expect.any(String), models: [upstreamModel] },
+          { purpose: { consumer: identity, purpose: 'empty-upstream' }, sourceRevision: expect.any(String), models: [] },
+        ]);
+        const reopened = await fixture.lease.registry.createRetainedManagedProviderRuntimeInvocationServices?.({
+          scope: { sessionId, runtimeBindingBasis: prepared.runtimeBindingBasis,
+            identity: fresh.bootstrap.identity, occurrenceId: fresh.bootstrap.occurrenceId,
+            sourceCustody: fresh.bootstrap.sourceCustody, manifestAuthority: fresh.bootstrap.manifestAuthority,
+            operationClaimId: fresh.bootstrap.operationClaimId },
+          sharedGateway, modelCatalogs: refreshed, signal, isCurrent: () => !signal.aborted,
+          readAdoptedPublicOutcome: async () => { throw new Error('Gateway should retain daemon custody'); },
+          revalidatePolicy: async () => isRetainedManagedProviderSettingsGrantCurrent({ machineId: source.machineId,
+            providerSettings: readProviderSettingsForCli(snapshot).settings, runtimeBindingBasis: prepared.runtimeBindingBasis }),
+        });
+        try {
+          const next = await start(reopened);
+          try { await expect(readConsumerCatalogs(next.service)).resolves.toEqual(refreshed); }
+          finally { await next.service.dispose(); }
+        } finally { await reopened?.cleanup(); }
+        expect(observeUpstream).toHaveBeenCalledTimes(4);
+
+        await services.runtimeStore.update(state => ({ ...state, catalogs: state.catalogs.map(record => {
+          if (record.key.connectionId !== source.connectionId || !record.state.snapshot) return record;
+          return ProviderCatalogRuntimeStateRecordV1Schema.parse({ ...record, state: {
+            ...record.state, ...applyProviderCatalogRefreshV1({
+              snapshot: record.state.snapshot, staleProbeModels: record.state.staleProbeModels,
+            }, { status: 'failed', failedAt: record.state.snapshot.observedAt }),
+          } });
+        }) }));
+        await expect(readRetained()).resolves.toBeUndefined();
+        const stale = await services.projectModels({ ...projection, sourceCatalog: true });
+        if (stale.status !== 'success') throw new Error(JSON.stringify(stale));
+        expect(stale.groups).toHaveLength(1);
+        expect(stale.groups[0]).not.toHaveProperty('managedSourceModelCatalogs');
+
+        const changed = ProviderSettingsV1Schema.parse({ ...fixture.providerSettings,
+          connections: fixture.providerSettings.connections.map(connection => ({
+            ...connection, revision: connection.revision + 1,
+            purposeBindingDefaults: { ...connection.purposeBindingDefaults,
+              upstream: { kind: 'account', account: { service: { pluginId: identity.pluginId, localId: 'accounts' },
+                accountId: 'replacement-account' } } },
+          })),
+        });
+        snapshot = { ...fixture.snapshot, settingsVersion: 2,
+          providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(changed).catalog } };
+        setActiveAccountSettingsSnapshot(snapshot);
+        await expect(services.probe(source, 'manual_refresh')).resolves.toMatchObject({ status: 'success' });
+        const current = await services.projectModels({ ...projection, sourceCatalog: true });
+        expect(current).toMatchObject({ status: 'success', groups: [{ managedSourceModelCatalogs: expect.arrayContaining([
+          expect.objectContaining({ purpose, models: [upstreamModel] }),
+        ]) }] });
+        expect(await authorize()).not.toHaveProperty('managedSourceModelCatalogs');
+        await expect(readRetained()).resolves.toBeUndefined();
+        expect(observeUpstream).toHaveBeenCalledTimes(6);
+      } finally { admitted.attempt.cleanupOnFailure(); }
+    } finally { await fixture.cleanup(); }
+  }));
 
 it('retains the managed runtime startup cause through the real catalog probe', async () => {
   await withConfiguredDaemonTestHome({ prefix: 'managed-probe-start-cause-' }, async ({ homeDir }) => {

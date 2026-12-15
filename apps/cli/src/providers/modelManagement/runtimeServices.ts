@@ -59,6 +59,7 @@ import {
 } from '@/providers/catalog';
 import type { ProviderCatalogRowPresentation, ProviderConnectionCatalog, ProviderConnectionCatalogRow } from '@/providers/catalog';
 import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
+import { readCurrentManagedSourceModelCatalogs } from './catalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
@@ -1038,9 +1039,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         }>> = [];
         for (const { connection, connectionRuntimeState, context } of resolvedContexts) {
           if (context.status === 'error') continue;
-          const snapshot = context.catalogRuntimeRecord?.state.snapshot;
-          if (snapshot?.stale === false && snapshot.managedSourceModelCatalogs) {
-            managedSourceCatalogsByConnectionId.set(connection.id, snapshot.managedSourceModelCatalogs);
+          const observations = readCurrentManagedSourceModelCatalogs(context.catalogRuntimeRecord);
+          if (observations !== undefined) {
+            managedSourceCatalogsByConnectionId.set(connection.id, observations);
           }
           resolvedConnectionById.set(connection.id, context.connection);
           const authorizedForDemand = context.connection.authorization.authorized && hasPickerDemand(connection.id,

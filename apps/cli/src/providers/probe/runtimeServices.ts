@@ -41,6 +41,7 @@ import {
 } from '@/providers/registry';
 import {
   createProviderModelLoadCatalogPort,
+  readCurrentManagedSourceModelCatalogs,
   selectCurrentProviderCatalogRuntimeRecord,
 } from '@/providers/modelManagement/catalog';
 import type { ProviderModelLoadCatalogPort } from '@/providers/modelManagement/load';
@@ -1732,8 +1733,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         visibility: visibility(row.descriptor.id),
       })),
     ];
-    const snapshot = context.catalogRuntimeRecord?.state.snapshot;
-    const observations = snapshot?.stale === false ? snapshot.managedSourceModelCatalogs : undefined;
+    const observations = readCurrentManagedSourceModelCatalogs(context.catalogRuntimeRecord);
     const modelById = observations?.length ? new Map(models.map(model => [model.id, model])) : undefined;
     return {
       status: 'success' as const,

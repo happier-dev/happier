@@ -27,6 +27,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   agentIsolation?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['agentIsolation'];
   catalogModels?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['catalogModels'];
   connectedAccountModels?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['connectedAccountModels'];
+  observedAccountCatalog?: true;
   modelLoad?: ProviderModelLoadDescriptorV1;
   manualModelPolicy?: 'allowed' | 'catalog-only';
   supportsFreeformModelIds?: boolean;
@@ -58,6 +59,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     ...(input.happyHomeDir ? { happyHomeDir: input.happyHomeDir } : {}),
     ...(input.catalogModels ? { catalogModels: input.catalogModels } : {}),
     ...(input.connectedAccountModels ? { connectedAccountModels: input.connectedAccountModels } : {}),
+    ...(input.observedAccountCatalog ? { connectedAccountCatalogAgent: { pluginId, localId: 'agent' } } : {}),
     ...(input.sourceEnvelopeTransport ? { sourceEnvelopeTransport: input.sourceEnvelopeTransport } : {}),
     ...(input.holdResponseForInput ? { holdResponseForInput: input.holdResponseForInput } : {}),
     ...(input.upstreamUrl ? { upstreamUrl: input.upstreamUrl } : {}),
@@ -277,7 +279,9 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   const base = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
     v: 1, id: 'run-gateway', source: { kind: 'contribution', contributionKey: `${gateway?.pluginId ?? pluginId}/gateway` },
     deployment: { kind: input.externalProvider ? 'external' : 'managedLocal' },
-    ...(gateway ? { purposeBindingDefaults: { upstream: gateway.purposeBindings.bindings[0]!.target } } : {}),
+    ...(gateway ? { purposeBindingDefaults: Object.fromEntries(gateway.purposeBindings.bindings.map(binding => [
+      binding.purpose.purpose, binding.target,
+    ])) } : {}),
     ...(input.remote ? { gatewayPlacement: { kind: 'machine', machineId: 'hub' } } : {}),
     role: 'default', displayName: 'Gateway', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
   }] });

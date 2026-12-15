@@ -378,6 +378,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         scope: RetainedManagedProviderRuntimeInvocationScope;
         sharedGateway?: SharedManagedProviderGatewayBinding;
         accountAuthority?: ManagedProviderInvocationAccountAuthority;
+        modelCatalogs?: import('../invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
         signal: AbortSignal;
         isCurrent(): boolean;
         readAdoptedPublicOutcome():

@@ -1,6 +1,7 @@
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema, ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderCatalogFingerprintV1Schema, ProviderObservationAuthorizationFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { ProviderManagedSourceModelCatalogV1 } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderErrorV1, ProviderCatalogRuntimeStateRecordV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
 
 import {
@@ -60,6 +61,13 @@ export function selectCurrentProviderCatalogRuntimeRecord(input: Readonly<{
         : 0;
   });
   return candidates[0] ?? null;
+}
+
+export function readCurrentManagedSourceModelCatalogs(
+  record: ProviderCatalogRuntimeStateRecordV1 | null,
+): readonly ProviderManagedSourceModelCatalogV1[] | undefined {
+  const snapshot = record?.state.snapshot;
+  return snapshot?.stale === false ? snapshot.managedSourceModelCatalogs : undefined;
 }
 
 /**

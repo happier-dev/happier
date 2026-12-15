@@ -20,6 +20,11 @@ import {
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
+import { resolveProviderRuntimeCatalogSelectionObservation, type ProviderRuntimeModelProjectionReader } from '../spawn/runtimeCatalog';
+import { readProviderSettingsForCli } from '../settings/read';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { ProviderManagedSourceModelCatalogV1 } from '@happier-dev/protocol/rpc/providers';
 
 import {
   activeProviderBindingMetadataMatchesRuntimeBasis,
@@ -58,6 +63,7 @@ export type SessionModelTransitionProviderTargetAuthorization = Readonly<{
   model: ProviderModelDescriptorV1;
   sessionBindingMetadata: SessionProviderBindingMetadataV1;
   runtimeBindingBasis: ProviderRuntimeBindingBasisV1;
+  managedSourceModelCatalogs?: readonly ProviderManagedSourceModelCatalogV1[];
 }>;
 
 export type SessionModelTransitionProviderTargetAuthorizer = (
@@ -157,7 +163,7 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     lease: PluginRuntimeRegistryLease;
     signal?: AbortSignal;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
-    readModelProjection?: import('../spawn/runtimeCatalog').ProviderRuntimeModelProjectionReader;
+    readModelProjection?: ProviderRuntimeModelProjectionReader;
     input: Parameters<SessionModelTransitionProviderTargetAuthorizer>[0];
   }>,
 ): Promise<SessionModelTransitionProviderTargetAuthorization> {
@@ -223,10 +229,43 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
       sessionBindingMetadata: authorization.sessionBindingMetadata,
       runtimeBindingBasis:
         projectProviderRuntimeBindingBasis(authorization),
+      ...(result.managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs: result.managedSourceModelCatalogs }),
     };
   } finally {
     result.attempt.cleanupOnFailure();
   }
+}
+
+/** An adopted local Gateway opens a new consumer using only its current stored observation. */
+export async function readRetainedSessionManagedSourceModelCatalogs(input: Readonly<{
+  selection: Parameters<typeof resolveProviderRuntimeCatalogSelectionObservation>[0]['selection'];
+  machineId: string;
+  lease: PluginRuntimeRegistryLease;
+  snapshot: ActiveAccountSettingsSnapshot | null;
+  runtimeBindingBasis: ProviderRuntimeBindingBasisV1;
+  signal: AbortSignal;
+}>): Promise<readonly ProviderManagedSourceModelCatalogV1[] | undefined> {
+  const { snapshot, runtimeBindingBasis, machineId, signal } = input;
+  if (snapshot?.providerConnectionsCatalog?.status !== 'ready'
+    || runtimeBindingBasis.deployment.kind !== 'managedLocal') return undefined;
+  signal.throwIfAborted();
+  const observation = await resolveProviderRuntimeCatalogSelectionObservation({
+    selection: input.selection,
+    machineId,
+    accountSettings: snapshot.settings,
+    accountSettingsScopeKey: snapshot.scopeKey,
+    savedSecretResources: snapshot.savedSecretResources,
+    savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot),
+    providerSettings: readProviderSettingsForCli(snapshot).settings,
+    registry: { providersByContributionKey: input.lease.registry.contributes.providersByContributionKey ?? new Map() },
+    dnsEvidenceByEndpointUrl: new Map(),
+    runtimeStateStore: createProviderRuntimeStateStore({ happyHomeDir: configuration.happyHomeDir, machineId }),
+    managedPurposeBindingSnapshot: runtimeBindingBasis.deployment.purposeBindings,
+    retainedManagedBindingBasis: runtimeBindingBasis,
+    signal,
+  });
+  signal.throwIfAborted();
+  return observation?.managedSourceModelCatalogs;
 }
 
 export function resolveSessionModelTransitionAuthorizationRoute(

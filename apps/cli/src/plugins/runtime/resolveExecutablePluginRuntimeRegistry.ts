@@ -6903,6 +6903,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             scope: RetainedManagedProviderRuntimeInvocationScope;
             sharedGateway?: SharedManagedProviderGatewayBinding;
             accountAuthority?: ManagedProviderInvocationAccountAuthority;
+            modelCatalogs?: import('./invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
             signal: AbortSignal;
             isCurrent(): boolean;
             readAdoptedPublicOutcome():
@@ -6977,6 +6978,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     retainedProvider.runtimeBindingBasis.deployment.purposeBindings,
                 ...(input.sharedGateway ? { sharedGateway: input.sharedGateway } : {}),
                 ...(input.accountAuthority ? { accountAuthority: input.accountAuthority } : {}),
+                ...(input.modelCatalogs === undefined ? {} : { modelCatalogs: input.modelCatalogs }),
                 retained: Object.freeze({
                     declaration: retainedProvider.declaration,
                     pluginVersion: retainedProvider.pluginVersion,
