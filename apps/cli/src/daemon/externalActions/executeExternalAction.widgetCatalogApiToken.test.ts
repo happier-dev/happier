@@ -152,6 +152,12 @@ describe('Home layout over a member personal access token (HTTP and SDK receiver
     'home.hub.layout.get': {},
     'home.hub.layout.update': { intent: { kind: 'visibility', sectionId: 'reviews', hidden: true } },
   } as const;
+  // A removal is classified for approval from the current layout, so it must be refused before that read too.
+  const memberCases = [
+    ['home.hub.layout.get', inputs['home.hub.layout.get']],
+    ['home.hub.layout.update', inputs['home.hub.layout.update']],
+    ['home.hub.layout.update', { intent: { kind: 'widget_remove', instanceId: 'default:builtin:usage_capacity' } }],
+  ] as const;
 
   function recordHomeReads(receiver: ReturnType<typeof setupReceiver>) {
     const homeReads: string[] = [];
@@ -161,13 +167,13 @@ describe('Home layout over a member personal access token (HTTP and SDK receiver
     return homeReads;
   }
 
-  it.each(Object.keys(inputs) as Array<keyof typeof inputs>)('%s refuses a member before reading the installed Account\'s Home', async actionId => {
+  it.each(memberCases)('%s %j refuses a member before reading the installed Account\'s Home', async (actionId, input) => {
     const receiver = setupReceiver();
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(registerAccountHomeHttp(receiver.app, { accountId: owner, serverId: homeId })));
     const homeReads = recordHomeReads(receiver);
     registerPlainArtifactRoutes(receiver.app, owner);
     try {
-      const execution = await callCatalog(receiver, { requester: member, requestId: `member-${actionId}`, actionId, input: inputs[actionId] });
+      const execution = await callCatalog(receiver, { requester: member, requestId: `member-${actionId}`, actionId, input });
       expect(execution, JSON.stringify(execution)).toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
       expect(homeReads.join('\n')).not.toMatch(/\/artifacts|installed-account-bearer/);
     } finally { receiver.restore(); await receiver.app.close(); }

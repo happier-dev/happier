@@ -4192,6 +4192,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const widgetRemovalDeletesContent = actionId === 'widgets.item.remove'
       && (widgetTarget?.owner.kind === 'sessionBoard'
         || widgetRemovalDeletesStoredContent(removedWidget));
+    // Home layout reads use the host's Account: a signed requester for another Account is refused
+    // here, before the removal classification below or the dispatch reads that Home.
+    if ((HOME_HUB_LAYOUT_ACTION_IDS as readonly string[]).includes(actionId) && actionId !== 'home.reachNudge.dismiss') {
+      const homeRefusal = readWidgetActionHostHomeAdmissionV1(deps, ctx);
+      if (homeRefusal) return homeRefusal;
+    }
     const homeLayoutInput = actionId === 'home.hub.layout.update'
       ? admittedInput as z.infer<typeof HomeHubLayoutUpdateInputSchema> : null;
     const homeRemoval = homeLayoutInput && (homeLayoutInput.intent.kind === 'remove'
@@ -6361,8 +6367,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if ((HOME_HUB_LAYOUT_ACTION_IDS as readonly string[]).includes(actionId)) {
         if (actionId !== 'home.reachNudge.dismiss') {
           if (!deps.homeHubArtifacts) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          const homeRefusal = readWidgetActionHostHomeAdmissionV1(deps, ctx);
-          if (homeRefusal) return homeRefusal;
           try {
             if (actionId === 'home.hub.layout.update') {
               const { intent } = (parsed.data as z.infer<typeof HomeHubLayoutUpdateInputSchema>);
