@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { captureBuildInputFiles } from './buildInputConvergence.mjs';
 import * as convergence from './buildInputConvergence.mjs';
+import { createDependencyGeneration, flipDependencyGeneration } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
 import { markDependencyMutation, readDependencyPublicationState, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { createTempFixture } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
@@ -312,6 +313,36 @@ test('captured package builds resolve tooling workspace imports outside the buil
   });
   assert.deepEqual(result.built, ['@happier-dev/example']);
   assert.equal(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), 'export const profile = "tooling-ready:captured";\n');
+});
+
+test('a capture borrowing node_modules stays on the lender’s selected generation', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-captured-generation-' });
+  const lender = fixture.path('lender');
+  const sourceDir = fixture.path('borrower');
+  const captureDir = fixture.path('capture');
+  const workspace = 'apps/cli';
+  await mkdir(join(lender, workspace), { recursive: true });
+  await writeFile(join(lender, 'package.json'), '{"private":true}');
+  await writeFile(join(lender, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  await writeFile(join(lender, workspace, 'package.json'), '{"name":"@happier-dev/cli"}');
+  const publish = async version => {
+    const generation = await createDependencyGeneration(lender);
+    for (const path of ['node_modules/esbuild', 'apps/cli/node_modules/local-tool']) {
+      await mkdir(join(generation.genRoot, path), { recursive: true });
+      await writeFile(join(generation.genRoot, path, 'index.js'), version);
+    }
+    await flipDependencyGeneration(lender, generation);
+  };
+  await publish('first');
+  await mkdir(sourceDir);
+  await symlink(join(lender, 'node_modules'), join(sourceDir, 'node_modules'), 'dir');
+  await mkdir(join(captureDir, workspace), { recursive: true });
+  await cp(join(lender, workspace, 'package.json'), join(captureDir, workspace, 'package.json'));
+  await convergence.mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs: [workspace], capturedOnly: true });
+  await publish('second');
+  assert.equal(await readFile(join(captureDir, 'node_modules/esbuild/index.js'), 'utf8'), 'first');
+  assert.equal(await readFile(join(captureDir, workspace, 'node_modules/local-tool/index.js'), 'utf8'), 'first');
+  assert.equal(await realpath(join(captureDir, 'node_modules/@happier-dev/cli')), await realpath(join(captureDir, workspace)));
 });
 
 test('captured dependencies survive reusing a captured workspace through its source alias', async t => {

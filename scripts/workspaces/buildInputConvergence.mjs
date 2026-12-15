@@ -330,8 +330,15 @@ export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir
   // The checkout's root contains mutable links to the published generation.
   // Mount the selected installed tree directly so file-map consumers can follow
   // captured links without watching the checkout's intermediate node_modules.
-  const generation = readCurrentDependencyGeneration(sourceDir);
-  const installedRoot = generation ? join(resolveDependencyGenerationContainer(sourceDir), generation) : sourceDir;
+  // A borrower links its root node_modules to another checkout. The relative
+  // generation marker and its container belong to that same physical checkout.
+  const modulesRoot = await realpath(join(sourceDir, 'node_modules')).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  const installDir = modulesRoot && basename(modulesRoot) === 'node_modules' ? dirname(modulesRoot) : sourceDir;
+  const generation = readCurrentDependencyGeneration(installDir);
+  const installedRoot = generation ? join(resolveDependencyGenerationContainer(installDir), generation) : sourceDir;
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   const workspaceEntries = [...workspaces.entries()];
   await Promise.all(['', ...workspaceDirs].map(async (dir) => {
