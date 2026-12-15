@@ -28,9 +28,18 @@ export type CloudWhereChoice = Readonly<{
     selected: boolean;
     label: string;
     mark?: import('react').ReactNode;
+    /** The Agent's Cloud destination name for the destination list and Cloud step. */
+    title: string;
+    /** The cloud row's line in the destination list. */
+    listSubtitle: string;
     controllerName: string | null;
     onSelect: () => void;
     onSelectMachine?: () => void;
+    /** Readiness of the starting Machine, the environment, and who pays: the cloud's own step. */
+    readiness: import('react').ReactNode;
+    environment: import('react').ReactNode | null;
+    payerLabel: string | null;
+    /** Readiness and environment together, for a Where that lists the cloud inline (a remote workspace). */
     content: import('react').ReactNode;
 }>;
 

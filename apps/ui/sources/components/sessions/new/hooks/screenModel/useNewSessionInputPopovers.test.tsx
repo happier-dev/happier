@@ -205,36 +205,68 @@ function createParams(overrides: Partial<HookParams> = {}): HookParams {
 }
 
 describe('useNewSessionInputPopovers', () => {
-    it('mounts the two Where modes without an eager controller probe', async () => {
+    it('lists the cloud as a destination with its own step, and reopens on that step while it is selected', async () => {
         const { useNewSessionInputPopovers } = await import('./useNewSessionInputPopovers');
         const inspect = vi.fn();
         const onSelectCloud = vi.fn();
-        function Controller() {
+        const onLeaveCloud = vi.fn();
+        const selectMachineTarget = vi.fn();
+        function Readiness() {
             React.useEffect(() => { inspect(); }, []);
             return null;
         }
         const cloudWhere = {
-            selected: false, label: 'In the vendor workspace', controllerName: 'MacBook Pro', content: <Controller />,
-            onSelect: onSelectCloud, onSelectMachine: vi.fn(),
+            selected: false, label: 'In Codex Cloud', title: 'Codex Cloud', listSubtitle: 'Runs on Codex’s servers',
+            controllerName: 'MacBook Pro', readiness: <Readiness />, environment: null, payerLabel: null, content: null,
+            onSelect: onSelectCloud, onSelectMachine: onLeaveCloud,
         };
         const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), {
-            initialProps: createParams({ cloudWhere }),
+            initialProps: createParams({ cloudWhere, selectMachineTarget }),
         });
-        expect(inspect).not.toHaveBeenCalled();
         function Picker({ config }: { config: AgentInputContentPopoverConfig }) {
             const render = config.renderContent;
             return <>{typeof render === 'function' ? render({ maxHeight: 420, requestClose: vi.fn() }) : render}</>;
         }
+        const machine = { ...createMachineFixture({ id: 'machine-a' }) } as Machine;
+        const latestList = () => observedMachineContentProps.at(-1)!;
+        hook.getCurrent().machinePopover.onRequestOpen?.();
         const screen = await renderScreen(<Picker config={hook.getCurrent().machinePopover} />);
         try {
-            expect(screen.getTextContent()).toContain('On a Machine');
-            expect(screen.getTextContent()).toContain('In the vendor workspace');
+            // Step 1: the Machines, then the cloud as one more destination; nothing probes yet.
+            expect(latestList().destinations).toEqual([expect.objectContaining({ label: 'Codex Cloud', selected: false })]);
             expect(inspect).not.toHaveBeenCalled();
-            await screen.pressByTestIdAsync('new-session-where-mode:cloud');
+            // Choosing the cloud selects it and opens its step in the same picker.
+            await React.act(async () => latestList().destinations[0].onSelect());
             expect(onSelectCloud).toHaveBeenCalledTimes(1);
-            await hook.rerender(createParams({ cloudWhere: { ...cloudWhere, selected: true } }));
+            await hook.rerender(createParams({ cloudWhere: { ...cloudWhere, selected: true }, selectMachineTarget }));
             await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
+            expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
             expect(inspect).toHaveBeenCalledTimes(1);
+            // Started from opens the Machine list as its own step: choosing there keeps the cloud and comes back.
+            await screen.pressByTestIdAsync('new-session-where-cloud-controller');
+            await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
+            expect(screen.findByTestId('new-session-where-cloud-step')).toBeNull();
+            expect(latestList().destinations).toBeUndefined();
+            await React.act(async () => latestList().onSelectMachine(machine));
+            expect(selectMachineTarget).toHaveBeenCalledTimes(1);
+            expect(onLeaveCloud).not.toHaveBeenCalled();
+            await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
+            expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
+            // Back returns to the destinations; a Machine chosen there runs on it instead of the cloud.
+            await screen.pressByTestIdAsync('new-session-where-cloud-back');
+            await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
+            expect(screen.findByTestId('new-session-where-cloud-step')).toBeNull();
+            expect(latestList().destinations).toEqual([expect.objectContaining({ selected: true })]);
+            await React.act(async () => latestList().onSelectMachine(machine));
+            expect(onLeaveCloud).toHaveBeenCalledTimes(1);
+            expect(selectMachineTarget).toHaveBeenCalledTimes(2);
+            // Reopening while the cloud is selected opens straight on its step.
+            await React.act(async () => {
+                hook.getCurrent().machinePopover.onRequestClose?.();
+                hook.getCurrent().machinePopover.onRequestOpen?.();
+            });
+            await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
+            expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
         } finally {
             await screen.unmount();
             await hook.unmount();
@@ -514,7 +546,8 @@ describe('useNewSessionInputPopovers', () => {
         const onSelectCloud = vi.fn();
         const onSelectMachine = vi.fn();
         const cloudWhere = {
-            selected: false, label: 'In Codex Cloud', controllerName: 'MacBook Pro', content: null,
+            selected: false, label: 'In Codex Cloud', title: 'Codex Cloud', listSubtitle: '', readiness: null,
+            environment: null, payerLabel: null, controllerName: 'MacBook Pro', content: null,
             onSelect: onSelectCloud, onSelectMachine,
         };
         const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), {

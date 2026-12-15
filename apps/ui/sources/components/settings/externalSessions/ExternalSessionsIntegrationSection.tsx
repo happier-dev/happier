@@ -10,6 +10,10 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { resolveHappierFocusRingVisible } from '@happier-dev/plugin-ui/presentation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { usePageNoticeActive } from '@/components/ui/lists/listPresentation';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
@@ -20,6 +24,7 @@ import { restoreFocusToBestTarget } from '@/keyboard/focusReturn';
 import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { formatSessionHookInstallPreview as formatInstallPreview } from './formatSessionHookInstallPreview';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { HappyError } from '@/utils/errors/errors';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -42,6 +47,8 @@ import type {
 
 export type ExternalSessionsSettingsSupplementalRow = Readonly<{
     key: string;
+    /** Drawn before the Machine's monitoring (an account preference); otherwise after it. */
+    leading?: boolean;
     render: () => React.ReactElement;
 }>;
 
@@ -59,6 +66,9 @@ type ExternalSessionsIntegrationVirtualizedRow =
         integration: ExternalSessionsIntegrationDescriptor;
     }>
     | Readonly<{ kind: 'integrations_empty'; key: string; last: boolean }>
+    | Readonly<{ kind: 'unsupported_fold'; key: string }>
+    | Readonly<{ kind: 'sync_group'; key: string }>
+    | Readonly<{ kind: 'integrations_offline'; key: string }>
     | Readonly<{ kind: 'inventory_continuation'; key: string }>
     | Readonly<{ kind: 'privacy'; key: string }>
     | Readonly<{
@@ -157,6 +167,91 @@ function resolveActionOperation(
     }
 }
 
+function isMonitoringToggleAction(action: ExternalSessionsIntegrationAction): boolean {
+    return action === 'review_install' || action === 'enable' || action === 'disable';
+}
+
+/**
+ * One Agent's monitoring on the selected Machine (providers-gaps r1 es-b): the Agent's mark and name, its state, one
+ * switch for the on/off the state allows (turning on first reviews the install), and Uninstall and Check again in its
+ * "…". The actions are the model's `resolveExternalSessionsIntegrationActions`; this row only places them.
+ */
+function IntegrationMonitoringRow(props: Readonly<{
+    integration: ExternalSessionsIntegrationDescriptor;
+    operations: ExternalSessionsIntegrationOperations | null | undefined;
+    pendingKeys: ReadonlySet<string>;
+    disabled: boolean;
+    onAction: (integration: ExternalSessionsIntegrationDescriptor, action: ExternalSessionsIntegrationAction) => void | Promise<void>;
+    /** Set by the enclosing `ItemGroup` on its rows. */
+    showDivider?: boolean;
+}>) {
+    const { integration } = props;
+    const actions = resolveExternalSessionsIntegrationActions(integration, props.operations);
+    const toggle = actions.find(isMonitoringToggleAction);
+    const menu = actions.filter((action) => action === 'uninstall' || action === 'check_again');
+    const pending = actions.some((action) => props.pendingKeys.has(`${integration.key}:${action}`));
+    const title = integration.agentTitle;
+    // The switch's state in a word, then what the Agent is ("On · Claude Code 2.1.3"); other states keep their own words.
+    const stateWord = integration.state === 'installed_enabled' ? t('externalSessions.settingsMonitoringOn')
+        : integration.state === 'installed_disabled' || integration.state === 'not_installed' ? t('externalSessions.settingsMonitoringOff')
+            : resolveStatusTitle(integration.state);
+    const status = integration.detail ? `${stateWord} · ${integration.detail}` : stateWord;
+    const menuActions = React.useMemo(() => menu.map((action) => ({
+        id: action,
+        title: resolveActionTitle(action),
+        icon: action === 'uninstall' ? 'trash' as const : 'arrow-clockwise' as const,
+        destructive: action === 'uninstall',
+        disabled: props.disabled,
+        onPress: () => { void props.onAction(integration, action); },
+    })), [integration, menu.join('|'), props.disabled, props.onAction]);
+    return (
+        <Item
+            testID={`settings-external-sessions-integration-${integration.key}`}
+            {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
+            title={title}
+            subtitle={status}
+            icon={<AgentIcon agentId={integration.agent.localId} size={ICON_SIZE.lg} />}
+            loading={pending}
+            showChevron={false}
+            rightElementOutsidePressable
+            rightElement={(
+                <View style={MONITORING_ROW_CONTROLS}>
+                    {menuActions.length > 0 ? (
+                        <ItemRowActions title={title} actions={menuActions} overflowOnly
+                            overflowTriggerTestID={`settings-external-sessions-integration-${integration.key}-more`} />
+                    ) : null}
+                    {toggle ? (
+                        <Switch
+                            testID={`settings-external-sessions-action-${integration.key}-${toggle}`}
+                            accessibilityLabel={t('externalSessions.settingsMonitoringToggle', { agent: title })}
+                            value={integration.state === 'installed_enabled'}
+                            disabled={props.disabled || pending}
+                            onValueChange={() => { void props.onAction(integration, toggle); }}
+                        />
+                    ) : null}
+                </View>
+            )}
+            {...(toggle ? { onPress: () => { if (!props.disabled && !pending) void props.onAction(integration, toggle); } } : {})}
+        />
+    );
+}
+
+const MONITORING_ROW_CONTROLS = { flexDirection: 'row', alignItems: 'center', columnGap: 8 } as const;
+
+/** The integrations group while its Machine is offline: one quiet line, the group keeps its place. */
+function IntegrationsOfflineGroup() {
+    return (
+        <ItemGroup title={t('externalSessions.settingsIntegrationsGroupTitle')}>
+            <SurfaceStateCard
+                testID="settings-external-sessions-integrations-offline"
+                size="line"
+                kind="unavailable"
+                title={t('externalSessions.settingsIntegrationsMachineOffline')}
+            />
+        </ItemGroup>
+    );
+}
+
 export const ExternalSessionsIntegrationSection = React.memo(function ExternalSessionsIntegrationSection(
     props: Readonly<{
         integrations?: readonly ExternalSessionsIntegrationDescriptor[] | null;
@@ -169,10 +264,16 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
         onRetryInventory?: (() => void | Promise<void>) | null;
         virtualized?: boolean;
         virtualizedHeader?: React.ReactElement | null;
+        /** The selected Machine's name, for "Monitoring on <Machine>" and each source's line. */
+        machineName?: string | null;
+        /** "Keep sessions in sync": its lead rows, then each source's automatic adding, in one section. */
+        syncGroup?: Readonly<{ title: string; description: string; lead: React.ReactNode }>;
         supplementalRows?: readonly ExternalSessionsSettingsSupplementalRow[];
         hasMoreInventory?: boolean;
         loadingMoreInventory?: boolean;
         onLoadMoreInventory?: (() => void | Promise<void>) | null;
+        /** The chosen Machine is offline, so its integrations cannot be read: the section stays and says so. */
+        targetOffline?: boolean;
     }>,
 ) {
     const { theme } = useUnistyles();
@@ -188,6 +289,28 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
             }),
         [props.agent, props.integrations, props.machineId],
     );
+    const monitoringTitle = props.machineName
+        ? t('externalSessions.settingsMonitoringGroupTitle', { machine: props.machineName })
+        : t('externalSessions.settingsIntegrationsGroupTitle');
+    // Agents that cannot report sessions fold into one line with Show (providers-gaps r1 es-b).
+    const [unsupportedShown, setUnsupportedShown] = React.useState(false);
+    const unsupportedCount = integrations?.filter((integration) => integration.state === 'unsupported').length ?? 0;
+    const shownIntegrations = React.useMemo(() => integrations === null || unsupportedShown ? integrations
+        : integrations.filter((integration) => integration.state !== 'unsupported'), [integrations, unsupportedShown]);
+    const unsupportedFold = unsupportedCount > 0 ? (
+        <Item
+            testID="settings-external-sessions-unsupported-fold"
+            mode="info"
+            title={t('externalSessions.settingsUnsupportedFold', { count: unsupportedCount })}
+            showChevron={false}
+            rightElementOutsidePressable
+            rightElement={(
+                <TextLinkButton testID="settings-external-sessions-unsupported-toggle"
+                    label={unsupportedShown ? t('externalSessions.settingsUnsupportedHide') : t('externalSessions.settingsUnsupportedShow')}
+                    onPress={() => setUnsupportedShown((shown) => !shown)} />
+            )}
+        />
+    ) : null;
     const autoLinkSources = React.useMemo(
         () => props.autoLinkSources == null
             ? null
@@ -250,19 +373,6 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
         if (pendingFocusReturnRef.current?.pendingKey === pendingKey) {
             pendingFocusReturnRef.current = null;
         }
-    }, []);
-    const getReplacementActionRef = React.useCallback((
-        integration: ExternalSessionsIntegrationDescriptor,
-        actions: readonly ExternalSessionsIntegrationAction[],
-        action: ExternalSessionsIntegrationAction,
-    ) => {
-        const pendingFocusReturn = pendingFocusReturnRef.current;
-        return pendingFocusReturn?.kind === 'integration'
-            && pendingFocusReturn.agentIdentity === integrationAgentIdentity(integration)
-            && !actions.includes(pendingFocusReturn.action)
-            && actions[0] === action
-            ? replacementActionRef
-            : undefined;
     }, []);
 
     const runAction = React.useCallback(async (
@@ -400,7 +510,10 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
 
             // A refresh can leave Check Again (or a stale action) in place. It is still the
             // current control, so moving focus would take it away from the user.
-            if (actions.includes(pendingFocusReturn.action)) {
+            // The row's switch is one control for Review and Install, Enable and Disable: while the row still offers one of
+            // them, the switch the person pressed is still there and keeps focus.
+            if (actions.includes(pendingFocusReturn.action)
+                || (isMonitoringToggleAction(pendingFocusReturn.action) && actions.some(isMonitoringToggleAction))) {
                 pendingFocusReturnRef.current = null;
                 return;
             }
@@ -467,6 +580,11 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
     const virtualizedRows = React.useMemo<readonly ExternalSessionsIntegrationVirtualizedRow[]>(() => {
         if (!props.virtualized) return [];
         const rows: ExternalSessionsIntegrationVirtualizedRow[] = [];
+        const supplementalRow = (row: ExternalSessionsSettingsSupplementalRow) => ({
+            kind: 'supplemental' as const, key: `supplemental:${row.key}`, render: row.render });
+        rows.push(...(props.supplementalRows ?? []).filter((row) => row.leading).map(supplementalRow));
+        if (props.syncGroup) rows.push({ kind: 'sync_group', key: 'sync-group' });
+        if (integrations === null && props.targetOffline) rows.push({ kind: 'integrations_offline', key: 'integrations-offline' });
         if (integrations !== null) {
             const hasInventoryContinuation = props.hasMoreInventory || props.loadingMoreInventory;
             if (integrations.length === 0 && inventoryComplete) {
@@ -477,16 +595,18 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
                 });
             } else {
                 const chunkSize = 4;
-                for (let offset = 0; offset < integrations.length; offset += chunkSize) {
-                    const chunk = integrations.slice(offset, offset + chunkSize);
+                const shown = shownIntegrations ?? [];
+                for (let offset = 0; offset < shown.length; offset += chunkSize) {
+                    const chunk = shown.slice(offset, offset + chunkSize);
                     rows.push({
                         kind: 'integration_chunk',
                         key: `integration:${offset}:${chunk[0]!.key}`,
                         integrations: chunk,
                         first: offset === 0,
-                        last: offset + chunkSize >= integrations.length && !hasInventoryContinuation,
+                        last: offset + chunkSize >= shown.length && !hasInventoryContinuation && unsupportedCount === 0,
                     });
                 }
+                if (unsupportedCount > 0) rows.push({ kind: 'unsupported_fold', key: 'unsupported-fold' });
             }
             if (hasInventoryContinuation) {
                 rows.push({
@@ -505,7 +625,7 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
             )));
         }
         const autoLinkChunkSize = 4;
-        for (let offset = 0; offset < (autoLinkSources?.length ?? 0); offset += autoLinkChunkSize) {
+        for (let offset = 0; !props.syncGroup && offset < (autoLinkSources?.length ?? 0); offset += autoLinkChunkSize) {
             const sources = autoLinkSources!.slice(offset, offset + autoLinkChunkSize);
             rows.push({
                 kind: 'auto_link_chunk',
@@ -515,22 +635,22 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
                 last: offset + autoLinkChunkSize >= autoLinkSources!.length,
             });
         }
-        if (showMachinePrivacy) {
+        if (showMachinePrivacy && !props.syncGroup) {
             rows.push({ kind: 'privacy', key: 'privacy' });
         }
-        rows.push(...(props.supplementalRows ?? []).map((row) => ({
-            kind: 'supplemental' as const,
-            key: `supplemental:${row.key}`,
-            render: row.render,
-        })));
+        rows.push(...(props.supplementalRows ?? []).filter((row) => !row.leading).map(supplementalRow));
         return rows;
     }, [
         autoLinkSources,
         integrations,
+        shownIntegrations,
+        unsupportedCount,
+        props.syncGroup,
         inventoryComplete,
         props.hasMoreInventory,
         props.loadingMoreInventory,
         props.supplementalRows,
+        props.targetOffline,
         props.virtualized,
         showMachinePrivacy,
     ]);
@@ -554,10 +674,59 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
         }
     }, [requestMoreInventory]);
 
+    const renderAutoLinkSource = (source: ExternalSessionsAutoLinkSourceDescriptor) => {
+        const sourceKey = autoLinkSourceKey(source);
+        const pending = pendingKeys.has(`${sourceKey}:auto_link`);
+        const title = t('externalSessions.settingsAgentAutoLinkTitle', {
+            agent: props.agentTitle ?? source.agentTitle,
+        });
+        return (
+            <Item
+                key={sourceKey}
+                testID="settings-external-sessions-auto-link-source"
+                title={title}
+                subtitle={source.sourceDisplayLabel && props.machineName
+                    ? t('externalSessions.settingsAutoLinkSourceOn', { source: source.sourceDisplayLabel, machine: props.machineName })
+                    : source.sourceDisplayLabel ?? t('externalSessions.settingsAutoLinkSubtitle')}
+                loading={pending}
+                disabled={!source.canChange || pending}
+                rightElement={(
+                    <Switch
+                        testID="settings-external-sessions-auto-link-toggle"
+                        accessibilityLabel={title}
+                        accessibilityHint={t('externalSessions.settingsAutoLinkHint')}
+                        value={source.enabled}
+                        disabled={!source.canChange || pending}
+                        onValueChange={(enabled) => {
+                            void runAutoLinkChange(source, enabled);
+                        }}
+                    />
+                )}
+                rightElementOutsidePressable
+                showChevron={false}
+                onPress={() => {
+                    void runAutoLinkChange(source, !source.enabled);
+                }}
+            />
+        );
+    };
     const renderVirtualizedRow = React.useCallback(({
         item,
     }: Readonly<{ item: ExternalSessionsIntegrationVirtualizedRow }>) => {
         if (item.kind === 'supplemental') return item.render();
+        if (item.kind === 'integrations_offline') return <IntegrationsOfflineGroup />;
+        if (item.kind === 'sync_group' && props.syncGroup) {
+            // The account preference and each source's automatic adding are one section (providers-gaps r1 es-b).
+            return (
+                <ItemGroup title={props.syncGroup.title} description={props.syncGroup.description}>
+                    {props.syncGroup.lead}
+                    {(autoLinkSources ?? []).map(renderAutoLinkSource)}
+                </ItemGroup>
+            );
+        }
+        if (item.kind === 'unsupported_fold') {
+            return <ItemGroup virtualizedSegment={{ first: false, last: true }}>{unsupportedFold}</ItemGroup>;
+        }
         if (item.kind === 'integrations_empty') {
             return (
                 <ItemGroup
@@ -633,91 +802,33 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
                     description={item.last ? t('externalSessions.settingsAutoLinkGroupFooter') : undefined}
                     virtualizedSegment={{ first: item.first, last: item.last }}
                 >
-                    {item.sources.map((source) => {
-                        const sourceKey = autoLinkSourceKey(source);
-                        const pending = pendingKeys.has(`${sourceKey}:auto_link`);
-                        const title = t('externalSessions.settingsAgentAutoLinkTitle', {
-                            agent: props.agentTitle ?? source.agentTitle,
-                        });
-                        return (
-                            <Item
-                                key={sourceKey}
-                                testID="settings-external-sessions-auto-link-source"
-                                title={title}
-                                subtitle={source.sourceDisplayLabel
-                                    ? `${source.sourceDisplayLabel} · ${t('externalSessions.settingsAutoLinkSubtitle')}`
-                                    : t('externalSessions.settingsAutoLinkSubtitle')}
-                                loading={pending}
-                                disabled={!source.canChange || pending}
-                                rightElement={(
-                                    <Switch
-                                        testID="settings-external-sessions-auto-link-toggle"
-                                        accessibilityLabel={title}
-                                        accessibilityHint={t('externalSessions.settingsAutoLinkHint')}
-                                        value={source.enabled}
-                                        disabled={!source.canChange || pending}
-                                        onValueChange={(enabled) => {
-                                            void runAutoLinkChange(source, enabled);
-                                        }}
-                                    />
-                                )}
-                                rightElementOutsidePressable
-                                showChevron={false}
-                                onPress={() => {
-                                    void runAutoLinkChange(source, !source.enabled);
-                                }}
-                            />
-                        );
-                    })}
+                    {item.sources.map(renderAutoLinkSource)}
                 </ItemGroup>
             );
         }
 
         return (
             <ItemGroup
-                title={item.first ? t('externalSessions.settingsIntegrationsGroupTitle') : undefined}
-                description={item.last ? t('externalSessions.settingsIntegrationsFooter') : undefined}
+                title={item.first ? monitoringTitle : undefined}
+                description={item.first && props.machineName ? t('externalSessions.settingsMonitoringGroupDescription')
+                    : item.last && !props.machineName ? t('externalSessions.settingsIntegrationsFooter') : undefined}
                 virtualizedSegment={{ first: item.first, last: item.last }}
             >
-                {item.integrations.flatMap((integration) => {
-                    const actions = resolveExternalSessionsIntegrationActions(integration, operations);
-                    return [(
-                        <Item
-                            key={`${integration.key}:status`}
-                            testID={`settings-external-sessions-integration-${integration.key}`}
-                            mode="info"
-                            title={`${integration.agentTitle} · ${t('externalSessions.settingsIntegrationTitle')}`}
-                            subtitle={integration.detail
-                                ? `${resolveStatusTitle(integration.state)} · ${integration.detail}`
-                                : resolveStatusTitle(integration.state)}
-                            showChevron={false}
-                        />
-                    ), ...actions.map((action) => {
-                        const actionPending = pendingKeys.has(`${integration.key}:${action}`);
-                        return (
-                        <Item
-                            key={`${integration.key}:${action}`}
-                            testID={`settings-external-sessions-action-${integration.key}-${action}`}
-                            subtitleTestID={`settings-external-sessions-action-row-${action}`}
-                            title={resolveActionTitle(action)}
-                            accessibilityLabel={`${integration.agentTitle}, ${resolveActionTitle(action)}`}
-                            loading={actionPending}
-                            disabled={inventoryActionsDisabled || pendingKeysRef.current.has(integration.key)}
-                            destructive={action === 'uninstall'}
-                            showChevron={false}
-                            pressableRef={getReplacementActionRef(integration, actions, action)}
-                            onPress={() => {
-                                void runAction(integration, action);
-                            }}
-                        />
-                        );
-                    })];
-                })}
+                {item.integrations.map((integration) => (
+                    <IntegrationMonitoringRow key={integration.key} integration={integration} operations={operations}
+                        pendingKeys={pendingKeys} disabled={inventoryActionsDisabled || pendingKeysRef.current.has(integration.key)}
+                        onAction={runAction} />
+                ))}
             </ItemGroup>
         );
     }, [
         operations,
-        getReplacementActionRef,
+        unsupportedFold,
+        renderAutoLinkSource,
+        monitoringTitle,
+        autoLinkSources,
+        props.syncGroup,
+        props.machineName,
         inventoryActionsDisabled,
         pendingKeys,
         props.agentTitle,
@@ -848,7 +959,7 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
                         </ItemGroup>
                     </View>
                 ) : null}
-            {integrations === null ? null : (
+            {integrations === null ? (props.targetOffline ? <IntegrationsOfflineGroup /> : null) : (
                 <ItemGroup
                     title={t('externalSessions.settingsIntegrationsGroupTitle')}
                     description={t('externalSessions.settingsIntegrationsFooter')}
@@ -861,50 +972,12 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
                             subtitle={t('externalSessions.settingsIntegrationsUnavailableSubtitle')}
                             showChevron={false}
                         />
-                    ) : integrations.map((integration) => {
-                        const actions = resolveExternalSessionsIntegrationActions(
-                            integration,
-                            operations,
-                        );
-                        return (
-                            <React.Fragment key={integration.key}>
-                                <Item
-                                    testID={`settings-external-sessions-integration-${integration.key}`}
-                                    mode="info"
-                                    title={`${integration.agentTitle} · ${t('externalSessions.settingsIntegrationTitle')}`}
-                                    subtitle={integration.detail
-                                        ? `${resolveStatusTitle(integration.state)} · ${integration.detail}`
-                                        : resolveStatusTitle(integration.state)}
-                                            showChevron={false}
-                                />
-                                {actions.map((resolvedAction) => {
-                                    const action = resolvedAction;
-                                    const actionPending = pendingKeys.has(`${integration.key}:${action}`);
-                                    return (
-                                        <Item
-                                            key={action}
-                                            testID={`settings-external-sessions-action-${integration.key}-${action}`}
-                                            subtitleTestID={`settings-external-sessions-action-row-${action}`}
-                                            title={resolveActionTitle(action)}
-                                            accessibilityLabel={`${integration.agentTitle}, ${resolveActionTitle(action)}`}
-                                            loading={actionPending}
-                                            disabled={inventoryActionsDisabled || pendingKeysRef.current.has(integration.key)}
-                                            destructive={action === 'uninstall'}
-                                            showChevron={false}
-                                            pressableRef={getReplacementActionRef(
-                                                integration,
-                                                actions,
-                                                action,
-                                            )}
-                                            onPress={() => {
-                                                void runAction(integration, action);
-                                            }}
-                                        />
-                                    );
-                                })}
-                            </React.Fragment>
-                        );
-                    })}
+                    ) : (shownIntegrations ?? []).map((integration) => (
+                        <IntegrationMonitoringRow key={integration.key} integration={integration} operations={operations}
+                            pendingKeys={pendingKeys} disabled={inventoryActionsDisabled || pendingKeysRef.current.has(integration.key)}
+                            onAction={runAction} />
+                    ))}
+                    {unsupportedFold}
                     {props.hasMoreInventory || props.loadingMoreInventory ? (
                         <Item
                             testID="settings-external-sessions-inventory-continuation"
@@ -944,47 +1017,11 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
                     title={t('externalSessions.settingsAutoLinkGroupTitle')}
                     description={t('externalSessions.settingsAutoLinkGroupFooter')}
                 >
-                    {autoLinkSources.map((source) => {
-                        const sourceKey = autoLinkSourceKey(source);
-                        const pendingKey = `${sourceKey}:auto_link`;
-                        const pending = pendingKeys.has(pendingKey);
-                        const title = t('externalSessions.settingsAgentAutoLinkTitle', {
-                            agent: props.agentTitle ?? source.agentTitle,
-                        });
-                        return (
-                            <Item
-                                key={sourceKey}
-                                testID="settings-external-sessions-auto-link-source"
-                                title={title}
-                                subtitle={source.sourceDisplayLabel
-                                    ? `${source.sourceDisplayLabel} · ${t('externalSessions.settingsAutoLinkSubtitle')}`
-                                    : t('externalSessions.settingsAutoLinkSubtitle')}
-                                loading={pending}
-                                disabled={!source.canChange || pending}
-                                rightElement={(
-                                    <Switch
-                                        testID="settings-external-sessions-auto-link-toggle"
-                                        accessibilityLabel={title}
-                                        accessibilityHint={t('externalSessions.settingsAutoLinkHint')}
-                                        value={source.enabled}
-                                        disabled={!source.canChange || pending}
-                                        onValueChange={(enabled) => {
-                                            void runAutoLinkChange(source, enabled);
-                                        }}
-                                    />
-                                )}
-                                rightElementOutsidePressable
-                                showChevron={false}
-                                onPress={() => {
-                                    void runAutoLinkChange(source, !source.enabled);
-                                }}
-                            />
-                        );
-                    })}
+                    {autoLinkSources.map(renderAutoLinkSource)}
                 </ItemGroup>
             ) : null}
 
-            {showMachinePrivacy ? <ItemGroup title={t('externalSessions.settingsPrivacyGroupTitle')}>
+            {showMachinePrivacy && !props.syncGroup ? <ItemGroup title={t('externalSessions.settingsPrivacyGroupTitle')}>
                 <Item
                     testID="settings-external-sessions-integration-privacy"
                     mode="info"

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { findIntegrationAction, listIntegrationActions } from './externalSessionsIntegrationTestControls';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -253,14 +254,14 @@ describe('ExternalSessionsIntegrationSection', () => {
             .filter((row) => row.props.testID === 'settings-external-sessions-auto-link-source')
             .map((row) => row.props.subtitle))
             .toEqual([
-                'Selected source · externalSessions.settingsAutoLinkSubtitle',
-                'Other Agent source · externalSessions.settingsAutoLinkSubtitle',
+                'Selected source',
+                'Other Agent source',
             ]);
         expect(detail.findAllByType(Item)
             .filter((row) => row.props.testID === 'settings-external-sessions-auto-link-source')
             .map((row) => row.props.subtitle))
             .toEqual([
-                'Selected source · externalSessions.settingsAutoLinkSubtitle',
+                'Selected source',
             ]);
     });
 
@@ -288,7 +289,7 @@ describe('ExternalSessionsIntegrationSection', () => {
             'Approve this Agent hook configuration, then check again. externalSessions.settingsIntegrationRemediationRetry',
         );
         expect(findItem(screen,'settings-external-sessions-integration-detailed')?.props.title)
-            .toBe('Acme Reviewer · externalSessions.settingsIntegrationTitle');
+            .toBe('Acme Reviewer');
         expect(screen.findAllByProps({
             testID: 'settings-external-sessions-trust-detailed',
         })).toHaveLength(0);
@@ -324,11 +325,8 @@ describe('ExternalSessionsIntegrationSection', () => {
             />,
         );
 
-        const actions = screen.findAllByType(Item)
-            .map((item) => String(item.props.subtitleTestID ?? ''))
-            .filter((testID) => testID.startsWith('settings-external-sessions-action-row-'))
-            .map((testID) => testID.replace('settings-external-sessions-action-row-', ''));
-        expect(actions).toEqual(expectedActions);
+        // The switch carries the on/off the state allows; the rest are the row's "…" entries.
+        expect(listIntegrationActions(screen, 'row')).toEqual(expectedActions);
     });
 
     it('offers Review and Install for passive not-installed truth without a preview', async () => {
@@ -359,9 +357,7 @@ describe('ExternalSessionsIntegrationSection', () => {
             />,
         );
 
-        expect(screen.findByTestId(
-            'settings-external-sessions-action-passive-not-installed-review_install',
-        )).toBeTruthy();
+        expect(findIntegrationAction(screen, 'passive-not-installed', 'review_install')).toBeTruthy();
     });
 
     it('is passive on mount and reconnect, then reviews install and rejects duplicate presses', async () => {
@@ -413,11 +409,11 @@ describe('ExternalSessionsIntegrationSection', () => {
         expect(operations.reviewAndInstall).not.toHaveBeenCalled();
         expect(operations.checkAgain).not.toHaveBeenCalled();
 
-        const installAction = screen.findByTestId('settings-external-sessions-action-install-review_install');
+        const installAction = findIntegrationAction(screen, 'install', 'review_install');
         expect(installAction).not.toBeNull();
         await act(async () => {
-            const first = installAction!.props.onPress();
-            const duplicate = installAction!.props.onPress();
+            const first = installAction!.press();
+            const duplicate = installAction!.press();
             await Promise.resolve();
             expect(operations.reviewAndInstall).toHaveBeenCalledTimes(1);
             deferred.resolve();
@@ -461,9 +457,7 @@ describe('ExternalSessionsIntegrationSection', () => {
             />,
         );
 
-        await screen.pressByTestIdAsync(
-            'settings-external-sessions-action-install-review_install',
-        );
+        await act(async () => { await findIntegrationAction(screen, 'install', 'review_install')!.press(); });
         await screen.update(
             <ExternalSessionsIntegrationSection
                 integrations={[integration('install', 'not_installed', {
@@ -475,12 +469,8 @@ describe('ExternalSessionsIntegrationSection', () => {
             />,
         );
 
-        expect(screen.findByTestId(
-            'settings-external-sessions-action-install-review_install',
-        )).toBeTruthy();
-        expect(screen.findByTestId(
-            'settings-external-sessions-action-install-check_again',
-        )).toBeNull();
+        expect(findIntegrationAction(screen, 'install', 'review_install')).toBeTruthy();
+        expect(findIntegrationAction(screen, 'install', 'check_again')).toBeNull();
     });
 
     it('keeps installation and source-policy controls distinct and supports a source with no hook contribution', async () => {
@@ -709,12 +699,8 @@ describe('ExternalSessionsIntegrationSection', () => {
 
         const status = findItem(screen,'settings-external-sessions-inventory-status');
         expect(status?.props.subtitle).not.toContain('installation_record_read_failed');
-        expect(findItem(screen,
-            'settings-external-sessions-action-stale-disable',
-        )).toBeTruthy();
-        expect(findItem(screen,
-            'settings-external-sessions-action-stale-uninstall',
-        )).toBeTruthy();
+        expect(findIntegrationAction(screen, 'stale', 'disable')).toBeTruthy();
+        expect(findIntegrationAction(screen, 'stale', 'uninstall')).toBeTruthy();
 
         await screen.pressByTestIdAsync('settings-external-sessions-inventory-status');
         expect(retryInventory).toHaveBeenCalledOnce();
@@ -746,12 +732,10 @@ describe('ExternalSessionsIntegrationSection', () => {
             />,
         );
 
-        const disableAction = screen.findByTestId(
-            'settings-external-sessions-action-installation-1-disable',
-        );
+        const disableAction = findIntegrationAction(screen, 'installation-1', 'disable');
         expect(disableAction).toBeTruthy();
         await act(async () => {
-            await disableAction!.props.onPress();
+            await disableAction!.press();
         });
 
         // Nothing has changed yet, so there is nothing to announce.
@@ -806,9 +790,7 @@ describe('ExternalSessionsIntegrationSection', () => {
         );
 
         await act(async () => {
-            await screen.findByTestId(
-                'settings-external-sessions-action-installation-1-check_again',
-            )!.props.onPress();
+            await findIntegrationAction(screen, 'installation-1', 'check_again')!.press();
         });
         await act(async () => {
             await screen.update(
@@ -854,14 +836,13 @@ describe('ExternalSessionsIntegrationSection', () => {
             />
         );
         const screen = await renderSettingsView(render('partial'));
-        const actionTestID = 'settings-external-sessions-action-stale-disable';
-        expect(findItem(screen,actionTestID)?.props.disabled).toBe(false);
+        expect(findIntegrationAction(screen, 'stale', 'disable')?.disabled).toBe(false);
 
         await screen.update(render('loading'));
 
-        expect(findItem(screen,actionTestID)).toBeTruthy();
-        expect(findItem(screen,actionTestID)?.props.disabled).toBe(true);
-        await screen.pressByTestIdAsync(actionTestID);
+        expect(findIntegrationAction(screen, 'stale', 'disable')).toBeTruthy();
+        expect(findIntegrationAction(screen, 'stale', 'disable')?.disabled).toBe(true);
+        await act(async () => { await findIntegrationAction(screen, 'stale', 'disable')!.press(); });
         expect(operations.disable).not.toHaveBeenCalled();
     });
 });

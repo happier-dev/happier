@@ -96,5 +96,5 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
 
 const styles = StyleSheet.create(theme => ({
     copy: { color: theme.colors.text.secondary },
-    section: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8, gap: theme.space.s8 },
+    section: { gap: theme.space.s8, alignItems: 'flex-start' },
 }));

@@ -98,6 +98,11 @@ describe('external hook Actions from the rendered integration controls', () => {
             expect(rpc.statusSignals.every(signal => signal?.aborted === true)).toBe(true);
         } finally { standardCleanup(); await account.dispose(); }
     });
+    function findMenuEntry(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
+        const menu = screen.findAll(node => Array.isArray(node.props.actions) && typeof node.props.overflowTriggerTestID === 'string')[0];
+        return (menu?.props.actions as readonly Readonly<{ id: string; onPress: () => unknown }>[] | undefined)
+            ?.find(entry => entry.id === id)?.onPress;
+    }
     it('retires an install intent when its selected Machine changes during confirmation', async () => {
         const account = await createSecretSettingsTestHarness();
         nativeReview.hold = true;
@@ -114,7 +119,7 @@ describe('external hook Actions from the rendered integration controls', () => {
                 && node.props.testID.endsWith('-review_install'))[0];
             await vi.waitFor(() => expect(findInstall()).toBeDefined());
             let installing: Promise<void> | undefined;
-            act(() => { installing = findInstall()!.props.onPress(); });
+            act(() => { installing = findInstall()!.props.onValueChange(true); });
             await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
             await screen.update(<Screen machineId="machine-two" />);
             nativeReview.answer?.(true);
@@ -136,11 +141,14 @@ describe('external hook Actions from the rendered integration controls', () => {
         }
         try {
             const screen = await renderScreen(<Screen />);
+            // The switch carries Review and Install; Uninstall is an entry in the row's "…".
+            const findControl = (suffix: string) => suffix === '-uninstall'
+                ? findMenuEntry(screen, 'uninstall')
+                : screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(suffix)
+                    && typeof node.props.onValueChange === 'function')[0]?.props.onValueChange;
             const click = async (suffix: string) => {
-                await vi.waitFor(() => expect(screen.findAll(node => typeof node.props.testID === 'string'
-                    && node.props.testID.endsWith(suffix)).length).toBeGreaterThan(0));
-                const button = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(suffix))[0]!;
-                await act(async () => { await button.props.onPress(); });
+                await vi.waitFor(() => expect(findControl(suffix)).toBeDefined());
+                await act(async () => { await findControl(suffix)!(true); });
             };
             await click('-review_install');
             expect(rpc.installed).toBe(false);
@@ -198,10 +206,9 @@ describe('external hook Actions from the rendered integration controls', () => {
         }
         try {
             const screen = await renderScreen(<Screen />);
-            const findUninstall = () => screen.findAll(node => typeof node.props.testID === 'string'
-                && node.props.testID.endsWith('-uninstall'))[0];
+            const findUninstall = () => findMenuEntry(screen, 'uninstall');
             await vi.waitFor(() => expect(findUninstall()).toBeDefined());
-            await act(async () => { await findUninstall()!.props.onPress(); });
+            await act(async () => { await findUninstall()!(); });
 
             expect(findUninstall()).toBeDefined();
             expect(rpc.writes).toBe(0);

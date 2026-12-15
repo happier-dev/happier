@@ -3,14 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 
-function flattenPressableStyle(style: unknown): Record<string, unknown> {
-    const resolved = typeof style === 'function'
-        ? style({ pressed: false })
-        : style;
-    const entries = Array.isArray(resolved) ? resolved.flat(Infinity) : [resolved];
-    return Object.assign({}, ...entries.filter((entry): entry is object => Boolean(entry)));
-}
-
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
@@ -37,209 +29,80 @@ const target = {
     serverId: 'server-1',
 } as const;
 
-describe('ExternalSessionTakeoverDialog accessibility', () => {
+describe('External session takeover sheet', () => {
     beforeEach(() => {
-        // These accessibility cases assert the 44px touch floor. A precise
-        // desktop pointer has a separate, intentionally smaller canonical floor.
         vi.stubGlobal('navigator', { maxTouchPoints: 1 });
     });
     afterEach(() => vi.unstubAllGlobals());
 
-    it('names every takeover choice and cancel action as a button', async () => {
+    async function renderSheet(props: Partial<React.ComponentProps<typeof import('./showExternalSessionTakeoverDialog').ExternalSessionTakeoverDialog>>) {
         const onResolve = vi.fn();
         const { ExternalSessionTakeoverDialog } = await import('./showExternalSessionTakeoverDialog');
         const screen = await renderScreen(
-            <ExternalSessionTakeoverDialog
-                canTakeOverDirect
-                canTakeOverPersist
-                target={target}
-                onResolve={onResolve}
-                onClose={() => {}}
-            />,
+            <ExternalSessionTakeoverDialog canTakeOverDirect canTakeOverPersist target={target}
+                onResolve={onResolve} onClose={() => {}} {...props} />,
         );
+        return { screen, onResolve };
+    }
 
-        expect(screen.findByTestId('direct-session-takeover-dialog-direct')?.props).toMatchObject({
-            role: 'button',
-            accessibilityLabel: 'chatFooter.directTakeoverDialogDirectTitle',
-            accessibilityHint: 'chatFooter.directTakeoverDialogDirectBody',
-        });
-        expect(screen.findByTestId('direct-session-takeover-dialog-persist')?.props).toMatchObject({
-            role: 'button',
-            accessibilityLabel: 'chatFooter.directTakeoverDialogPersistTitle',
-            accessibilityHint: 'chatFooter.directTakeoverDialogPersistBody',
-        });
-        expect(screen.findByTestId('direct-session-takeover-dialog-target-path')?.props).toMatchObject({
-            children: '/Users/tester/selected-workspace',
-            accessibilityLabel: '/Users/tester/selected-workspace',
-        });
-        expect(screen.findByTestId('direct-session-takeover-dialog-cancel')?.props).toMatchObject({
-            role: 'button',
-            accessibilityLabel: 'common.cancel',
-        });
-
-        screen.pressByTestId('direct-session-takeover-dialog-direct');
-        screen.pressByTestId('direct-session-takeover-dialog-persist');
-        screen.pressByTestId('direct-session-takeover-dialog-cancel');
+    it('offers the session\'s choices as one radio list and confirms the selected one in the chosen folder', async () => {
+        const { screen, onResolve } = await renderSheet({});
+        expect(screen.findByTestId('direct-session-takeover-dialog-choice:direct')).not.toBeNull();
+        expect(screen.findByTestId('direct-session-takeover-dialog-choice:persisted')).not.toBeNull();
+        // Import only is listed only when the session offers it.
+        expect(screen.findByTestId('direct-session-takeover-dialog-choice:import')).toBeNull();
+        // The selected choice says what it means; the folder is the one the session continues in.
+        expect(screen.findByTestId('direct-session-takeover-dialog-facts')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverFactHistoryStaysWithAgent');
+        expect(screen.getTextContent()).toContain('/Users/tester/selected-workspace');
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:persisted');
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverFactOriginalUntouched');
+        expect(screen.getTextContent()).not.toContain('chatFooter.takeoverFactHistoryStaysWithAgent');
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-cancel');
         expect(onResolve.mock.calls).toEqual([
-            [{ action: 'direct', targetDirectory: '/Users/tester/selected-workspace' }],
             [{ action: 'persisted', targetDirectory: '/Users/tester/selected-workspace' }],
             [{ action: null }],
         ]);
     });
 
+    it('imports only without a folder when the session offers it', async () => {
+        const { screen, onResolve } = await renderSheet({ canImportOnly: true });
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:import');
+        expect(screen.findByTestId('direct-session-takeover-dialog-target')).toBeNull();
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverFactNoAgentStarts');
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).toHaveBeenCalledWith({ action: 'import' });
+    });
+
     it('preserves a selected absolute POSIX target directory byte-for-byte', async () => {
-        const onResolve = vi.fn();
-        const { ExternalSessionTakeoverDialog } = await import('./showExternalSessionTakeoverDialog');
-        const screen = await renderScreen(
-            <ExternalSessionTakeoverDialog
-                canTakeOverDirect
-                canTakeOverPersist={false}
-                target={{ ...target, initialDirectory: '/work/repo ' }}
-                onResolve={onResolve}
-                onClose={() => {}}
-            />,
-        );
-
-        expect(screen.findByTestId('direct-session-takeover-dialog-target-path')?.props).toMatchObject({
-            children: '/work/repo ',
-            accessibilityLabel: '/work/repo ',
-        });
-        screen.pressByTestId('direct-session-takeover-dialog-direct');
-        expect(onResolve).toHaveBeenCalledWith({
-            action: 'direct',
-            targetDirectory: '/work/repo ',
-        });
+        const { screen, onResolve } = await renderSheet({ canTakeOverPersist: false, target: { ...target, initialDirectory: '/work/repo ' } });
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).toHaveBeenCalledWith({ action: 'direct', targetDirectory: '/work/repo ' });
     });
 
-    it('does not trim a leading-space target into an actionable absolute path', async () => {
-        const onResolve = vi.fn();
-        const { ExternalSessionTakeoverDialog } = await import('./showExternalSessionTakeoverDialog');
-        const screen = await renderScreen(
-            <ExternalSessionTakeoverDialog
-                canTakeOverDirect
-                canTakeOverPersist
-                target={{ ...target, initialDirectory: ' /work/repo' }}
-                onResolve={onResolve}
-                onClose={() => {}}
-            />,
-        );
-
-        for (const testID of [
-            'direct-session-takeover-dialog-direct',
-            'direct-session-takeover-dialog-persist',
-        ]) {
-            expect(screen.findByTestId(testID)?.props).toMatchObject({
-                disabled: true,
-                accessibilityState: { disabled: true },
-            });
-        }
-        expect(screen.findByTestId('direct-session-takeover-dialog-target-path')?.props).toMatchObject({
-            children: ' /work/repo',
-            accessibilityLabel: ' /work/repo',
-        });
-        screen.pressByTestId('direct-session-takeover-dialog-direct');
-        screen.pressByTestId('direct-session-takeover-dialog-persist');
-        expect(onResolve).not.toHaveBeenCalled();
-    });
-
-    it('disables both launch choices until a local absolute target is selected', async () => {
-        const onResolve = vi.fn();
-        const { ExternalSessionTakeoverDialog } = await import('./showExternalSessionTakeoverDialog');
-        const screen = await renderScreen(
-            <ExternalSessionTakeoverDialog
-                canTakeOverDirect
-                canTakeOverPersist
-                target={{ ...target, initialDirectory: 'relative/workspace' }}
-                onResolve={onResolve}
-                onClose={() => {}}
-            />,
-        );
-
-        for (const testID of [
-            'direct-session-takeover-dialog-direct',
-            'direct-session-takeover-dialog-persist',
-        ]) {
-            expect(screen.findByTestId(testID)?.props).toMatchObject({
-                disabled: true,
-                accessibilityState: { disabled: true },
-            });
-        }
-        expect(screen.findByTestId('direct-session-takeover-dialog-target-path')?.props).toMatchObject({
-            children: 'relative/workspace',
-            accessibilityLabel: 'relative/workspace',
-        });
-        screen.pressByTestId('direct-session-takeover-dialog-direct');
-        screen.pressByTestId('direct-session-takeover-dialog-persist');
-        expect(onResolve).not.toHaveBeenCalled();
-    });
-
-    it('draws every visible dialog action at its content, never at a minimum target height', async () => {
-        const { ExternalSessionTakeoverDialog } = await import('./showExternalSessionTakeoverDialog');
-        const screen = await renderScreen(
-            <ExternalSessionTakeoverDialog
-                canTakeOverDirect
-                canTakeOverPersist
-                runningProcessPid={12_345}
-                onResolve={() => {}}
-                onClose={() => {}}
-            />,
-        );
-
-        for (const testID of [
-            'direct-session-takeover-dialog-direct',
-            'direct-session-takeover-dialog-persist',
-            'direct-session-takeover-dialog-recheck',
-            'direct-session-takeover-dialog-cancel',
-        ]) {
-            const action = screen.findByTestId(testID);
-            expect(flattenPressableStyle(action?.props.style).minHeight).toBeUndefined();
+    it('holds the primary until a local absolute target is chosen, without trimming a leading space into one', async () => {
+        for (const initialDirectory of [' /work/repo', 'relative/workspace']) {
+            const { screen, onResolve } = await renderSheet({ target: { ...target, initialDirectory } });
+            expect(screen.getTextContent()).toContain(initialDirectory);
+            await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+            expect(onResolve).not.toHaveBeenCalled();
         }
     });
 
     it('never offers a destructive stop control', async () => {
-        const { ExternalSessionTakeoverDialog } = await import('./showExternalSessionTakeoverDialog');
-        const screen = await renderScreen(
-            <ExternalSessionTakeoverDialog
-                canTakeOverDirect
-                canTakeOverPersist={false}
-                onResolve={() => {}}
-                onClose={() => {}}
-            />,
-        );
-
+        const { screen } = await renderSheet({ canTakeOverPersist: false });
         expect(screen.findByTestId('direct-session-takeover-dialog-force-stop')).toBeNull();
         expect(screen.getTextContent()).not.toContain('chatFooter.directTakeoverDialogForceStopTitle');
-        expect(screen.getTextContent()).not.toContain('chatFooter.directTakeoverDialogForceStopBody');
     });
 
-    it('shows bounded running-process guidance with no bypass and a Re-check action', async () => {
-        const onResolve = vi.fn();
-        const { ExternalSessionTakeoverDialog } = await import('./showExternalSessionTakeoverDialog');
-        const screen = await renderScreen(
-            <ExternalSessionTakeoverDialog
-                canTakeOverDirect={false}
-                canTakeOverPersist={false}
-                runningProcessPid={12_345}
-                onResolve={onResolve}
-                onClose={() => {}}
-            />,
-        );
-
-        expect(screen.getTextContent()).toContain(
-            'chatFooter.externalSessionProcessRunning',
-        );
+    it('shows bounded running-process guidance with no bypass and Check again as the primary', async () => {
+        const { screen, onResolve } = await renderSheet({ canTakeOverDirect: false, canTakeOverPersist: false, runningProcessPid: 12_345 });
+        expect(screen.getTextContent()).toContain('chatFooter.externalSessionProcessRunning');
         expect(screen.getTextContent()).toContain('runs.detail.pid');
-        expect(screen.findByTestId('direct-session-takeover-dialog-direct')).toBeNull();
-        expect(screen.findByTestId('direct-session-takeover-dialog-persist')).toBeNull();
-        expect(screen.findByTestId('direct-session-takeover-dialog-recheck')?.props).toMatchObject({
-            role: 'button',
-            accessibilityLabel: 'chatFooter.externalSessionRecheck',
-            accessibilityHint: 'chatFooter.externalSessionTakeoverBlocked',
-        });
-
-        screen.pressByTestId('direct-session-takeover-dialog-recheck');
-        expect(onResolve).toHaveBeenCalledWith({
-            action: 'recheck',
-        });
+        expect(screen.findByTestId('direct-session-takeover-dialog-choice:direct')).toBeNull();
+        expect(screen.findByTestId('direct-session-takeover-dialog-primary')).toBeNull();
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-recheck');
+        expect(onResolve).toHaveBeenCalledWith({ action: 'recheck' });
     });
 });

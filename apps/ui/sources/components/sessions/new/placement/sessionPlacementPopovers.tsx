@@ -191,6 +191,8 @@ export type SessionMachineChoiceParams = Readonly<{
       packageExpiresAt?: number,
     ) => void;
   }>;
+  /** Places that are not one of your Machines (an Agent's own cloud), listed after the Machines. */
+  destinations?: NewSessionMachineSelectionContentProps['destinations'];
   /** Existing Machines presets route, the managed group's trailing destination. */
   onOpenMachinePresets?: () => void;
   /** Existing Add a machine route, the machine list's last row. */
@@ -230,6 +232,7 @@ type MachinePopoverRenderParams = Readonly<{
   useMachinePickerSearch: boolean;
   executionTarget: SessionAuthoringExecutionTargetV2 | null;
   temporaryComputers: SessionMachineChoiceParams['temporaryComputers'];
+  destinations: SessionMachineChoiceParams['destinations'];
   managedMachines: SessionMachineChoiceParams['managedMachines'];
   selectedManagedMachine: SessionMachineChoiceParams['selectedManagedMachine'];
   managedPlacementPreset: SessionMachineChoiceParams['managedPlacementPreset'];
@@ -322,6 +325,7 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       selectedMachine={renderParams.selectedMachine}
       selectedServerId={renderParams.selectedServerId}
       temporaryComputers={temporaryComputers}
+      destinations={renderParams.destinations}
       managedMachines={renderParams.managedMachines}
       selectedManagedMachine={renderParams.selectedManagedMachine}
       managedPlacementPreset={renderParams.managedPlacementPreset}
@@ -508,6 +512,7 @@ export function useSessionMachineChoicePopover(
     useMachinePickerSearch: params.useMachinePickerSearch === true,
     executionTarget,
     temporaryComputers: params.temporaryComputers,
+    destinations: params.destinations,
     managedMachines: params.managedMachines,
     selectedManagedMachine: params.selectedManagedMachine,
     managedPlacementPreset: params.managedPlacementPreset,

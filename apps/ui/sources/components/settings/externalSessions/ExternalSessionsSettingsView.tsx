@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
 import { readExternalSessionsSettingsV1 } from '@happier-dev/protocol/sessions/external/followLifecycleV1';
 import { readExternalSessionFollowStatusV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
@@ -9,6 +10,11 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { Switch } from '@/components/ui/forms/Switch';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { PlanFootnote, PlanFootnotes } from '@/components/settings/plans/PlanFootnote';
+import { PageFrame } from '@/components/ui/layout/PageFrame';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -149,6 +155,7 @@ const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(
             projection: daemonMergedProjection.inputs?.pluginProjectionV2,
         });
 
+    const machineName = useServerScopedMachineLabel(props.row.session.serverId ?? null, link?.machineId ?? null);
     if (!enabled && capabilityPhase === 'ready' && !supportsBackgroundFollow) {
         return (
             <Item
@@ -172,12 +179,17 @@ const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(
     const capabilityUnavailable = capabilityPhase === 'error' || capabilityPhase === 'unsupported';
     const disabled = !props.row.canChange
         || (!enabled && (capabilityPending || capabilityUnavailable || props.mutationStatus === 'unsupported'));
+    // Each synced session says where it syncs from (providers-gaps r1 es-b): "Syncing · MacBook Pro".
+    const statusLine = capabilityUnavailable ? resolveFollowStatusSubtitle('unknown')
+        : status === 'machine_offline' && machineName ? t('externalSessions.followStatusPausedOffline', { machine: machineName })
+            : machineName && (status === 'active' || status === 'paused' || status === 'reacquiring')
+                ? `${resolveFollowStatusSubtitle(status)} · ${machineName}` : resolveFollowStatusSubtitle(status);
     return (
         <Item
             testID={`settings-external-sessions-follow-item-${props.row.session.id}`}
             {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
             title={props.row.title}
-            subtitle={capabilityUnavailable ? resolveFollowStatusSubtitle('unknown') : resolveFollowStatusSubtitle(status)}
+            subtitle={statusLine}
             loading={!enabled && capabilityPending}
             disabled={disabled}
             rightElement={(
@@ -247,6 +259,8 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
     );
     const executionTarget = administrationTargetSelection.resolveExecutionTarget();
     const router = useRouter();
+    const { theme } = useUnistyles();
+    const targetMachineName = useServerScopedMachineLabel(executionTarget?.serverId ?? null, executionTarget?.machine.id ?? null);
     const localHistoryHref = executionTarget && canManageMachine(executionTarget.machine)
         ? machinePageHref({
             door: 'rail',
@@ -320,7 +334,6 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
             && daemonMergedProjection.phase !== 'loading',
         isExecutionTargetCurrent,
     });
-    const hasActiveFollowPolicy = rows.some((row) => row.enabled);
     const presentationActiveSignal = useLayoutPresentationSignal();
     const followControllerRef = React.useRef<AbortController | null>(null);
     React.useEffect(() => {
@@ -394,44 +407,31 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         });
     }, [followApproval.requestApproval, mutationStatusBySessionId]);
 
+    // "Keep sessions in sync": the restart preference, then each source's automatic adding (the section adds those rows).
+    const syncGroup = React.useMemo(() => ({
+        title: t('externalSessions.settingsFollowGroupTitle'),
+        description: t('externalSessions.settingsRestoreFooter'),
+        lead: (
+            <SettingRow
+                testID="settings-external-sessions-restore-item"
+                setting={EXTERNAL_SESSIONS_SETTINGS.settings.keepFollowingAfterRestart}
+                subtitle={t('externalSessions.settingsRestoreEnabledSubtitle')}
+                rightElement={(
+                    <Switch
+                        testID="settings-external-sessions-restore-toggle"
+                        accessibilityLabel={t('externalSessions.settingsRestoreTitle')}
+                        value={restartFollowEnabled}
+                        onValueChange={setRestartFollowEnabled}
+                    />
+                )}
+                rightElementOutsidePressable
+                showChevron={false}
+                onPress={() => setRestartFollowEnabled(!restartFollowEnabled)}
+            />
+        ),
+    }), [restartFollowEnabled, setRestartFollowEnabled]);
     const supplementalRows = React.useMemo<readonly ExternalSessionsSettingsSupplementalRow[]>(() => {
-        const result: ExternalSessionsSettingsSupplementalRow[] = [{
-            key: 'follow-policy',
-            render: () => (
-                <ItemGroup
-                    title={t('externalSessions.settingsFollowGroupTitle')}
-                    description={t('externalSessions.settingsRestoreFooter')}
-                >
-                    <SettingRow
-                        testID="settings-external-sessions-restore-item"
-                        setting={EXTERNAL_SESSIONS_SETTINGS.settings.keepFollowingAfterRestart}
-                        subtitle={restartFollowEnabled
-                            ? t('externalSessions.settingsRestoreEnabledSubtitle')
-                            : t('externalSessions.settingsRestoreDisabledSubtitle')}
-                        rightElement={(
-                            <Switch
-                                testID="settings-external-sessions-restore-toggle"
-                                accessibilityLabel={t('externalSessions.settingsRestoreTitle')}
-                                value={restartFollowEnabled}
-                                onValueChange={setRestartFollowEnabled}
-                            />
-                        )}
-                        rightElementOutsidePressable
-                        showChevron={false}
-                        onPress={() => setRestartFollowEnabled(!restartFollowEnabled)}
-                    />
-                    <Item
-                        testID="settings-external-sessions-notifications-info"
-                        mode="info"
-                        title={t('externalSessions.settingsNotificationsTitle')}
-                        subtitle={hasActiveFollowPolicy
-                            ? t('externalSessions.settingsNotificationsActiveSubtitle')
-                            : t('externalSessions.settingsNotificationsInactiveSubtitle')}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ),
-        }];
+        const result: ExternalSessionsSettingsSupplementalRow[] = [];
 
         const followChunkSize = 12;
         for (let offset = 0; offset < Math.max(rows.length, 1); offset += followChunkSize) {
@@ -443,6 +443,8 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                 render: () => (
                     <ItemGroup
                         title={isFirst ? t('externalSessions.settingsActiveFollowsGroupTitle') : undefined}
+                        titleAccessory={isFirst && rows.length > 0 ? <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
+                            {String(rows.length)}</Text> : undefined}
                         description={isFirst ? t('externalSessions.settingsActiveFollowsFooter') : undefined}
                         virtualizedSegment={{ first: isFirst, last: isLast }}
                     >
@@ -467,35 +469,38 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
             });
         }
 
-        result.push({
-            key: 'safety',
-            render: () => (
-                <ItemGroup title={t('externalSessions.settingsSafetyGroupTitle')}>
-                    <Item
-                        testID="settings-external-sessions-passive-info"
-                        mode="info"
-                        title={t('externalSessions.settingsPassiveTitle')}
-                        subtitle={t('externalSessions.settingsPassiveSubtitle')}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ),
-        });
         if (localHistoryHref) result.push({
             key: 'local-history',
             render: () => (
                 <ItemGroup>
                     <Item testID="settings-external-sessions-local-history"
-                        title={t('machineStorage.localHistory.title')}
-                        subtitle={t('machineStorage.localHistory.entryDescription')}
+                        icon={<Icon name="folder-open" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+                        title={targetMachineName
+                            ? t('externalSessions.settingsSessionFilesTitle', { machine: targetMachineName })
+                            : t('machineStorage.localHistory.title')}
+                        subtitle={t('externalSessions.settingsSessionFilesSubtitle')}
                         onPress={() => router.push(localHistoryHref)} />
                 </ItemGroup>
             ),
         });
+        // One quiet line closes the page: what Happier reads (lab es-b), in place of the Privacy and How it works sections.
+        result.push({
+            key: 'privacy-footnote',
+            render: () => (
+                <PageFrame content="column">
+                    <PlanFootnotes>
+                        <PlanFootnote icon="lock" testID="settings-external-sessions-privacy-footnote">
+                            {t('externalSessions.settingsPrivacySubtitle')}
+                        </PlanFootnote>
+                    </PlanFootnotes>
+                </PageFrame>
+            ),
+        });
         return result;
     }, [
-        hasActiveFollowPolicy,
         localHistoryHref,
+        targetMachineName,
+        theme.colors.text.secondary,
         mutationStatusBySessionId,
         router,
         rows,
@@ -508,6 +513,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         <ExternalSessionsIntegrationSection
             virtualized
             virtualizedHeader={(
+                <>
                 <SettingsPageHeader
                     description={t('externalSessions.settingsEntrySubtitle')}
                     actions={(
@@ -518,6 +524,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                         />
                     )}
                 />
+                </>
             )}
             integrations={props.integrations === undefined
                 ? integrationController.integrations
@@ -527,6 +534,7 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                 : props.autoLinkSources}
             machineId={administrationTargetSelection.selectedTarget?.machineId ?? null}
             agent={null}
+            targetOffline={administrationTargetSelection.state.kind === 'offline'}
             operations={props.integrationOperations === undefined
                 ? integrationController.operations
                 : props.integrationOperations}
@@ -546,6 +554,8 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
                 ? integrationController.loadMoreInventory
                 : null}
             supplementalRows={supplementalRows}
+            syncGroup={syncGroup}
+            machineName={targetMachineName}
         />
     );
 });

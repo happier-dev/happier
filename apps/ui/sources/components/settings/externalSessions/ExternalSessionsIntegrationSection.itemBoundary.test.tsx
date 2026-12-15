@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import { findIntegrationAction } from './externalSessionsIntegrationTestControls';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -195,7 +196,7 @@ describe('ExternalSessionsIntegrationSection Item boundary', () => {
     );
 
     it.each(['web', 'ios'] as const)(
-        'returns user-initiated Disable focus to its surviving Enable replacement on %s',
+        'keeps focus on the monitoring switch when Disable turns its row into Enable on %s',
         async (platformOS) => {
             accessibilityPlatform.os = platformOS;
             const { ExternalSessionsIntegrationSection } = await import(
@@ -227,23 +228,15 @@ describe('ExternalSessionsIntegrationSection Item boundary', () => {
             }
 
             const screen = await renderScreen(<ActionReplacementHarness />);
-            const disable = findHostNodeByTestID(
-                screen.findAllByTestId('settings-external-sessions-action-enabled-disable'),
-            );
-
             await act(async () => {
-                disable?.props.onPress();
+                findIntegrationAction(screen, 'enabled', 'disable')?.press();
                 await Promise.resolve();
             });
 
+            // The row's switch now turns monitoring back on; focus stays with it, never jumping to the section.
             expect(screen.findByTestId('settings-external-sessions-action-disabled-enable')).toBeTruthy();
-            if (platformOS === 'web') {
-                expect(actionFocusMock).toHaveBeenCalledOnce();
-                expect(sectionFocusFallbackMock).not.toHaveBeenCalled();
-            } else {
-                expect(nativeFocusMock).toHaveBeenCalledOnce();
-                expect(nativeFocusMock).toHaveBeenLastCalledWith(101);
-            }
+            expect(sectionFocusFallbackMock).not.toHaveBeenCalled();
+            expect(nativeFocusMock).not.toHaveBeenCalled();
         },
     );
 
@@ -355,18 +348,16 @@ describe('ExternalSessionsIntegrationSection Item boundary', () => {
             }
 
             const screen = await renderScreen(<UninstallFallbackHarness />);
-            const uninstall = findHostNodeByTestID(
-                screen.findAllByTestId('settings-external-sessions-action-enabled-uninstall'),
-            );
+            const uninstall = findIntegrationAction(screen, 'enabled', 'uninstall');
 
             await act(async () => {
-                uninstall?.props.onPress();
+                uninstall?.press();
                 await Promise.resolve();
             });
             await flushHookEffects({ cycles: 2, turns: 2 });
 
             expect(modalConfirmMock).not.toHaveBeenCalled();
-            expect(screen.findByTestId('settings-external-sessions-action-enabled-uninstall')).toBeNull();
+            expect(findIntegrationAction(screen, 'enabled', 'uninstall')).toBeNull();
             expect(screen.findByTestId('settings-external-sessions-focus-fallback')?.props)
                 .toMatchObject({
                     accessibilityLabel: 'externalSessions.settingsIntegrationsGroupTitle',
@@ -402,16 +393,14 @@ describe('ExternalSessionsIntegrationSection Item boundary', () => {
                 operations={operations}
             />,
         );
-        const checkAgain = findHostNodeByTestID(
-            screen.findAllByTestId('settings-external-sessions-action-enabled-check_again'),
-        );
+        const checkAgain = findIntegrationAction(screen, 'enabled', 'check_again');
 
         await act(async () => {
-            checkAgain?.props.onPress();
+            checkAgain?.press();
             await Promise.resolve();
         });
 
-        expect(screen.findByTestId('settings-external-sessions-action-enabled-check_again')).toBeTruthy();
+        expect(findIntegrationAction(screen, 'enabled', 'check_again')).toBeTruthy();
         expect(actionFocusMock).not.toHaveBeenCalled();
         expect(sectionFocusFallbackMock).not.toHaveBeenCalled();
         expect(nativeFocusMock).not.toHaveBeenCalled();

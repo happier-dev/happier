@@ -18,6 +18,7 @@ import {
     type ServerScopedMachinePoolGroup,
     type ServerScopedMachinePoolSelection,
     type TemporaryComputerSelection,
+    type MachineSelectionDestination,
 } from './machineSelection/useMachineSelectionListModel';
 import type { MachinePoolSelectionStatus } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
 import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft, ManagedMachineSelectionOffer, ManagedMachineUse } from './machineSelection/managedMachineSelection';
@@ -59,6 +60,8 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     resolveMachinePresentation?: (machine: TMachine) => MachineSelectionPresentation;
     onSelectPool?: (selection: ServerScopedMachinePoolSelection) => void;
     temporaryComputers?: readonly TemporaryComputerSelection[];
+    /** Places that are not one of your Machines (an Agent's own cloud), listed after the Machines. */
+    destinations?: readonly MachineSelectionDestination[];
     managedMachines?: readonly ManagedMachineSelectionOffer[];
     /** With host-supplied `managedMachines`: the presets read failed, said in one row inside Presets with Retry. */
     managedMachinesFailure?: Readonly<{ onRetry: () => void }> | null;
@@ -164,6 +167,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         resolveMachinePresentation: props.resolveMachinePresentation,
         onSelectPool: props.onSelectPool,
         temporaryComputers: props.temporaryComputers,
+        destinations: props.destinations,
         managedMachines,
         managedMachinesFailure: (props.managedMachines !== undefined ? props.managedMachinesFailure : presetsFailure) ?? undefined,
         selectedManagedMachine: props.selectedManagedMachine,

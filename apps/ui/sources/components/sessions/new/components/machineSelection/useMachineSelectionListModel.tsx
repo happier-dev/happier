@@ -139,6 +139,17 @@ export type ServerScopedMachinePoolSelection = Readonly<{
     pool: MachinePoolViewV1;
 }>;
 
+export type MachineSelectionDestination = Readonly<{
+    id: string;
+    label: string;
+    subtitle: string;
+    /** The destination's mark (an Agent's). */
+    icon: React.ReactNode;
+    selected: boolean;
+    testID?: string;
+    onSelect: () => void;
+}>;
+
 export type TemporaryComputerSelection = Readonly<{
     serverId: string;
     /** Exact platform projected by the authenticated Home publication owner. */
@@ -243,6 +254,11 @@ export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplay
     onOpenManagedPresets?: () => void;
     /** Opens the Add a machine flow: the list's last row, "Connect a computer…" (lab m-pick). */
     onConnectMachine?: () => void;
+    /**
+     * Places that are not one of your Machines (an Agent's own cloud): one titled group after the Machines, before the
+     * actions. Each row opens its own settings step in the host, so it carries a disclosure (providers-gaps r4 cl-list).
+     */
+    destinations?: readonly MachineSelectionDestination[];
     favoriteGroupPlacement?: MachineSelectionFavoriteGroupPlacement;
     testIdPrefix?: string;
     disableOfflineMachines?: boolean;
@@ -615,6 +631,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         onRefreshPools: params.onRefreshPools,
         onOpenPoolSettings: params.onOpenPoolSettings,
         onDismissPoolSelection: params.onDismissPoolSelection,
+        destinations: params.destinations,
     });
     React.useEffect(() => {
         handlersRef.current = {
@@ -632,6 +649,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             onRefreshPools: params.onRefreshPools,
             onOpenPoolSettings: params.onOpenPoolSettings,
             onDismissPoolSelection: params.onDismissPoolSelection,
+            destinations: params.destinations,
         };
     });
     const selectMachine = React.useCallback((machine: TMachine) => {
@@ -716,6 +734,9 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     // Each row's handlers are reached through `handlersRef`, so only row facts may rebuild the model:
     // the popover overlay re-invokes its content per render and rebuilds these rows with fresh closures.
     const temporaryComputersKey = JSON.stringify(params.temporaryComputers ?? null);
+    const destinationsKey = JSON.stringify(params.destinations?.map(({ id, label, subtitle, selected, testID }) => [id, label, subtitle, selected, testID]) ?? null);
+    const destinationIcons = React.useRef(params.destinations);
+    destinationIcons.current = params.destinations;
     // Compute managed wake and offline-only classification once per fleet snapshot so folded
     // offline rows are not materialized into full SelectionListOptions until expanded or searched.
     const { managedWakeByServerId, offlineOnlyMachineIdsByServerId } = React.useMemo(() => {
@@ -1204,6 +1225,22 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             ...(connectMachineOption ? [connectMachineOption] : []),
             ...(temporaryComputerJoinsActions ? temporaryComputerRows : []),
         ] : [];
+        const destinations = purpose === 'session' ? destinationIcons.current ?? [] : [];
+        const destinationSection: SelectionListSectionDescriptor | null = destinations.length === 0 ? null : {
+            kind: 'static',
+            id: 'destinations',
+            title: t('newSession.cloudWhere.inTheCloud'),
+            options: destinations.map((destination) => ({
+                id: `destination:${destination.id}`,
+                ...(destination.testID ? { testID: destination.testID } : {}),
+                label: destination.label,
+                subtitle: destination.subtitle,
+                icon: destination.icon,
+                selected: destination.selected,
+                disclosure: true,
+                onSelect: () => handlersRef.current.destinations?.find(entry => entry.id === destination.id)?.onSelect(),
+            } satisfies SelectionListOption)),
+        };
         const tailSections: readonly (SelectionListSectionDescriptor | null)[] = presetsFirstClass
             // A search keeps the actions whole: what can be made when nothing matches (machine-pick-1204 p-filter).
             ? [actionRows.length > 0 ? { kind: 'static', id: 'actions', options: actionRows, whileSearching: 'keep' } : null, temporaryComputerSection]
@@ -1597,6 +1634,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         params.emptyStateLabel,
         params.sectionTitles,
         temporaryComputersKey,
+        destinationsKey,
         params.managedMachines,
         machinesByEnrolledMachineIdByServerId,
         params.selectedManagedMachine,

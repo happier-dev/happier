@@ -28,6 +28,8 @@ import {
     RemoteWorkspaceWherePopoverContent,
 } from '@/components/sessions/new/placement/RemoteWorkspaceWherePopoverContent';
 import type { CloudWhereChoice, RemoteWorkspaceWherePopoverProps } from '@/components/sessions/new/placement/remoteWorkspacePlacementPresentation';
+import { CloudWhereStep, CloudWhereStepHeader } from '@/components/sessions/new/placement/CloudWhereStep';
+import { AGENT_INPUT_POPOVER_WIDTH_PX } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
 import { useSessionMachineChoicePopover, useSessionPathChoicePopover, type SessionMachineChoiceParams } from '@/components/sessions/new/placement/sessionPlacementPopovers';
 import { type ManagedMachineSelectionDraft, type ManagedMachineSelectionOffer, type ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { NewSessionMachinePickerInventory } from './useNewSessionMachinePickerInventory';
@@ -147,6 +149,33 @@ export function useNewSessionInputPopovers(params: Readonly<{
     });
     const { cloudWhere } = params;
     const cloudSelected = cloudWhere?.selected === true;
+    // The Where picker's step for an Agent with a cloud (providers-gaps r4): the destination list, the cloud's own step,
+    // or the Machine list that chooses the Machine starting it. Unset while closed, so it opens on the cloud's step
+    // whenever the cloud is the selection.
+    const [cloudWhereStep, setCloudWhereStep] = React.useState<'list' | 'cloud' | 'controller' | null>(null);
+    const effectiveCloudWhereStep = cloudWhere ? cloudWhereStep ?? (cloudSelected ? 'cloud' : 'list') : null;
+    const cloudWhereStepRef = React.useRef(effectiveCloudWhereStep);
+    cloudWhereStepRef.current = effectiveCloudWhereStep;
+    const cloudWhereRef = React.useRef(cloudWhere);
+    cloudWhereRef.current = cloudWhere;
+    const paramsSelectMachineTarget = params.selectMachineTarget;
+    const selectWhereMachineTarget = React.useCallback((machine: Machine, serverId: string | null) => {
+        // On the destination list a Machine replaces the cloud; on the cloud's own Machine step it starts the cloud.
+        if (cloudWhereStepRef.current === 'list' && cloudWhereRef.current?.selected) cloudWhereRef.current.onSelectMachine?.();
+        paramsSelectMachineTarget(machine, serverId);
+    }, [paramsSelectMachineTarget]);
+    const cloudDestinations = React.useMemo(() => cloudWhere && effectiveCloudWhereStep === 'list' ? [{
+        id: 'agent-cloud',
+        testID: 'new-session-where-agent-cloud',
+        label: cloudWhere.title,
+        subtitle: cloudWhere.listSubtitle,
+        icon: cloudWhere.mark ?? null,
+        selected: cloudWhere.selected,
+        onSelect: () => {
+            if (!cloudWhereRef.current?.selected) cloudWhereRef.current?.onSelect();
+            setCloudWhereStep('cloud');
+        },
+    }] : undefined, [cloudWhere?.title, cloudWhere?.listSubtitle, cloudWhere?.mark, cloudWhere?.selected, effectiveCloudWhereStep]);
     const pathPopover = cloudSelected && params.cloudEnvironment ? params.cloudEnvironment : standardPathPopover;
     const temporaryComputers = React.useMemo(() => ({
         availability: params.temporaryComputerAvailability,
@@ -166,7 +195,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         targetServerId: params.targetServerId,
         recentMachines: params.recentMachines,
         favoriteMachineItems: params.favoriteMachineItems,
-        selectMachineTarget: params.selectMachineTarget,
+        selectMachineTarget: cloudWhere ? selectWhereMachineTarget : params.selectMachineTarget,
         toggleFavoriteMachine: params.toggleFavoriteMachine,
         useMachinePickerSearch: params.useMachinePickerSearch,
         leadingOptions: params.leadingMachineOptions,
@@ -184,6 +213,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         onSelectManagedMachine: params.onSelectManagedMachine,
         managedMachineStartsSession: params.managedMachineStartsSession,
         temporaryComputers: cloudSelected ? undefined : temporaryComputers,
+        destinations: cloudDestinations,
         onOpenMachinePresets: params.onOpenMachinePresets,
         onOpenAddMachine: params.onOpenAddMachine,
         onOpen: params.onMachinePickerOpen,
@@ -192,27 +222,33 @@ export function useNewSessionInputPopovers(params: Readonly<{
     });
     const ordinaryWherePopover = React.useMemo<AgentInputContentPopoverConfig>(() => {
         if (!cloudWhere) return standardMachinePopover;
-        const tabs = [
-            { id: 'machine', label: t('newSession.cloudWhere.onMachine') },
-            { id: 'cloud', label: cloudWhere.label, icon: cloudWhere.mark },
-        ] as const;
         return {
             ...standardMachinePopover,
-            header: { title: t('newSession.remoteWorkspaceWhere.title'), placement: 'label' },
-            renderContent: props => (
+            // The Where picker with a cloud destination is the composer's own picker width (providers-gaps r4 cl-list/cl-step).
+            maxWidthCap: AGENT_INPUT_POPOVER_WIDTH_PX,
+            renderContent: props => effectiveCloudWhereStep === 'cloud' ? (
+                <CloudWhereStep cloud={cloudWhere} onBack={() => setCloudWhereStep('list')}
+                    onChooseController={() => setCloudWhereStep('controller')} />
+            ) : effectiveCloudWhereStep === 'controller' ? (
                 <>
-                    <View>
-                        <SegmentedTabBar tabs={tabs} activeTabId={cloudSelected ? 'cloud' : 'machine'}
-                            role="radiogroup" compact iconPlacement="leading" testIDPrefix="new-session-where-mode"
-                            onSelectTab={id => id === 'cloud' ? cloudWhere.onSelect() : cloudWhere.onSelectMachine?.()} />
-                    </View>
-                    {cloudSelected ? cloudWhere.content : null}
+                    <CloudWhereStepHeader cloud={cloudWhere} title={t('newSession.cloudWhere.startedFrom')}
+                        onBack={() => setCloudWhereStep('cloud')} />
                     {typeof standardMachinePopover.renderContent === 'function'
-                        ? standardMachinePopover.renderContent(props) : standardMachinePopover.renderContent}
+                        ? standardMachinePopover.renderContent({ ...props, requestClose: () => setCloudWhereStep('cloud') })
+                        : standardMachinePopover.renderContent}
                 </>
-            ),
+            ) : typeof standardMachinePopover.renderContent === 'function'
+                ? standardMachinePopover.renderContent(props) : standardMachinePopover.renderContent,
+            onRequestOpen: () => {
+                setCloudWhereStep(null);
+                standardMachinePopover.onRequestOpen?.();
+            },
+            onRequestClose: () => {
+                setCloudWhereStep(null);
+                standardMachinePopover.onRequestClose?.();
+            },
         };
-    }, [cloudSelected, cloudWhere, standardMachinePopover]);
+    }, [cloudWhere, effectiveCloudWhereStep, standardMachinePopover]);
     const remoteWorkspaceWhere = params.remoteWorkspaceWhere;
     const remoteWorkspaceWhereRef = React.useRef(remoteWorkspaceWhere);
     remoteWorkspaceWhereRef.current = remoteWorkspaceWhere;

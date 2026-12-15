@@ -3614,11 +3614,36 @@ export function useNewSessionScreenModel(input?: Readonly<{
         readCloudEnvironmentFields(cloudUi.environment, cloudEnvironmentId, cloudEnvironmentFields),
         translateCloud,
     ) : null;
+    // The Where step's footer says who runs it from which Machine; the line under the composer says only where and on whose
+    // plan (providers-gaps r4 cl-step): each sentence has one place.
+    const cloudOutcomeLabel = cloudUi ? readCloudPayerLabel(
+        cloudUi.payer, null,
+        readCloudEnvironmentFields(cloudUi.environment, cloudEnvironmentId, cloudEnvironmentFields),
+        translateCloud,
+    ) : null;
     const cloudAuthoring = resolveCloudWhereAuthoring(cloudSelection,
         cloudUi ? translateCloud(cloudUi.environment.requiredKey) : undefined);
     const cloudUnavailableLabel = cloudUi ? undefined : cloudAuthoring.reason ?? undefined;
+    const cloudTitle = cloudUi ? translateCloud(cloudUi.destination.titleKey) : t('newSession.cloudWhere.inCloud');
+    const cloudRepository = cloudDefaultRepository?.kind === 'github' ? cloudDefaultRepository.repository : null;
+    const cloudRepositoryName = cloudRepository?.slice(cloudRepository.indexOf('/') + 1) ?? null;
+    const cloudReadiness = React.useMemo(() => (
+        <AgentCloudReadiness declaration={cloudUi} controllerProps={cloudControllerProps} translate={translateCloud}
+            unavailableLabel={cloudUnavailableLabel} />
+    ), [cloudControllerProps, cloudUi, cloudUnavailableLabel, translateCloud]);
+    // A remote workspace's Where lists the cloud inline: its readiness and fields sit at the menu rows' inset.
+    const cloudWhereInlineStyle = React.useMemo(() => ({ paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8,
+        rowGap: theme.space.s8 }), [theme.space.s12, theme.space.s8]);
     const cloudWhere = React.useMemo<CloudWhereChoice | undefined>(() => cloudOffered ? {
         selected: cloudSelected,
+        title: cloudTitle,
+        listSubtitle: !cloudControllerName ? t('newSession.cloudWhere.controllerRequired')
+            : cloudSelected && cloudRepositoryName
+                ? t('newSession.cloudWhere.startedFromRepository', { machine: cloudControllerName, repository: cloudRepositoryName })
+                : t('newSession.cloudWhere.runsInCloud', { agent: agentLabel }),
+        readiness: cloudReadiness,
+        environment: cloudEnvironmentField,
+        payerLabel: cloudPayerLabel,
         label: cloudUi ? translateCloud(cloudUi.destination.labelKey) : t('newSession.cloudWhere.inCloud'),
         mark: cloudUi?.destination.mark === 'agent'
             ? <AgentIcon agentId={selectedBackendEntry?.agentId ?? null} size={ICON_SIZE.sm} />
@@ -3626,13 +3651,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         controllerName: cloudControllerName,
         onSelect: () => selectCloudMode(true),
         onSelectMachine: () => selectCloudMode(false),
-        content: <>
+        content: <View style={cloudWhereInlineStyle}>
             <AgentCloudReadiness declaration={cloudUi} controllerProps={cloudControllerProps} translate={translateCloud}
                 payerLabel={cloudPayerLabel ?? undefined} unavailableLabel={cloudUnavailableLabel} />
             {cloudFieldsInWhere ? cloudEnvironmentField : null}
-        </>,
-    } : undefined, [cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, cloudEnvironmentField,
-        cloudFieldsInWhere, cloudPayerLabel, cloudUnavailableLabel, selectCloudMode, selectedBackendEntry?.agentId, translateCloud]);
+        </View>,
+    } : undefined, [agentLabel, cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, cloudEnvironmentField,
+        cloudFieldsInWhere, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel, cloudWhereInlineStyle, selectCloudMode,
+        selectedBackendEntry?.agentId, translateCloud]);
     const cloudEnvironment = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() => cloudSelected && cloudEnvironmentField && !cloudFieldsInWhere ? {
         header: { title: t('newSession.cloudWhere.environment'), placement: 'label' },
         renderContent: cloudEnvironmentField,
@@ -5522,8 +5548,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setSpaceMembership: organizationPlacementState.setSpaceMembership,
         sessionIsolation: { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,
             sharedMachine: requesterDisclosure, worktree,
-            agentEnvironment: cloudSelected && cloudPayerLabel ? {
-                text: cloudPayerLabel, textOnlyReason: cloudUi?.textOnlyKey ? translateCloud(cloudUi.textOnlyKey) : undefined,
+            agentEnvironment: cloudSelected && cloudOutcomeLabel ? {
+                text: cloudOutcomeLabel, textOnlyReason: cloudUi?.textOnlyKey ? translateCloud(cloudUi.textOnlyKey) : undefined,
             } : undefined,
             serverId: targetServerId ?? null, machineName: simplePanelProps.machineName ?? null,
             offline: selectedMachineReachability !== 'unknown' && selectedMachineOnline === false,

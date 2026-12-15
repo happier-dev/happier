@@ -36,10 +36,16 @@ type UseExternalSessionTakeoverParams = Readonly<{
     targetMachinePlatform?: string | null;
 }>;
 
+type TakeoverPreflightOptions = Readonly<{ importOnly?: () => unknown }>;
+
 type UseExternalSessionTakeoverResult = Readonly<{
     takeoverInFlight: DirectTakeoverMode | null;
     takeoverPreflightInFlight: boolean;
-    requestTakeoverPreflight: () => Promise<boolean>;
+    /**
+     * Opens the takeover sheet. `importOnly` is the session's existing Import into Happier when it offers one: the
+     * sheet then lists it as a third choice and runs it when chosen.
+     */
+    requestTakeoverPreflight: (options?: TakeoverPreflightOptions) => Promise<boolean>;
     ensureReadyForSend: () => Promise<boolean>;
 }>;
 
@@ -302,7 +308,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         if (!resolution.action) {
             return false;
         }
-        if (resolution.action === 'recheck') {
+        if (resolution.action === 'recheck' || resolution.action === 'import') {
             return false;
         }
 
@@ -316,7 +322,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         return false;
     }, [params.externalSessionRuntime, readLatestStatus, requestConfirmedTakeover, takeoverDialogTarget, takeoverScopeKey]);
 
-    const requestTakeoverPreflight = React.useCallback((): Promise<boolean> => {
+    const requestTakeoverPreflight = React.useCallback((options?: TakeoverPreflightOptions): Promise<boolean> => {
         if (preflightPromiseRef.current) {
             return preflightPromiseRef.current;
         }
@@ -387,6 +393,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 const resolution = await showExternalSessionTakeoverDialog({
                     canTakeOverDirect: latestStatus.canTakeOverDirect,
                     canTakeOverPersist: latestStatus.canTakeOverPersist,
+                    ...(options?.importOnly ? { canImportOnly: true } : {}),
                     ...(takeoverDialogTarget ? { target: takeoverDialogTarget } : {}),
                 });
                 if (
@@ -394,6 +401,10 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     || resolution.action === 'recheck'
                     || !resolution.action
                 ) {
+                    return false;
+                }
+                if (resolution.action === 'import') {
+                    await options?.importOnly?.();
                     return false;
                 }
 

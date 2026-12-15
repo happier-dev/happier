@@ -620,7 +620,8 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     });
 });
 
-vi.mock('@/sync/domains/server/selection/serverSelectionResolution', () => ({
+vi.mock('@/sync/domains/server/selection/serverSelectionResolution', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/selection/serverSelectionResolution')>(),
     getEffectiveServerSelectionFromRawSettings: () => ({ serverIds: ['server1'] }),
 }));
 
@@ -1755,9 +1756,14 @@ describe('PluginAgentSettingsScreen', () => {
         expect(screen.findByTestId(
             'settings-external-sessions-integration-m1\u0000happier.agent.codex\u0000codex\u0000installation:installation-retired',
         )).toBeTruthy();
-        expect(screen.findByTestId(
-            'settings-external-sessions-action-m1\u0000happier.agent.codex\u0000codex\u0000installation:installation-retired-uninstall',
-        )).toBeTruthy();
+        // Uninstall is an entry in the row's "…" (this suite passes Item through, so read the row's own control).
+        const retiredRow = screen.findByTestId(
+            'settings-external-sessions-integration-m1\u0000happier.agent.codex\u0000codex\u0000installation:installation-retired',
+        );
+        const retiredMenu = React.Children.toArray(retiredRow?.props.rightElement?.props.children)
+            .find((child): child is React.ReactElement<{ actions: readonly { id: string }[] }> =>
+                React.isValidElement(child) && Array.isArray((child.props as { actions?: unknown }).actions));
+        expect(retiredMenu?.props.actions.map(action => action.id)).toContain('uninstall');
         expect(screen.findByTestId(
             'settings-external-sessions-integration-m1\u0000happier.agent.other\u0000codex\u0000installation:installation-other',
         )).toBeNull();

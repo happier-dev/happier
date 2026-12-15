@@ -83,8 +83,10 @@ export function useSessionViewExternalControlFooter(
     hasWriteAccess,
     externalSessionRuntime,
   });
+  // The sheet lists Import only when the session offers the existing Import into Happier.
   const requestExternalSessionTakeoverPreflight = useEventCallback(() =>
-    externalSessionTakeover.requestTakeoverPreflight(),
+    externalSessionTakeover.requestTakeoverPreflight(importOnlyOffered
+      ? { importOnly: () => externalSessionMaterialize.requestMaterialize() } : undefined),
   );
   const requestExternalSessionMaterialize = useEventCallback(() =>
     externalSessionMaterialize.requestMaterialize(),
@@ -123,6 +125,7 @@ export function useSessionViewExternalControlFooter(
     sourceMachineOnline: sourcePresence?.reachability === 'reachable',
     accountLifetime: params.sessionAccountLifetime,
   });
+  const importOnlyOffered = materializeNeeded && materializeAvailable && hasWriteAccess;
   return React.useMemo(
     () =>
       resolveSessionViewExternalControlFooter({

@@ -6,6 +6,8 @@ import { AgentsBackendsListOutputSchema, type AgentBackendInventoryItem } from '
 import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudDeclarationPresentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -86,9 +88,17 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
                     : status === 'signInRequired' ? props.signInLabel
                         : status === 'unavailable' ? t('newSession.cloudWhere.readinessUnavailable')
                             : t(`newSession.cloudWhere.${status}`);
+    const { theme } = useUnistyles();
+    const needsYou = fixable || status === 'denied' || status === 'missing';
+    const glyph = status === 'ready' ? 'check' : status === 'offline' || status === 'unreachable' ? 'cloud-slash'
+        : needsYou ? 'warning' : status === 'checking' ? null : 'info';
+    const tone = needsYou ? theme.colors.state.warning.foreground : theme.colors.text.secondary;
     return (
         <View testID={props.testID} style={styles.section}>
-            <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{statusLabel}</Text>
+            <View style={styles.line}>
+                {glyph ? <View style={styles.glyph}><Icon name={glyph} size={ICON_SIZE.xs} color={tone} /></View> : null}
+                <Text variant="meta" style={[styles.copy, needsYou ? { color: tone } : null]} accessibilityLiveRegion="polite">{statusLabel}</Text>
+            </View>
             {props.payerLabel ? <Text variant="meta" style={styles.copy}>{props.payerLabel}</Text> : null}
             {outcome && props.payerScopeLabel
                 ? <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{props.payerScopeLabel(outcome.item?.cloudPayerScope)}</Text>
@@ -103,5 +113,8 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
 
 const styles = StyleSheet.create(theme => ({
     copy: { color: theme.colors.text.secondary },
-    section: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8, gap: theme.space.s8 },
+    // The host places it (under the Started from field in the Cloud step); it draws no inset of its own.
+    section: { gap: theme.space.s8, alignItems: 'flex-start' },
+    line: { flexDirection: 'row', alignItems: 'flex-start', columnGap: theme.space.s6, alignSelf: 'stretch' },
+    glyph: { height: 18, justifyContent: 'center' },
 }));

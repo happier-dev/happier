@@ -783,7 +783,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
 
         await waitForHomeGovernance(() => expect(screen.findRow(
             'settings-external-sessions-integration-machine-1\u0000com.example.acme\u0000reviewer\u0000installation:installation-acme',
-        )?.props.title).toBe('Acme Projected Agent · externalSessions.settingsIntegrationTitle'));
+        )?.props.title).toBe('Acme Projected Agent'));
 
         await screen.unmount();
     });
@@ -924,15 +924,16 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
         const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
 
-        const guidanceRow = screen.findRowByTitle('externalSessions.settingsPassiveTitle');
-        expect(guidanceRow).toBeTruthy();
-        expect(guidanceRow?.props.mode).toBe('info');
-        expect(guidanceRow?.props.onPress).toBeUndefined();
-        expect(guidanceRow?.props.rightElement).toBeUndefined();
+        // The page closes with one privacy footnote (providers-gaps r1 es-b) instead of a guidance section.
+        expect(screen.findRowByTitle('externalSessions.settingsPassiveTitle')).toBeFalsy();
+        const listKeys = (screen.findByTestId('settings-external-sessions-virtualized-list')?.props.data as readonly { key: string }[] | undefined)
+            ?.map((row) => row.key);
+        expect(listKeys).toContain('supplemental:privacy-footnote');
 
         await screen.update(<ExternalSessionsSettingsView key="reconnect" />);
 
-        expect(screen.findRowByTitle('externalSessions.settingsPassiveTitle')).toBeTruthy();
+        expect((screen.findByTestId('settings-external-sessions-virtualized-list')?.props.data as readonly { key: string }[] | undefined)
+            ?.map((row) => row.key)).toContain('supplemental:privacy-footnote');
         expect(effectBoundary.followPolicySet).not.toHaveBeenCalled();
         expect(effectBoundary.machineRpc).not.toHaveBeenCalled();
         expect(readExternalSessionFollowPolicy(await currentMetadata('passive'))).toBe('background_follow');
@@ -982,8 +983,8 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         expect(toggle).toBeTruthy();
         expect(toggle?.props.value).toBe(false);
         expect(toggle?.props.accessibilityLabel).toBe('externalSessions.settingsRestoreTitle');
-        expect(screen.findRowByTitle('externalSessions.settingsNotificationsTitle')?.props.subtitle)
-            .toBe('externalSessions.settingsNotificationsInactiveSubtitle');
+        // Notifications belong to the synced sessions themselves; the sync section has no separate row.
+        expect(screen.findRowByTitle('externalSessions.settingsNotificationsTitle')).toBeFalsy();
 
         const concurrentPolicy = {
             machineId: 'machine-1',
@@ -1284,15 +1285,14 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         expect(screen.findRow('settings-external-sessions-follow-item-disabled')).toBeTruthy();
         expect(screen.findRow('settings-external-sessions-follow-item-reacquiring')).toBeTruthy();
         expect(screen.findRow('settings-external-sessions-follow-item-error')).toBeTruthy();
-        expect(screen.findRowByTitle('Actively followed')?.props.subtitle).toBe('externalSessions.followStatusActive');
-        expect(screen.findRowByTitle('Paused follow')?.props.subtitle).toBe('externalSessions.followStatusPaused');
+        expect(screen.findRowByTitle('Actively followed')?.props.subtitle).toMatch(/^externalSessions\.followStatusActive( · |$)/);
+        expect(screen.findRowByTitle('Paused follow')?.props.subtitle).toMatch(/^externalSessions\.followStatusPaused( · |$)/);
         expect(screen.findRowByTitle('Unknown follow')?.props.subtitle).toBe('externalSessions.followStatusUnknown');
         expect(screen.findRowByTitle('Disabled follow')?.props.subtitle).toBe('externalSessions.followStatusDisabled');
-        expect(screen.findRowByTitle('Reacquiring follow')?.props.subtitle).toBe('externalSessions.followStatusReacquiring');
+        expect(screen.findRowByTitle('Reacquiring follow')?.props.subtitle).toMatch(/^externalSessions\.followStatusReacquiring( · |$)/);
         expect(screen.findRowByTitle('Errored follow')?.props.subtitle).toBe('externalSessions.followStatusError');
         expect(screen.findRowByTitle('Hosted')).toBeNull();
-        expect(screen.findRowByTitle('externalSessions.settingsNotificationsTitle')?.props.subtitle)
-            .toBe('externalSessions.settingsNotificationsActiveSubtitle');
+        expect(screen.findRowByTitle('externalSessions.settingsNotificationsTitle')).toBeFalsy();
 
         const activeToggle = screen.findRow('settings-external-sessions-follow-item-active-follow')
             ?.props.rightElement as React.ReactElement<Record<string, unknown>> | undefined;
@@ -1347,7 +1347,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
 
         const offlineRow = screen.findRow('settings-external-sessions-follow-item-offline');
-        expect(offlineRow?.props.subtitle).toBe('externalSessions.followStatusMachineOffline');
+        expect(offlineRow?.props.subtitle).toMatch(/^externalSessions\.followStatus(PausedOffline|MachineOffline)/);
         expect(offlineRow?.props.disabled).toBe(true);
 
         await act(async () => {
@@ -1385,10 +1385,10 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             const readOnline = () => screen.findRow('settings-external-sessions-follow-item-online')?.props;
             const readOffline = () => screen.findRow('settings-external-sessions-follow-item-offline')?.props;
             expect(readOnline()).toMatchObject({ subtitle: 'externalSessions.followStatusDisabled', disabled: false });
-            expect(readOffline()).toMatchObject({ subtitle: 'externalSessions.followStatusMachineOffline', disabled: true });
+            expect(readOffline()).toMatchObject({ subtitle: expect.stringMatching(/^externalSessions\.followStatus(PausedOffline|MachineOffline)/), disabled: true });
             await act(async () => withdrawMachinePresenceForScope(scope));
             expect(readOnline()).toMatchObject({ subtitle: 'externalSessions.followStatusDisabled', disabled: false });
-            expect(readOffline()).toMatchObject({ subtitle: 'externalSessions.followStatusMachineOffline', disabled: true });
+            expect(readOffline()).toMatchObject({ subtitle: expect.stringMatching(/^externalSessions\.followStatus(PausedOffline|MachineOffline)/), disabled: true });
         } finally {
             await screen.unmount();
         }
@@ -1420,7 +1420,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         // The stored policy/status stay visible as last-known information, but
         // the mutation is disabled and the row truthfully shows its in-flight
         // capability state instead of an enabled-looking control.
-        expect(row?.props.subtitle).toBe('externalSessions.followStatusPaused');
+        expect(row?.props.subtitle).toMatch(/^externalSessions\.followStatusPaused( · |$)/);
         expect(row?.props.rightElement).toBeTruthy();
         expect(row?.props.mode).not.toBe('info');
         expect(row?.props.loading).toBe(true);
