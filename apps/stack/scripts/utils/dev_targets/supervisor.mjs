@@ -1792,10 +1792,10 @@ export async function startStackDevTargets(
           if (!startedRemoteTargets.has(target.name) && !plan.preserveDaemon) continue;
           const options = remoteStackOptionsByTarget.get(target.name);
           try {
-            if (startedRemoteTargets.has(target.name) || !preserveDaemon) {
-              await retireRemoteTarget(target, { ...options, preserveDaemon }, { probeBeforeStop: false });
-            }
-            const daemonPreserved = preserveDaemon && plan.services.daemon === true;
+            const retirement = startedRemoteTargets.has(target.name) || !preserveDaemon
+              ? await retireRemoteTarget(target, { ...options, preserveDaemon }, { probeBeforeStop: false })
+              : null;
+            const daemonPreserved = preserveDaemon && plan.services.daemon === true && retirement?.daemonPreserved !== false;
             await publishTargetState(plan, daemonPreserved ? 'running' : 'stopped', {
               phase: null, error: null,
               serviceStatus: Object.fromEntries(Object.entries(plan.services).filter(([, enabled]) => enabled === true)

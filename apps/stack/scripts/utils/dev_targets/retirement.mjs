@@ -14,7 +14,10 @@ export async function retireStackDevTarget({ target, options, sourceDir, sshArgs
   const invoke = command => runProcess({ label: `remote:${target.name}`, command: 'ssh',
     args: [...sshArgs, '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'BatchMode=yes', target.ssh, command], env });
   const probe = () => invoke(buildRemoteStackRetirementProbeCommand(target, options));
-  if (probeBeforeStop && (await probe())?.code === 0) return;
+  // The absence probe ignores a preserved daemon. Request the native Stop
+  // receipt when the controller has daemon custody to reconcile.
+  const needsDaemonDisposition = options.preserveDaemon === true && options.services?.daemon === true;
+  if (probeBeforeStop && !needsDaemonDisposition && (await probe())?.code === 0) return;
   let stopOptions = options;
   if (sourceDir && options.runtimeMode === 'source-snapshot') {
     try {
@@ -30,7 +33,11 @@ export async function retireStackDevTarget({ target, options, sourceDir, sshArgs
     try { stopped = JSON.parse(result.out ?? ''); } catch { /* Older successful Stop has no JSON result. */ }
     const warnings = stopped?.stopped?.warnings ?? [];
     for (const warning of warnings) logger.warn?.(`[dev-targets] ${target.name}: ${warning.code}${warning.sessionId ? ` for Session ${warning.sessionId}` : ''}${warning.reason ? ` (${warning.reason})` : ''}; cleanup will retry at the next boundary`);
-    return { warnings, ...(stopped?.stopped?.daemonStopped === true ? { daemonStopped: true } : {}) };
+    const finalization = stopped?.stopped?.finalization;
+    const daemonAbsent = options.preserveDaemon === true && stopped?.ok === true && finalization?.finalized === true
+      && ['ports_retained', 'missing_state', 'deleted'].includes(finalization.reason);
+    return { warnings, ...(stopped?.stopped?.daemonStopped === true ? { daemonStopped: true } : {}),
+      ...(daemonAbsent ? { daemonPreserved: false } : {}) };
   }
   // Cleanup can terminate its transport without publishing an exit status.
   // The same fresh absence probe proves retirement for every failed terminal

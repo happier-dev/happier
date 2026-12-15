@@ -697,11 +697,13 @@ async function stopStackWithEnvInternal({
         actions.remoteDaemonStopped = true;
       }
       actions.warnings.push(...(retirement?.warnings ?? []).map(warning => ({ ...warning, target: name })));
+      const daemonPreserved = preserveDaemon && state.services.daemon === true && retirement?.daemonPreserved !== false;
+      const daemonStatus = daemonPreserved ? (state.serviceStatus?.daemon ?? state.status) : 'stopped';
       await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: {
-        status: preserveDaemon && state.services.daemon === true ? (state.serviceStatus?.daemon ?? state.status) : 'stopped',
+        status: daemonStatus,
         phase: null, error: null,
         serviceStatus: Object.fromEntries(Object.entries(state.services).filter(([, enabled]) => enabled === true)
-          .map(([service]) => [service, preserveDaemon && service === 'daemon' ? (state.serviceStatus?.daemon ?? state.status) : 'stopped'])),
+          .map(([service]) => [service, service === 'daemon' ? daemonStatus : 'stopped'])),
       } } });
     } catch (error) {
       if (error?.reason !== 'ssh-authentication-failed') {

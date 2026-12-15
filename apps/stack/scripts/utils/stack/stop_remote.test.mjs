@@ -330,6 +330,35 @@ for (const platform of ['posix', 'windows']) {
   });
 }
 
+for (const serverRunning of [true, false]) {
+  test(`server reload does not adopt a daemon when native retirement retained only ports (${serverRunning ? 'running Server' : 'retired Server'})`, async t => {
+    const f = await fixture(t);
+    await recordStackRuntimeUpdate(f.statePath, { placement: { server: 'linux1' }, remoteTargets: { linux1: {
+      runtimeMode: 'source-snapshot',
+      services: { server: true, daemon: true },
+      serviceStatus: { server: 'running', daemon: 'sign-in-required' },
+    } } });
+    // This is the native Stop receipt from the failed Competitor cutover. The
+    // controller still remembers daemon placement, but native Stop kept no daemon.
+    const nativeReceipt = { ok: true, stopped: { preserveDaemon: true, daemonStopped: false,
+      finalization: { finalized: true, reason: 'ports_retained', runtimeState: {
+        version: 1, stackName: f.input.stackName, ownerPid: null, processes: {},
+        portAllocations: { controller: { port: 3025 } },
+      } } } };
+    const stopped = await stopStackWithEnv({ ...f.input, preserveDaemon: true }, {
+      runCaptureResultImpl: async (_command, args) => String(args.at(-1)).includes('stack stop')
+        ? { ok: true, exitCode: 0, out: JSON.stringify(nativeReceipt) } : { ok: !serverRunning, exitCode: serverRunning ? 1 : 0 },
+    });
+    assert.equal(stopped.finalization.finalized, true);
+    const { resolvePreservedDaemonTargetPlans } = await import('../dev_targets/supervisor.mjs');
+    const services = { server: true, daemon: false, expo: false };
+    const plans = resolvePreservedDaemonTargetPlans({ targetPlans: [{ target: f.target, services }],
+      targets: [f.target], runtimeState: await readStackRuntimeStateFile(f.statePath), daemonRequested: false });
+    assert.equal(plans[0].services.daemon, false,
+      'a source Server replacement must not attest a daemon that the native retirement did not preserve');
+  });
+}
+
 test('reachable browser cleanup failure is a typed warning without refusing stack stop', async t => {
   const f = await fixture(t);
   await rm(f.statePath);
