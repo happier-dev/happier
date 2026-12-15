@@ -2455,7 +2455,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let inputs: ReturnType<typeof bindAutomationWorkflowInputs>;
       try {
         const occurrenceSeed = WorkflowResolvedInputsV1Schema.parse({ ...resolveAutomationWorkflowOccurrenceSeed({
-          cause: claim.automationCause, openedEvidence: evidenceContent,
+          automationId: claim.automationId, cause: claim.automationCause, openedEvidence: evidenceContent,
           ...(diffFingerprint === undefined ? {} : { diffFingerprint }),
         }), ...(deploymentOccurrence.kind === 'available' ? {
           sha: deploymentOccurrence.occurrence.sha, requestKey: deploymentOccurrence.occurrence.requestKey,

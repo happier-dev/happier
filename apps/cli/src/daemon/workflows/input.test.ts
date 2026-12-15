@@ -170,7 +170,7 @@ describe('workflow input materialization', () => {
     });
     expect(result.values).toEqual(['alpha']);
   });
-  it('binds the admitted occurrence key rather than an event-authored request identity', () => {
+  it('binds admitted Automation and occurrence identities rather than event-authored request identities', () => {
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const,
       eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/repository-pushed-v1' },
       sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurrenceId: 'delivery-1', occurredAt: 1,
@@ -179,11 +179,14 @@ describe('workflow input materialization', () => {
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'trigger-1', triggerRevision: 1,
       triggerKind: 'pluginEvent', occurrenceKey, occurredAt: 1,
       evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
-    const seed = resolveAutomationWorkflowOccurrenceSeed({ cause, openedEvidence: { ...evidence, occurrenceKey: 'forged' } });
+    const seed = resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause,
+      openedEvidence: { ...evidence, automationId: 'forged', occurrenceKey: 'forged' } });
     expect(bindAutomationWorkflowInputs({ definition: { inputs: [
+      { name: 'automationId', valueType: 'string', required: true },
       { name: 'occurrenceKey', valueType: 'string', required: true },
       { name: 'payload', valueType: 'json', required: true },
-    ] }, evidence: seed })).toEqual({ occurrenceKey, payload: evidence.payload });
+    ] }, evidence: seed, constants: { automationId: 'wrong-constant' } }))
+      .toEqual({ automationId: 'automation-1', occurrenceKey, payload: evidence.payload });
   });
   it('adds the origin-owned frozen Discussion context to ordinary Agent inputs', async () => {
     const resolved = await materializeWorkflowStepInput({ document: { text: 'Answer', references: [], attachments: [] },
@@ -503,6 +506,7 @@ describe('workflow input materialization', () => {
   });
   it('projects the immutable schedule occurrence into the named workflow input seed', () => {
     expect(resolveAutomationWorkflowOccurrenceSeed({
+      automationId: 'automation-1',
       cause: AutomationRunCauseSchema.parse({
         kind: 'trigger',
         triggerId: 'trigger-1',
@@ -516,7 +520,7 @@ describe('workflow input materialization', () => {
         evidence: { scheduledFor: 1_714_000_000_000 },
       }),
       openedEvidence: null,
-    })).toEqual({ scheduledFor: 1_714_000_000_000, triggerId: 'trigger-1', occurrenceKey: deriveAutomationOccurrenceKeyV1({
+    })).toEqual({ automationId: 'automation-1', scheduledFor: 1_714_000_000_000, triggerId: 'trigger-1', occurrenceKey: deriveAutomationOccurrenceKeyV1({
       triggerId: 'trigger-1', evidence: { v: 1, kind: 'schedule', scheduledFor: 1_714_000_000_000 },
     }) });
   });
@@ -529,13 +533,13 @@ describe('workflow input materialization', () => {
       evidence: { v: 1, kind: 'action', occurredAt: 42, subjects: [], ...evidence } });
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'action', triggerId: 'trigger-1',
       triggerRevision: 1, occurredAt: 42, evidence, occurrenceKey });
-    const seed = resolveAutomationWorkflowOccurrenceSeed({ cause, openedEvidence: null });
-    expect(seed).toEqual({ ...evidence, triggerId: 'trigger-1', occurrenceKey });
+    const seed = resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: null });
+    expect(seed).toEqual({ automationId: 'automation-1', ...evidence, triggerId: 'trigger-1', occurrenceKey });
     expect(bindAutomationWorkflowInputs({ definition: { inputs: [] }, evidence: seed })).toEqual({});
     expect(bindAutomationWorkflowInputs({ definition: { inputs: [
       { name: 'requestId', valueType: 'string', required: true },
     ] }, evidence: seed })).toEqual({ requestId: evidence.requestId });
-    expect(() => resolveAutomationWorkflowOccurrenceSeed({ cause, openedEvidence: { input: 'private' } }))
+    expect(() => resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: { input: 'private' } }))
       .toThrowError('invalid_input');
   });
 
@@ -571,7 +575,7 @@ describe('workflow input materialization', () => {
         policy: { kind: 'everyMatch' },
       },
     });
-    const seed = resolveAutomationWorkflowOccurrenceSeed({ cause, openedEvidence: null });
+    const seed = resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: null });
     expect(seed).toMatchObject({
       event: 'userActionRequired',
       sourceSessionId: 'session-1',
@@ -599,6 +603,7 @@ describe('workflow input materialization', () => {
   it('keeps plugin and conversation occurrence evidence opaque and exact', () => {
     const evidence = { event: { id: 'evt-1' }, request: 'ship it' } as const;
     expect(resolveAutomationWorkflowOccurrenceSeed({
+      automationId: 'automation-1',
       cause: AutomationRunCauseSchema.parse({
         kind: 'trigger',
         triggerId: 'trigger-1',
@@ -687,14 +692,14 @@ describe('workflow input materialization', () => {
     const cause = AutomationRunCauseSchema.parse({ kind: 'conversation', triggerId: 'trigger-pr',
       occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence), occurredAt: evidence.occurredAt });
     if (cause.kind !== 'conversation') throw new Error('Expected Conversation occurrence');
-    const seed = resolveAutomationWorkflowOccurrenceSeed({ cause, openedEvidence: evidence });
-    expect(seed).toEqual({ sender: { principalId: 'github:user:7' }, text: 'External update', prUpdate,
+    const seed = resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: evidence });
+    expect(seed).toEqual({ automationId: 'automation-1', sender: { principalId: 'github:user:7' }, text: 'External update', prUpdate,
       triggerId: 'trigger-pr', occurrenceKey: cause.occurrenceKey });
     expect(bindAutomationWorkflowInputs({ definition: { inputs: [{ name: 'prUpdate', valueType: 'json', required: true }] }, evidence: seed }))
       .toEqual({ prUpdate });
     expect(seed).not.toHaveProperty('caller');
     expect(seed).not.toHaveProperty('bindingId');
-    expect(() => resolveAutomationWorkflowOccurrenceSeed({ cause, openedEvidence: { ...evidence, input: undefined } }))
+    expect(() => resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: { ...evidence, input: undefined } }))
       .toThrowError('invalid_input');
   });
 
@@ -746,6 +751,7 @@ describe('workflow input materialization', () => {
   it('ignores undeclared schedule evidence for a zero-input workflow', () => {
     const scheduledFor = 1_714_000_000_000;
     const seed = resolveAutomationWorkflowOccurrenceSeed({
+      automationId: 'automation-1',
       cause: AutomationRunCauseSchema.parse({
         kind: 'trigger',
         triggerId: 'trigger-1',
@@ -760,7 +766,7 @@ describe('workflow input materialization', () => {
       }),
       openedEvidence: null,
     });
-    expect(seed).toEqual({ scheduledFor, triggerId: 'trigger-1', occurrenceKey: deriveAutomationOccurrenceKeyV1({
+    expect(seed).toEqual({ automationId: 'automation-1', scheduledFor, triggerId: 'trigger-1', occurrenceKey: deriveAutomationOccurrenceKeyV1({
       triggerId: 'trigger-1', evidence: { v: 1, kind: 'schedule', scheduledFor },
     }) });
     const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [] };

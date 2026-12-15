@@ -230,6 +230,7 @@ describe('scoped Automation daemon admission', () => {
     expect(await resolveWorkflowSessionConversation({ credentials, sessionId, machineId }))
       .toMatchObject({ agentTarget: target, runtimeSelection: { agentTarget: target } });
     expect(snapshots[0]).toMatchObject({ source: { kind: 'catalog', ref: 'builtin:keep-going' },
+      inputs: { automationId: 'automation-1' },
       materializedLeaves: expect.arrayContaining([expect.objectContaining({ sourceKey: '$root', blockId: 'check', kind: 'step',
         selection: expect.objectContaining({ agentTarget: target,
           ...(r41d ? { connectedServices, profileId: profile.id } : {}),
@@ -238,7 +239,9 @@ describe('scoped Automation daemon admission', () => {
         role: expect.objectContaining({ roleId: 'judge', ...(!r41d ? { instructions: 'Use the scoped Session judge instructions.' } : {}) }),
       })]),
     });
-    if (r41d) expect(snapshots[0]).toMatchObject({ materializedLeaves: expect.arrayContaining([
+    if (r41d) expect(snapshots[0]).toMatchObject({
+      inputs: { automationId: 'automation-1', triggerId: 'bb164669-1aca-4e9f-b1b2-8b21a9459240' },
+      materializedLeaves: expect.arrayContaining([
       expect.objectContaining({ blockId: 'second-opinion', selection: expect.objectContaining({ agentTarget: secondOpinionTarget }),
         role: expect.objectContaining({ engine: { agentTargetKey: secondOpinionKey } }) }),
     ]) });

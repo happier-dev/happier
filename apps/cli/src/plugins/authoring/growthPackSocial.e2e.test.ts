@@ -211,7 +211,7 @@ it('publishes the retained one-shot Workflow and refuses bypasses at the committ
     const manual = AutomationRunCauseSchema.parse({ kind: 'manual', invokedAt: due });
     const fire = async (automationCause = cause, sourceId = automationId, requester = owner) => {
         const inputs = bindAutomationWorkflowInputs({ definition,
-            evidence: resolveAutomationWorkflowOccurrenceSeed({ cause: automationCause, openedEvidence: null }), constants });
+            evidence: resolveAutomationWorkflowOccurrenceSeed({ automationId: sourceId, cause: automationCause, openedEvidence: null }), constants });
         const runtime = { inputs, resolveResult: async () => { throw new Error('Unexpected result reference'); },
             resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); } };
         const input = Object.fromEntries(await Promise.all(Object.entries(block.input).map(async ([name, binding]) =>

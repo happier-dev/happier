@@ -50,25 +50,28 @@ export class WorkflowInputResolutionError extends Error {
  * merge the two sources or infer fields from current trigger state.
  */
 export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
+  automationId: string;
   cause: AutomationRunCause;
   openedEvidence: unknown | null;
   diffFingerprint?: string;
 }>): Readonly<Record<string, WorkflowJsonValue>> {
-  const fingerprintEvidence: Readonly<Record<string, WorkflowJsonValue>> = params.diffFingerprint === undefined ? {} : { diffFingerprint: params.diffFingerprint };
+  // Run admission owns this identity; opaque event payloads and trigger constants cannot replace it.
+  const admittedEvidence = { automationId: params.automationId,
+    ...(params.diffFingerprint === undefined ? {} : { diffFingerprint: params.diffFingerprint }) };
   if (params.cause.kind === 'manual') {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
-    return fingerprintEvidence;
+    return admittedEvidence;
   }
   if (params.cause.kind === 'trigger' && params.cause.triggerKind === 'schedule') {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
     return { scheduledFor: params.cause.evidence.scheduledFor, triggerId: params.cause.triggerId,
-      ...fingerprintEvidence, occurrenceKey: params.cause.occurrenceKey };
+      ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
   }
   if (params.cause.kind === 'trigger'
     && (params.cause.triggerKind === 'sessionLifecycle' || params.cause.triggerKind === 'runLifecycle'
       || params.cause.triggerKind === 'action')) {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
-    return { ...params.cause.evidence, triggerId: params.cause.triggerId, ...fingerprintEvidence, occurrenceKey: params.cause.occurrenceKey };
+    return { ...params.cause.evidence, triggerId: params.cause.triggerId, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
   }
   if (!isWorkflowJsonObject(params.openedEvidence)) {
     throw new WorkflowInputResolutionError('invalid_input');
@@ -81,8 +84,8 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
   }
   if (!isWorkflowJsonObject(evidence)) throw new WorkflowInputResolutionError('invalid_input');
   return params.cause.kind === 'trigger' || params.cause.triggerId !== undefined
-    ? { ...evidence, triggerId: params.cause.triggerId!, ...fingerprintEvidence, occurrenceKey: params.cause.occurrenceKey }
-    : { ...evidence, ...fingerprintEvidence, occurrenceKey: params.cause.occurrenceKey };
+    ? { ...evidence, triggerId: params.cause.triggerId!, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey }
+    : { ...evidence, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
 }
 
 function matchesDeclaredInputType(value: WorkflowJsonValue, valueType: WorkflowDefinitionV1['inputs'][number]['valueType']): boolean {
