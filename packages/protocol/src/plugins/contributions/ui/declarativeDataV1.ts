@@ -47,6 +47,38 @@ export function isPluginDeclarativeDataNodeV1(node: { kind: string }): node is P
   return node.kind === 'metric' || node.kind === 'table' || node.kind === 'rows' || node.kind === 'chart';
 }
 
+export function readPluginDeclarativeDataFieldsV1(node: PluginDeclarativeDataNodeV1): readonly PluginDeclarativeDataFieldV1[] {
+  if (node.kind === 'metric') return [node.value, ...(node.comparison ? [node.comparison.value] : [])];
+  if (node.kind === 'chart') {
+    return [node.x, ...('y' in node ? [node.y, ...(node.partial ? [node.partial.field] : [])] : [node.series, node.value])];
+  }
+  return [...node.columns.map((entry) => entry.field), ...(node.mark ? [node.mark.field] : [])];
+}
+
+export function excludePluginDeclarativeDataFieldsV1(
+  node: PluginDeclarativeDataNodeV1,
+  isExcluded: (field: PluginDeclarativeDataFieldV1) => boolean,
+): PluginDeclarativeDataNodeV1 | null {
+  if (node.kind === 'metric') {
+    if (isExcluded(node.value)) return null;
+    const { comparison, ...metric } = node;
+    return comparison && isExcluded(comparison.value) ? metric : node;
+  }
+  if (node.kind === 'chart') {
+    if (isExcluded(node.x)) return null;
+    if ('y' in node) {
+      if (isExcluded(node.y)) return null;
+      const { partial, ...chart } = node;
+      return partial && isExcluded(partial.field) ? chart : node;
+    }
+    return isExcluded(node.series) || isExcluded(node.value) ? null : node;
+  }
+  const { mark, ...table } = node;
+  const columns = node.columns.filter((column) => !isExcluded(column.field));
+  const excludeMark = mark && isExcluded(mark.field);
+  return columns.length ? { ...table, columns, ...(mark && !excludeMark ? { mark } : {}) } : null;
+}
+
 function schemaAt(root: PluginJsonSchemaV2, path: readonly string[]): PluginJsonSchemaV2 | undefined {
   let schema: PluginJsonSchemaV2 | undefined = root;
   for (const key of path) schema = schema?.type === 'object' ? schema.properties?.[key] : undefined;
@@ -85,9 +117,7 @@ export function validatePluginDeclarativeDataNodeFieldTypesV1(node: PluginDeclar
 /** Validate at document admission and again at the Resource output boundary. */
 export function validatePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNodeV1, output?: unknown): void {
   validatePluginDeclarativeDataNodeFieldTypesV1(node);
-  const fields = node.kind === 'metric' ? [node.value, ...(node.comparison ? [node.comparison.value] : [])]
-    : node.kind === 'chart' ? [node.x, ...('y' in node ? [node.y, ...(node.partial ? [node.partial.field] : [])] : [node.series, node.value])]
-      : [...node.columns.map((entry) => entry.field), ...(node.mark ? [node.mark.field] : [])];
+  const fields = readPluginDeclarativeDataFieldsV1(node);
   if (node.data.kind === 'resource') {
     const inputValidator = compilePluginJsonSchema(node.data.inputSchema);
     if (node.data.input !== undefined && !isValidPluginJsonSchemaValue(inputValidator, node.data.input)) throw new Error('declarative_data_input_invalid');

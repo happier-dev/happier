@@ -52,6 +52,38 @@ describe('unattended declarative Widget snapshot capture', () => {
     expect(JSON.stringify(captured)).not.toContain('never-copy');
   });
 
+  it('removes an excluded field everywhere it is shown, nested groups included, and refuses one that is not shown', async () => {
+    const data = { kind: 'resource', resource: { pluginId: 'acme.sales', localId: 'rows' },
+      inputSchema: definition.inputSchema,
+      outputSchema: { type: 'array', items: { type: 'object', properties: { total: { type: 'number' }, name: { type: 'string' } },
+        required: ['total', 'name'], additionalProperties: false } } };
+    const columns = [{ label: 'Revenue', field: { path: ['total'], type: 'number' } }, { label: 'Customer', field: { path: ['name'], type: 'string' } }];
+    const tables = WidgetDefinitionV1Schema.parse({ ...definition, body: { kind: 'declarative', document: { version: 1, root: {
+      kind: 'stack', children: [{ kind: 'table', rows: [], columns, data },
+        { kind: 'group', children: [{ kind: 'rows', rows: [], columns, data }] }],
+    } } } });
+    const readResource = vi.fn(async () => ({ kind: 'success' as const, output: [{ total: 42, name: 'private-customer-canary' }] }));
+    const capture = (excludeFields: readonly (readonly string[])[]) => captureWidgetDeclarativeSnapshotV1({
+      definition: tables,
+      instance: { ...instance, definition: { kind: 'inline', definition: tables } },
+      surface: { serverId: 'home', accountId: 'owner', owner: { kind: 'workBoard', boardId: 'revenue' } },
+      asOf: '2026-12-07T10:00:00.000Z',
+      provenance: [],
+      excludeFields,
+      readResource,
+    });
+
+    const captured = await capture([['name']]);
+    expect(captured.kind).toBe('snapshot');
+    expect(JSON.stringify(captured)).toContain('Revenue');
+    expect(JSON.stringify(captured)).not.toContain('Customer');
+    expect(JSON.stringify(captured)).not.toContain('private-customer-canary');
+
+    readResource.mockClear();
+    expect(await capture([['renamed']])).toEqual({ kind: 'unavailable', errorCode: 'widget_report_field_unavailable' });
+    expect(readResource).not.toHaveBeenCalled();
+  });
+
   it('refuses viewer-bound Widgets before a Machine attempts a Resource read', async () => {
     const readResource = vi.fn();
     const captured = await captureWidgetDeclarativeSnapshotV1({

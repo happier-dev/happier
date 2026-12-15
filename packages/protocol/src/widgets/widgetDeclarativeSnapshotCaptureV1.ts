@@ -1,8 +1,9 @@
 import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
-import { freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1 } from '../plugins/contributions/ui/declarativeDataV1.js';
+import { excludePluginDeclarativeDataFieldsV1, freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1,
+  readPluginDeclarativeDataFieldsV1 } from '../plugins/contributions/ui/declarativeDataV1.js';
 import { PluginDeclarativeDocumentV1Schema, type PluginDeclarativeDocumentV1 } from '../plugins/contributions/ui/declarativeDocumentAuthoringV1.js';
-import type { PluginDeclarativeDocumentSourceV1 } from '../plugins/contributions/ui/v2.js';
+import type { PluginDeclarativeDocumentSourceV1, PluginDeclarativeNodeV2 } from '../plugins/contributions/ui/v2.js';
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { composeWidgetGroupContextV1, inheritWidgetGroupViewerBindingsV1 } from './widgetActionInputResolverV1.js';
 import { resolveConfiguredWidgetInputs } from './widgetInputAdmissionV1.js';
@@ -20,6 +21,7 @@ export type WidgetDeclarativeSnapshotCaptureRequestV1 = Readonly<{
   instance: WidgetInstanceV1;
   surface: WidgetSurfaceRefV1;
   groupBindings?: WidgetInputBindingsV1;
+  excludeFields?: readonly (readonly string[])[];
   asOf: string;
   provenance: WidgetSnapshotMetadataV1['provenance'];
   /** The daemon runtime owns current plugin occurrence, declared-resource admission, and byte retrieval. */
@@ -73,6 +75,25 @@ export async function captureWidgetDeclarativeSnapshotV1(
     if (!parsed.success) return { kind: 'unavailable', errorCode: 'widget_document_invalid' };
     document = parsed.data;
   } else return { kind: 'unavailable', errorCode: 'widget_declarative_snapshot_unavailable' };
+
+  if (request.excludeFields?.length) {
+    const excluded = new Set(request.excludeFields.map((path) => JSON.stringify(path)));
+    const unmatched = new Set(excluded);
+    const project = (node: PluginDeclarativeNodeV2): PluginDeclarativeNodeV2 | null => {
+      if (isPluginDeclarativeDataNodeV1(node)) {
+        for (const field of readPluginDeclarativeDataFieldsV1(node)) unmatched.delete(JSON.stringify(field.path));
+        return excludePluginDeclarativeDataFieldsV1(node, (field) => excluded.has(JSON.stringify(field.path)));
+      }
+      if (node.kind === 'stack' || node.kind === 'group' || node.kind === 'dragSource' || node.kind === 'dropTarget') {
+        return { ...node, children: node.children.map(project).filter((child) => child !== null) };
+      }
+      return node;
+    };
+    const root = project(document.root);
+    if (unmatched.size) return { kind: 'unavailable', errorCode: 'widget_report_field_unavailable' };
+    if (!root) return { kind: 'unavailable', errorCode: 'widget_snapshot_projection_unavailable' };
+    document = { ...document, root };
+  }
 
   const targets: Array<{
     path: string;
