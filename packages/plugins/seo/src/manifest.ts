@@ -17,7 +17,7 @@ import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, 
 import { CRUX_ORIGIN, PSI_ORIGIN, labInput, readCwv, runLab, syncCrux } from './cwv.js';
 import { cwvInput } from './cwvHistory.js';
 import { INDEXNOW_ORIGIN, indexNowInput, indexNowReceiptsInput, readIndexNowReceipts, submitIndexNow } from './indexNow.js';
-import { auditKeywordTargets, removeKeywords, removeKeywordsInput, saveKeywords, saveKeywordsInput } from './keywords.js';
+import { auditKeywordTargets, removeKeywords, removeKeywordsInput } from './keywords.js';
 import { deployLearningInput, learnDeployImpact } from './deployLearning.js';
 import { composeSeoProjectContext } from './projectContext.js';
 import { CRAWL_AFTER_DEPLOY, SEO_DEPLOY_IMPACT_LEARNING, crawlAfterDeploy, deployImpactLearning } from './workflow.js';
@@ -43,7 +43,7 @@ export type { AuditResult } from './accountActions.js';
 
 const keywordMetricInput = defineProtocolObject({ keyword: text }, { policy: 'closed' });
 const trackHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
-    (input: I, context: PluginInvocationContext) => trackAdmittedHistoryWork(input.siteId, () => run(input, context));
+    (input: I, context: PluginInvocationContext) => trackAdmittedHistoryWork(input.siteId, context, () => run(input, context));
 const trackMachineHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
     (input: I, context: PluginInvocationContext) => trackMachineHistoryWork(input.siteId, context, () => run(input, context));
 const cwvSyncAction = { ...writesLocal, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
@@ -82,9 +82,7 @@ const actions = {
         confirmation: { title: 'Save deploy takeaways', body: 'Create an editable Markdown Artifact in your Account.' },
         run: trackMachineHistoryAction(learnDeployImpact) },
     [ids.keywordsList]: accountDefinition.actions[ids.keywordsList],
-    [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Save a keyword list', inputSchema: saveKeywordsInput,
-        tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
-        confirmation: { title: 'Save keyword list', body: 'Save reusable keywords and any selected site mappings to your Account.' }, run: saveKeywords },
+    [ids.keywordsSave]: accountDefinition.actions[ids.keywordsSave],
     [ids.keywordsRemove]: { ...global, dangerLevel: 'destructive' as const, title: 'Remove a keyword list', inputSchema: removeKeywordsInput,
         tool: { name: 'seo_keywords_remove' }, cli: { path: ['seo', 'keywords', 'remove'] },
         confirmation: { title: 'Remove keyword list', body: 'Remove this list from your Account.' }, run: removeKeywords },

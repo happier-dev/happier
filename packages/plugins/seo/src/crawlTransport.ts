@@ -9,9 +9,21 @@ import { isPublicOutboundIpAddress } from '@happier-dev/plugin-sdk/http/outbound
 
 export type CrawlLookup = (hostname: string) => Promise<readonly LookupAddress[]>;
 type CrawlConnection = Readonly<{ hostname: string; addresses: readonly LookupAddress[]; startedAt: number }>;
+const lookupAllCrawlAddresses: CrawlLookup = hostname => dns.lookup(hostname, { all: true });
+
+export function createMachineCrawlLookup(lookup = lookupAllCrawlAddresses): CrawlLookup {
+    const resolved = new Map<string, readonly LookupAddress[]>();
+    return async hostname => {
+        const addresses = resolved.get(hostname);
+        if (addresses) return addresses;
+        const answer = await lookup(hostname);
+        resolved.set(hostname, answer);
+        return answer;
+    };
+}
 
 export async function publicCrawlConnection(
-    url: URL, lookup: CrawlLookup = (hostname) => dns.lookup(hostname, { all: true }),
+    url: URL, lookup: CrawlLookup = lookupAllCrawlAddresses,
 ): Promise<CrawlConnection> {
     const startedAt = performance.now();
     const hostname = url.hostname.replace(/^\[|\]$|\.$/g, '');

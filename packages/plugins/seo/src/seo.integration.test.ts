@@ -31,6 +31,7 @@ import { runDatabaseRetention } from '../../../../apps/cli/src/plugins/runtime/c
 import { seoDatabase } from './database.js';
 import { parsePage } from './html.js';
 import { saveSite } from './saveSite.js';
+import { trackAdmittedHistoryWork } from './sites.js';
 import { keywordCannibalization } from './keywords.js';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 type GrowthPlacementService = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
@@ -135,6 +136,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
     const notifications: unknown[] = [];
     const artifacts: JsonValue[] = [];
     const siteWrites: string[] = [];
+    const siteReads: string[] = [];
     const triggers = new Map<string, JsonValue>();
     const fail = { search: false, dailyTrigger: false };
     const deploymentEvent = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
@@ -158,7 +160,10 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 const sites = collections.get(definition.id) ?? new Map<string, Row>();
                 collections.set(definition.id, sites);
                 return ({
-                async get(id: string) { return sites.get(id) ?? null; },
+                async get(id: string) {
+                    if (definition.id === 'sites') siteReads.push(id);
+                    return sites.get(id) ?? null;
+                },
                 async query() { return { rows: [...sites.values()], changeCursor: 0 }; },
                 async put(value: Record<string, JsonValue>) {
                     const rowId = String(value.id);
@@ -275,7 +280,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
         } },
     };
     return { services, sqlite, artifacts, searchRequests, searchMaterializations, searchBoundary, receiptReads,
-        notifications, siteWrites, triggers, fail, auditContributors, auditCalls, placementState };
+        notifications, siteReads, siteWrites, triggers, fail, auditContributors, auditCalls, placementState };
 }
 
 async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number;
@@ -1156,7 +1161,8 @@ describe('crawler network boundaries and sitemap limits', () => {
         expect(request.mock.calls.map(([input]) => new URL(input.url).pathname)).toEqual([
             '/robots.txt', '/', '/sitemap.xml', '/llms.txt', '/article', '/gone',
         ]);
-        expect(lookup).toHaveBeenCalledTimes(6);
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(lookup).toHaveBeenCalledWith('fathom.example', { all: true });
         await expect(action('audit/run', { siteId: site.id, crawlId: crawl.crawlId })).resolves.toMatchObject({
             analysis: { edgeEvidenceComplete: false },
             llms: expect.objectContaining({ experimental: true }),
@@ -1304,7 +1310,9 @@ describe('SEO backend with SQLite and HTTP', () => {
             .rejects.toMatchObject({ code: 'seo_history_machine_unavailable' });
         const invalidate = vi.fn();
         const update = vi.fn<NonNullable<PluginInvocationContext['operation']>['update']>();
-        const first = await runCrawl({ siteId: site.id, deploymentId: 'one', receiptRevision: 1 }, { ...context, operation: { update } }, invalidate);
+        const firstContext = { ...context, operation: { update } };
+        const first = await trackAdmittedHistoryWork(site.id, firstContext,
+            () => runCrawl({ siteId: site.id, deploymentId: 'one', receiptRevision: 1 }, firstContext, invalidate));
         expect(update.mock.calls).toEqual([[{ phase: 'crawling', label: expect.any(String) }]]);
         expect(first.commitSha).toBe('commit-sha');
         expect(await listPages({ siteId: site.id, crawlId: first.crawlId }, sqlite.db, signal)).toMatchObject({
@@ -1312,7 +1320,8 @@ describe('SEO backend with SQLite and HTTP', () => {
                 schemaTypes: ['FAQPage', 'SearchAction'] })]),
         });
         web.regress();
-        const second = await runCrawl({ siteId: site.id, deploymentId: 'two', receiptRevision: 1 }, context, invalidate);
+        const second = await trackAdmittedHistoryWork(site.id, context,
+            () => runCrawl({ siteId: site.id, deploymentId: 'two', receiptRevision: 1 }, context, invalidate));
         const diffReads = sqlite.statements.length;
         const diff = await diffCrawl(site.id, second.crawlId, sqlite.db, signal);
         expect(diff.counts.critical).toBe(3);
@@ -1330,7 +1339,8 @@ describe('SEO backend with SQLite and HTTP', () => {
         expect(snapshot && auditCrawl(snapshot).findings.map(finding => finding.code)).not.toContain('duplicate_title');
         expect(snapshot && auditCrawl(snapshot).findings.map(finding => finding.code)).not.toContain('duplicate_meta_description');
         const accountRef = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
-        await syncSearch(gscSyncInput.parse({ siteId: site.id, connectedAccount: accountRef }), context, invalidate);
+        await trackAdmittedHistoryWork(site.id, context,
+            () => syncSearch(gscSyncInput.parse({ siteId: site.id, connectedAccount: accountRef }), context, invalidate));
         expect(invalidate.mock.calls).toEqual([[site.id], [site.id], [site.id]]);
         expect(searchRequests.map(input => [input.dataState, input.dimensions])).toEqual([
             ['final', ['date']], ['final', ['query']], ['final', ['page']],
@@ -1532,7 +1542,7 @@ describe('SEO backend with SQLite and HTTP', () => {
         const context = { ...placement, services, signal } as unknown as PluginInvocationContext;
         const { site } = await saveSite({ displayName: 'Docs', baseUrl: web.baseUrl, serverId: 'server',
             homeMachineId: 'history', noSitemapPageLimit: 1 }, context);
-        const { crawlId } = await runCrawl({ siteId: site.id }, context, () => {});
+        const { crawlId } = await trackAdmittedHistoryWork(site.id, context, () => runCrawl({ siteId: site.id }, context, () => {}));
         const snapshot = await readAuditSnapshot(site.id, sqlite.db, signal);
         expect(snapshot?.crawl).toMatchObject({ sitemapStatus: 'inconclusive', discovery: 'links', truncated: true, pagesTotal: 1 });
         expect(web.requests).not.toContain('/article');
@@ -1562,6 +1572,15 @@ describe('SEO backend with SQLite and HTTP', () => {
 });
 
 describe('SEO daemon Actions', () => {
+    it('reads the Site once for an admitted Search Console history write', async () => {
+        const { site, action, sqlite, siteReads } = await hostFixture('https://search-write.example');
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        siteReads.length = 0;
+        await action(SEO_ACTION_IDS.gscSync, { siteId: site.id, connectedAccount });
+        expect(await sqlite.db.query('SELECT DISTINCT site_id FROM search_daily')).toEqual([{ site_id: site.id }]);
+        expect(siteReads).toEqual([site.id]);
+    });
+
     it('keeps digit-bearing robots groups separate from the wildcard group', () => {
         const rules = parseRobots('User-agent: *\nDisallow: /private\nUser-agent: AI2Bot\nDisallow: /');
         const url = new URL(fixtureOrigin);

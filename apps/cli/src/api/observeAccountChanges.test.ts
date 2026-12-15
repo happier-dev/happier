@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows';
 
@@ -33,6 +34,64 @@ vi.mock('axios', async importOriginal => {
 
 import { createWorkflowRunStorageClient, type WorkflowRunStorageOperation } from '@/daemon/workflows/workflowRunStorageClient';
 import { observeAccountChanges } from './observeAccountChanges';
+import credentialAxios from './client/credentialAxios';
+import { runGrowthSeoCrawl } from '@/plugins/runtime/invocation/services/growthSeoCrawl';
+
+it('waits for the admitted SEO crawl without repeating requester checks or polling the Run', async () => {
+  vi.useFakeTimers();
+  const caller = new AbortController();
+  const siteId = 'site-one';
+  const runId = 'run-one';
+  const accountId = 'requester-account';
+  const automationId = `seo-crawl-${createHash('sha256').update(JSON.stringify([accountId, siteId])).digest('hex')}`;
+  const serverHttpBaseUrl = 'https://crawl-home.test';
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+  const request = vi.spyOn(credentialAxios, 'request').mockResolvedValue({ status: 200, data: {
+    id: automationId, name: 'Crawl', description: null, enabled: true, targetType: null, existingSessionId: null,
+    templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+    observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+  } });
+  const post = vi.spyOn(credentialAxios, 'post').mockResolvedValue({ status: 202, data: { ok: true, automationId, runId } });
+  const isCurrent = vi.fn(async () => true);
+  let state: 'running' | 'failed' = 'running';
+  const runPath = `${serverHttpBaseUrl}/v3/automations/${automationId}/runs/${runId}`;
+  const get = vi.spyOn(credentialAxios, 'get').mockImplementation(async (url) => ({ status: 200, data: url === runPath ? {
+    id: runId, automationId, revision: 1, triggerId: null, triggerRetired: false, state,
+    cause: { kind: 'manual', invokedAt: 1 }, dueAt: 1, claimedAt: 1, startedAt: 1,
+    finishedAt: state === 'failed' ? 2 : null, claimedByMachineId: null, leaseExpiresAt: null, attempt: 1,
+    errorCode: state === 'failed' ? 'crawl_usage_limited' : null, producedSessionId: null,
+    executionDispatchState: null, executionAttempt: 0, replyHandoffState: 'none', replyHandoffAttempt: 0,
+    replyHandoffDueAt: null, createdAt: 1, updatedAt: 2, triggerEvidenceEnvelope: null,
+    executionInputEnvelope: null, resultEnvelope: null, legacySummaryCiphertext: null,
+    executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [],
+  } : { rows: [] } }));
+  const result = runGrowthSeoCrawl({ credentials: { token, encryption: null }, serverHttpBaseUrl, isCurrent },
+    siteId, { baseUrl: 'https://example.test', displayName: 'Example', maxPages: 1 }, 'fixture', caller.signal);
+  const settled = result.then(value => ({ value }), error => ({ error }));
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect.soft(get).toHaveBeenCalledTimes(1);
+    expect.soft(isCurrent).toHaveBeenCalledTimes(1);
+    state = 'failed';
+    wire.emit('update', { id: 'terminal', seq: 2, createdAt: 2, body: {
+      t: 'automation-run-updated', runId, automationId, state, scheduledAt: 1, startedAt: 1, finishedAt: 2,
+      updatedAt: 2, machineId: null, attempt: 1,
+    } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await settled).toEqual({ value: { ok: false, error: 'crawl_usage_limited' } });
+    expect(get.mock.calls.map(([url]) => url)).toEqual([
+      runPath, runPath, `${serverHttpBaseUrl}/v1/growth/sites/${siteId}/rows?kind=crawl&take=1&idPrefix=${runId}`,
+    ]);
+    expect(isCurrent).toHaveBeenCalledTimes(1);
+  } finally {
+    caller.abort();
+    await settled;
+    request.mockRestore(); post.mockRestore(); get.mockRestore(); vi.useRealTimers();
+  }
+});
 
 describe('Entity-scoped Account observation cost', () => {
   it('only wakes for an exact Artifact row on the requesting Account socket', async () => {

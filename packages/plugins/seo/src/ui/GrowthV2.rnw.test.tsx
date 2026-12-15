@@ -265,6 +265,7 @@ describe('Keywords library', () => {
         selectedId="core"
         onSelect={() => undefined}
         onNewList={() => undefined}
+        onCreateWithAgent={() => undefined}
         onOpenSite={() => undefined}
         onAttach={() => undefined}
         aiAdd={{

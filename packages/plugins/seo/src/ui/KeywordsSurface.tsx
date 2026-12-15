@@ -5,9 +5,16 @@
  */
 import * as React from 'react';
 import {
+  Button,
   ErrorState,
+  FlowSheet,
   LoadingState,
+  ModalCardFooterActions,
+  Stack,
+  TextField,
+  useExecutePluginAction,
   usePluginHostApi,
+  usePluginSurfaceActivity,
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
@@ -47,6 +54,7 @@ export function SeoKeywordLibrarySurface(
   props: Readonly<{ listId: string | null }>,
 ) {
   const host = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
   const exec = React.useCallback(
     (localId: string) =>
       (input: Record<string, unknown>, signal: AbortSignal) =>
@@ -56,6 +64,7 @@ export function SeoKeywordLibrarySurface(
     [host],
   );
   const [selectedId, setSelectedId] = React.useState(props.listId);
+  const [creating, setCreating] = React.useState(false);
   const [prompt, setPrompt] = React.useState('');
   const [addition, setAddition] = React.useState<{ listId: string; id: string } | null>(null);
   const [undoing, setUndoing] = React.useState(false);
@@ -69,6 +78,11 @@ export function SeoKeywordLibrarySurface(
     },
     [exec],
   );
+  const wasActive = React.useRef(active);
+  React.useEffect(() => {
+    if (active && !wasActive.current && addition) retry();
+    wasActive.current = active;
+  }, [active, addition, retry]);
   const [discovery] = useSeoRead(
     signal => host.executeAction('action.spec.get', {
       id: `${dataForSeoKeywordIdeasRef.pluginId}/actions/${dataForSeoKeywordIdeasRef.localId}`,
@@ -105,7 +119,7 @@ export function SeoKeywordLibrarySurface(
     ? selected.terms.filter(term => term.id.startsWith(additionPrefix))
     : null;
 
-  return (
+  const library = (
     <SeoKeywordLibrary
       rows={rows}
       selectedId={selected?.id ?? null}
@@ -113,7 +127,8 @@ export function SeoKeywordLibrarySurface(
         setSelectedId(id);
         setAddition(null);
       }}
-      onNewList={() =>
+      onNewList={() => setCreating(true)}
+      onCreateWithAgent={() =>
         void host.openNewSession({
           sessionName: 'New keyword list',
           prompt:
@@ -143,7 +158,6 @@ export function SeoKeywordLibrarySurface(
                   sessionName: `Add keywords to ${selected.name}`,
                   prompt: `Use the seo-growth skill to research keywords for: ${prompt.trim()}. Propose them for review. Then call seo_keywords_save with listId ${selected.id}, operation ${JSON.stringify({ kind: 'append', id })}, and only the approved new terms. Any paid research asks first.`,
                 });
-                retry();
               },
               added,
               undoing,
@@ -173,6 +187,54 @@ export function SeoKeywordLibrarySurface(
           : null
       }
     />
+  );
+  return (
+    <>
+      {library}
+      {creating ? <NewKeywordList
+        onCancel={() => setCreating(false)}
+        onSave={(list) => {
+          setSelectedId(list.id);
+          setAddition(null);
+          setCreating(false);
+          retry();
+        }}
+      /> : null}
+    </>
+  );
+}
+
+function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywordList) => void; onCancel: () => void }>) {
+  const [name, setName] = React.useState('');
+  const [keywords, setKeywords] = React.useState('');
+  const { execute, execution } = useExecutePluginAction(action(SEO_ACTION_IDS.keywordsSave));
+  const terms = [...new Set(keywords.split(/\r?\n/u).map(keyword => keyword.trim()).filter(Boolean))];
+  const pending = execution.status === 'pending';
+  const failure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution.message : undefined;
+  const canSave = Boolean(name.trim() && terms.length > 0);
+
+  async function submit() {
+    if (!canSave) return;
+    const outcome = await execute({
+      name: name.trim(),
+      terms: terms.map(keyword => ({ id: globalThis.crypto.randomUUID(), keyword, priority: 2, source: 'manual' })),
+    });
+    if (outcome.status === 'success') onSave((outcome.result as { list: SeoKeywordList }).list);
+  }
+
+  return (
+    <FlowSheet open title="New keyword list" onOpenChange={open => { if (!open && !pending) onCancel(); }}
+      footer={
+        <ModalCardFooterActions cancel={{ onPress: onCancel, disabled: pending }} note={failure} noteTone="danger">
+          <Button title="Save list" onPress={submit} busy={pending} disabled={!canSave} />
+        </ModalCardFooterActions>
+      }>
+      <Stack gap="medium">
+        <TextField label="List name" value={name} onChange={setName} required />
+        <TextField label="Keywords" placeholder="One keyword per line" value={keywords} onChange={setKeywords}
+          multiline autoCapitalize="none" autoCorrect={false} required />
+      </Stack>
+    </FlowSheet>
   );
 }
 

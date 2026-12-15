@@ -64,7 +64,7 @@ export async function readAttachedKeywordLists(site: Site, context: KeywordReadC
 
 export async function saveKeywords(
     input: ReturnType<typeof saveKeywordsInput.parse>,
-    context: PluginInvocationContext,
+    context: KeywordReadContext,
 ): Promise<{ list: KeywordListValue } | { list: KeywordListValue; insertedTermIds: string[] }> {
     const store = collection(context);
     const { signal } = context;

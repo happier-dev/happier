@@ -8,7 +8,7 @@ import { readCloudAuditSnapshot } from './crawlRepository.js';
 import { cwvInput, readPlacedCwv } from './cwvHistory.js';
 import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
-import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput } from './keywords.js';
+import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, saveKeywords, saveKeywordsInput } from './keywords.js';
 import { reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
@@ -79,6 +79,11 @@ const actions = {
     [ids.keywordsList]: { ...safe, title: 'List reusable keywords', inputSchema: listKeywordsInput,
         execution: invokingUiExecution,
         tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] }, run: listKeywords },
+    [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Save a keyword list', inputSchema: saveKeywordsInput,
+        execution: invokingUiExecution,
+        tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
+        confirmationWhen: { presentUserUi: false },
+        confirmation: { title: 'Save keyword list', body: 'Save reusable keywords and any selected site mappings to your Account.' }, run: saveKeywords },
     [ids.sitesList]: { ...safe, title: 'List SEO sites', inputSchema: listSitesInput,
         execution: invokingUiExecution,
         run: listSites },

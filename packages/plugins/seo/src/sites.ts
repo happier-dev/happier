@@ -90,24 +90,25 @@ export async function readHistoryPlacement(siteId: string, context: SiteActionCo
 }
 
 const historyMutations = new Map<string, Promise<void>>();
-const admittedHistoryWork = new Map<string, Set<Promise<void>>>();
+type AdmittedHistoryWork = { settled: Promise<void>; removed: boolean };
+const admittedHistoryWork = new Map<string, Map<PluginInvocationContext, AdmittedHistoryWork>>();
 
 /** Track an admitted local Action through its network read and final history write. */
-export function trackAdmittedHistoryWork<T>(siteId: string, work: () => Promise<T>): Promise<T> {
+export function trackAdmittedHistoryWork<T>(siteId: string, context: PluginInvocationContext, work: () => Promise<T>): Promise<T> {
     const result = Promise.resolve().then(work);
     const settled = result.then(() => {}, () => {});
-    const active = admittedHistoryWork.get(siteId) ?? new Set<Promise<void>>();
-    active.add(settled);
+    const active = admittedHistoryWork.get(siteId) ?? new Map<PluginInvocationContext, AdmittedHistoryWork>();
+    active.set(context, { settled, removed: false });
     admittedHistoryWork.set(siteId, active);
     void settled.then(() => {
-        active.delete(settled);
+        active.delete(context);
         if (!active.size && admittedHistoryWork.get(siteId) === active) admittedHistoryWork.delete(siteId);
     });
     return result;
 }
 
 export function trackMachineHistoryWork<T>(siteId: string, context: PluginInvocationContext, work: () => Promise<T>): Promise<T> {
-    return trackAdmittedHistoryWork(siteId, async () => {
+    return trackAdmittedHistoryWork(siteId, context, async () => {
         const { placement } = await readHistoryPlacement(siteId, context);
         if (placement && placement.placement.kind !== 'machine') {
             throw new PluginError({ code: 'seo_history_machine_unavailable' });
@@ -120,11 +121,11 @@ export function trackMachineHistoryWork<T>(siteId: string, context: PluginInvoca
 export async function settleAdmittedHistoryWork(siteId: string, signal: AbortSignal): Promise<void> {
     const active = admittedHistoryWork.get(siteId);
     if (!active?.size) return;
-    await Promise.all(active);
+    await Promise.all(Array.from(active.values(), work => work.settled));
     signal.throwIfAborted();
 }
 
-export async function mutateHistory<T>(siteId: string, context: PluginInvocationContext, write: () => Promise<T>) {
+export async function mutateHistory<T>(siteId: string, context: Pick<SiteActionContext, 'signal'>, write: () => Promise<T>) {
     const previous = historyMutations.get(siteId) ?? Promise.resolve();
     const result = previous.then(() => {
         context.signal.throwIfAborted();
@@ -138,8 +139,10 @@ export async function mutateHistory<T>(siteId: string, context: PluginInvocation
 
 /** A fetch can finish after site removal. Serialize only its final write with deletion. */
 export function writeSiteHistory<T>(siteId: string, context: PluginInvocationContext, write: () => Promise<T>) {
-    return mutateHistory(siteId, context, async () => {
-        await readSite(siteId, context, true);
+    return mutateHistory(siteId, context, () => {
+        const work = admittedHistoryWork.get(siteId)?.get(context);
+        if (!work) throw new Error('SEO history write requires an admitted Action');
+        if (work.removed) throw new PluginError({ code: 'seo_site_not_found' });
         return write();
     });
 }
@@ -175,7 +178,7 @@ export async function saveSiteLearningArtifact(siteId: string, artifactId: strin
 }
 
 export function saveSiteKeywordAttachment(siteId: string, listId: string,
-    targets: ReturnType<typeof keywordTarget.parse>[] | undefined, context: PluginInvocationContext,
+    targets: ReturnType<typeof keywordTarget.parse>[] | undefined, context: SiteActionContext,
 ) {
     return mutateHistory(siteId, context, async () => {
         const { value, revision } = await readSite(siteId, context);
@@ -222,11 +225,13 @@ export function removeMachineSite(siteId: string, context: PluginInvocationConte
         if (placement && placement.placement.kind !== 'machine') {
             throw new PluginError({ code: 'seo_history_machine_unavailable' });
         }
-        return removeSiteWithHistory(row, context, async () => {
+        const result = await removeSiteWithHistory(row, context, async () => {
             const erased = await service.eraseSite(siteId, { signal: context.signal });
             if (!erased.ok) throw new PluginError({ code: erased.error });
             await deleteSiteHistory(siteId, context);
         });
+        for (const work of admittedHistoryWork.get(siteId)?.values() ?? []) work.removed = true;
+        return result;
     });
 }
 

@@ -131,6 +131,7 @@ export type SeoKeywordLibraryProps = Readonly<{
   selectedId: string | null;
   onSelect: (listId: string) => void;
   onNewList: () => void;
+  onCreateWithAgent: () => void;
   onOpenSite: (siteId: string) => void;
   onAttach: () => void;
   aiAdd: SeoAiAddProps | null;
@@ -147,7 +148,10 @@ export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
       <PageHeader
         title="Keywords"
         description="One library of the words your audience uses. Attach a list to a site; each site keeps its own target pages."
-        actions={<Button title="New list" onPress={props.onNewList} />}
+        actions={<Row gap="small" wrap>
+          <Button title="New list" onPress={props.onNewList} />
+          <Button title="Build a list with agent" variant="secondary" onPress={props.onCreateWithAgent} />
+        </Row>}
       />
       {props.rows.length === 0 ? (
         <ItemGroup

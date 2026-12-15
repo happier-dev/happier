@@ -6,6 +6,7 @@ import { defineProtocolArray, defineProtocolNumber, defineProtocolObject } from 
 import type { NotificationBatchResult } from '@happier-dev/plugin-sdk/notifications';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { crawlSite, noindex, type Page } from './crawler.js';
+import { createMachineCrawlLookup } from './crawlTransport.js';
 import { collectPages, DIFF_HEADER_SQL, DIFF_PAGE_SQL, jsonRow, openSeoDatabase, readJsonPage } from './database.js';
 import {
     cloudCrawlHeaders, createCrawlRecord, persistMachineCrawl, projectCrawl, projectPage,
@@ -72,7 +73,7 @@ export async function runCrawl(
         servingUrl: site.baseUrl, startedAt, finishedAt: null,
     };
     context.operation?.update({ phase: 'crawling', label: 'Crawling site' });
-    const result = await crawlSite(site, undefined, signal);
+    const result = await crawlSite(site, undefined, signal, undefined, { lookup: createMachineCrawlLookup() });
     await writeSiteHistory(site.id, context, () => persistMachineCrawl(db, site.id,
         createCrawlRecord(crawlId, { ...header, finishedAt: Date.now() }, result), signal));
     publish(site.id);

@@ -14,6 +14,8 @@ import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS } from '../seoActionIds.js';
 import { saveSiteInput, sites } from '../sites.js';
 import { plugin } from '../manifest.js';
 import { activateAccount } from '../accountRuntime.js';
+import { keywordLists } from '../keywords.js';
+import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
 import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.testSupport.js';
@@ -1010,6 +1012,110 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }));
     expect(executeAction.mock.calls.filter(([{ action }]) => typeof action === 'object'
       && (action as { pluginId?: string }).pluginId === 'happier.seo.dataforseo')).toHaveLength(0);
+  });
+
+  it('creates two manual keyword lists without a Machine or Session and reopens both', async () => {
+    type StoredList = ReturnType<typeof keywordLists.schema.parse>;
+    const stored: Array<{ rowId: string; revision: number; value: StoredList }> = [];
+    const sessions: unknown[] = [];
+    // Account storage is the only substituted persistence seam. The mounted surface runs the registered Actions.
+    const services = { storage: { account: { collection: (definition: { id: string }) => ({
+      async query() { return { rows: definition.id === keywordLists.id ? stored : [], changeCursor: 0 }; },
+      async put(value: StoredList) {
+        expect(definition.id).toBe(keywordLists.id);
+        const row = { rowId: value.id, revision: 1, value };
+        stored.push(row);
+        return row;
+      },
+    }) } } } as unknown as PluginTestServicesFixture;
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services });
+    const open = () => mountSeoSurface(renderSeoSurface, {
+      async executeAction({ action, input }) {
+        if (typeof action === 'object' && 'localId' in action) return owner.invokeAction(action.localId, input as JsonValue, { surface: 'ui' });
+        throw new PluginError({ code: 'plugin_action_unavailable' });
+      },
+      async openNewSession({ request }) { sessions.push(request); },
+    }, { view: 'keywords' });
+    try {
+      mounted = await open();
+      const lists = [
+        { name: 'Pricing research', keyword: 'affordable tracing' },
+        { name: 'Onboarding research', keyword: 'instrumentation guide' },
+      ];
+      for (const [index, { name, keyword }] of lists.entries()) {
+        await mounted.pressByName('New list');
+        expect(sessions).toHaveLength(0);
+        expect(stored).toHaveLength(index);
+        await act(async () => {
+          const pastedKeywords = index === 0 ? `  ${keyword} \n\n${keyword}\n` : keyword;
+          for (const [label, value] of [['List name', name], ['Keywords', pastedKeywords]]) {
+            const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`);
+            expect(field).not.toBeNull();
+            const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, value);
+            field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+          }
+        });
+        await mounted.pressByName('Save list');
+        await vi.waitFor(() => expect(mounted!.text()).toContain(keyword));
+      }
+      expect(stored).toMatchObject(lists.map(({ name, keyword }) => ({ value: { name,
+        terms: [{ keyword, source: 'manual' }] },
+      })));
+      expect(new Set(stored.map(row => row.rowId)).size).toBe(2);
+      await mounted.dispose();
+      mounted = await open();
+      for (const { name, keyword } of lists) {
+        const row = await vi.waitFor(async () => {
+          const options = await mounted!.kit.getAllByRole('option');
+          const matches = options.filter((option) => option.name?.startsWith(name));
+          expect(matches).toHaveLength(1);
+          return matches[0]!;
+        });
+        await act(async () => mounted!.kit.press(row));
+        await vi.waitFor(() => expect(mounted!.text()).toContain(keyword));
+      }
+      expect(sessions).toHaveLength(0);
+    } finally { await owner.dispose(); }
+  });
+
+  it('reads the keyword library again on returning from its research Session', async () => {
+    const sessions: Array<{ prompt?: string }> = [];
+    const boundary = handlers(false, sessions);
+    let active = true;
+    let terms: Array<{ id: string; keyword: string; priority: number; source: 'agent' }> = [];
+    const readLibrary = vi.fn(async () => json({ items: [{ id: 'core', name: 'Core product', terms }], nextCursor: null }));
+    const readSites = vi.fn(boundary.executeAction);
+    mounted = await mountSeoSurface((context) => renderSeoSurface({ ...context, activity: { active } }), {
+      ...boundary,
+      executeAction: async (call) => {
+        if (call.action === 'action.spec.get') throw new PluginError({ code: 'plugin_action_unavailable' });
+        return (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList ? readLibrary() : readSites(call);
+      },
+    }, { view: 'keywords' });
+    await settle(mounted, 'Search & add keywords with AI');
+    await act(async () => {
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="What to look for"]');
+      expect(field).not.toBeNull();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Find terms for /pricing');
+      field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await mounted.pressByName('Search & add');
+    expect(sessions).toEqual([expect.objectContaining({ prompt: expect.stringContaining('Find terms for /pricing') })]);
+    expect(readLibrary).toHaveBeenCalledTimes(1);
+    expect(readSites).toHaveBeenCalledTimes(1);
+    const surface = mounted.kit.context.surface;
+    active = false;
+    await act(async () => mounted!.kit.updateSurface(surface));
+    expect(readLibrary).toHaveBeenCalledTimes(1);
+    const addition = /"kind":"append","id":"([^"]+)"/.exec(sessions[0]!.prompt!)?.[1];
+    expect(addition).toBeDefined();
+    terms = [{ id: `${keywordAdditionTermPrefix(addition!)}1`, keyword: 'pricing optimization', priority: 1, source: 'agent' }];
+    active = true;
+    await act(async () => mounted!.kit.updateSurface(surface));
+    await vi.waitFor(() => expect(readLibrary).toHaveBeenCalledTimes(2));
+    expect(readSites).toHaveBeenCalledTimes(2);
+    expect(mounted.text()).toContain('pricing optimization');
   });
 
   it('opens a Desktop lab run started while viewing Mobile, using single-run copy', async () => {
