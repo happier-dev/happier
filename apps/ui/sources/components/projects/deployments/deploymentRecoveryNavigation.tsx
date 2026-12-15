@@ -40,6 +40,8 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
         openEnvironmentTab({ tab: destination, section: at?.section ?? null }); return;
       case 'databaseRecovery':
         openEnvironmentTab({ tab: 'overview', section: destination, ...(at?.statefulService ? { statefulService: at.statefulService } : {}) }); return;
+      case 'previewParent':
+        openEnvironmentTab({ tab: 'settings', section: 'previews' }); return;
       case 'logs':
         if (at?.deploymentId) { openReceipt(at.deploymentId); return; }
         openEnvironmentTab({ tab: 'overview', section: null }); return;

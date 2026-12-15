@@ -261,6 +261,7 @@ export type DeploymentSettingsTranslations = Readonly<{
   previewsDataRoleBody: string;
   previewsDataOwnUnavailable: string;
   previewsDataBranchUnavailable: string;
+  previewsDataParentGone: string;
   previewsForks: string;
   previewsProductionTarget: string;
   previewsDataUnavailable: string;
@@ -434,6 +435,7 @@ export const deploymentSettingsTranslations = {
     previewsDataRoleBody: "The database role previews connect as",
     previewsDataOwnUnavailable: "Its own database is set up by an agent",
     previewsDataBranchUnavailable: "Branching needs a linked database that supports it",
+    previewsDataParentGone: "The database previews branch from is gone",
     previewsForks: "Pull requests from forks don't get previews",
     previewsProductionTarget: 'Previews share the production target',
     previewsDataUnavailable: 'Not set up for this environment · ask an agent to set it up',

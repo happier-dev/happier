@@ -11,7 +11,7 @@ import { t } from '@/text';
 import { deploymentControllerActionTarget, type createDeploymentActions } from './deploymentActions';
 import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
-import { buildPreviewBranchReadInput, placePreviewDataRow, previewBranchTargets, previewDataRow, readPreviewParent,
+import { buildPreviewBranchReadInput, isLinkedPreviewDataTarget, placePreviewDataRow, previewBranchTargets, previewDataRow, readPreviewParent,
   type PreviewBranchTarget, type PreviewParent } from './previewDatabaseBranches';
 
 type Template = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>;
@@ -53,6 +53,8 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
   const data = props.detail.content?.previewTemplate?.data ?? [];
   const selected = data.find((entry): entry is ManagedSelection => entry.kind === 'managed');
   const selectedLinkId = selected?.dataTargetLinkId ?? null;
+  const savedLinkRemoved = selectedLinkId !== null && !props.detail.targetLinks.some(row =>
+    row.targetLink.id === selectedLinkId && isLinkedPreviewDataTarget(row));
   // This chooser names each link by its Artifact title, which declarations do not carry.
   const wanted = React.useMemo(() => (open ? candidates : candidates.filter(row => row.targetLink.id === selectedLinkId))
     .map(row => ({ targetLink: row.targetLink })),
@@ -91,7 +93,7 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
     const targetLinkId = target.targetLink.id;
     props.onPendingChange?.(true);
     const input = buildPreviewBranchReadInput(props.detail, target);
-    if (!input) { setRead({ kind: 'failed', targetLinkId, failure: { code: 'credential_unavailable' } }); return; }
+    if (!input) { setRead({ kind: 'failed', targetLinkId, failure: { code: 'credential_unavailable' } }); return false; }
     setRead({ kind: 'loading', targetLinkId });
     let result: Awaited<ReturnType<typeof props.inspect>>;
     try {
@@ -100,16 +102,17 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
         externalActionTarget: deploymentControllerActionTarget(props.detail.environment.controllerMachineId),
       });
     } catch (error: unknown) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'unknown_error';
       setRead({ kind: 'failed', targetLinkId, failure: { code } });
-      return;
+      return false;
     }
-    if (controller.signal.aborted) return;
-    if (!result.ok) { setRead({ kind: 'failed', targetLinkId, failure: result }); return; }
+    if (controller.signal.aborted) return false;
+    if (!result.ok) { setRead({ kind: 'failed', targetLinkId, failure: result }); return false; }
     const parent = readPreviewParent(result.value);
-    if (!parent) { setRead({ kind: 'empty', targetLinkId }); return; }
+    if (!parent) { setRead({ kind: 'empty', targetLinkId }); return false; }
     stageSelection(targetLinkId, parent, read?.kind === 'ready' && read.targetLinkId === targetLinkId ? read.selection : undefined);
+    return true;
   };
   const target = targets.find(entry => entry.targetLink.id === selectedId);
   const failure: InspectionFailure | null = state.status === 'failed' ? { code: state.code }
@@ -117,40 +120,52 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
   const failureDetails = failure?.failureCause
     ? { ...(isRecord(failure.details) ? failure.details : {}), failureCause: failure.failureCause }
     : failure?.details;
+  const recovery = failure ? readDeploymentFailureRecovery(failure.code, failureDetails) : null;
+  const parentGone = recovery?.nextAction.destination === 'previewParent';
+  const ready = read?.kind === 'ready' ? read : null;
+  const showNames = !parentGone && (ready ? target !== undefined : !savedLinkRemoved);
+  const hasAlternativeParent = targets.some(entry => entry.targetLink.id !== selectedId);
   const loading = state.status === 'loading' || choices?.kind === 'loading' || read?.kind === 'loading';
   return <>
     <DropdownMenu testID={`${props.testID}.parent`} open={open} onOpenChange={setOpen}
-      items={targets.map(entry => ({ id: entry.targetLink.id, title: entry.title, disabled: loading }))}
+      items={targets.map(entry => ({ id: entry.targetLink.id, title: entry.title,
+        disabled: loading || (parentGone && entry.targetLink.id === selectedId) }))}
       selectedId={selectedId} onSelect={(id) => { setOpen(false); const entry = targets.find(value => value.targetLink.id === id);
         if (entry) void readBranches(entry); }}
       // The row says what the choice does; the field holds the parent, and reads in place so nothing moves while it loads.
       itemTrigger={{ title: t('projects.deployments.settingsSections.previewsDataParent'),
-        subtitle: t('projects.deployments.settingsSections.previewsDataParentBody'), showSelectedSubtitle: false,
+        subtitle: t(savedLinkRemoved ? 'projects.deployments.settingsSections.previewsDataBranchUnavailable'
+          : 'projects.deployments.settingsSections.previewsDataParentBody'), showSelectedSubtitle: false,
         detailFormatter: () => loading ? t('common.loading')
           : read?.kind === 'ready' ? `${target?.title ?? ''} · ${read.parent.title}`
             : target && selected && selected.dataTargetLinkId === target.targetLink.id && selected.parentBranchRef.displayName
-              ? [target.title, selected.parentBranchRef.displayName, selected.database].filter(Boolean).join(' · ') : target?.title ?? null,
+              ? `${target.title} · ${selected.parentBranchRef.displayName}` : target?.title ?? null,
         itemProps: { accessoryLayout: 'adaptive', disabled: props.saving || state.status !== 'ready' || loading } }} />
-    {read?.kind === 'ready' ? (['database', 'role'] as const).map(field => {
-      const options = field === 'database' ? read.parent.databases : read.parent.roles ?? [];
-      if (options.length < 2) return null;
+    {showNames && (['database', 'role'] as const).map(field => {
+      const options = (field === 'database' ? ready?.parent.databases : ready?.parent.roles) ?? [];
+      const value = (ready ? ready.selection[field] : selected?.[field]) ?? null;
+      if (options.length < 2 && value === null) return null;
       return (
-        <PreviewNameChoice key={field} testID={`${props.testID}.${field}`} options={options} value={read.selection[field] ?? null}
+        <PreviewNameChoice key={field} testID={`${props.testID}.${field}`} options={options} value={value}
           title={t(field === 'database' ? 'projects.deployments.settingsSections.previewsDataDatabase'
             : 'projects.deployments.settingsSections.previewsDataRole')}
           subtitle={t(field === 'database' ? 'projects.deployments.settingsSections.previewsDataDatabaseBody'
             : 'projects.deployments.settingsSections.previewsDataRoleBody')}
-          disabled={props.saving} onChoose={value => stageSelection(read.targetLinkId, read.parent, read.selection, { field, value })} />
+          disabled={props.saving || loading || !target}
+          onOpen={() => ready ? Promise.resolve(true) : target ? readBranches(target) : Promise.resolve(false)}
+          onChoose={value => { if (ready) stageSelection(ready.targetLinkId, ready.parent, ready.selection, { field, value }); }} />
       );
-    }) : null}
+    })}
     {failure ? (
       <SurfaceStateCard testID={`${props.testID}.failed`} size="line" kind="error"
-        title={t('projects.deployments.platformLink.refused')}
-        reason={readDeploymentFailureRecovery(failure.code, failureDetails).remedy}
+        title={t(parentGone ? 'projects.deployments.settingsSections.previewsDataParentGone' : 'projects.deployments.platformLink.refused')}
+        reason={recovery?.remedy}
         diagnosticCode={failure.code}
-        action={{ label: t('common.retry'), onPress: () => {
+        action={parentGone
+          ? (hasAlternativeParent ? { label: recovery.nextAction.label, onPress: () => setOpen(true) } : undefined)
+          : { label: t('common.retry'), onPress: () => {
           if (state.status === 'failed') retry();
-          else if (choices.kind === 'failed') retryChoices();
+          else if (choices?.kind === 'failed') retryChoices();
           else if (target) void readBranches(target);
         } }} />
     ) : read?.kind === 'empty' || (state.status === 'ready' && choices?.kind === 'ready' && targets.length === 0) ? (
@@ -161,13 +176,15 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
 
 /** A database or role on the linked parent, asked only when the provider names several. */
 function PreviewNameChoice(props: Readonly<{ testID: string; title: string; subtitle: string; options: readonly string[];
-  value: string | null; disabled: boolean; onChoose: (value: string) => void }>) {
+  value: string | null; disabled: boolean; onOpen: () => Promise<boolean>; onChoose: (value: string) => void }>) {
   const [open, setOpen] = React.useState(false);
   return (
-    <DropdownMenu testID={props.testID} open={open} onOpenChange={setOpen}
+    <DropdownMenu testID={props.testID} open={open}
+      onOpenChange={async next => { if (!next || await props.onOpen()) setOpen(next); }}
       items={props.options.map(name => ({ id: name, title: name }))} selectedId={props.value}
       onSelect={id => { setOpen(false); props.onChoose(id); }}
       itemTrigger={{ title: props.title, subtitle: props.subtitle, showSelectedSubtitle: false,
+        detailFormatter: item => item?.title ?? props.value,
         itemProps: { accessoryLayout: 'adaptive', disabled: props.disabled } }} />
   );
 }

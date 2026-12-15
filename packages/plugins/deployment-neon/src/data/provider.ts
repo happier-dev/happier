@@ -197,7 +197,11 @@ async function branchNames(context: Context, selected: ReturnType<typeof selecti
 export async function branches(input: Input & BranchListInput, context: Context) {
   const selected = selection(input);
   if (input.previewChoices) {
-    const body = await request(context, branchPath(selected.providerProjectId, selected.branchId));
+    const body = await request(context, branchPath(selected.providerProjectId, selected.branchId)).catch((error: unknown) => {
+      if (!httpStatus(error, 404)) throw error;
+      throw new PluginError({ code: 'deployment_unavailable', details: { httpStatus: 404 },
+        failureCause: projectActionFailureCauseV1({ response: { status: 404 } }, 'deployment.neon.branch.preview_parent') });
+    });
     const found = branch(body.branch, selected.providerProjectId);
     if (found.branchId !== selected.branchId) throw new PluginError({ code: 'deployment_conflict' });
     const [databases, roles] = await Promise.all([branchNames(context, selected, 'databases'), branchNames(context, selected, 'roles')]);

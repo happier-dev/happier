@@ -385,6 +385,21 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it.each([404, 403])('distinguishes a missing preview parent from refused access (%s)', async status => {
+    const path = `/api/v2/projects/${project.id}/branches/${mainBranch.id}`;
+    const h = await host(request => {
+      expect(new URL(request.url).pathname).toBe(path);
+      return {};
+    }, undefined, () => status);
+    try {
+      await expect(h.kit.invokeAction('branches-list-read', { ...linked, previewChoices: true }, { surface: 'agent' }))
+        .rejects.toMatchObject(status === 404 ? { code: 'deployment_unavailable',
+          data: { failureCause: { phase: 'deployment.neon.branch.preview_parent', httpStatus: 404 } } }
+          : { code: 'deployment_access_denied' });
+      expect(h.saved).toEqual([]);
+    } finally { await h.kit.dispose(); }
+  });
+
   it.each(['database', 'role'] as const)('refuses a saved %s missing from the exact child before secret custody', async missing => {
     const path = `/api/v2/projects/${project.id}/branches/${branch.id}`;
     const h = await host(request => {

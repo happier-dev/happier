@@ -9,12 +9,16 @@ import { DeploymentDataPreviewParentV1Schema } from '@happier-dev/protocol/plugi
 type LinkedTarget = DeploymentEnvironmentReadDetailV1['targetLinks'][number];
 export type PreviewBranchTarget = LinkedTarget & Readonly<{ actionId: string; title: string }>;
 
+export function isLinkedPreviewDataTarget({ targetLink }: LinkedTarget): boolean {
+  return targetLink.role === 'data' && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined;
+}
+
 /** Linked data targets consume their plugin's branch contribution, without a second provider catalog. */
 export function previewBranchTargets(declarations: readonly Readonly<{ manifest: PluginPortableReleaseManifestV1 }>[],
   detail: DeploymentEnvironmentReadDetailV1): readonly PreviewBranchTarget[] {
   return detail.targetLinks.flatMap((row): PreviewBranchTarget[] => {
     const source = row.targetLink.source;
-    if (row.targetLink.role !== 'data' || source.kind !== 'plugin') return [];
+    if (!isLinkedPreviewDataTarget(row) || source.kind !== 'plugin') return [];
     const manifest = declarations.find(entry => entry.manifest.id === source.contribution.pluginId)?.manifest;
     const target = manifest?.contributes.deploymentTargets?.find(entry => entry.id === source.contribution.localId);
     const branches = target?.role === 'data' ? target.dataV1?.branches : undefined;

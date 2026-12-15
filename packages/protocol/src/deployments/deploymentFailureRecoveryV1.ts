@@ -38,7 +38,7 @@ export function describeDeploymentImageResolutionFailureV1(failure: z.infer<type
 export type DeploymentFailureRecoveryDestinationV1 =
     | 'source' | 'domains' | 'variables' | 'permissions' | 'settings' | 'history' | 'logs'
     | 'machines' | 'machineAdminAccess' | 'buildMachineSetup' | 'connectedAccounts' | 'registryCredentials' | 'store' | 'review' | 'deploy' | 'reinstall'
-    | 'databaseRecovery';
+    | 'databaseRecovery' | 'previewParent';
 export type DeploymentFailureRecoveryNextActionV1 = Readonly<{
     kind: 'navigate'; destination: DeploymentFailureRecoveryDestinationV1; label: string; machineId?: string;
     openProject?: OpenProjectInputV1;
@@ -313,6 +313,8 @@ export type DeploymentRefusalRequestV1 = Readonly<{ pullRequestHead?: boolean }>
 export const DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1 = 'deployment.source.acquire.pull_request_head';
 // An exact pull-request head the Source can't supply is that head's problem, not the Source's setup.
 const pullRequestHeadRecovery = recovery('This pull request head could not be fetched for deploy. The pull request may be merged, closed or from a fork. Read its latest head again, or deploy its branch.', 'source', 'Open Source details');
+const previewParentRecovery = recovery('Choose another linked database in Previews. Link a database first if needed.',
+    'previewParent', 'Choose another');
 function unsupportedCloneProviderRecovery(providerDisplayName: string | undefined) {
     const provider = providerDisplayName ?? 'the selected hosting provider';
     return recovery(`Happier could not clone the repository because ${provider} does not support the repository address. Open Source details and choose a supported provider and repository, then deploy again.`, 'source', 'Open Source details');
@@ -433,6 +435,8 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         : isRecord(failure?.failureCause) ? failure.failureCause : undefined);
     if (errorCode === 'deployment_source_unavailable'
         && failureCause?.phase === DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1) return pullRequestHeadRecovery;
+    if (errorCode === 'deployment_unavailable' && (failureCause?.phase === 'deployment.neon.branch.preview_parent'
+        || failureCause?.phase === 'deployment.supabase.branch.preview_parent')) return previewParentRecovery;
     const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(details.diagnostic).data;
     const placementDiagnostic = DeploymentMachinePlacementDiagnosticV1Schema.safeParse(details.diagnostic).data;
     const codes = [sourceAdmission?.reason, failure?.reason, failureCause?.errorCode, failure?.code,
@@ -566,7 +570,8 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
                 : authored === 'share_machine_with_source_owner' ? recoveries.source_machine_access_missing.remedy
                 : authored === 'wait_for_maintenance_window' ? recoveries.outside_window.remedy
                 // The press's own request mode outranks the generic Source sentence a refusal may have stored.
-                : supersededRemedies.has(authored) || authored === fallback.remedy || selected === pullRequestHeadRecovery ? selected.remedy : authored,
+                : supersededRemedies.has(authored) || authored === fallback.remedy
+                    || selected === pullRequestHeadRecovery || selected === previewParentRecovery ? selected.remedy : authored,
         nextAction: selected.nextAction };
 }
 

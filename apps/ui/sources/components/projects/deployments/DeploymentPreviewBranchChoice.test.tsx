@@ -8,6 +8,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-pro
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { DeploymentDataPreviewParentV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
@@ -35,10 +36,14 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 afterEach(standardCleanup);
 
-it.each(['enabled editor', 'initial Setup', 'implicit role'] as const)('keeps pending branch names out of saves in %s', async mode => {
+it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', 'only parent removed', 'saved link removed'] as const)
+('keeps preview branch selections recoverable in %s', async mode => {
   const setup = mode === 'initial Setup';
   const checkRefusal = mode === 'enabled editor';
   const implicitRole = mode === 'implicit role';
+  const alternateAvailable = mode === 'parent removed';
+  const parentRemoved = alternateAvailable || mode === 'only parent removed';
+  const linkRemoved = mode === 'saved link removed';
   const pluginId = 'com.example.preview-database';
   const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
   const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
@@ -57,7 +62,8 @@ it.each(['enabled editor', 'initial Setup', 'implicit role'] as const)('keeps pe
   const read = { title: 'List database parents', execution, surfaces: ['ui'], dangerLevel: 'safe', readOnly: true,
     inputSchema: roleSchema('branches.list'),
     resultSchema: output,
-    run: async () => { reads++; if (checkRefusal && reads === 1) { await pending; throw new PluginError({ code: 'deployment_failed' }); }
+    run: async () => { reads++; if (parentRemoved) throw new PluginError({ code: 'deployment_unavailable' });
+      if (checkRefusal && reads === 1) { await pending; throw new PluginError({ code: 'deployment_failed' }); }
       if (checkRefusal && reads === 2) return { branches: [] };
       return { branches: [{ providerProjectId: 'project', branchId: 'main', name: 'Production' }], previewParent: {
         parentBranchRef: { providerProjectId: 'project', branchId: 'main' }, title: 'Production',
@@ -77,6 +83,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role'] as const)('keeps pe
     activate: api => plugin.activateAccount(api, execution.account), accountLifetime: account.accountLifetime, publishProjection: true });
   const link = createDeploymentTargetLinkHeaderV1({ id: 'data-link', role: 'data', targetKind: 'database', machines: [], members: [],
     source: { kind: 'plugin', contribution: { pluginId, localId: 'database' } } });
+  const alternate = createDeploymentTargetLinkHeaderV1({ ...link, id: 'alternate-link', contentArtifactId: 'alternate-link-content' });
   const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
     serverId: account.accountLifetime.scope.serverId, runtimeTargetLinkId: 'runtime' }),
     targetLinks: [{ targetLink: link, content: {
@@ -87,11 +94,19 @@ it.each(['enabled editor', 'initial Setup', 'implicit role'] as const)('keeps pe
     } }] });
   await account.createArtifactDocument({ artifactId: link.contentArtifactId,
     header: { kind: 'deployment-target-link.v1', title: 'Customer database' }, body: JSON.stringify(detail.targetLinks[0]!.content) });
+  if (alternateAvailable) {
+    const alternateContent = { ...detail.targetLinks[0]!.content,
+      providerIdentity: { providerAccountId: 'organization', providerResourceId: 'project', providerEnvironment: 'different' },
+      providerEnvironment: { kind: 'native' as const, selection: { branchId: 'different' } } };
+    detail.targetLinks.push({ targetLink: alternate, content: alternateContent });
+    await account.createArtifactDocument({ artifactId: alternate.contentArtifactId,
+      header: { kind: 'deployment-target-link.v1', title: 'Alternate database' }, body: JSON.stringify(alternateContent) });
+  }
   type Template = NonNullable<typeof detail.content.previewTemplate>;
   const previous: Template = { v: 1, enabled: true, forkPreviews: 'off',
     repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/app' },
     runtimeTargetLinkId: 'runtime', domain: null, bindingBlueprints: [], data: [{
-      kind: 'managed', dataTargetLinkId: link.id, ownership: 'happierManaged',
+      kind: 'managed', dataTargetLinkId: linkRemoved ? 'removed-link' : link.id, ownership: 'happierManaged',
       parentBranchRef: { providerProjectId: 'project', branchId: 'old', displayName: 'Previous parent' },
       database: 'previous_database', role: 'previous_role',
     }] };
@@ -120,7 +135,9 @@ it.each(['enabled editor', 'initial Setup', 'implicit role'] as const)('keeps pe
       catch (error) { if (error instanceof PluginError) return { errorCode: error.code, error: error.code }; throw error; }
     },
     failure: result => typeof result === 'object' && result !== null && 'errorCode' in result
-      ? { errorCode: String(result.errorCode), error: String(result.errorCode), failureCause } : null,
+      ? { errorCode: String(result.errorCode), error: String(result.errorCode), failureCause: parentRemoved
+        ? { errorClass: 'Error', phase: 'deployment.supabase.branch.preview_parent', errorCode: 'deployment_unavailable', httpStatus: 404 }
+        : failureCause } : null,
   });
   const readsBeforeOpen = homes.requestsFor('/v1/artifacts/read').length;
   const render = (key = 'original') => <PreviewTemplateRows key={key}
@@ -146,7 +163,9 @@ it.each(['enabled editor', 'initial Setup', 'implicit role'] as const)('keeps pe
       expect(saved).toEqual([]);
     };
     if (setup) await act(async () => screen.root.findByType(Switch).props.onValueChange(true));
-    await waitForHomeGovernance(async () => { await act(async () => {}); expect(picker().props.items).toHaveLength(1); });
+    await waitForHomeGovernance(async () => { await act(async () => {});
+      expect(picker().props.items).toHaveLength(alternateAvailable ? 2 : 1);
+    });
     if (setup) {
       await assertPending();
       expect(homes.requestsFor('/v1/artifacts/read').length).toBe(readsBeforeOpen);
@@ -155,7 +174,39 @@ it.each(['enabled editor', 'initial Setup', 'implicit role'] as const)('keeps pe
     await waitForHomeGovernance(async () => { await act(async () => {});
       expect(picker().props.items[0].title).toBe('Customer database'); });
     expect(reads).toBe(0);
+    if (linkRemoved) {
+      expect(picker().props.itemTrigger?.subtitle).toBe(t('projects.deployments.settingsSections.previewsDataBranchUnavailable'));
+      expect(picker().props.items.map((item: { id: string }) => item.id)).toEqual([link.id]);
+      expect(picker().props.itemTrigger?.itemProps?.disabled).toBe(false);
+      expect(menu('database')).toBeUndefined();
+      expect(menu('role')).toBeUndefined();
+    }
     await act(async () => picker().props.onSelect(link.id));
+    if (parentRemoved) {
+      const missing = () => screen.root.findAllByType(SurfaceStateCard)
+        .find(node => node.props.diagnosticCode === 'deployment_unavailable');
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(missing()).toBeDefined(); });
+      if (!alternateAvailable) {
+        expect(missing()?.props.action).toBeUndefined();
+        expect(menu('database')).toBeUndefined();
+        expect(menu('role')).toBeUndefined();
+        expect(reads).toBe(1);
+        expect(saved).toHaveLength(0);
+        return;
+      }
+      expect(menu('database')).toBeUndefined();
+      expect(menu('role')).toBeUndefined();
+      expect(missing()?.props.action?.label).not.toBe(t('common.retry'));
+      await act(async () => { await missing()?.props.action?.onPress(); });
+      expect(picker().props.open).toBe(true);
+      expect(picker().props.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: link.id, disabled: true }),
+        expect.objectContaining({ id: alternate.id, disabled: false }),
+      ]));
+      expect(reads).toBe(1);
+      expect(saved).toHaveLength(0);
+      return;
+    }
     if (checkRefusal) {
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(reads).toBe(1); });
       expect(picker().props.itemTrigger?.itemProps?.disabled).toBe(true);
@@ -204,10 +255,16 @@ it.each(['enabled editor', 'initial Setup', 'implicit role'] as const)('keeps pe
     else expect(selection).toHaveProperty('role', 'reporter');
     if (!setup) {
       detail.content.previewTemplate = saved[0]!;
+      const readsBeforeReload = reads;
       await act(async () => screen.update(render('reloaded')));
       await waitForHomeGovernance(async () => { await act(async () => {});
-        expect(picker().props.itemTrigger?.detailFormatter?.(null)).toBe('Customer database · Production · analytics'); });
-      await act(async () => picker().props.onSelect(link.id));
+        expect(picker().props.itemTrigger?.detailFormatter?.(null)).toBe('Customer database · Production');
+        expect(menu('database')?.props.itemTrigger?.detailFormatter?.(null)).toBe('analytics');
+        if (implicitRole) expect(menu('role')).toBeUndefined();
+        else expect(menu('role')?.props.itemTrigger?.detailFormatter?.(null)).toBe('reporter');
+      });
+      expect(reads).toBe(readsBeforeReload);
+      await act(async () => menu('database')?.props.onOpenChange(true));
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(menu('database')?.props.selectedId).toBe('analytics');
       });
