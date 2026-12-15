@@ -214,16 +214,15 @@ export async function readReusableSourceWebUi({ repoDir, outputDir, record, buil
   // Only the repository producer's refresh compares authored inputs. QA
   // consumers adopt completed captures while the shared checkout keeps moving.
   if (!revision && requireCurrentSource && !inputIdentity && record.inputIdentity !== await sourceWebInputIdentity({ repoDir })) return null;
-  // A pinned revision-tree export reads its own installation at build time.
-  // Its completed static assets have no dependency on the moving checkout.
+  // A completed revision export carries its installation inputs with its revision.
+  const capture = record.sourceCapture;
   let dependencyPublication;
-  if (record.dependencyPublication) {
+  if (capture?.revision) {
+    if (capture.inputIdentity !== record.inputIdentity || typeof record.buildOptions !== 'string'
+      || record.reuseFingerprint !== sourceWebRevisionBuildFingerprint({ revision: capture, buildOptions: record.buildOptions })) return null;
+  } else {
     dependencyPublication = await readBuildInputDependencies({ sourceDir: repoDir, env });
     if (!buildInputDependencyIdentityMatches(record.dependencyPublication, dependencyPublication)) return null;
-  } else {
-    const capture = record.sourceCapture;
-    if (!capture?.revision || capture.inputIdentity !== record.inputIdentity || typeof record.buildOptions !== 'string'
-      || record.reuseFingerprint !== sourceWebRevisionBuildFingerprint({ revision: capture, buildOptions: record.buildOptions })) return null;
   }
   const uiDir = join(outputDir, 'web');
   try {

@@ -25,7 +25,7 @@ import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 import { recordStackRuntimeStart, readStackRuntimeStateFile } from '../utils/stack/runtime_state.mjs';
 import { resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
-import { inspectDependencyRefresh, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
+import { inspectDependencyInputs, inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../utils/dev_targets/remote_commands.mjs';
 import { isJsonOwnerFileLockActive } from '../utils/proc/jsonOwnerFileLock.mjs';
@@ -445,7 +445,7 @@ if(resolve(process.argv[1]??'')===${JSON.stringify(publicOwner)}){
   assert.equal((await exports()).length, 2);
 });
 
-test('revision web publication checks its consumed installation across checkout drift', async t => {
+test('revision web publication checks its consumed installation and survives checkout drift', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-web-producer-revisions-', registerCleanup: false });
   const pendings = [];
   const cancellation = new AbortController();
@@ -501,8 +501,8 @@ if(process.env.FIXTURE_DRIFT_GENERATION) await writeFile(process.env.FIXTURE_DRI
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
     // The fixture borrows the host's installed dependencies; pnpm installation is outside this contract.
     HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
-  const { installIdentity } = await inspectDependencyRefresh({ installDir: repoDir, env });
-  await writeFile(resolveDependencyRefreshMarkerPath(repoDir), JSON.stringify({ version: 7, identity: installIdentity }));
+  const { installIdentity } = await inspectDependencyInputs({ installDir: repoDir });
+  await publishDependencyRefreshMarker({ installDir: repoDir, identity: installIdentity });
   const producerBaseDir = fixture.path('stacks/producer');
   const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
   await mkdir(dirname(generationPath), { recursive: true });
@@ -528,6 +528,17 @@ if(process.env.FIXTURE_DRIFT_GENERATION) await writeFile(process.env.FIXTURE_DRI
   await writeFile(uiInput, 'export const checkoutDrift = true;');
   const checkout = commit('revision borrowing checkout installation');
   await assert.rejects(publish(checkout, '0'), { reason: 'BUILD_INPUTS_CHANGED' });
+
+  // This real revision publication carries the installation it consumed. A
+  // later checkout install must not stop QA from adopting those static bytes.
+  assert.ok(record.dependencyPublication);
+  await publishDependencyRefreshMarker({ installDir: repoDir, identity: 'new-checkout-install' });
+  const stackBaseDir = fixture.path('stacks/consumer');
+  const pending = await beginPendingSourceStart({ stackBaseDir });
+  pendings.push(pending);
+  const chosen = await prepareSourceQaWebUi({ mode: 'auto', repoDir, stackBaseDir, pending,
+    revision: { revision: selected }, env: { ...env, HAPPIER_STACK_STACK: 'consumer' } });
+  assert.equal(chosen.built?.uiDir, own.built.uiDir, 'QA must adopt the completed publication for the requested revision');
 });
 
 test('the repository producer publishes one shared web export per changed UI revision and QA Stacks adopt it for their revision', async t => {
