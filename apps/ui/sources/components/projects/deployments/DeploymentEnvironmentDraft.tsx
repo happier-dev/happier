@@ -74,6 +74,7 @@ import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
+import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
@@ -139,7 +140,8 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
 import { DeploymentWhereFooter, DeploymentAccountPlanCost, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
-import { FieldCardRowsContext, useContainedPageGutterPx } from '@/components/ui/lists/listPresentation';
+import { ContainedPageScopeProvider, FieldCardRowsContext, useContainedPageGutterPx } from '@/components/ui/lists/listPresentation';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
 import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, describePreparedPlatformSetup, readPreparedPlatformAccount, readPreparedPlatformResourceName,
@@ -442,7 +444,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       : (savedPastedSource?.id ?? props.sourceId);
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-    const mapFieldStyle = useMapFieldStyle();
+    const inheritedSetupGutter = useContainedPageGutterPx();
     const projectSourceRead = useProjectSource(props.source || savedPastedSource ? null : props.lifetime, props.source || savedPastedSource ? null : sourceId);
     const source = props.source ?? savedPastedSource ?? projectSourceRead.source?.source ?? null;
     const effectiveRepository = source?.repository ?? props.pastedRepository?.selector ?? null;
@@ -2567,11 +2569,9 @@ export const DeploymentEnvironmentDraft = React.memo(
           <View key="code" testID="project-deployments.draft.map.code" style={styles.setupSection}>
             <FieldCardRowsContext.Provider value>
             {effectiveRepository && !steppedRailpack ? (
-              <View style={mapFieldStyle}>
-                <FieldLayout label={t('projects.sources.repositoryTitle')} columns={false}>
-                  <FieldValue value={effectiveRepository.repository.nameWithOwner} />
-                </FieldLayout>
-              </View>
+              <FieldLayout label={t('projects.sources.repositoryTitle')} columns={false}>
+                <FieldValue value={effectiveRepository.repository.nameWithOwner} />
+              </FieldLayout>
             ) : null}
             {catalogDomains?.length === 0 ? null : whatRunsRows}
             {delivery ? <DeploymentSourceMethodChoice methods={deliveryMethods} value={delivery} onChange={setDelivery}
@@ -2583,8 +2583,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             </FieldCardRowsContext.Provider>
           </View>
     ) : null;
-    const renderSetupFlow = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => !platformDefinitionAccepted ? null : (
-      <View testID="project-deployments.draft.map">
+    const renderSetupFlow = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => {
+      if (!platformDefinitionAccepted) return null;
+      const setupFields = <>
         {codeSection}
         <HappierSectionRule
           testID="project-deployments.draft.releaseRule"
@@ -2684,8 +2685,18 @@ export const DeploymentEnvironmentDraft = React.memo(
             {moreSettings}
           </FieldCardRowsContext.Provider>
         </View>
-      </View>
-    );
+      </>;
+      const setupGutter = inheritedSetupGutter ?? PAGE_LIST_METRICS.sheetInsetPx;
+      return (
+        <PageFrame content="column" testID="project-deployments.draft.map">
+          <ContainedPageScopeProvider gutterPx={setupGutter}>
+            <View style={inheritedSetupGutter === null ? styles.setupPageGutter : undefined}>
+              {setupFields}
+            </View>
+          </ContainedPageScopeProvider>
+        </PageFrame>
+      );
+    };
 
     // The press created the Environment (or more) and then something refused: Setup hands off like a deploy does.
     const handedOffRefused = stepped && draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused';
@@ -2825,11 +2836,6 @@ function DeploymentRailpackAuthorFields({ lifetime, sourceId, hint, ...fields }:
   return <DeploymentRailpackFields {...fields} testID="project-deployments.draft.railpack" recognized={hint ?? recognized.read} />;
 }
 
-/** Free content in Setup stands on its field rows' edge: the flow sheet's gutter, or a page row's inset. */
-function useMapFieldStyle() {
-  return useContainedPageGutterPx() === null ? styles.mapField : null;
-}
-
 function SteppedRailpackBuildFields(props: Omit<
   React.ComponentProps<typeof DeploymentRailpackFields>, 'testID' | 'recognized' | 'fields' | 'showFoundHeader'
 > & Readonly<{
@@ -2843,7 +2849,6 @@ function SteppedRailpackBuildFields(props: Omit<
   const { lifetime, sourceId, hint, builderCustomized, builderField, reviewSetupItem, ...fields } = props;
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-  const mapFieldStyle = useMapFieldStyle();
   const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '');
   const recognizedRead = useRecognizedApplications(lifetime, checkout, hint === null);
   const recognized = hint ?? recognizedRead.read;
@@ -2907,18 +2912,16 @@ function SteppedRailpackBuildFields(props: Omit<
         ]}
       </HappierFieldRow>
       {hints.framework ? (
-        <View style={mapFieldStyle}>
-          <Text variant="meta" testID="project-deployments.draft.railpack.foundCaption" style={{ color: theme.colors.text.tertiary }}>
-            {t('projects.deployments.preparation.railpack.foundFramework', { framework: hints.framework })}
-          </Text>
-        </View>
+        <Text variant="meta" testID="project-deployments.draft.railpack.foundCaption" style={{ color: theme.colors.text.tertiary }}>
+          {t('projects.deployments.preparation.railpack.foundFramework', { framework: hints.framework })}
+        </Text>
       ) : null}
       <HappierPressable
         testID="project-deployments.draft.railpack.moreSettings"
         accessibilityRole="button"
         expanded={moreOpen}
         onPress={() => setMoreBuildSettingsOpen(open => !open)}
-        style={[mapFieldStyle, styles.moreBuildSettingsToggle]}
+        style={styles.moreBuildSettingsToggle}
       >
         <Icon name={moreOpen ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
         <Text variant="body" emphasis="medium" style={{ color: theme.colors.text.secondary }}>
@@ -3025,7 +3028,7 @@ const styles = StyleSheet.create((theme) => ({
   mapCard: { gap: theme.space.s12, paddingVertical: theme.space.s12 },
   mapHeader: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, alignSelf: 'flex-start',
     paddingHorizontal: theme.space.s16, minHeight: theme.space.s24 },
-  mapField: { paddingHorizontal: theme.space.s16 },
+  setupPageGutter: { paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
   // The bridge is the gap between the cards (lab dt12: 56): hairline, chevron, hairline across it, at the cards' centre.
   // It joins the cards' header lines (card inset above a header line, centred), so it reads the same at any card height.
   bridge: { width: theme.space.s48 + theme.space.s8, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4,
