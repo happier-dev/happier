@@ -1049,9 +1049,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
   const shareChoices: DesignShareChoice[] = [
     ...(input.openWorkShare ? [{ id: 'work', label: 'Share Work', icon: 'users' as const,
-      description: 'Invite people to view or edit this live Work.', onSelect: anchor => reportOperation(() => input.openWorkShare!(anchor))() }] : []),
+      description: 'Invite people to view or edit this live Work.', onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => input.openWorkShare!(anchor))() }] : []),
     ...(input.openRepoShare ? [{ id: 'preview', label: 'Publish frozen preview', icon: 'link' as const,
-      description: 'A read-only link pinned to this version.', onSelect: anchor => reportOperation(() => openRepoShare(anchor))() }] : []),
+      description: 'A read-only link pinned to this version.', onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => openRepoShare(anchor))() }] : []),
     ...(repo ? [{ id: 'copy-home', label: 'Copy to Happier Home', icon: 'copy' as const,
       description: 'Create a separate Work in your Home.', onSelect: reportOperation(copyRepoToHome) }] : []),
     ...(input.copyToRepo ? [{ id: 'copy-repo', label: 'Save copy to repo', icon: 'copy' as const,
