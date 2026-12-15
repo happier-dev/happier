@@ -250,7 +250,10 @@ import { ingestWorkspaceMutationMessages } from '@/scm/refresh/workspaceMutation
 import { projectManager } from './runtime/orchestration/projectManager';
 import { clearMountedSessionRealtimeScmConsumerScopes } from './runtime/sessionRealtimeScmConsumers';
 import { voiceHooks } from '@/voice/context/voiceHooks';
-import { readBrowserNotificationPermission } from '@/activity/notifications/channels/sendWebLocalNotification';
+import {
+    readBrowserNotificationPermission,
+    subscribeBrowserNotificationPermissionChange,
+} from '@/activity/notifications/channels/sendWebLocalNotification';
 import { notifyActivityReady } from '@/activity/notifications/runtime/activityLocalNotificationBus';
 import { Message } from './domains/messages/messageTypes';
 import { EncryptionCache } from './encryption/encryptionCache';
@@ -615,7 +618,7 @@ export type SyncMessageTransport = Readonly<{
 type ReadyNotificationProgress = Readonly<{
     seq: number;
     transcriptNotified: boolean;
-    activityNotified: boolean;
+    activityState: 'notified' | 'pending_live_transcript' | 'observed_history';
 }>;
 
 function createDefaultMessageTransport(): SyncMessageTransport {
@@ -1505,10 +1508,38 @@ class Sync {
                   const onResume = () => {
                       resumeForWebForeground('Sync.resumeSync.page-lifecycle-resume');
                   };
+                  const reconcileHiddenBackgroundSyncEligibility = (
+                      options?: Readonly<{ syncPersistedLocalSettings?: boolean }>,
+                  ) => {
+                      if (options?.syncPersistedLocalSettings === true) {
+                          const persistedEnabled = loadLocalSettings().localNotificationsEnabled !== false;
+                          try {
+                              if (typeof storage !== 'undefined' && typeof storage.getState === 'function') {
+                                  const currentEnabled = storage.getState().localSettings.localNotificationsEnabled !== false;
+                                  if (currentEnabled !== persistedEnabled) {
+                                      storage.setState((current) => ({
+                                          localSettings: {
+                                              ...current.localSettings,
+                                              localNotificationsEnabled: persistedEnabled,
+                                          },
+                                      }));
+                                  }
+                              }
+                          } catch {
+                              // ignore
+                          }
+                      }
+                      const state = String(doc.visibilityState ?? '').trim().toLowerCase();
+                      if (state !== 'hidden') return;
+                      if (!this.isForeground && this.pauseController.isPaused()) return;
+                      if (this.shouldKeepBackgroundSyncConnected()) return;
+                      pauseForWebBackground('Sync.stopServerReachabilitySupervisors.visibility');
+                  };
                   const startWebLifecycleHeartbeat = () => {
                       if (this.webLifecycleHeartbeatTimer) return;
                       this.webLifecycleHeartbeatLastNowMs = Date.now();
                       this.webLifecycleHeartbeatTimer = setInterval(() => {
+                          reconcileHiddenBackgroundSyncEligibility({ syncPersistedLocalSettings: true });
                           const previous = this.webLifecycleHeartbeatLastNowMs ?? Date.now();
                           const now = Date.now();
                           this.webLifecycleHeartbeatLastNowMs = now;
@@ -1541,9 +1572,13 @@ class Sync {
                       eventTarget.addEventListener?.('pageshow', onPageShow);
                       eventTarget.addEventListener?.('freeze', onFreeze);
                       eventTarget.addEventListener?.('resume', onResume);
+                      eventTarget.addEventListener?.('storage', () => reconcileHiddenBackgroundSyncEligibility({ syncPersistedLocalSettings: true }));
                   } catch {
                       // ignore
                   }
+                  subscribeBrowserNotificationPermissionChange(() => {
+                      reconcileHiddenBackgroundSyncEligibility();
+                  });
                   startWebLifecycleHeartbeat();
                   if (doc.wasDiscarded === true) {
                       syncReliabilityTelemetry.recordCritical('sync.webPage.wasDiscarded', {
@@ -8614,12 +8649,20 @@ class Sync {
         return readBrowserNotificationPermission() === 'granted';
     }
 
-    private canApplyLiveTranscriptReadyForSession(sessionId: string, sourceServerId?: string | null): boolean {
+    private canApplyLiveTranscriptReadyForSession(
+        sessionId: string,
+        sourceServerId?: string | null,
+        readySeq?: number | null,
+    ): boolean {
         const session = storage.getState().sessions[sessionId];
         if (!session) return false;
         const canDecrypt = session.encryptionMode === 'plain'
             || Boolean(this.encryption?.getSessionEncryption(sessionId));
         if (!canDecrypt) return false;
+        const deferredSeq = readDeferredTranscriptDurableSeq(this.deferredTranscriptState, sessionId);
+        if (typeof readySeq === 'number' && Number.isFinite(readySeq) && deferredSeq !== null && deferredSeq >= Math.trunc(readySeq)) {
+            return false;
+        }
         if (this.syncTuning.sessionRealtimeProjectionMode !== 'enabled') {
             return true;
         }
@@ -8637,7 +8680,20 @@ class Sync {
         }
         const normalizedSeq = Math.trunc(seq);
         const previous = this.readyNotificationProgressBySessionId[sessionId];
-        if (previous && previous.seq >= normalizedSeq) {
+        if (previous && previous.seq > normalizedSeq) {
+            return { notifyVoice: false, notifyActivity: false };
+        }
+        if (previous && previous.seq === normalizedSeq) {
+            if (previous.activityState === 'observed_history') {
+                this.readyNotificationProgressBySessionId = {
+                    ...this.readyNotificationProgressBySessionId,
+                    [sessionId]: {
+                        ...previous,
+                        activityState: 'notified',
+                    },
+                };
+                return { notifyVoice: false, notifyActivity: true };
+            }
             return { notifyVoice: false, notifyActivity: false };
         }
         this.readyNotificationProgressBySessionId = {
@@ -8645,7 +8701,7 @@ class Sync {
             [sessionId]: {
                 seq: normalizedSeq,
                 transcriptNotified: false,
-                activityNotified: wantActivity,
+                activityState: wantActivity ? 'notified' : 'pending_live_transcript',
             },
         };
         return { notifyVoice: true, notifyActivity: wantActivity };
@@ -8673,7 +8729,7 @@ class Sync {
                 [sessionId]: {
                     seq: normalizedSeq,
                     transcriptNotified: options.notifyVoice,
-                    activityNotified: true,
+                    activityState: options.notifyActivity ? 'notified' : 'observed_history',
                 },
             };
             return {
@@ -8682,19 +8738,19 @@ class Sync {
             };
         }
         const shouldNotifyVoice = options.notifyVoice && previous.transcriptNotified === false;
-        const shouldNotifyActivity = options.notifyActivity && previous.activityNotified === false;
+        const shouldNotifyActivity = previous.activityState === 'pending_live_transcript';
         const nextTranscriptNotified = previous.transcriptNotified || shouldNotifyVoice;
-        const nextActivityNotified = true;
+        const nextActivityState = shouldNotifyActivity ? 'notified' : previous.activityState;
         if (
             nextTranscriptNotified !== previous.transcriptNotified
-            || nextActivityNotified !== previous.activityNotified
+            || nextActivityState !== previous.activityState
         ) {
             this.readyNotificationProgressBySessionId = {
                 ...this.readyNotificationProgressBySessionId,
                 [sessionId]: {
                     seq: normalizedSeq,
                     transcriptNotified: nextTranscriptNotified,
-                    activityNotified: nextActivityNotified,
+                    activityState: nextActivityState,
                 },
             };
         }
@@ -8705,7 +8761,7 @@ class Sync {
     }
 
     private notifyReadyProjectionAdvance(sessionId: string, seq: number, sourceServerId?: string | null): void {
-        const wantActivity = !this.canApplyLiveTranscriptReadyForSession(sessionId, sourceServerId);
+        const wantActivity = !this.canApplyLiveTranscriptReadyForSession(sessionId, sourceServerId, seq);
         const decision = this.advanceReadyProjectionProgress(sessionId, seq, wantActivity);
         if (decision.notifyVoice) {
             voiceHooks.onReady(sessionId, []);
@@ -8761,7 +8817,7 @@ class Sync {
                 notifyActivity,
             })
             : { notifyVoice: false, notifyActivity: false };
-        if (notifyVoice || notifyActivity) {
+        if (notifyVoice || notifyActivity || readyDecision.notifyActivity) {
             let m: Message[] = [];
             for (let messageId of result.changed) {
                 const message = storage.getState().sessionMessages[sessionId].messagesMap[messageId];

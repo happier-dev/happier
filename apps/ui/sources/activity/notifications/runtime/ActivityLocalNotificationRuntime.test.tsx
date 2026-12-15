@@ -529,6 +529,76 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
     });
 
+    it('enforces a focused browser tab off or silent policy in other hidden same-origin tabs via localStorage presence', async () => {
+        const memoryStorage = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            getItem: (key: string) => memoryStorage.get(key) ?? null,
+            setItem: (key: string, value: string) => {
+                memoryStorage.set(key, value);
+            },
+            removeItem: (key: string) => {
+                memoryStorage.delete(key);
+            },
+        });
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        const hostDocument = {
+            visibilityState: 'visible',
+            hasFocus: () => true,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        };
+        vi.stubGlobal('document', hostDocument);
+
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { WEB_FOCUSED_TAB_PRESENCE_KEY } = await import('./webFocusedTabPresence');
+
+        // Tab A focuses Happier with `off` and publishes its presence to shared localStorage.
+        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'off' });
+        const tabA = await renderScreen(<ActivityLocalNotificationRuntime />);
+        const offSnapshot = memoryStorage.get(WEB_FOCUSED_TAB_PRESENCE_KEY);
+        expect(offSnapshot).toBeTruthy();
+
+        await act(async () => {
+            tabA.tree.unmount();
+        });
+        // Simulate Tab A remaining open & focused in another browser tab while this tab is hidden (Tab B).
+        memoryStorage.set(WEB_FOCUSED_TAB_PRESENCE_KEY, offSnapshot!);
+        hostDocument.visibilityState = 'hidden';
+        hostDocument.hasFocus = () => false;
+
+        const tabB = await renderScreen(<ActivityLocalNotificationRuntime />);
+        await act(async () => {
+            notifyActivityReady('session-2', [], 10);
+        });
+        expect(browser.shown).toHaveLength(0);
+
+        // Switching the focused tab to `silent` makes hidden Tab B notify silently.
+        memoryStorage.set(WEB_FOCUSED_TAB_PRESENCE_KEY, JSON.stringify({
+            ...JSON.parse(offSnapshot!),
+            updatedAtMs: Date.now(),
+            foregroundBehavior: 'silent',
+        }));
+        await act(async () => {
+            notifyActivityReady('session-2', [], 11);
+        });
+        expect(browser.shown).toHaveLength(1);
+        expect(browser.shown[0].options?.silent).toBe(true);
+
+        // Once no Happier tab is focused, hidden Tab B returns to full notifications.
+        memoryStorage.delete(WEB_FOCUSED_TAB_PRESENCE_KEY);
+        await act(async () => {
+            notifyActivityReady('session-2', [], 12);
+        });
+        expect(browser.shown).toHaveLength(2);
+        expect(browser.shown[1].options?.silent).toBeUndefined();
+
+        await act(async () => {
+            tabB.tree.unmount();
+        });
+    });
+
     it('applies the off in-app notification choice while the desktop window is in use', async () => {
         reactNativeRuntime.platformOs = 'web';
         reactNativeRuntime.isTauri = true;

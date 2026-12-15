@@ -6,6 +6,7 @@ import {
     readBrowserNotificationPermission,
     requestWebLocalNotificationPermission,
     sendWebLocalNotification,
+    subscribeBrowserNotificationPermissionChange,
 } from './sendWebLocalNotification';
 
 describe('sendWebLocalNotification', () => {
@@ -78,5 +79,54 @@ describe('sendWebLocalNotification', () => {
     it('returns null when Notification is present on globalThis but not a constructor function', () => {
         vi.stubGlobal('Notification', { permission: 'granted' });
         expect(readBrowserNotificationPermission()).toBeNull();
+    });
+
+    it('subscribes to navigator.permissions notifications change events and cleans up on dispose', async () => {
+        const listeners = new Set<() => void>();
+        const addEventListener = vi.fn((event: string, listener: () => void) => {
+            if (event === 'change') listeners.add(listener);
+        });
+        const removeEventListener = vi.fn((event: string, listener: () => void) => {
+            if (event === 'change') listeners.delete(listener);
+        });
+        const query = vi.fn(async () => ({
+            addEventListener,
+            removeEventListener,
+        }));
+        vi.stubGlobal('navigator', { permissions: { query } });
+
+        const onChange = vi.fn();
+        const unsubscribe = subscribeBrowserNotificationPermissionChange(onChange);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(query).toHaveBeenCalledWith({ name: 'notifications' });
+        expect(listeners.size).toBe(1);
+
+        for (const listener of listeners) {
+            listener();
+        }
+        expect(onChange).toHaveBeenCalledTimes(1);
+
+        unsubscribe();
+        expect(removeEventListener).toHaveBeenCalledTimes(1);
+        expect(listeners.size).toBe(0);
+    });
+
+    it('returns a safe no-op cleanup when navigator.permissions is missing or rejects', async () => {
+        vi.stubGlobal('navigator', {
+            permissions: {
+                query: vi.fn(async () => {
+                    throw new Error('Unsupported');
+                }),
+            },
+        });
+        const unsubscribe = subscribeBrowserNotificationPermissionChange(vi.fn());
+        await Promise.resolve();
+        expect(() => unsubscribe()).not.toThrow();
+
+        vi.stubGlobal('navigator', undefined);
+        const missingUnsubscribe = subscribeBrowserNotificationPermissionChange(vi.fn());
+        expect(() => missingUnsubscribe()).not.toThrow();
     });
 });

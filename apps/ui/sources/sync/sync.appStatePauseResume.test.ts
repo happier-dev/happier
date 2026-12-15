@@ -744,13 +744,25 @@ describe('sync AppState pause/resume', () => {
         initialVisibility?: 'visible' | 'hidden';
         permission?: NotificationPermission;
         userAgent?: string;
+        permissionStatus?: Readonly<{
+            addEventListener: (event: string, listener: () => void) => void;
+            removeEventListener: (event: string, listener: () => void) => void;
+        }>;
     }> = {}) {
+        let notificationApi: ReturnType<typeof installBrowserNotificationApiStub> | null = null;
         if (params.permission) {
-            installBrowserNotificationApiStub(params.permission);
+            notificationApi = installBrowserNotificationApiStub(params.permission);
         }
         vi.stubGlobal('navigator', {
             userAgent: params.userAgent ?? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36',
             maxTouchPoints: 0,
+            ...(params.permissionStatus
+                ? {
+                    permissions: {
+                        query: vi.fn(async () => params.permissionStatus),
+                    },
+                }
+                : {}),
         });
 
         const documentHandlers = new Map<string, Set<() => void>>();
@@ -781,6 +793,7 @@ describe('sync AppState pause/resume', () => {
         }) as typeof globalThis.removeEventListener;
 
         return {
+            notificationApi,
             documentStub,
             emitVisibility: (state: 'visible' | 'hidden') => {
                 documentStub.visibilityState = state;
@@ -788,7 +801,7 @@ describe('sync AppState pause/resume', () => {
                     handler();
                 }
             },
-            emitWindowEvent: (event: 'pagehide' | 'freeze') => {
+            emitWindowEvent: (event: 'pagehide' | 'freeze' | 'storage') => {
                 for (const handler of windowHandlers.get(event) ?? []) {
                     handler();
                 }
@@ -896,6 +909,96 @@ describe('sync AppState pause/resume', () => {
             const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
 
             fixtures.emitVisibility('hidden');
+
+            expect(pauseController.isPaused()).toBe(true);
+            expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
+        } finally {
+            fixtures.restoreWindowListeners();
+        }
+    });
+
+    it('disconnects an already-hidden desktop web tab when Notification permission is revoked via Permissions API', async () => {
+        const permissionListeners = new Set<() => void>();
+        const permissionStatus = {
+            addEventListener: vi.fn((event: string, listener: () => void) => {
+                if (event === 'change') permissionListeners.add(listener);
+            }),
+            removeEventListener: vi.fn((event: string, listener: () => void) => {
+                if (event === 'change') permissionListeners.delete(listener);
+            }),
+        };
+        const fixtures = installWebBackgroundFixtures({
+            initialVisibility: 'visible',
+            permission: 'granted',
+            permissionStatus,
+        });
+        try {
+            const { storage } = await import('./domains/state/storage');
+            storage.getState().applyLocalSettings({ localNotificationsEnabled: true });
+            const { sync } = await import('./sync');
+            const { isServerReachabilityNetworkAllowed } = await import('./runtime/connectivity/serverReachabilitySupervisorPool');
+            const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+
+            await Promise.resolve();
+            await Promise.resolve();
+
+            fixtures.emitVisibility('hidden');
+            expect(pauseController.isPaused()).toBe(false);
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+
+            installBrowserNotificationApiStub('denied');
+            for (const listener of permissionListeners) {
+                listener();
+            }
+
+            expect(pauseController.isPaused()).toBe(true);
+            expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
+            expect(isServerReachabilityNetworkAllowed()).toBe(false);
+        } finally {
+            fixtures.restoreWindowListeners();
+        }
+    });
+
+    it('disconnects an already-hidden desktop web tab on lifecycle heartbeat if permission or settings are no longer eligible', async () => {
+        vi.useFakeTimers();
+        const fixtures = installWebBackgroundFixtures({ initialVisibility: 'visible', permission: 'granted' });
+        try {
+            const { storage } = await import('./domains/state/storage');
+            storage.getState().applyLocalSettings({ localNotificationsEnabled: true });
+            const { sync } = await import('./sync');
+            const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+
+            fixtures.emitVisibility('hidden');
+            expect(pauseController.isPaused()).toBe(false);
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+
+            installBrowserNotificationApiStub('denied');
+            await vi.advanceTimersByTimeAsync(30_000);
+
+            expect(pauseController.isPaused()).toBe(true);
+            expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
+        } finally {
+            fixtures.restoreWindowListeners();
+            vi.useRealTimers();
+        }
+    });
+
+    it('disconnects an already-hidden desktop web tab when another tab disables localNotificationsEnabled via storage event', async () => {
+        const fixtures = installWebBackgroundFixtures({ initialVisibility: 'visible', permission: 'granted' });
+        try {
+            const { storage } = await import('./domains/state/storage');
+            const { saveLocalSettings } = await import('./domains/state/persistence');
+            const { localSettingsDefaults } = await import('./domains/settings/localSettings');
+            storage.getState().applyLocalSettings({ localNotificationsEnabled: true });
+            const { sync } = await import('./sync');
+            const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+
+            fixtures.emitVisibility('hidden');
+            expect(pauseController.isPaused()).toBe(false);
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+
+            saveLocalSettings({ ...localSettingsDefaults, localNotificationsEnabled: false });
+            fixtures.emitWindowEvent('storage');
 
             expect(pauseController.isPaused()).toBe(true);
             expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
