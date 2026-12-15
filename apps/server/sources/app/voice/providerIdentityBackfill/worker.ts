@@ -3,7 +3,7 @@ import { log, warn } from "@/utils/logging/log";
 
 import { runVoiceProviderIdentityBackfill } from "./run";
 
-/** Start the predecessor-data upgrade on the serving database and end when its batches drain. */
+/** Backfill provider identity digests for rows written by 0.2 Homes, then stop when the batches drain. */
 export function startVoiceProviderIdentityBackfillWorker(): { done: Promise<void>; stop: () => Promise<void> } {
     const controller = new AbortController();
     const done = runVoiceProviderIdentityBackfill({ signal: controller.signal }).then(result => {
