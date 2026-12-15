@@ -90,14 +90,18 @@ test('metadata child requires version-only materialization, a full exact baselin
   const oldIndex = process.env.GIT_INDEX_FILE;
   process.env.GIT_INDEX_FILE = join(root, 'contract-index');
   git('read-tree', sourceSha); git('add', '.github/workflows/release-channel.yml');
+  const retiredSha = git('commit-tree', git('write-tree'), '-p', sourceSha, '-m', 'retired workflow');
+  const controlBlob = git('rev-parse', retiredSha + ':.github/workflows/release-channel.yml');
+  git('read-tree', sourceSha);
+  git('update-index', '--add', '--cacheinfo', '100644,' + controlBlob + ',scripts/release/control.test.mjs');
   const controlSha = git('commit-tree', git('write-tree'), '-p', sourceSha, '-m', 'control fix');
-  const controlBlob = git('rev-parse', controlSha + ':.github/workflows/release-channel.yml');
   git('update-index', '--add', '--cacheinfo', '100644,' + controlBlob + ',runtime.mjs');
   const runtimeSha = git('commit-tree', git('write-tree'), '-p', sourceSha, '-m', 'control and runtime');
 
   if (oldIndex === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = oldIndex;
   const controlInput = { ...input, sourceSha: controlSha, sourceProfile: 'integrated' };
   assert.equal((await resolveControlOnlySourceContracts(controlInput)).source_contracts_preview, 'success');
+  assert.equal((await resolveControlOnlySourceContracts({ ...controlInput, sourceSha: retiredSha })).source_contracts_preview, '');
   assert.equal((await resolveControlOnlySourceContracts({ ...controlInput, sourceSha: runtimeSha })).source_contracts_preview, '', 'a control fix cannot conceal changed executable source');
   assert.equal((await resolveControlOnlySourceContracts({ ...controlInput, sourceProfile: 'stable' })).source_contracts_preview, '');
   assert.equal((await resolveControlOnlySourceContracts({ ...controlInput, sourceSha: 'f'.repeat(40) })).source_contracts_preview, '');

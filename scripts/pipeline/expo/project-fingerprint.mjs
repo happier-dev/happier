@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
+import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 import { createCanonicalFingerprintFromExpoFingerprint } from './canonical-fingerprint.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
 import { parseEasJsonCommandOutput } from './parse-eas-json-command-output.mjs';
@@ -68,7 +69,7 @@ export async function compareMobileNativeRuntimeRefs({ repositoryRoot, head, bas
   }));
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'happier-native-comparison-'));
   const controlNormalization = await fs.readFile(new URL('../../../apps/ui/fingerprint.config.js', import.meta.url));
-  const env = { ...process.env, EXPO_TOKEN: '', SENTRY_AUTH_TOKEN: '', REDISMS_DISABLE_POSTINSTALL: '1' };
+  const env = { ...allowlistReleaseBuildEnv(process.env), EXPO_TOKEN: '', SENTRY_AUTH_TOKEN: '', REDISMS_DISABLE_POSTINSTALL: '1' };
   const sources = new Map();
   try {
     for (const sha of new Set([currentSourceSha, ...platformSources.map(({ baseSourceSha }) => baseSourceSha)])) {

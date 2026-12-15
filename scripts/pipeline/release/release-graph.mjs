@@ -131,7 +131,7 @@ const uiAssetPublish = shared('release-notes:publish', uiAssetBuild.id);
 const needsUiAssets = (node) => node.id === 'ui-web:publish'
   || ['mobile:publish-ota', 'mobile:publish-apk', 'desktop:publish'].includes(node.id)
   || node.id.startsWith('mobile:submit-');
-const snapshot = { id: 'issues:snapshot', placement: 'issues', trusted: true, deps: [] };
+const snapshot = { id: 'issues:snapshot', placement: 'issues', trusted: true, bestEffort: true, nonBlocking: true, deps: [] };
 const publishesBeforeIssueAdvance = (node) => node.needsReleaseNotes || node.id.startsWith('docker:')
   || node.id.startsWith('deploy:') || node.id.startsWith('mobile:submit-')
   || [npm.id, uiAssetPublish.id, devIos.id].includes(node.id);
@@ -142,9 +142,8 @@ const candidateValidation = [validate.id, ...componentNodes.filter(({ id }) => i
 const main = { ...shared('terminal:main', verifyRolling.id), deps: [verifyRolling.id, npm.id, ...candidateValidation], withholdSharedSigningSecrets: true };
 const latest = { ...shared('terminal:latest', main.id), deps: [main.id, ...candidateValidation],
   withholdSharedSigningSecrets: true };
-const issues = { id: 'terminal:issues', placement: 'issues', trusted: true, deps: [main.id, latest.id, verifyRolling.id, snapshot.id] };
+const issues = { id: 'terminal:issues', placement: 'issues', trusted: true, bestEffort: true, nonBlocking: true, deps: [main.id, latest.id, verifyRolling.id, snapshot.id] };
 const syncDev = { ...shared('terminal:sync-dev', main.id), withholdSharedSigningSecrets: true };
-const status = { id: 'terminal:status', placement: 'coordinator', deps: [], trusted: false };
 
 const hostedImages = { id: 'docker:hosted-server', placement: 'docker', trusted: true, products: ['server'], deps: ['server:validate'] };
 const docker = { id: 'docker:publish', placement: 'docker', trusted: true, deps: [validate.id, 'server:validate'] };
@@ -178,7 +177,7 @@ function deploymentRequested(admitted, component) {
 }
 
 export const RELEASE_NODES = Object.freeze([
-  windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev, status,
+  windows, armPty, ...builds, sign, publish, verify, validate, promote, ...componentNodes, ...uiReleaseNodes, uiAssetBuild, uiAssetPublish, ...deploymentNodes, npm, snapshot, verifyRolling, main, latest, issues, syncDev,
 ].map((node) => Object.freeze({ ...node, deps: Object.freeze(node.deps) })));
 
 const enabled = (value) => value === true || value === 'true';
@@ -264,7 +263,6 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
     if (node.id === snapshot.id || node.id === issues.id) return stable || (dev && publishes && admitted.sourceSha === admitted.devHeadSha && Boolean(admitted.devHeadSha));
     if (node.id === main.id || node.id === latest.id) return stable;
     if (node.id === syncDev.id) return stable && admitted.profile === 'stable' && admitted.syncDev !== false;
-    if (node.id === status.id) return publishes;
     if (node.id === verifyRolling.id) return Object.values(products).some(Boolean) || enabled(rollingComplete['ui-desktop'])
       || uiIds.has('mobile:publish-apk') || uiIds.has(desktopPromote.id);
     if (!products[product]) return plansNpm && npmProducts[product] && (phase === 'verify' || node.id === npmCandidateNodes[product]);
@@ -277,7 +275,7 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
   }
   const requiredProducts = selected.filter((entry) => (!entry.nonBlocking || entry.requiredDispatch)
     && !(dev && (entry.id === npm.id || entry.id === docker.id || entry.id.startsWith('desktop:')))
-    && ![status.id, snapshot.id, issues.id, verifyRolling.id].includes(entry.id));
+    && ![snapshot.id, issues.id, verifyRolling.id].includes(entry.id));
   const graph = selected.map((node) => ({
     ...node,
     ...(node.id === docker.id ? { products: resumedIds?.has(docker.id)
@@ -293,7 +291,6 @@ export function planGraph(admitted, { dryRun = false, resumeNodeIds, requestedNo
       ...(needsUiAssets(node) ? [uiAssetPublish.id] : []),
       ...(node.id === main.id ? [...deploymentNodes.map(({ id }) => id), uiAssetPublish.id, ...uiReleaseNodes.filter((entry) => !entry.nonBlocking || entry.requiredDispatch).map(({ id }) => id)] : []),
       ...(node.id === issues.id && dev ? requiredProducts.map(({ id }) => id) : []),
-      ...(node.id === status.id ? [...requiredProducts.map(({ id }) => id), verifyRolling.id, issues.id] : []),
     ]
       .filter((id) => selectedIds.has(id) && (node.id !== npm.id || id === snapshot.id || (id === windows.id
         ? npmProducts.cli || npmProducts.stack : npmProducts[id.split(':')[0]]))),

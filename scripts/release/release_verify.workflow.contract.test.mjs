@@ -192,10 +192,9 @@ test('release candidate verification runs trusted workflow control bytes under t
   assert.doesNotMatch(String(artifactVerification.run ?? ''), /\$\{\{\s*inputs\./);
 });
 
-test('grouped and independent candidate verifiers install trusted control dependencies before artifact checks', async () => {
+test('the candidate verifier installs trusted control dependencies before artifact checks', async () => {
   for (const [workflowFile, jobName] of [
     ['release-verify.yml', 'verify_candidate'],
-    ['verify-release-resume-candidates.yml', 'verify'],
   ]) {
     const workflow = YAML.parse(
       await readFile(join(repoRoot, '.github', 'workflows', workflowFile), 'utf8'),

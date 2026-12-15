@@ -349,8 +349,14 @@ function resolveOperationResume({ status: value, expected }) {
   const observed = Object.create(null);
   const completed = Object.create(null);
   const hostedRuns = Object.create(null);
+  let risks = status.verificationRisks;
   for (const surface of status.surfaces) {
     const id = requiredString(surface.id, 'resume node ID');
+    // Pre-cutover checkpoints stored the risks on a no-op status node.
+    if (id === 'terminal:status') {
+      risks ??= surface.identity?.verificationRisks;
+      continue;
+    }
     if (Object.hasOwn(observed, id)) throw new Error(`[release] duplicate node in local status: ${id}`);
     const identity = asRecord(surface.identity ?? {}, 'resume node identity');
     observed[id] = { result: surface.result, identity };
@@ -365,7 +371,6 @@ function resolveOperationResume({ status: value, expected }) {
       hostedRuns[id] = hostedRun;
     }
   }
-  const risks = observed['terminal:status']?.identity.verificationRisks;
   const verificationRisks = risks === undefined ? undefined : parseReleaseVerificationRisks(risks);
   return { sourceSha, controlSha, ciRunId, verificationRisks, nodeIds: Object.keys(observed), completed, hostedRuns, observed };
 }
@@ -649,7 +654,14 @@ export async function readHostedReleaseResume({ repository, channel, runId, sour
     // the checkpoint is from the final graph.
     const hasAggregate = flattenArtifacts(artifacts).some((artifact) =>
       ['happier-release-status', `happier-release-status-${channel}`].includes(artifact.name));
-    if (!hasAggregate || graph.surfaces.some(({ id }) => id === 'terminal:status')) return { graph };
+    const ids = new Set(graph.surfaces.map(({ id }) => id));
+    const hasTail = channel === 'production' ? ids.has('terminal:main') && ids.has('terminal:latest') : ids.has('terminal:verify');
+    // Empty graphs and non-production operations without rolling references
+    // have no tail to verify. Final-graph checkpoints carry risks directly.
+    const hasNoTailWork = graph.verificationRisks !== undefined
+      && (ids.size === 0 || channel !== 'production' && ![...ids].some((id) => id.endsWith(':promote') || id === 'mobile:publish-apk'));
+    if (hasTail || hasNoTailWork) return { graph };
+    if (!hasAggregate) throw new Error(`[release] origin run ${runId} has a pre-cutover checkpoint without the release tail or historical aggregate`);
   }
 
   const expected = { repository, channel, sourceSha, operationId, workflowPath: '.github/workflows/release.yml' };

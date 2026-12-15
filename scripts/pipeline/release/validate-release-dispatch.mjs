@@ -2,8 +2,6 @@
 // @ts-check
 
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
-import { appendFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
 import { assertReleaseRingActive } from './lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { analyzeHotfixRelease, resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
@@ -229,23 +227,4 @@ export async function admitHostedReleaseDispatch(env, repositoryRoot = process.c
   const analysis = await analyzeHotfixRelease({ repositoryRoot, baseRef: result.baseRef, head: source.sha, repository: env.GITHUB_REPOSITORY });
   return { ...result, baseSha: analysis.base, ...resolveHotfixReleasePlan(analysis, result.deployTargets, {uiExpoAction: text(env.UI_EXPO_ACTION), desktopMode: text(env.DESKTOP_MODE),
     prepared: Boolean(text(env.HMAINT_OPERATION_ID)), publishUiWeb: result.publishUiWeb }) };
-}
-
-export async function main() {
-  const result = await admitHostedReleaseDispatch(process.env);
-  if (process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, [
-      `mode=${result.mode}`, `source_ref=${result.sourceRef}`, `source_branch=${result.sourceBranch ?? result.sourceRef}`,
-      `base_ref=${result.baseRef}`, `base_sha=${result.baseSha}`, `compare_label=${result.compareLabel}`,
-      `deploy_targets=${result.deployTargets.join(',')}`, `ui_expo_action=${result.uiExpoAction}`,
-      `desktop_mode=${result.desktopMode}`, `publish_ui_web=${result.publishUiWeb}`,
-      `waive_ci=${Boolean(result.ciWaiver)}`, '',
-    ].join('\n'), 'utf8');
-  } else {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  }
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  main().catch((error) => { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; });
 }

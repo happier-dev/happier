@@ -6,7 +6,13 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { compareMobileNativeRuntimeRefs } from './project-fingerprint.mjs';
 
-test('store comparison installs exact unique source snapshots and uses each platform store baseline', async () => {
+test('store comparison installs exact unique source snapshots and uses each platform store baseline', async (t) => {
+  const oldKey = process.env.RELEASE_BOT_PRIVATE_KEY;
+  process.env.RELEASE_BOT_PRIVATE_KEY = 'fixture-app-key';
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.RELEASE_BOT_PRIVATE_KEY;
+    else process.env.RELEASE_BOT_PRIVATE_KEY = oldKey;
+  });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mobile-native-refs-'));
   const repo = path.join(root, 'repo'); fs.mkdirSync(repo);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -18,7 +24,9 @@ test('store comparison installs exact unique source snapshots and uses each plat
   const fingerprints = [];
   // Only process boundaries for package installation and Expo's installed fingerprint CLI
   // are replaced. Git refs, exact snapshots, profile resolution and runtime comparison stay real.
-  const capture = async (command, args, { cwd }) => {
+  const capture = async (command, args, { cwd, env }) => {
+    assert.equal(env.RELEASE_BOT_PRIVATE_KEY, undefined, command);
+    assert.equal(env.PATH, process.env.PATH, command);
     if (args.some((arg) => arg.endsWith('setup-pnpm.mjs'))) return '';
     if (args.includes('install') || args.some((arg) => arg.endsWith('yarn-install-with-retry.sh'))) {
       assert.equal(fs.existsSync(path.join(cwd, 'node_modules')), false);

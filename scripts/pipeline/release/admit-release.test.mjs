@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { admitRelease, admitReleaseFromEnvironment } from './admit-release.mjs';
+import { admitRelease } from './admit-release.mjs';
 
 const base = {
   sourceSha: 'a'.repeat(40),
@@ -80,17 +80,7 @@ test('channel admission binds successful shared source evidence to its exact pla
 });
 
 test('channel admission refuses missing planned source even when source CI is waived', () => {
-  const env = {
-    PLANNED_SOURCE_SHA: base.sourceSha,
-    VALIDATED_SOURCE_SHA: base.validatedSourceSha,
-    CI_GATE_RESULT: 'success',
-    CHECKS_PROFILE: 'fast',
-    DEPLOY_ENVIRONMENT: 'dev',
-  };
-  assert.deepEqual(admitReleaseFromEnvironment(env), { admitted: true });
   for (const missingSource of [undefined, '']) {
-    assert.throws(() => admitReleaseFromEnvironment({ ...env, PLANNED_SOURCE_SHA: missingSource }), /source/i);
-    assert.throws(() => admitReleaseFromEnvironment({ ...env, PLANNED_SOURCE_SHA: missingSource, WAIVE_SOURCE_CHECKS: 'true' }), /source/i);
     assert.throws(() => admitRelease({ ...base, sourceSha: missingSource }), /source/i);
   }
 });
@@ -139,4 +129,32 @@ test('a valid approved intent cannot admit different local control or source byt
     dispatch: { confirm: 'release dev to main', releaseNotesId: '2026-12-14' },
     approvedIntent, dispatchPlan: structuredClone(approvedIntent),
   }), /approved release.*binding/iu);
+});
+
+test('stable resume admits exact immutable versions already on main without waiving fresh version checks', async (t) => {
+  const { resolveSourceBumpPlan } = await import('./resolve-bump-plan.mjs');
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { dirname, join } = await import('node:path');
+  const repoRoot = mkdtempSync(join(tmpdir(), 'stable-resume-'));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args],
+    { cwd: repoRoot, encoding: 'utf8' }).trim();
+  git('init', '-qb', 'main');
+  for (const path of ['apps/ui/package.json', 'apps/cli/package.json', 'apps/stack/package.json', 'packages/relay-server/package.json']) {
+    const file = join(repoRoot, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '{"version":"1.2.3"}');
+  }
+  git('add', 'apps', 'packages');
+  git('commit', '-qm', 'already promoted');
+  git('remote', 'add', 'origin', repoRoot);
+  const input = { repoRoot, environment: 'production', sourceSha: git('rev-parse', 'HEAD'),
+    dispatch: { baseRef: 'main', deployTargets: ['cli', 'stack', 'server_runner'], uiExpoAction: 'none', desktopMode: 'none' } };
+  assert.throws(() => resolveSourceBumpPlan(input), /without a version change/u);
+  const { bumpPlan } = resolveSourceBumpPlan({ ...input, resumeVersions: { cli: '1.2.3', stack: '1.2.3', server: '1.2.3' } });
+  assert.equal(bumpPlan.publish_cli, true);
+  assert.equal(bumpPlan.publish_stack, true);
+  assert.equal(bumpPlan.publish_server_runtime_needed, true);
 });

@@ -9,7 +9,7 @@ import { awaitHostedRun, createGitHubCommand, dispatchAndAwaitRun, HostedRunFail
 import { createReleaseAppTokenProvider } from '../github/mint-release-app-token.mjs';
 import { defaultDistTagForChannel } from '../npm/dist-tag.mjs';
 import { allowlistReleaseBuildEnv, loadSecrets } from '../secrets/load-secrets.mjs';
-import { projectReleaseStatus } from './project-release-status.mjs';
+import { projectPublicReleaseStatus, renderHostedReleaseSummary, summarizeReleaseStatus } from './summarize-release-status.mjs';
 import { admitRelease } from './admit-release.mjs';
 import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
@@ -20,7 +20,7 @@ import { runRelease } from './release-runner.mjs';
 import { readHostedReleaseOperationStatus, readHostedReleaseResume, resolveReleaseResume } from './resolve-release-resume.mjs';
 import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
 
-import { prepareHostedRelease } from './prepare-hosted-release.mjs';
+import { hostedReleaseIdentityFromEnvironment, prepareHostedRelease } from './prepare-hosted-release.mjs';
 export { hostedReleaseRequestFromEnvironment } from './prepare-hosted-release.mjs';
 
 const exec = promisify(execFile);
@@ -184,88 +184,48 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
   };
 }
 
-export function projectHostedReleaseStatus(status, outcome) {
-  const { surfaces = [], run } = status ?? {};
-  if (!surfaces.length && outcome !== 'success') return { fields: {}, summary: '' };
-  const lookup = new Map(surfaces.map((surface) => [surface.id, surface]));
-  function product(id) {
-    const artifact = lookup.get(`${id}:verify`);
-    const verified = lookup.get(`${id}:validate`) ?? artifact;
-    const candidate = lookup.get(`${id}:publish`) ?? (id === 'cli' ? verified : artifact);
-    const versioned = id === 'cli' ? verified : candidate;
-    return {
-      requested: Boolean(verified), verified: verified?.result === 'success',
-      version: versioned?.result === 'success' ? versioned.identity.version : '',
-      candidate_result: candidate?.result ?? 'skipped',
-      rolling_result: lookup.get(`${id}:promote`)?.result ?? 'skipped',
-    };
-  }
-  function surfaceOutcome(entries) {
-    if (!entries.length || entries.every(({ result, identity }) => result === 'skipped' || identity?.skipped)) return 'skipped';
-    if (entries.some(({ result }) => ['failed', 'failure', 'cancelled'].includes(result))) return 'failed';
-    return entries.some(({ result }) => result === 'pending') ? 'pending' : 'success';
-  }
-  const mobile = surfaces.filter(({ id }) => id.startsWith('mobile:'));
-  const desktop = surfaces.filter(({ id }) => id.startsWith('desktop:'));
-  const cli = product('cli');
-  const products = Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS).filter((id) => !['cli', 'desktop', 'mobile'].includes(id))
-    .map((id) => [id.replace('-', '_'), product(id)]));
-  const candidate = lookup.get('cli:publish');
-  const rolling = lookup.get('cli:promote');
-  const npm = lookup.get('npm:publish');
-  const distribution = {
-    deploy_server_requested: lookup.has('deploy:server'),
-    deploy_server_result: surfaceOutcome(surfaces.filter(({ id }) => ['docker:hosted-server', 'deploy:ref-server', 'deploy:server', 'deploy:verify-server'].includes(id))),
-    deploy_ui_result: surfaceOutcome(surfaces.filter(({ id }) => ['docker:hosted-ui', 'deploy:ref-ui', 'deploy:ui'].includes(id))),
-    ...Object.fromEntries(['website', 'docs'].flatMap((component) => {
-      const surface = lookup.get(`deploy:${component}`);
-      return [
-        [`deploy_${component}_requested`, Boolean(surface)],
-        [`deploy_${component}_result`, surfaceOutcome(surface ? [surface] : [])],
-      ];
-    })),
-    docker_requested: lookup.has('docker:publish'),
-    docker_result: surfaceOutcome(surfaces.filter(({ id }) => id === 'docker:publish')),
-    homebrew_requested: lookup.has('homebrew:publish') && !lookup.get('homebrew:publish').identity?.skipped,
-    homebrew_result: surfaceOutcome(surfaces.filter(({ id }) => id === 'homebrew:publish')),
-  };
-  const fields = {
-    distribution: JSON.stringify(distribution),
-    apk_result: surfaceOutcome(mobile.filter(({ id }) => id.endsWith('-apk'))),
-    mobile_result: surfaceOutcome(mobile.filter(({ required }) => required !== false)),
-    desktop_result: surfaceOutcome(desktop),
-    ui_result: surfaceOutcome([...mobile, ...desktop].filter(({ required }) => required)),
-    requested: cli.requested,
-    candidates_verified: [cli, ...Object.values(products)].every((entry) => !entry.requested || entry.verified),
-    cli_complete: (!cli.requested || cli.verified) && (rolling?.result ?? 'success') === 'success',
-    version: cli.version,
-    candidate_result: cli.candidate_result,
-    candidate_version: candidate?.result === 'success' ? candidate.identity.version : '',
-    rolling_result: cli.rolling_result,
-    products: JSON.stringify(products),
-    npm_products: JSON.stringify(npm?.identity?.products ?? []),
-    npm_requested: Boolean(npm),
-    npm_result: npm?.result ?? 'skipped',
-    npm_url: npm?.identity?.hostedRun?.url ?? '',
-    npm_run_id: npm?.identity?.hostedRun?.id ?? '',
-  };
-  const lines = run?.ciWaiver ? ['- Exact-SHA CI evidence: **WAIVED**', `- Reason: ${run.ciWaiver.reason}`] : [];
-  const hosted = surfaces.filter((surface) => surface.identity?.hostedRun?.url);
-  if (fields.npm_result === 'pending' && fields.npm_url) lines.push(`npm pending ${fields.npm_url}`);
-  for (const [url, group] of Map.groupBy(hosted, (surface) => surface.identity.hostedRun.url)) {
-    const results = group.map(({ id, result }) => `${id} (${result})`).join(', ');
-    lines.push(`- [Hosted run](${url}) — ${results}`);
-  }
-  return { fields, summary: lines.length ? lines.join('\n') + '\n' : '' };
+function hostedRunIdentity(request, env) {
+  const id = Number(env.GITHUB_RUN_ID);
+  const name = request.inputs?.hmaint_operation_id
+    ? `RELEASE — Publish (${request.inputs.hmaint_operation_id}, ${request.inputs.hmaint_attempt_id})`
+    : `RELEASE — Publish (${request.environment === 'dev' ? 'dev' : 'manual'})`;
+  return { id, url: `https://github.com/${request.repository}/actions/runs/${id}`, name };
+}
+
+async function writePublicReleaseStatus(operationDir, status) {
+  const dir = join(operationDir, 'public');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'release-status.json'), JSON.stringify(projectPublicReleaseStatus(status), null, 2) + '\n');
+}
+
+function hostedAdmissionStatus(request, env, id, result) {
+  return summarizeReleaseStatus({
+    operationId: request.operationId || undefined,
+    run: hostedRunIdentity(request, env),
+    channel: request.environment,
+    sourceSha: request.sourceSha,
+    requestedSurfaces: [{ id, required: true, evidence: 'verified' }],
+    surfaces: [{ id, result, identity: { sourceSha: request.sourceSha, verified: result === 'success' } }],
+  });
 }
 
 export async function writeHostedReleaseStatus({ operationDir, env }) {
   const file = join(operationDir, 'release-status.json');
-  const status = existsSync(file) ? await readJson(file) : undefined;
-  const { fields, summary } = projectHostedReleaseStatus(status, env.GRAPH_OUTCOME);
-  const output = Object.entries(fields).map(([key, value]) => `${key}=${value}\n`).join('');
-  if (output) await appendFile(env.GITHUB_OUTPUT, output);
-  if (summary) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
+  if (existsSync(file)) {
+    const status = await readJson(file);
+    const request = env.INPUTS && hostedReleaseIdentityFromEnvironment(env);
+    if (request) status.run.name = hostedRunIdentity(request, env).name;
+    await writePublicReleaseStatus(operationDir, status);
+    const summary = renderHostedReleaseSummary(status);
+    if (summary) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
+  } else if (env.INPUTS && !existsSync(join(operationDir, 'public', 'release-status.json'))) {
+    // Admission may fail before the runner can checkpoint. A bound hmaint
+    // request still has enough identity to report that failure.
+    const request = hostedReleaseIdentityFromEnvironment(env);
+    if (operationPattern.test(request.operationId ?? '') && /^[0-9a-f]{40}$/u.test(request.sourceSha ?? '') && request.environment) {
+      await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(request, env, 'source_ci_admission', 'failed'));
+    }
+  }
 }
 
 export function applyLegacyResume(input, legacy) {
@@ -334,19 +294,12 @@ export async function runReleaseOperation(input, {
     if (input.skip) {
       console.log(input.skip);
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, input.skip + '\n');
-      if (input.decision) {
-        const idle = projectReleaseStatus('nightly', {
-          NIGHTLY_DECISION: input.decision, SOURCE_SHA: input.sourceSha,
-          RELEASE_RUN: process.env.GITHUB_RUN_ID,
-          RELEASE_RUN_URL: `https://github.com/${input.repository}/actions/runs/${process.env.GITHUB_RUN_ID}`,
-          RELEASE_RUN_NAME: 'RELEASE — Dev',
-        });
-        if (operationDir) {
-          await mkdir(operationDir, { recursive: true });
-          await writeFile(join(operationDir, 'release-status.json'), JSON.stringify(idle, null, 2) + '\n');
-        }
-        if (input.decision === 'blocked_ci') throw new Error(input.skip);
+      if (input.decision && operationDir) {
+        const idle = input.decision === 'already_current';
+        await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(input, process.env,
+          idle ? 'rolling_release_current' : 'source_ci_admission', idle ? 'success' : 'failed'));
       }
+      if (input.decision === 'blocked_ci') throw new Error(input.skip);
       return;
     }
     dryRun = input.dryRun;
@@ -445,11 +398,17 @@ export async function runReleaseOperation(input, {
         sourceSha: input.sourceSha || resume?.sourceSha,
         controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
       }, { validateSource });
-      if (mode === 'hosted') admitted.run = {
-        id: Number(process.env.GITHUB_RUN_ID), url: `https://github.com/${admitted.repository}/actions/runs/${process.env.GITHUB_RUN_ID}`,
-        name: operationId, controlSha: admitted.controlSha,
-        ...(admitted.ciWaiver ? { ciWaiver: admitted.ciWaiver } : { ciRunId: String(admitted.ciRunId) }),
-      };
+      if (mode === 'hosted') {
+        const identity = hostedRunIdentity(input, process.env);
+        // Manual and nightly checkpoints use a synthetic operation ID, which
+        // does not appear in the GitHub display title.
+        admitted.run = { ...identity, name: input.operationId ? identity.name : operationId, controlSha: admitted.controlSha,
+          ...(admitted.ciWaiver ? { ciWaiver: admitted.ciWaiver } : { ciRunId: String(admitted.ciRunId) }) };
+        const overrides = admitted.dispatch?.overrides;
+        if (overrides?.waiveValidationSuiteIds.length && process.env.GITHUB_STEP_SUMMARY) {
+          await appendFile(process.env.GITHUB_STEP_SUMMARY, `- Validation suites waived: ${overrides.waiveValidationSuiteIds.join(', ')}\n- Reason: ${overrides.reason}\n`);
+        }
+      }
       return admitted;
     },
     prepare: async (request, selected) => {
@@ -532,7 +491,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     throw new Error('[release] hosted nodes require explicit artifact dependencies');
   }
   const selected = RELEASE_NODES.filter((node) => selectedIds.includes(node.id) && node.placement === placement);
-  if (selected.length === 0 || selected.length !== selectedIds.length || selected.some((node) => node.workflow || node.placement === 'coordinator')) {
+  if (selected.length === 0 || selected.length !== selectedIds.length || selected.some((node) => node.workflow)) {
     throw new Error('[release] unknown or misplaced release node');
   }
   if (placement === 'dev-ios' && input.environment !== 'dev') throw new Error('[release] the detached iOS coordinator is dev-only');

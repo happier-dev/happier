@@ -11,7 +11,7 @@ import { executeDesktopNode } from './release-desktop-node.mjs';
 import { devIosNodeIds, planGraph } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
 import { createReleaseNodeExecutor } from './release-node.mjs';
-import { projectHostedReleaseStatus } from './run-release-operation.mjs';
+import { renderHostedReleaseSummary } from './summarize-release-status.mjs';
 import { resolveReleaseResume } from './resolve-release-resume.mjs';
 
 const sourceSha = 'a'.repeat(40);
@@ -188,8 +188,7 @@ test('dev release can finish with iOS still running and desktop unavailable', as
   assert.equal(status.surfaces.find(({ id }) => id === 'mobile:dev-ios').identity.hostedRun.id, 8);
   assert.equal(status.surfaces.find(({ id }) => id === 'desktop:build-linux-x86_64').result, 'failed');
   assert.equal(status.terminal, 'complete');
-  const { fields, summary } = projectHostedReleaseStatus(status, 'success');
-  assert.equal(fields.mobile_result, 'success');
+  const summary = renderHostedReleaseSummary(status);
   assert.match(summary, /mobile:dev-ios \(pending\)/u);
   const resume = resolveReleaseResume({ operationOrigin: true, status, expected: {
     operationId, repository: request.repository, channel: 'dev', sourceSha, controlSha, ciRunId: '23',

@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { resolveReleaseValidationPlan } from '../pipeline/release-validation/resolve-validation-plan.mjs';
 import { evaluate } from './releaseConditionsTestkit.mjs';
-import { projectHostedReleaseNodeInputs, projectHostedReleaseStatus } from '../pipeline/release/run-release-operation.mjs';
+import { projectHostedReleaseNodeInputs } from '../pipeline/release/run-release-operation.mjs';
+import { renderHostedReleaseSummary } from '../pipeline/release/summarize-release-status.mjs';
 import { runRelease } from '../pipeline/release/release-runner.mjs';
 import { RELEASE_NODES } from '../pipeline/release/release-graph.mjs';
 
@@ -24,7 +25,7 @@ test('F2 the release dispatch has an independent node lane for each graph placem
   }, {});
   assert.notEqual(group('server:build'), group('ui-web:build'));
   assert.equal(group('server:build'), group('server:build'));
-  for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow && node.placement !== 'coordinator').map((node) => node.placement))) {
+  for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow).map((node) => node.placement))) {
     const jobs = Object.values(release.jobs).filter((job) => job.if?.includes(`inputs.placement == '${placement}'`)
       || (job.if?.includes('inputs.placement') && job.if.includes(JSON.stringify(placement))));
     assert.equal(jobs.length, 1, placement);
@@ -48,18 +49,33 @@ test('F2 the release trigger enters one coordinator and has no legacy channel sc
     assert.ok(!JSON.stringify(job).includes('release-channel'), id);
     if (id.startsWith('release_node_')) assert.deepEqual([job.needs].flat(), ['admit_release_node'], id);
     if (job.uses) assert.equal(job.uses, './.github/workflows/release-npm.yml', id);
-    for (const { run } of job.steps ?? []) {
-      if (!run) continue;
-      assert.match(run, /^(?:node scripts\/pipeline\/|bash scripts\/ci\/native-build-cache-inputs\.sh|echo "path=\$\(yarn cache dir\)|if \[ "\$\(uname -m\)"|security delete-keychain |set -euo pipefail\ntest -d "\$JAVA_HOME_17_X64"|call "%ProgramFiles%\\Microsoft Visual Studio)/u, id);
-      assert.doesNotMatch(run, /gh (?:api|run|workflow|release) |git (?:push|merge)|node -[ep] /u, id);
-    }
+  }
+  const publicStatus = jobs.coordinator.steps.find(({ with: inputs }) => inputs?.path?.endsWith('/public/release-status.json'));
+  const checkpoint = jobs.coordinator.steps.find(({ with: inputs }) => inputs?.path?.endsWith('/release-operation/release-status.json'));
+  assert.ok(publicStatus.uses.startsWith('actions/upload-artifact@'));
+  assert.ok(checkpoint.uses.startsWith('actions/upload-artifact@'));
+  const name = (step, inputs, event) => step.with.name.replace(/\$\{\{.*?\}\}/gu,
+    (expression) => evaluate(expression, inputs, {}, { event_name: event }));
+  for (const [inputs, event, channel] of [
+    [{ environment: 'production' }, 'workflow_dispatch', 'production'],
+    [{ channel: 'dev' }, 'workflow_dispatch', 'dev'],
+    [{}, 'schedule', 'dev'],
+  ]) {
+    assert.equal(name(publicStatus, inputs, event), channel === 'dev' ? 'happier-release-status-dev' : 'happier-release-status');
+    assert.equal(name(checkpoint, inputs, event), `cli-release-operation-${channel}`);
+    assert.equal(publicStatus.if, 'always()');
   }
   const sourceLeaf = workflow('release-source-validation');
   assert.deepEqual(Object.keys(sourceLeaf.on), ['workflow_dispatch']);
   for (const [id, job] of Object.entries(sourceLeaf.jobs)) {
-    assert.match(job.if, /github\.actor == 'happier-release-bot\[bot\]' && inputs\./u, id);
+    assert.equal(Boolean(evaluate(job.if, {
+      run_contracts: true, run_mysql: true, run_platform: true, run_trust_roots: true,
+    }, {}, { actor: 'happier-release-bot[bot]' })), true, id);
+    assert.equal(Boolean(evaluate(job.if, {}, {}, { actor: 'happier-release-bot[bot]' })), false, id);
+    assert.equal(Boolean(evaluate(job.if, {
+      run_contracts: true, run_mysql: true, run_platform: true, run_trust_roots: true,
+    }, {}, { actor: 'unauthorized' })), false, id);
     assert.ok(!job.needs, id);
-    for (const { run } of job.steps ?? []) if (run) assert.match(run, /^node /u, id);
   }
   for (const name of ['release-channel.yml', 'release-channel-plan.yml', 'release-graph.yml']) {
     await assert.rejects(readFile(new URL(name, workflows)), { code: 'ENOENT' });
@@ -69,28 +85,17 @@ test('F2 the release trigger enters one coordinator and has no legacy channel sc
 test('F2 the coordinator links every recorded hosted placement, including pending npm', () => {
   const buildUrl = 'https://github.com/happier-dev/happier/actions/runs/10';
   const npmUrl = 'https://github.com/happier-dev/happier/actions/runs/11';
-  const { fields, summary } = projectHostedReleaseStatus({ surfaces: [
+  const summary = renderHostedReleaseSummary({ run: {}, surfaces: [
     { id: 'cli:build-darwin-arm64', result: 'success', identity: { hostedRun: { url: buildUrl } } },
     { id: 'cli:build-darwin-x64', result: 'success', identity: { hostedRun: { url: buildUrl } } },
     { id: 'npm:publish', result: 'pending', identity: { hostedRun: { id: 11, url: npmUrl }, products: ['cli'] } },
     { id: 'server:publish', result: 'success', identity: { version: '1.2.3' } },
     { id: 'server:validate', result: 'failed', identity: { version: '1.2.3' } },
-  ] }, 'failure');
+  ] });
   const lines = summary.trim().split('\n');
   assert.equal(lines.filter((line) => line.includes(buildUrl)).length, 1);
   assert.ok(lines.some((line) => line.includes(buildUrl) && line.includes('cli:build-darwin-arm64') && line.includes('cli:build-darwin-x64')));
   assert.ok(lines.some((line) => line.includes(npmUrl) && line.includes('npm:publish') && line.includes('pending')));
-  assert.equal(fields.npm_run_id, 11);
-  assert.equal(fields.npm_result, 'pending');
-  assert.deepEqual(JSON.parse(fields.products).server, {
-    requested: true, verified: false, version: '1.2.3', candidate_result: 'success', rolling_result: 'skipped',
-  });
-  assert.equal(fields.candidates_verified, false);
-});
-
-test('F2 the coordinator leaves product outputs empty when admission failed before recording status', () => {
-  assert.deepEqual(projectHostedReleaseStatus(undefined, 'failure'), { fields: {}, summary: '' });
-  assert.equal(projectHostedReleaseStatus(undefined, 'success').fields.candidates_verified, true);
 });
 
 test('stable terminal issue writes use the hosted issue-label identity after npm succeeds', () => {
@@ -103,6 +108,23 @@ test('stable terminal issue writes use the hosted issue-label identity after npm
   assert.equal(writer.permissions.issues, 'write');
   assert.equal(writer.permissions.contents, 'read');
   assert.equal(writer.environment, undefined);
+});
+
+test('the release-shared placement requests workflows write for branch and deploy refs without exposing the App key', () => {
+  const { steps } = workflow('release').jobs.release_node_linux_release_shared;
+  const token = steps.find(({ id }) => id === 'app_token');
+  const runner = steps.find((step) => step.env?.GH_TOKEN === '${{ steps.app_token.outputs.token }}');
+  assert.equal(token.with.repositories, '${{ github.event.repository.name }}');
+  for (const [ids, branchWriter, permission] of [
+    ['terminal:main', true, 'write'], ['terminal:sync-dev', true, 'write'],
+    ['deploy:ref-server', false, 'write'], ['server:publish', false, ''],
+  ]) {
+    const inputs = { placement: 'linux-release-shared', nodes: JSON.stringify({ ids }) };
+    const needs = { admit_release_node: { outputs: { branch_writer: String(branchWriter) } } };
+    assert.equal(evaluate(token.with['permission-workflows'], inputs, needs), permission, ids);
+    const secrets = { RELEASE_BOT_PRIVATE_KEY: 'secret-fixture' };
+    assert.equal(evaluate(runner.env.RELEASE_BOT_PRIVATE_KEY, inputs, needs, {}, {}, {}, {}, secrets), '', ids);
+  }
 });
 
 test('a dispatched CLI verification records a false verdict when a selected suite has no evidence', (t) => {

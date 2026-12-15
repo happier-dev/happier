@@ -92,6 +92,18 @@ test('the hosted release coordinator receives the release App credentials for no
   assert.equal(run.env.RELEASE_BOT_PRIVATE_KEY, '${{ secrets.RELEASE_BOT_PRIVATE_KEY }}');
 });
 
+test('release jobs reading environment-only App credentials use release-shared', () => {
+  const workflow = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+  const consumers = [];
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    const values = [job.env, job.secrets, ...((job.steps ?? []).flatMap(step => [step.env, step.with, step.run]))];
+    if (!values.some(value => /secrets\.(?:RELEASE_BOT_APP_ID|RELEASE_BOT_PRIVATE_KEY)\b/u.test(JSON.stringify(value)))) continue;
+    consumers.push(id);
+    assert.equal(job.environment?.name ?? job.environment, 'release-shared', id);
+  }
+  assert.ok(consumers.includes('coordinator'));
+});
+
 test('every workflow dispatch step authenticates with a release App installation token', () => {
   const dir = resolve(repoRoot, '.github/workflows');
   // Invocations only: `--out-request` writes a request file without dispatching, and copying a script is not a call.

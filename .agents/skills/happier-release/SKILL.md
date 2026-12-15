@@ -145,8 +145,7 @@ release workflow dispatch.
 
 npm trusted publishing validates the top-level caller of the reusable npm
 workflow. Individual and combined operations use the `release.yml` top-level
-caller with `release-shared` for every published npm package; the reusable
-`release-channel.yml` is not that identity. Verify registry-side configuration
+caller with `release-shared` for every published npm package. Verify registry-side configuration
 at the release boundary. The retired combined wrapper remains a historical
 resume origin. An `ENEEDAUTH` cluster across otherwise-authorized publisher jobs is a
 configuration failure to verify at that boundary, not a reason to add a

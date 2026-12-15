@@ -1,3 +1,4 @@
+import { assertReleaseRingActive, normalizePublicReleaseChannel } from '../pipeline/release/lib/public-release-rings.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -27,10 +28,9 @@ test('npm publisher freezes next even when explicitly overridden, retaining dev 
     assert.match(result.stderr, /no longer receives updates/);
   }
 });
-test('standalone publisher metadata refuses preview and keeps dev publication active', () => {
-  const run = (channel) => spawnSync(process.execPath, ['scripts/pipeline/release/resolve-public-release-channel-meta.mjs', '--channel', channel], { cwd: root, encoding: 'utf8' });
-  assert.equal(run('dev').status, 0);
-  assert.match(run('preview').stderr, /no longer receives updates/);
+test('public release rings refuse preview and keep dev publication active', () => {
+  assert.doesNotThrow(() => assertReleaseRingActive(normalizePublicReleaseChannel('dev')));
+  assert.throws(() => assertReleaseRingActive(normalizePublicReleaseChannel('preview')), /no longer receives updates/u);
 });
 test('stable Docker push includes preview alias on the existing build', () => {
   const out = execFileSync(process.execPath, ['scripts/pipeline/docker/publish-images.mjs', '--channel', 'stable', '--sha', '0123456789abcdef0123456789abcdef01234567', '--build-relay', 'true', '--build-dev-box', 'true', '--dry-run'], { cwd: root, encoding: 'utf8' });

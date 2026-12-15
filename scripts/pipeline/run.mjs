@@ -1024,11 +1024,10 @@ async function runReleaseWrappedScript({
   if (subcommand === 'release-node') {
     const { admitHostedNodes, hostedNodeRequestFromEnvironment, runHostedNodes } = await import('./release/run-release-operation.mjs');
     const { values } = parseArgs({ args: rest, options: {
-      'admit-request': { type: 'string' }, 'admit-request-env': { type: 'boolean' }, request: { type: 'string' }, out: { type: 'string' },
+      'admit-request-env': { type: 'boolean' }, request: { type: 'string' }, out: { type: 'string' },
     } });
-    if (values['admit-request'] || values['admit-request-env']) {
-      await admitHostedNodes(values['admit-request-env'] ? hostedNodeRequestFromEnvironment(process.env)
-        : JSON.parse(fs.readFileSync(values['admit-request'], 'utf8')), { repoRoot, output: values.out });
+    if (values['admit-request-env']) {
+      await admitHostedNodes(hostedNodeRequestFromEnvironment(process.env), { repoRoot, output: values.out });
     } else {
       await runHostedNodes({
         repoRoot, requestFile: values.request, operationDir: values.out,

@@ -211,11 +211,11 @@ function resolveBumpPlan({
 }
 
 /**
- * @param {{ repoRoot: string; environment: string; sourceSha: string;
+ * @param {{ repoRoot: string; environment: string; sourceSha: string; resumeVersions?: { cli?: string, stack?: string, server?: string };
  * dispatch: { baseRef: string; deployTargets: string[]; forceDeploy: boolean;
  * uiExpoAction: string; desktopMode: string; publishUiWeb: boolean } }} input
  */
-export function resolveSourceBumpPlan({ repoRoot, environment, sourceSha, dispatch }) {
+export function resolveSourceBumpPlan({ repoRoot, environment, sourceSha, dispatch, resumeVersions = {} }) {
   // Read remote release identities without moving a local checkout, branch or tag.
   const hotfix = dispatch.baseRef !== 'main' && dispatch.baseRef !== 'preview';
   const refs = resolveRemoteReleasePlanningRefs({
@@ -238,6 +238,7 @@ export function resolveSourceBumpPlan({ repoRoot, environment, sourceSha, dispat
     changedWebsite: changed.changed_website === 'true', changedShared: changed.changed_shared === 'true',
     versionedAppChanged: versioned.changed_app === 'true', versionedCliChanged: versioned.changed_cli === 'true',
     versionedStackChanged: versioned.changed_stack === 'true', versionedServerChanged: versioned.changed_server === 'true',
+    resumeCliVersion: resumeVersions.cli, resumeStackVersion: resumeVersions.stack, resumeServerVersion: resumeVersions.server,
     readCandidateVersion: (path) => readVersion(sourceSha, path),
     readMainVersion: (path) => readVersion(refs.branches.main, path),
   });

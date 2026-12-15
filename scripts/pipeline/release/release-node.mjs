@@ -256,6 +256,18 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
         }
       }
       result.tag = resolveImmutableCandidateIdentity({ product, version }).sourceTag;
+    } else if (id === 'terminal:verify') {
+      const credentials = await secrets();
+      const products = admitted.rollingProducts ?? rollingProductsForVerification(node, out, admitted);
+      await Promise.all(products.map(async (product) => {
+        const tag = `${product}-${channel}`;
+        await nodeScript(controlRoot, 'scripts/pipeline/github/resolve-authorized-release-source.mjs', [
+          '--source-ref', `refs/tags/${tag}`, '--authorized-sha', sourceSha, '--remote', 'origin',
+        ], credentials.env, credentials.secretValues);
+        const { target_commitish: target } = JSON.parse(execFileSync('gh', ['api',
+          `repos/${repository}/releases/tags/${tag}`], { env: credentials.env, encoding: 'utf8' }));
+        if (target !== sourceSha) throw new Error(`[release] ${tag} release target does not match ${sourceSha}`);
+      }));
     } else if (phase === 'verify') {
       const credentials = await trusted();
       result = await resolvePublishedCandidate({ product, repository, channel, version, sourceSha }, credentials.env);
@@ -296,18 +308,6 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
         console.warn(`[release] ${id}: ${error.message}`);
         result.skipped = true;
       }
-    } else if (id === 'terminal:verify') {
-      const credentials = await secrets();
-      const products = admitted.rollingProducts ?? rollingProductsForVerification(node, out, admitted);
-      await Promise.all(products.map(async (product) => {
-        const tag = `${product}-${channel}`;
-        await nodeScript(controlRoot, 'scripts/pipeline/github/resolve-authorized-release-source.mjs', [
-          '--source-ref', `refs/tags/${tag}`, '--authorized-sha', sourceSha, '--remote', 'origin',
-        ], credentials.env, credentials.secretValues);
-        const { target_commitish: target } = JSON.parse(execFileSync('gh', ['api',
-          `repos/${repository}/releases/tags/${tag}`], { env: credentials.env, encoding: 'utf8' }));
-        if (target !== sourceSha) throw new Error(`[release] ${tag} release target does not match ${sourceSha}`);
-      }));
     } else if (id === 'terminal:main' || id === 'terminal:latest' || id === 'terminal:sync-dev') {
       const credentials = await secrets();
       if (id === 'terminal:latest') {
@@ -317,7 +317,8 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
         ]));
         await nodeScript(controlRoot, 'scripts/pipeline/github/promote-release-latest.mjs', [], { ...credentials.env, ...versions }, credentials.secretValues);
       } else {
-        const { token } = await mintReleaseAppToken(repository, credentials.env, 'write', { actions: null, workflows: 'write' });
+        const token = admitted.entry === 'node' ? credentials.env.GH_TOKEN
+          : (await mintReleaseAppToken(repository, credentials.env, 'write', { actions: null, workflows: 'write' })).token;
         const sync = id === 'terminal:sync-dev';
         const source = sync ? 'main' : admitted.profile === 'hotfix' ? sourceSha : admitted.sourceBranch;
         const target = sync ? 'dev' : 'main';

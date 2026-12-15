@@ -117,8 +117,7 @@ export async function resolveControlOnlySourceContracts(input) {
   const baseSha = parent.stdout.trim();
   const changes = readAncestorChanges(input.repoRoot, baseSha, input.sourceSha);
   if (!changes?.length || changes.some(path =>
-    path !== '.github/workflows/release-channel.yml'
-    && !/^scripts\/release\/[^/]+\.test\.mjs$/u.test(path))) return unavailable;
+    !/^scripts\/release\/[^/]+\.test\.mjs$/u.test(path))) return unavailable;
   try {
     const listing = spawnSync('gh', ['api', 'repos/' + input.repository + '/actions/workflows/tests.yml/runs?head_sha=' + baseSha + '&event=push&status=success', '--paginate', '--slurp'], { encoding: 'utf8' });
     if (listing.error || listing.status !== 0) throw listing.error ?? new Error(listing.stderr);
@@ -255,16 +254,9 @@ function parsePathList(raw, label) {
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const { values } = parseArgs({
     args: argv,
-    options: { 'github-output': { type: 'string', default: '' }, 'notes-only': { type: 'boolean', default: false }, 'source-contract-reuse': { type: 'boolean', default: false } },
+    options: { 'github-output': { type: 'string', default: '' }, 'notes-only': { type: 'boolean', default: false } },
     allowPositionals: false,
   });
-  if (values['source-contract-reuse']) {
-    const result = await resolveControlOnlySourceContracts({ repoRoot: process.cwd(), repository: String(env.GITHUB_REPOSITORY ?? ''), sourceBranch: String(env.SOURCE_BRANCH ?? ''), sourceSha: String(env.SOURCE_SHA ?? ''), sourceProfile: String(env.SOURCE_PROFILE ?? '') });
-    const output = Object.entries(result).map(([key, value]) => key + '=' + value + '\n').join('');
-    if (values['github-output']) await appendFile(String(values['github-output']), output, 'utf8');
-    else process.stdout.write(output);
-    return result;
-  }
   if (values['notes-only']) {
     const result = await resolveNotesOnlySourceCi({ repoRoot: process.cwd(), repository: String(env.GITHUB_REPOSITORY ?? ''), sourceBranch: String(env.CI_SOURCE_BRANCH ?? ''), sourceSha: String(env.CI_SOURCE_SHA ?? ''), baseSha: String(env.CI_BASE_SHA ?? '') });
     const output = `notes_only=${result.notesOnly}\nnotes_base_sha=${result.baseSha}\nnotes_base_run_id=${result.baseRunId}\n`;

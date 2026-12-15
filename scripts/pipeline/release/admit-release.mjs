@@ -2,7 +2,6 @@
 // @ts-check
 
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 import { assertCleanWorktree } from '../git/ensure-clean-worktree.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { assertApprovedReleaseIntent } from './approved-release-intent.mjs';
@@ -176,7 +175,7 @@ async function admitExactRelease(input, { validateSource } = {}) {
     assertNoHostedCoordinator(repository, environment);
   }
   if (dispatch && !input.resumeNodeIds) {
-    const facts = resolveSourceBumpPlan({ repoRoot, environment, sourceSha: source.sha, dispatch });
+    const facts = resolveSourceBumpPlan({ repoRoot, environment, sourceSha: source.sha, dispatch, resumeVersions: input.resumeVersions });
     Object.assign(planned, facts, {
       bumpPlan: { ...facts.bumpPlan, ...input.bumpPlan },
       resumeVersions: { ...facts.resumeVersions, ...input.resumeVersions },
@@ -280,31 +279,3 @@ export async function admitNpmRelease(input, { resolveCandidate = resolvePublish
 }
 
 /** @param {Record<string, string | undefined>} env */
-export function admitReleaseFromEnvironment(env) {
-  return admitRelease({
-    sourceSha: String(env.PLANNED_SOURCE_SHA ?? ''),
-    validatedSourceSha: String(env.VALIDATED_SOURCE_SHA ?? ''),
-    ciGateResult: String(env.CI_GATE_RESULT ?? ''),
-    checksProfile: String(env.CHECKS_PROFILE ?? ''),
-    environment: String(env.DEPLOY_ENVIRONMENT ?? ''),
-    publishServerRuntimeNeeded: enabled(env.PUBLISH_SERVER_RUNTIME_NEEDED),
-    publishCliBinariesNeeded: enabled(env.PUBLISH_CLI_BINARIES_NEEDED),
-    publishStack: enabled(env.PUBLISH_STACK),
-    sourceChecksWaived: enabled(env.WAIVE_SOURCE_CHECKS),
-    risks: {
-      mysqlContract: enabled(env.RISK_MYSQL_CONTRACT),
-      platformServices: enabled(env.RISK_PLATFORM_SERVICES),
-      trustRoots: enabled(env.RISK_TRUST_ROOTS),
-    },
-    gates: {
-      mysql: String(env.MYSQL_GATE_RESULT ?? ''),
-      platform: String(env.PLATFORM_GATE_RESULT ?? ''),
-      trustRoots: String(env.TRUST_ROOT_GATE_RESULT ?? ''),
-    },
-  });
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  try { admitReleaseFromEnvironment(process.env); }
-  catch (error) { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; }
-}

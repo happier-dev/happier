@@ -213,7 +213,7 @@ test('hosted CLI targets use one build batch after native inputs arrive', async 
   const result = runRelease({
     mode: 'hosted', operationDir,
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
-      ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3' }, legacyTail: true,
+      ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3' },
       bumpPlan: { publish_cli_binaries: true, publish_cli: false } }),
     dispatch: async (group) => {
       if (['windows', 'linux-arm64'].includes(group[0].placement)) await pendingNative.promise;
@@ -239,7 +239,7 @@ test('CLI candidate validation gates both rolling and npm, and npm starts during
   const result = runRelease({
     mode: 'hosted', operationDir,
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
-      ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3' }, legacyTail: true,
+      ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3' },
       bumpPlan: { publish_cli_binaries: true, publish_cli: true } }),
     dispatch: async (group, { out }) => {
       for (const { id } of group) {
@@ -323,7 +323,7 @@ test('a hosted server failure leaves the independent web product usable', async 
   await assert.rejects(runRelease({
     mode: 'hosted', operationDir,
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
-      repository: 'happier-dev/happier', ciRunId: '23', legacyTail: true,
+      repository: 'happier-dev/happier', ciRunId: '23',
       bumpPlan: { publish_server_runtime_needed: true, publish_ui_web_needed: true } }),
     dispatch: async (group) => {
       if (group.some(({ id }) => id === 'server:build')) throw new Error('server build failed');
@@ -342,7 +342,7 @@ test('a failed server verdict leaves a verified web product free to promote', as
   await assert.rejects(runRelease({
     mode: 'hosted', operationDir,
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
-      repository: 'happier-dev/happier', ciRunId: '23', legacyTail: true,
+      repository: 'happier-dev/happier', ciRunId: '23',
       bumpPlan: { publish_server_runtime_needed: true, publish_ui_web_needed: true } }),
     dispatch: async (group) => {
       return Object.fromEntries(group.map(({ id }) => [id, { verified: id !== 'server:validate' }]));

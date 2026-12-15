@@ -106,6 +106,10 @@ function createChild(stdoutText, stderrText = '') {
   return child;
 }
 
+export function spawnSync(cmd, args) {
+  throw new Error('Unexpected spawnSync call: ' + cmd + ' ' + args.join(' '));
+}
+
 export function execFileSync(cmd, args, options = {}) {
   log({ kind: 'execFileSync', cmd, args, cwd: options.cwd ?? null });
   if (cmd === 'npx' && args.includes('build:list') && args.includes('--fingerprint-hash')) {

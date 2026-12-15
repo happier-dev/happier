@@ -7,18 +7,28 @@ import { resolveNormalReleaseProfile } from '../release-validation/resolve-profi
 import { computeChangedComponents } from './compute-changed-components.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 
-export function hostedReleaseRequestFromEnvironment(env) {
+export function hostedReleaseIdentityFromEnvironment(env) {
   const inputs = JSON.parse(env.INPUTS ?? '{}');
   const scheduled = env.GITHUB_EVENT_NAME === 'schedule';
   const dev = scheduled || inputs.channel === 'dev';
   return {
     repository: env.GITHUB_REPOSITORY,
     environment: dev ? 'dev' : inputs.environment,
+    sourceSha: dev ? inputs.source_ref : inputs.authorized_promotion_source_sha,
+    operationId: inputs.hmaint_operation_id, scheduled, inputs,
+  };
+}
+
+export function hostedReleaseRequestFromEnvironment(env) {
+  const identity = hostedReleaseIdentityFromEnvironment(env);
+  const { inputs } = identity;
+  const dev = identity.environment === 'dev';
+  return {
+    ...identity,
     profile: dev ? 'integrated' : resolveNormalReleaseProfile(inputs.validation_profile).profile,
     deployTargets: dev ? ['cli', 'stack', 'server_runner', 'ui'] : undefined,
-    workflowRef: env.GITHUB_REF_NAME, controlSha: env.CONTROL_SHA, scheduled, inputs,
-    sourceSha: dev ? inputs.source_ref : inputs.authorized_promotion_source_sha,
-    ciRunId: inputs.ci_run_id, operationId: inputs.hmaint_operation_id, resumeRunId: inputs.resume_run_id,
+    workflowRef: env.GITHUB_REF_NAME, controlSha: env.CONTROL_SHA,
+    ciRunId: inputs.ci_run_id, resumeRunId: inputs.resume_run_id,
     releaseNotesId: inputs.release_notes_id, syncDev: !env.RELEASE_SYNC_DEV_FROM_MAIN || env.RELEASE_SYNC_DEV_FROM_MAIN === 'true',
     dryRun: inputs.dry_run === true || inputs.dry_run === 'true',
   };
@@ -70,14 +80,12 @@ export async function prepareHostedRelease(request, { repoRoot, graph, legacy, e
   }
   if (!/^[0-9a-f]{40}$/u.test(sourceSha)) throw new Error('[release] missing exact dev source');
   const tags = devRollingRefs.map((ref) => refs.tags[ref]);
-  if (!graph) {
-    for (const sha of new Set(tags.filter(Boolean))) {
-      if (sha === sourceSha) continue;
-      const comparison = gh(`repos/${repository}/compare/${sha}...${sourceSha}`);
-      if (comparison.status !== 'ahead') throw new Error(`[release] refusing a non-forward dev promotion from ${sha} to ${sourceSha}`);
-    }
+  for (const sha of new Set(tags.filter(Boolean))) {
+    if (sha === sourceSha) continue;
+    const comparison = gh(`repos/${repository}/compare/${sha}...${sourceSha}`);
+    if (comparison.status !== 'ahead') throw new Error(`[release] refusing a non-forward dev promotion from ${sha} to ${sourceSha}`);
   }
-  if (scheduled && tags.every((sha) => sha === sourceSha)) {
+  if (scheduled && !graph && tags.every((sha) => sha === sourceSha)) {
     return { ...request, sourceSha,
       decision: sourceSha === head ? 'already_current' : 'blocked_ci',
       skip: sourceSha === head ? `Nightly ${head} is already promoted.`

@@ -173,13 +173,11 @@ test('release workflow keeps provider checks outside the compact manual release 
   assert.equal(inputs?.providers_preset, undefined, 'compact manual release workflow should not expose provider presets');
   assert.equal(inputs?.providers_tier, undefined, 'compact manual release workflow should not expose provider tiers');
 
-  assert.ok(parsed.jobs.coordinator.steps.some(({ run }) => run?.includes('release --run hosted')));
   assert.equal(parsed?.jobs?.providers, undefined, 'release.yml should not embed a separate providers job; provider contracts run from their dedicated workflow');
 });
 
 test('manual secret-bearing workflows enforce trusted refs', async () => {
   const files = [
-    'release.yml',
     'release-npm.yml',
     'promote-website.yml',
     'promote-docs.yml',
@@ -192,10 +190,6 @@ test('manual secret-bearing workflows enforce trusted refs', async () => {
 
   for (const file of files) {
     const { raw } = await loadWorkflow(file);
-    if (file === 'release.yml') {
-      assert.match(raw, /scripts\/pipeline\/release\/prepare-hosted-release\.mjs/, 'release.yml should delegate trusted dispatch admission to the canonical script');
-      continue;
-    }
     assert.match(
       raw,
       /Untrusted .*workflow control ref|Untrusted workflow_dispatch ref|trusted refs for manual dispatch|Refusing workflow_dispatch from untrusted ref/,
@@ -228,7 +222,9 @@ test('release actor credentials are unavailable until secret-free workflow-ref a
     const admissionSteps = admission === actorGuard ? admission.steps.slice(0, authorizationIndex) : admission.steps;
     assert.ok(admission, `${file} should define a secret-free trusted_ref_guard`);
     assert.ok(actorGuard, `${file} should define release_actor_guard`);
-    assert.equal(admission.environment, undefined, `${file} trusted_ref_guard must not request an environment`);
+    if (admission !== actorGuard) {
+      assert.equal(admission.environment, undefined, `${file} trusted_ref_guard must not request an environment`);
+    }
     assert.doesNotMatch(JSON.stringify(admissionSteps), /secrets\./, `${file} trusted_ref_guard must not consume secrets`);
     assert.match(JSON.stringify(admissionSteps), /job\.workflow_ref/, `${file} trusted_ref_guard must admit the exact workflow ref`);
     const needs = Array.isArray(actorGuard.needs) ? actorGuard.needs : [actorGuard.needs];
@@ -305,11 +301,14 @@ test('secret-bearing workflows require release-admin actor guard before privileg
     const guardJob = parsed.jobs.release_actor_guard ? 'release_actor_guard' : parsed.jobs.prepare ? 'prepare' : 'admit_release_node';
     const guard = parsed.jobs[guardJob];
     assert.ok(guard, `${file} should define '${guardJob}'`);
-    assert.equal(
-      guard?.environment,
-      undefined,
-      `${file} '${guardJob}' should not request release-shared environment secrets`
-    );
+    if (file !== 'release.yml') {
+      assert.equal(guard.environment, undefined, `${file} '${guardJob}' must not request an environment`);
+    } else {
+      const control = guard.steps.findIndex((step) => step.env?.WORKFLOW_REF === '${{ job.workflow_ref }}');
+      const actor = guard.steps.findIndex((step) => step.uses === './.github/actions/release-actor-guard');
+      assert.ok(control >= 0 && control < actor);
+      assert.doesNotMatch(JSON.stringify(guard.steps.slice(0, actor)), /secrets\./u);
+    }
     assert.ok(
       Array.isArray(guard?.steps),
       `${file} '${guardJob}' should be implemented as a normal job with steps`

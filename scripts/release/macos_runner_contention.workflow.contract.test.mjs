@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prepareHostedRelease } from '../pipeline/release/prepare-hosted-release.mjs';
+import { execFileSync } from 'node:child_process';
+import { runReleaseOperation } from '../pipeline/release/run-release-operation.mjs';
+import { assertTrustedReleaseWorkflow, prepareHostedRelease } from '../pipeline/release/prepare-hosted-release.mjs';
 
 const root = new URL('../../', import.meta.url).pathname;
 
@@ -33,6 +35,84 @@ else console.log(JSON.stringify([{ workflow_runs: ${JSON.stringify(runs)} }]));
   }
   writeFileSync(bin, '#!/bin/sh\nexit 91\n', { mode: 0o755 });
   await assert.rejects(prepareHostedRelease(request, { repoRoot: root, env }), { status: 91 });
+});
+
+test('hosted dev admits forward sources, waits for exact CI, and never rewinds on resume', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'nightly-dev-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'gh');
+  const repository = 'happier-dev/happier';
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-qb', 'dev');
+  git('remote', 'add', 'origin', dir);
+  git('commit', '-qm', 'previous', '--allow-empty');
+  const previous = git('rev-parse', 'HEAD');
+  for (const product of ['cli', 'stack', 'server', 'ui-web']) git('tag', `${product}-dev`);
+  git('commit', '-qm', 'current', '--allow-empty');
+  const current = git('rev-parse', 'HEAD');
+  t.mock.method(console, 'log', () => {});
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1' };
+  const ci = (id, sha) => ({ id, head_sha: sha, head_branch: 'dev', event: 'push', status: 'completed', conclusion: 'success' });
+  function serve(runs) {
+    writeFileSync(bin, `#!/usr/bin/env node
+const route = process.argv.at(-1);
+const result = route.includes('tests.yml') ? { workflow_runs: ${JSON.stringify(runs)} }
+  : route.includes('/compare/') ? { status: route.endsWith('${current}') ? 'ahead' : 'behind' }
+  : process.argv.some(arg => arg.includes('/artifacts?')) ? [{ artifacts: [] }] : [{ workflow_runs: [] }];
+console.log(JSON.stringify(result));
+`, { mode: 0o755 });
+  }
+  const nightly = { inputs: {}, repository, environment: 'dev', scheduled: true };
+  for (const [runs, request, expected] of [
+    [[ci(30, previous), ci(31, current)], nightly, { sourceSha: current, ciRunId: '31' }],
+    [[ci(30, previous)], nightly, { sourceSha: previous, decision: 'blocked_ci' }],
+    [[ci(30, previous), ci(31, current)], { ...nightly, scheduled: false, inputs: { channel: 'dev', source_ref: previous, ci_run_id: '30' }, sourceSha: previous, ciRunId: '30' },
+      { sourceSha: previous, ciRunId: '30' }],
+  ]) {
+    serve(runs);
+    const prepared = await prepareHostedRelease(request, { repoRoot: dir, env });
+    for (const [key, value] of Object.entries(expected)) assert.equal(prepared[key], value, key);
+  }
+  for (const product of ['cli', 'stack', 'server', 'ui-web']) git('tag', '-f', `${product}-dev`, current);
+  serve([ci(31, current)]);
+  assert.equal((await prepareHostedRelease(nightly, { repoRoot: dir, env })).decision, 'already_current');
+  await t.test('rejects a rewind from a graph checkpoint', async () => {
+    await assert.rejects(prepareHostedRelease(nightly, { repoRoot: dir, env,
+      graph: { sourceSha: previous, run: { ciRunId: '30' } } }), /non-forward dev promotion/u);
+  });
+
+  await t.test('a waiting nightly can be run again without a checkpoint', async () => {
+    serve([]);
+    const operationDir = join(dir, 'operation');
+    const overrides = { PATH: env.PATH, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1' };
+    for (const [key, value] of Object.entries(overrides)) {
+      const old = process.env[key];
+      t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+      process.env[key] = value;
+    }
+    for (const attempt of ['1', '2']) {
+      process.env.GITHUB_RUN_ATTEMPT = attempt;
+      await assert.rejects(runReleaseOperation(nightly, { repoRoot: dir, mode: 'hosted', operationDir }), /waiting for completed canonical dev CI/u);
+      assert.equal(existsSync(join(operationDir, 'release-status.json')), false, 'idle status is not a checkpoint');
+    }
+  });
+});
+
+test('release control binds the trusted repository, release workflow ref and approved SHA', () => {
+  const trusted = {
+    GITHUB_REPOSITORY: 'happier-dev/happier', WORKFLOW_REPOSITORY: 'happier-dev/happier',
+    WORKFLOW_REF: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev',
+    REQUESTED_CONTROL_SHA: 'a'.repeat(40), CONTROL_SHA: 'a'.repeat(40),
+  };
+  assert.doesNotThrow(() => assertTrustedReleaseWorkflow(trusted));
+  for (const [input, error] of [
+    [{ GITHUB_REPOSITORY: 'other/happier' }, /untrusted/u],
+    [{ WORKFLOW_REPOSITORY: 'other/happier' }, /untrusted/u],
+    [{ WORKFLOW_REF: trusted.WORKFLOW_REF.replace('/dev', '/feature') }, /untrusted/u],
+    [{ WORKFLOW_REF: trusted.WORKFLOW_REF.replace('release.yml', 'tests.yml') }, /untrusted/u],
+    [{ CONTROL_SHA: 'b'.repeat(40) }, /approved workflow control/u],
+  ]) assert.throws(() => assertTrustedReleaseWorkflow({ ...trusted, ...input }), error);
 });
 
 test('credential-bearing signing tooling uses the repository frozen dependency lock', () => {

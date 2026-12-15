@@ -118,7 +118,7 @@ on:
         default: ""
         type: string
       ci_run_id:
-        description: "Completed canonical push CI run ID for this exact source (required unless dry-run or CI is explicitly waived)"
+        description: "Completed canonical push CI run ID for this exact source (required unless CI is explicitly waived)"
         required: false
         default: ""
         type: string
@@ -168,6 +168,7 @@ jobs:
   coordinator:
     name: Run the release graph
     if: ${{ inputs.nodes == '' }}
+    environment: release-shared
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -222,8 +223,16 @@ jobs:
       - name: Project recorded release outcomes
         if: always()
         env:
-          GRAPH_OUTCOME: ${{ steps.run.outcome }}
+          INPUTS: ${{ toJSON(inputs) }}
         run: node scripts/pipeline/run.mjs release --run hosted --project-status --out "$RUNNER_TEMP/release-operation"
+      - name: Upload maintainer release status
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ (github.event_name == 'schedule' || inputs.channel == 'dev') && 'happier-release-status-dev' || 'happier-release-status' }}
+          path: ${{ runner.temp }}/release-operation/public/release-status.json
+          if-no-files-found: ignore
+          overwrite: true
       - name: Upload release operation status
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -236,6 +245,7 @@ jobs:
   admit_release_node:
     name: Admit exact release node request
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.nodes != '' }}
+    environment: release-shared
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -509,7 +519,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-actions: read
-          permission-workflows: ${{ (startsWith(fromJSON(inputs.nodes).ids, 'deploy:ref-')) && 'write' || '' }}
+          permission-workflows: ${{ (startsWith(fromJSON(inputs.nodes).ids, 'deploy:ref-') || needs.admit_release_node.outputs.branch_writer == 'true') && 'write' || '' }}
       - name: Run admitted placement nodes
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -519,8 +529,8 @@ jobs:
           EXPO_TOKEN: ${{ startsWith(fromJSON(inputs.nodes).ids, 'mobile:') && secrets.EXPO_TOKEN || '' }}
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ contains(fromJSON(inputs.nodes).ids, 'mobile:submit-android') && inputs.channel == 'production' && secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '' }}
           APPLE_API_PRIVATE_KEY: ${{ contains(fromJSON(inputs.nodes).ids, 'mobile:submit-ios') && secrets.APPLE_API_PRIVATE_KEY || '' }}
-          RELEASE_BOT_APP_ID: ${{ (inputs.placement == 'dev-ios' || contains(fromJSON(inputs.nodes).ids, 'homebrew:publish') || (fromJSON(inputs.nodes).ids == 'release-notes:publish' || needs.admit_release_node.outputs.branch_writer == 'true')) && secrets.RELEASE_BOT_APP_ID || '' }}
-          RELEASE_BOT_PRIVATE_KEY: ${{ (inputs.placement == 'dev-ios' || contains(fromJSON(inputs.nodes).ids, 'homebrew:publish') || (fromJSON(inputs.nodes).ids == 'release-notes:publish' || needs.admit_release_node.outputs.branch_writer == 'true')) && secrets.RELEASE_BOT_PRIVATE_KEY || '' }}
+          RELEASE_BOT_APP_ID: ${{ (inputs.placement == 'dev-ios' || contains(fromJSON(inputs.nodes).ids, 'homebrew:publish') || fromJSON(inputs.nodes).ids == 'release-notes:publish') && secrets.RELEASE_BOT_APP_ID || '' }}
+          RELEASE_BOT_PRIVATE_KEY: ${{ (inputs.placement == 'dev-ios' || contains(fromJSON(inputs.nodes).ids, 'homebrew:publish') || fromJSON(inputs.nodes).ids == 'release-notes:publish') && secrets.RELEASE_BOT_PRIVATE_KEY || '' }}
           HOMEBREW_TAP_REPO_NAME: ${{ vars.HOMEBREW_TAP_REPO_NAME }}
           RUNTIME_ACTIVITY_ROLLOUT_STAGE: ${{ vars[format('HAPPIER_{0}_SERVER_RUNTIME_ACTIVITY_ROLLOUT_STAGE', inputs.channel == 'production' && 'PRODUCTION' || 'PREVIEW')] }}
           RUNTIME_ACTIVITY_MINIMUM_FENCE_SHA: ${{ vars[format('HAPPIER_{0}_SERVER_FENCE_AWARE_MINIMUM_SHA', inputs.channel == 'production' && 'PRODUCTION' || 'PREVIEW')] }}

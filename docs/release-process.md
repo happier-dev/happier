@@ -399,6 +399,11 @@ Local operations write `~/.happier/release-operations/<operation-id>/release-sta
 GitHub uploads the same checkpoint as `cli-release-operation-<channel>` and
 lists the linked placement runs in the coordinator summary. The checkpoint
 records the selected nodes, completed results, and accepted hosted run IDs.
+The coordinator also publishes the v1 verdict for `hmaint` as
+`happier-release-status` for production and `happier-release-status-dev` for
+dev. The public artifact carries the whole operation's verdict and a bounded
+set of surface results. A scheduled run that finds no work writes only its
+public verdict. Resume reads the checkpoint when available.
 
 - On the same Mac, use `release --run local --resume <operation-id>` with
   the original request bindings. Use `--nodes` to target nodes in a saved operation.
@@ -419,7 +424,9 @@ bytes that change require a new approved release.
 
 Issue availability follows `stage:source` → `stage:dev` → `stage:stable`.
 Historical `stage:preview` remains recognized. Snapshots identify eligible
-issues through correction references in the exact source ancestry. Dev advances
+issues through correction references in the exact source ancestry.
+Snapshot and label failures appear in the operation status and publication
+continues. Label advancement needs a successful snapshot. Dev advances
 issues only when its admitted source is the dev head. Reconciliation preserves
 unrelated labels and never comments or closes issues.
 

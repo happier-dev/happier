@@ -351,9 +351,9 @@ function projectSurfaces(requestedSurfaces, observedSurfaces, nonBlockingSurface
  * and output order follows that catalog exactly.
  *
  * @param {unknown} value
- * @param {{ nonBlockingSurfaceIds?: readonly string[] }} [options]
+ * @param {{ nonBlockingSurfaceIds?: readonly string[], verificationRisks?: Record<string, boolean> }} [options]
  */
-export function summarizeReleaseStatus(value, { nonBlockingSurfaceIds = [] } = {}) {
+export function summarizeReleaseStatus(value, { nonBlockingSurfaceIds = [], verificationRisks } = {}) {
   if (!isRecord(value)) throw new Error('[release] input must be a JSON object');
   rejectUnknownKeys(value, TOP_LEVEL_KEYS, 'input');
   const operationId = normalizeOperationId(value.operationId);
@@ -374,7 +374,38 @@ export function summarizeReleaseStatus(value, { nonBlockingSurfaceIds = [] } = {
     sourceSha,
     surfaces: projection.surfaces,
     terminal: projection.terminal,
+    ...(verificationRisks && { verificationRisks }),
   };
+}
+
+// The released hmaint v1 parser accepts at most 32 surfaces. The checkpoint
+// and coordinator summary retain the full graph, including build fan-out.
+const PUBLIC_STATUS_SURFACE_LIMIT = 32;
+
+export function projectPublicReleaseStatus({ schemaVersion, kind, operationId, run, channel, sourceSha, surfaces, terminal }) {
+  const { id, url, name } = run;
+  const priority = (surface) => {
+    if (surface.result === 'failed' || surface.recoveryHint || surface.id === 'npm:publish' || surface.id.startsWith('terminal:')) return 0;
+    if (surface.id.startsWith('deploy:') || (surface.result === 'pending' && surface.identity?.hostedRun)) return 1;
+    return /^(build|sign|finalize|prepare)(-|$)/u.test(surface.id.split(':')[1] ?? '') ? 3 : 2;
+  };
+  const visible = surfaces.length > PUBLIC_STATUS_SURFACE_LIMIT
+    ? surfaces.toSorted((left, right) => priority(left) - priority(right)).slice(0, PUBLIC_STATUS_SURFACE_LIMIT)
+    : surfaces;
+  return { schemaVersion, kind, ...(operationId && { operationId }), run: { id, url, name }, channel, sourceSha, surfaces: visible, terminal };
+}
+
+export function renderHostedReleaseSummary(status) {
+  const { surfaces, run } = status;
+  const lines = run.ciWaiver ? ['- Exact-SHA CI evidence: **WAIVED**', `- Reason: ${run.ciWaiver.reason}`] : [];
+  const npm = surfaces.find(({ id }) => id === 'npm:publish');
+  if (npm?.result === 'pending' && npm.identity?.hostedRun?.url) lines.push(`npm pending ${npm.identity.hostedRun.url}`);
+  const hosted = surfaces.filter((surface) => surface.identity?.hostedRun?.url);
+  for (const [url, group] of Map.groupBy(hosted, (surface) => surface.identity.hostedRun.url)) {
+    const results = group.map(({ id, result }) => `${id} (${result})`).join(', ');
+    lines.push(`- [Hosted run](${url}) — ${results}`);
+  }
+  return lines.length ? lines.join('\n') + '\n' : '';
 }
 
 /** @param {string} inputPath */

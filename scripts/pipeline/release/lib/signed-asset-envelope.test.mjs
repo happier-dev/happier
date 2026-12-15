@@ -26,7 +26,7 @@ test('creates a flat, signed checksum envelope that covers exactly the declared 
     ]);
     await writeFile(
       join(binDir, 'minisign'),
-      `#!/bin/sh\nset -eu\nprintf '%s\\n' "$*" > ${JSON.stringify(invocationPath)}\nout=''\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = '-x' ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\nprintf 'test signature\\n' > "$out"\n`,
+      `#!/bin/sh\nset -eu\ncat >/dev/null\nprintf '%s\\n' "$*" > ${JSON.stringify(invocationPath)}\nout=''\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = '-x' ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\nprintf 'test signature\\n' > "$out"\n`,
     );
     await chmod(join(binDir, 'minisign'), 0o755);
 
@@ -101,7 +101,7 @@ test('removes both generated envelope files when minisign fails after writing a 
     await writeFile(keyPath, 'test release key\n');
     await writeFile(
       join(binDir, 'minisign'),
-      '#!/bin/sh\nset -eu\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-x" ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\nprintf "partial signature\\n" > "$out"\nexit 9\n',
+      '#!/bin/sh\nset -eu\ncat >/dev/null\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-x" ]; then out="$2"; shift 2; continue; fi\n  shift\ndone\nprintf "partial signature\\n" > "$out"\nexit 9\n',
     );
     await chmod(join(binDir, 'minisign'), 0o755);
 

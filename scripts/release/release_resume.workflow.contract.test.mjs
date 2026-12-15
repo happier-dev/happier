@@ -3,8 +3,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import YAML from 'yaml';
-import { projectReleaseStatus } from '../pipeline/release/project-release-status.mjs';
-import { projectHostedReleaseStatus } from '../pipeline/release/run-release-operation.mjs';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
 
@@ -14,19 +12,6 @@ function workflow(name) {
 
 function action(name) {
   return YAML.parse(readFileSync(resolve(repoRoot, '.github/actions', name, 'action.yml'), 'utf8'));
-}
-
-function needs(job) {
-  return Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : [];
-}
-
-function evaluate(expression, { inputs = {}, needs = {}, steps = {}, github = {}, jobs = {} } = {}) {
-  return Function('inputs', 'needs', 'steps', 'github', 'jobs', 'fromJSON', 'format', 'always', 'cancelled',
-    `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(
-    inputs, needs, steps, github, jobs, JSON.parse,
-    (template, ...args) => template.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)])),
-    () => true, () => false,
-  );
 }
 
 test('one trusted reusable workflow resolves prior release candidates by exact run and fatal digest verification', () => {

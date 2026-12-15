@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { parse } from 'yaml';
 import { planGraph } from '../pipeline/release/release-graph.mjs';
 
 const index = (admitted) => new Map(planGraph(admitted).map((node) => [node.id, node]));

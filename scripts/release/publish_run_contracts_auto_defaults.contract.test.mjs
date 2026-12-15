@@ -79,6 +79,27 @@ test('publish-cli-binaries defaults to run-contracts=auto (runs on GitHub Action
   assert.match(out, /test:release:contracts/, 'GitHub Actions default should run release contract tests');
 });
 
+test('explicit false still runs missing source contracts and admitted trust-root proof skips installer checks', () => {
+  for (const [contracts, trustRoots] of [['', ''], ['success', 'success']]) {
+    const out = execFileSync(process.execPath, [
+      resolve(repoRoot, 'scripts', 'pipeline', 'release', 'publish-cli-binaries.mjs'),
+      '--channel', 'preview', '--version', previewVersionFor('apps/cli/package.json'),
+      '--allow-stable', 'false', '--run-contracts', 'false', '--check-installers', 'true', '--dry-run',
+    ], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: contracts,
+        HAPPIER_RELEASE_TRUST_ROOTS_RESULT: trustRoots,
+        HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: publishedVersionsFixture,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(out.includes('test:release:contracts'), contracts !== 'success');
+    assert.equal(out.includes('sync-installers.mjs'), trustRoots !== 'success');
+  }
+});
+
 test('publish-ui-web defaults to run-contracts=auto (runs locally without admitted source proof)', async () => {
   const out = execFileSync(
     process.execPath,

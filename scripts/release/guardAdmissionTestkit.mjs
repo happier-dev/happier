@@ -44,7 +44,7 @@ export function inheritedCallerAdmission(file, workflows = {}) {
     'deploy.yml': ['deploy-on-deploy-branch.yml'],
     'tests.yml': ['release.yml', ...['providers-contracts.yml', 'tests-dispatch.yml'].filter(caller => workflows[caller]?.jobs?.release_actor_guard)],
   }[file] ?? ['release.yml'];
-  const scheduledDevConsumers = new Set(['publish-cli-binaries.yml', 'publish-hstack-binaries.yml', 'publish-ui-web.yml', 'release-npm.yml', 'tests.yml']);
+  const scheduledDevConsumers = new Set(['release-npm.yml', 'tests.yml']);
   const releaseRefs = ["refs/heads/dev", "refs/heads/preview", "refs/heads/main"];
   const deployRefs = ["refs/heads/deploy/preview/ui", "refs/heads/deploy/preview/server", "refs/heads/deploy/preview/website", "refs/heads/deploy/preview/docs", "refs/heads/deploy/production/ui", "refs/heads/deploy/production/server", "refs/heads/deploy/production/website", "refs/heads/deploy/production/docs"];
   return callers.map(caller => {

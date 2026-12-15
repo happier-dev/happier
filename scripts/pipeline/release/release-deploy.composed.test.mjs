@@ -11,7 +11,6 @@ import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { createReleaseNodeExecutor } from './release-node.mjs';
 import { planGraph } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
-import { projectHostedReleaseStatus } from './run-release-operation.mjs';
 
 const sha = 'a'.repeat(40);
 const request = {
@@ -43,7 +42,7 @@ test('a Cloudflare release dispatches only the requested publisher even when bot
     assert.equal(plan[other].relevant_changes, true);
     const status = await runRelease({
       mode, platform: 'darwin', operationDir: join(repoRoot, `${mode}-${target}`),
-      admit: () => ({ ...request, sourceSha, legacyTail: true, deployTargets: [target], bumpPlan: {
+      admit: () => ({ ...request, sourceSha, deployTargets: [target], bumpPlan: {
         deploy_docs_needed: plan.docs.needed, deploy_website_needed: plan.website.needed,
       } }),
       execute: () => ({}),
@@ -67,16 +66,12 @@ test('a Cloudflare release dispatches only the requested publisher even when bot
     });
     assert.deepEqual(status.surfaces.filter(({ id }) => id.startsWith('deploy:')).map(({ id, result }) => [id, result]), [[`deploy:${target}`, 'success']]);
     assert.equal(status.surfaces[0].identity.hostedRun.id, 45);
-    const { fields } = projectHostedReleaseStatus(status, 'success');
-    const distribution = JSON.parse(fields.distribution);
-    assert.equal(distribution[`deploy_${target}_result`], 'success');
-    assert.equal(distribution[`deploy_${other}_requested`], false);
   }
 });
 
 test('the hosted UI deploy uses its promoted ref and the exact web image map', async () => {
   const node = planGraph({
-    ...request, legacyTail: true, deployTargets: ['ui'], bumpPlan: { publish_ui_web_needed: true },
+    ...request, deployTargets: ['ui'], bumpPlan: { publish_ui_web_needed: true },
   }).find(({ id }) => id === 'deploy:ui');
   for (const environment of ['production', 'preview']) {
     const images = { ui: `ghcr.io/happier-dev/webapp@sha256:${'b'.repeat(64)}` };
@@ -105,7 +100,7 @@ test('the hosted UI deploy uses its promoted ref and the exact web image map', a
 
 test('historical hosted resume selects unfinished work and an operation checkpoint replays its own selection', () => {
   const admitted = {
-    ...request, legacyTail: true, deployTargets: ['docs', 'website'], bumpPlan: {
+    ...request, deployTargets: ['docs', 'website'], bumpPlan: {
       resume_deploy_docs_requested: 'true',
       resume_deploy_website_requested: 'true', resume_deploy_website_complete: 'true',
     },
@@ -119,7 +114,7 @@ test('server rollout refusal leaves UI deployment independent on fresh run and r
   t.after(() => rm(operationDir, { recursive: true, force: true }));
   const checkpoint = async () => JSON.parse(await readFile(join(operationDir, 'release-status.json'), 'utf8'));
   const admitted = {
-    ...request, legacyTail: true, deployTargets: ['server', 'ui'],
+    ...request, deployTargets: ['server', 'ui'],
     bumpPlan: { deploy_server_needed: true, publish_ui_web_needed: true },
   };
   const run = ({ resume, refuseUi = false } = {}) => runRelease({
@@ -228,7 +223,7 @@ if (metadata >= 0) writeFileSync(args[metadata + 1], JSON.stringify({'containeri
     });
     const status = await runRelease({
       mode, platform: 'darwin', operationDir: dir,
-      admit: () => ({ ...request, versions: { server: version }, legacyTail: true, deployTargets: ['server'], dispatch: { deployTargets: ['server'] },
+      admit: () => ({ ...request, versions: { server: version }, deployTargets: ['server'], dispatch: { deployTargets: ['server'] },
         bumpPlan: { deploy_server_needed: true, publish_server_runtime_needed: true } }),
       execute: async () => ({ sourceSha: sha, version: '1.2.3' }),
       dispatch: async (group, context) => {
@@ -264,7 +259,6 @@ if (metadata >= 0) writeFileSync(args[metadata + 1], JSON.stringify({'containeri
     const loaded = status.surfaces.find(({ id }) => id === 'deploy:verify-server');
     assert.equal(loaded.identity.sourceSha, sha);
     assert.equal(loaded.identity.url, probe);
-    assert.equal(JSON.parse(projectHostedReleaseStatus(status, 'success').fields.distribution).deploy_server_result, 'success');
     const checkpoint = JSON.parse(await readFile(join(dir, 'release-status.json'), 'utf8'));
     assert.deepEqual(checkpoint.surfaces.find(({ id }) => id === 'deploy:server').identity.hostedRun, { ...deploymentRun, conclusion: 'success' });
   });
@@ -276,26 +270,25 @@ for (const mode of ['local', 'hosted']) {
     t.after(() => rm(operationDir, { recursive: true, force: true }));
     const status = await runRelease({
       mode, platform: 'darwin', operationDir,
-      admit: () => ({ ...request, environment: 'dev', deployTargets: ['cli'], legacyTail: mode === 'hosted' }),
+      admit: () => ({ ...request, environment: 'dev', deployTargets: ['cli'] }),
       execute: async () => ({ sourceSha: sha }),
       dispatch: async (nodes) => {
         if (nodes[0].id === 'docker:publish') throw new Error('registry rejected publication');
         return Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha: sha }]));
       },
     });
-    const result = projectHostedReleaseStatus(status, 'success').fields;
-    assert.equal(result.rolling_result, 'success');
-    assert.equal(JSON.parse(result.distribution).docker_result, 'failed');
+    assert.equal(status.surfaces.find(({ id }) => id === 'terminal:verify').result, 'success');
+    assert.equal(status.surfaces.find(({ id }) => id === 'docker:publish').result, 'failed');
     assert.equal(status.terminal, 'failed');
   });
 }
 
-test('the legacy tail sees a failed image publication as a failed deployment', async (t) => {
+test('failed image publication blocks deployment and terminal promotion', async (t) => {
   const operationDir = await mkdtemp(join(tmpdir(), 'release-blocked-deploy-'));
   t.after(() => rm(operationDir, { recursive: true, force: true }));
   await assert.rejects(runRelease({
     mode: 'hosted', operationDir,
-    admit: () => ({ ...request, legacyTail: true, deployTargets: ['server'], bumpPlan: { deploy_server_needed: true } }),
+    admit: () => ({ ...request, deployTargets: ['server'], bumpPlan: { deploy_server_needed: true } }),
     dispatch: async (nodes) => {
       if (nodes[0].id === 'docker:hosted-server') throw new Error('registry rejected hosted images');
       assert.ok(nodes.every(({ id }) => !id.startsWith('deploy:')));
@@ -303,5 +296,8 @@ test('the legacy tail sees a failed image publication as a failed deployment', a
     },
   }), /registry rejected hosted images/u);
   const status = JSON.parse(await readFile(join(operationDir, 'release-status.json'), 'utf8'));
-  assert.equal(JSON.parse(projectHostedReleaseStatus(status, 'failure').fields.distribution).deploy_server_result, 'failed');
+  assert.equal(status.surfaces.find(({ id }) => id === 'docker:hosted-server').result, 'failed');
+  assert.equal(status.surfaces.find(({ id }) => id === 'deploy:server').result, 'pending');
+  assert.equal(status.surfaces.find(({ id }) => id === 'terminal:main').result, 'pending');
+  assert.equal(status.terminal, 'failed');
 });

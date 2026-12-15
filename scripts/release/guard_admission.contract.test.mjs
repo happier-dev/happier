@@ -1,4 +1,3 @@
-import { evaluate } from './releaseConditionsTestkit.mjs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';

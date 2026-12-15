@@ -15,7 +15,7 @@ import {
 import { applyLegacyResume } from './run-release-operation.mjs';
 import { planGraph } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
-import { projectReleaseStatus } from './project-release-status.mjs';
+import { projectPublicReleaseStatus } from './summarize-release-status.mjs';
 
 const SOURCE_SHA = 'a'.repeat(40);
 const DIGEST = `sha256:${'b'.repeat(64)}`;
@@ -25,16 +25,7 @@ const STANDARD_OPTIONAL_SURFACE_IDS = ['deploy_ui', 'deploy_server', 'deploy_web
 
 test('shared scheduled dev recovery binds scoped status and exact candidate SHA while preserving successful siblings', () => {
   const controlSha = 'c'.repeat(40);
-  const projected = projectReleaseStatus('standard', {
-    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
-    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'dev', SOURCE_SHA,
-    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
-    REQUEST_CLI: 'true', CLI_CANDIDATE_RESULT: 'success', CLI_VERSION: '0.2.10-dev.73', CLI_RESUME_VERIFIED: 'true',
-    CLI_ROLLING_RESUME_COMPLETE: 'true',
-    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'failure',
-    REQUEST_UI_MOBILE: 'true', MOBILE_RESULT: 'success',
-    REQUEST_UI_DESKTOP: 'true', DESKTOP_RESULT: 'failure', DESKTOP_ORIGIN_RUN_ID: String(RUN_ID),
-  });
+  const projected = historicalDevStatus();
   const input = {
     originRun: originRun({ path: '.github/workflows/release.yml', event: 'schedule', head_sha: controlSha }),
     artifacts: [statusArtifact({ name: 'happier-release-status-dev', workflow_run: { id: RUN_ID, head_sha: controlSha } }),
@@ -68,13 +59,7 @@ test('shared scheduled dev recovery binds scoped status and exact candidate SHA 
 });
 
 test('canonical dev recovery translates actual historical nightly status and unscoped desktop artifacts only at the resolver', () => {
-  const projected = projectReleaseStatus('nightly', {
-    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
-    RELEASE_RUN_NAME: 'NIGHTLY', SOURCE_SHA,
-    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
-    CLI_CANDIDATE_RESULT: 'success', CLI_CANDIDATE_VERSION: '0.2.10-dev.73', CLI_RESUME_VERIFIED: 'true',
-    MOBILE_RESULT: 'success', DESKTOP_RESULT: 'failure', NPM_RESULT: 'success',
-  });
+  const projected = historicalDevStatus({ nightly: true });
   const input = {
     originRun: originRun({ event: 'schedule' }),
     artifacts: [statusArtifact(), statusArtifact({ id: 5678, name: 'tauri-candidate-linux-x86_64' })],
@@ -159,6 +144,21 @@ function status(overrides = {}) {
   };
 }
 
+// Released v1 surfaces from the retired status producer at a7f795208e5.
+function historicalDevStatus({ nightly = false } = {}) {
+  const base = status();
+  const accepted = (id, identity = {}) => ({ id, requested: true, required: false, evidence: 'accepted',
+    state: 'published', result: 'accepted', identity: { sourceSha: SOURCE_SHA, verified: false, ...identity } });
+  return { ...base, surfaces: [
+    ...base.surfaces, ...standardOptionalSurfaces(false).filter(({ id }) => !nightly || id !== 'npm'),
+    { id: 'cli_rolling_release', requested: true, required: true, evidence: 'verified',
+      state: 'complete', result: 'success', identity: { sourceSha: SOURCE_SHA, verified: true } },
+    accepted('ui_mobile'),
+    { ...accepted('ui_desktop', { candidateOriginRunId: RUN_ID }), state: 'failed', result: 'failed' },
+    ...(nightly ? [accepted('npm', { publishCli: true, publishStack: false, publishServer: false })] : []),
+  ] };
+}
+
 function previewCliCandidate() {
   return {
     ...status().surfaces[0],
@@ -220,14 +220,10 @@ const expected = {
   channel: 'dev',
 };
 
-test('resume carries admitted verification risks through the real status producer and retains legacy recovery', () => {
+test('historical resume reads verification risks from the released aggregate', () => {
   const risks = { cliUpgrade: false, sessionContinuity: true, relayUpgrade: false };
-  const projected = projectReleaseStatus('standard', {
-    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
-    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'preview', SOURCE_SHA,
-    VERIFICATION_RISKS_JSON: JSON.stringify(risks),
-  });
-  const admission = projected.surfaces.find(surface => surface.id === 'immutable_candidate_verification');
+  const admission = { id: 'immutable_candidate_verification', requested: true,
+    identity: { sourceSha: SOURCE_SHA, verificationRisks: risks } };
   const input = {
     originRun: originRun({ path: '.github/workflows/release.yml' }),
     artifacts: [statusArtifact()], downloadedDigest: DIGEST,
@@ -1057,7 +1053,7 @@ test('a failed-job rerun reads the current run checkpoint while it is in progres
   assert.deepEqual(await readHostedReleaseOperationStatus({ ...origin, rerun: { id: RUN_ID, attempt: 2 } }), checkpoint);
 });
 
-function serveHostedOrigin(t, run, artifactName, checkpoint, jobs = []) {
+function serveHostedOrigin(t, run, artifactName, checkpoint, jobs = [], includeAggregate = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-origin-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'release-status.json'), JSON.stringify(checkpoint));
@@ -1069,7 +1065,8 @@ function serveHostedOrigin(t, run, artifactName, checkpoint, jobs = []) {
   return (command, args, options) => {
     if (command === 'unzip') return spawnSync(command, args, options).stdout;
     if (args[1].endsWith('/zip')) return fs.writeFileSync(options.stdio[1], zipped.stdout);
-    if (args[1].includes('/artifacts?')) return JSON.stringify([{ artifacts: [artifact] }]);
+    if (args[1].includes('/artifacts?')) return JSON.stringify([{ artifacts: [artifact, ...(includeAggregate
+      ? [{ ...artifact, id: artifact.id + 1, name: 'happier-release-status' }] : [])] }]);
     if (args[1].includes('/jobs?')) return JSON.stringify([{ jobs }]);
     assert.ok(args[1].endsWith(`/runs/${RUN_ID}`), args.join(' '));
     return JSON.stringify(run);
@@ -1084,7 +1081,7 @@ test('F4 cancelled hosted origin resumes from the runner checkpoint and reattach
   const version = '0.2.21';
   const request = {
     repository: REPOSITORY, environment: 'production', profile: 'hotfix', sourceSha: SOURCE_SHA,
-    operationId, versions: { cli: version }, bumpPlan: { publish_cli: true, publish_cli_binaries: true },
+    operationId, verificationRisks: { cliUpgrade: true }, versions: { cli: version }, bumpPlan: { publish_cli: true, publish_cli_binaries: true },
     run: { id: run.id, url: run.html_url, controlSha: SOURCE_SHA, ciRunId: '23', name: operationId },
   };
   const npmRun = { id: RUN_ID + 1, url: `https://github.com/${REPOSITORY}/actions/runs/${RUN_ID + 1}` };
@@ -1105,9 +1102,20 @@ test('F4 cancelled hosted origin resumes from the runner checkpoint and reattach
     capture: serveHostedOrigin(t, run, 'cli-release-operation-production', checkpoint),
   });
   assert.equal(legacy, undefined);
+  const withAggregate = await readHostedReleaseResume({
+    repository: REPOSITORY, channel: 'production', runId: RUN_ID, sourceSha: SOURCE_SHA, operationId,
+    capture: serveHostedOrigin(t, run, 'cli-release-operation-production', checkpoint, [], true),
+  });
+  assert.deepEqual(withAggregate, { graph });
+  assert.equal(projectPublicReleaseStatus(graph).terminal, 'partial');
   const resume = resolveReleaseResume({ operationOrigin: true, status: graph,
     expected: { repository: REPOSITORY, operationId, channel: 'production', sourceSha: SOURCE_SHA } });
   assert.deepEqual(resume.hostedRuns['npm:publish'], npmRun);
+  assert.equal(resume.verificationRisks.cliUpgrade, true);
+  const historical = { ...graph, verificationRisks: undefined, surfaces: [...graph.surfaces,
+    { id: 'terminal:status', result: 'success', identity: { verificationRisks: graph.verificationRisks } }] };
+  const expected = { repository: REPOSITORY, operationId, channel: 'production', sourceSha: SOURCE_SHA };
+  assert.deepEqual(resolveReleaseResume({ operationOrigin: true, status: historical, expected }), resume);
   assert.equal(resume.completed['cli:publish'].version, version);
 
   const observed = [];
@@ -1129,22 +1137,40 @@ test('F4 cancelled hosted origin resumes from the runner checkpoint and reattach
     },
   });
   assert.deepEqual(observed, ['npm:publish', 'terminal:main', 'terminal:latest', 'terminal:issues']);
-  assert.equal(completed.surfaces.find(({ id }) => id === 'terminal:status').result, 'success');
+  assert.equal(completed.terminal, 'complete');
+});
+
+test('a migration checkpoint without the release tail or historical aggregate names the refused origin', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-pre-tail-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = originRun({ path: '.github/workflows/release.yml', conclusion: 'cancelled' });
+  const operationId = 'rel_missing_tail';
+  // The cutover's predecessor coordinator planned only the explicitly admitted node set.
+  const checkpoint = await runRelease({
+    mode: 'hosted', operationDir: root, admittedNodeIds: ['cli:verify'],
+    admit: () => ({ environment: 'production', profile: 'hotfix', sourceSha: SOURCE_SHA,
+      operationId, run: { id: run.id, url: run.html_url, controlSha: SOURCE_SHA, ciRunId: '23', name: operationId } }),
+    async dispatch(nodes) { return Object.fromEntries(nodes.map(({ id }) => [id, {}])); },
+  });
+  await assert.rejects(readHostedReleaseResume({
+    repository: REPOSITORY, channel: 'production', runId: RUN_ID, sourceSha: SOURCE_SHA, operationId,
+    capture: serveHostedOrigin(t, run, 'cli-release-operation-production', checkpoint),
+  }), new RegExp(`origin run ${RUN_ID}.*tail`, 'u'));
 });
 
 test('F4 pre-graph hosted origin preserves the published candidate and honors historical native job evidence', async (t) => {
   const run = originRun({ path: '.github/workflows/release.yml' });
   const operationId = 'rel_legacy_production';
   const version = '0.2.21';
-  const releaseStatus = projectReleaseStatus('standard', {
-    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: run.html_url, RELEASE_RUN_NAME: `RELEASE (${operationId})`,
-    HMAINT_OPERATION_ID: operationId, RELEASE_CHANNEL: 'production', SOURCE_SHA,
-    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'success',
-    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'success', SERVER_VERSION: version, SERVER_RESUME_VERIFIED: 'true',
-    SERVER_ROLLING_RESUME_COMPLETE: 'true',
-    REQUEST_DEPLOY_UI: 'true', DEPLOY_UI_EXPO_ACTION: 'full', DEPLOY_UI_WEB: 'false',
-    DEPLOY_UI_DESKTOP_MODE: 'none', DEPLOY_UI_RESULT: 'failure',
-  });
+  const releaseStatus = status({ channel: 'production', operationId, surfaces: [
+    { ...status().surfaces[0], id: 'server-immutable-candidate', identity: { verified: true, product: 'server', sourceSha: SOURCE_SHA, version } },
+    { id: 'server_rolling_release', requested: true, required: true, evidence: 'verified',
+      state: 'complete', result: 'success', identity: { sourceSha: SOURCE_SHA, verified: true } },
+    ...standardOptionalSurfaces(false).filter(({ id }) => id !== 'deploy_ui'),
+    { id: 'deploy_ui', requested: true, required: true, evidence: 'accepted',
+      state: 'failed', result: 'failed', identity: { sourceSha: SOURCE_SHA, verified: false,
+        expoAction: 'full', deployWeb: false, desktopMode: 'none' } },
+  ] });
   const steps = ['Publish Android OTA from validated bytes', 'Publish iOS OTA from validated bytes']
     .map(name => ({ name, status: 'completed', conclusion: 'success' }));
   const jobs = [{ id: 2000, run_id: RUN_ID, head_sha: SOURCE_SHA, name: 'Release production channel / deploy_ui / promote',

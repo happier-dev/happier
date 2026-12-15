@@ -8,7 +8,7 @@ import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 
 function runsInPlace(node, mode, platform) {
-  return node.placement === 'coordinator' || mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64' && !node.hosted
+  return mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64' && !node.hosted
     && ['linux-untrusted', 'linux-release-shared', 'darwin', 'desktop-darwin-build'].includes(node.placement);
 }
 
@@ -29,7 +29,8 @@ export async function runRelease({
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const failedInput = (id) => failedNodes.has(id) || hasFailedInput(byId.get(id));
   const hasFailedInput = (node) => node.deps.some((id) => failedInput(id) && !acceptsFailedInput(node, id));
-  const acceptsFailedInput = (node, id) => node.id === 'terminal:verify' && byId.get(id).bestEffort;
+  const acceptsFailedInput = (node, id) => (id === 'issues:snapshot' && node.id !== 'terminal:issues')
+    || (node.id === 'terminal:verify' && byId.get(id).bestEffort);
   const nonBlockingSurfaceIds = nodes.filter((node) => node.nonBlocking).map(({ id }) => id);
 
   if (resume || Object.values(admitted.resumeVersions ?? {}).some(Boolean)) {
@@ -60,7 +61,8 @@ export async function runRelease({
     }
   }
 
-  if (nodes.length) mkdirSync(operationDir, { recursive: true });
+  const recordStatus = nodes.length > 0 || (mode === 'hosted' && admitted.run !== undefined);
+  if (recordStatus) mkdirSync(operationDir, { recursive: true });
   const output = join(operationDir, 'release-status.json');
   const npm = nodes.find(({ id }) => id === 'npm:publish');
   const dockerProducts = byId.get('docker:publish')?.products;
@@ -71,7 +73,7 @@ export async function runRelease({
     observations.set(id, { id, result, identity: {
       ...(version && { version }), ...(id === npm?.id && { products: npmProductsForNode(npm) }),
       ...(id === 'docker:publish' && dockerProducts && { products: dockerProducts }),
-      ...(id === 'terminal:status' && { verificationRisks }), ...identity,
+      ...identity,
     } });
   };
   for (const node of nodes) {
@@ -99,8 +101,8 @@ export async function runRelease({
       sourceSha: admitted.sourceSha,
       requestedSurfaces: nodes.map((node) => ({ id: node.id, required: !node.nonBlocking, evidence: 'verified' })),
       surfaces: [...observations.values()],
-    }, { nonBlockingSurfaceIds });
-    if (nodes.length) {
+    }, { nonBlockingSurfaceIds, verificationRisks });
+    if (recordStatus) {
       writeFileSync(`${output}.tmp`, JSON.stringify(status, null, 2) + '\n');
       renameSync(`${output}.tmp`, output);
     }
@@ -122,7 +124,6 @@ export async function runRelease({
     for (const node of group) pending.delete(node.id);
     const work = Promise.resolve().then(async () => {
       if (hostedRun) return reattach(hostedRun, group, { ...context, detach: false });
-      if (group[0].placement === 'coordinator') return { [key]: {} };
       if (local) {
         const node = group[0];
         return { [node.id]: await execute(node, { ...context, env: node.trusted ? env : allowlistReleaseBuildEnv(env) }) };

@@ -1,11 +1,8 @@
-import { readFileSync as readChannelPlanFile } from 'node:fs';
-import { parse as parseChannelPlan } from 'yaml';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import YAML from 'yaml';
-import { evaluate } from './releaseConditionsTestkit.mjs';
 import { RELEASE_NODES } from '../pipeline/release/release-graph.mjs';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
@@ -34,11 +31,6 @@ function releaseWorkflowNames() {
   return reachableWorkflowNames(['release.yml', ...RELEASE_NODES.map(({ workflow }) => workflow).filter(Boolean)]);
 }
 
-function needs(job) {
-  if (Array.isArray(job?.needs)) return job.needs;
-  return job?.needs ? [job.needs] : [];
-}
-
 test('every GitHub App token reachable from standard or scheduled release declares repository and permission scope', () => {
   const reachable = releaseWorkflowNames();
   for (const name of reachable) {
@@ -64,9 +56,6 @@ test('release-path tokens use only the current-repository permissions their muta
     'promote-website.yml/promote/Create GitHub App token',
     'promote-docs.yml/promote/Create GitHub App token',
   ]);
-  // Hosted deploys dispatch deploy.yml on the protected deploy ref and watch that run.
-  const actionsWriters = new Set([
-  ]);
   const reachable = releaseWorkflowNames();
   const observed = new Set();
   for (const name of reachable) {
@@ -81,13 +70,12 @@ test('release-path tokens use only the current-repository permissions their muta
         assert.equal(step.with.repositories, '${{ github.event.repository.name }}');
         assert.equal(step.with['permission-contents'], expected.get(key));
         assert.equal(step.with['permission-workflows'], workflowWriters.has(key) ? 'write' : undefined);
-        assert.equal(step.with['permission-actions'], actionsWriters.has(key) ? 'write' : undefined);
+        assert.equal(step.with['permission-actions'], undefined);
         assert.deepEqual(
           Object.keys(step.with).filter((field) => field.startsWith('permission-')),
           [
             'permission-contents',
             ...(workflowWriters.has(key) ? ['permission-workflows'] : []),
-            ...(actionsWriters.has(key) ? ['permission-actions'] : []),
           ],
           `${key} must not request additional App permissions`,
         );
