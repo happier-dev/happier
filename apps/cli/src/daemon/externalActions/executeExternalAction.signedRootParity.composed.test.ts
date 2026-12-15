@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { afterEach, expect, it, vi } from 'vitest';
+import { setTimeout as wait } from 'node:timers/promises';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { parseCapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
+import { createProbeTempDir, writeExecutableScript } from '@/capabilities/probes/agentModelsProbe.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
@@ -33,6 +36,49 @@ const cases = [
     runId: randomUUID(), source: { kind: 'repo', workflow: 'repo:.happier/workflows/missing.yaml' },
   })],
 ] as const satisfies readonly (readonly [ActionId, () => unknown])[];
+
+it('returns installed Agent inventory when the relayed reply outlives the generic Machine RPC deadline', async () => {
+  const actionId = 'machines.agents.list';
+  const probe = await createProbeTempDir('happier-inventory-root-reply');
+  onTestFinished(() => probe.cleanup());
+  const executable = join(probe.dir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
+  await writeExecutableScript(executable, process.platform === 'win32'
+    ? '@echo off\r\necho 1.2.3\r\n' : '#!/bin/sh\necho 1.2.3\n');
+  vi.stubEnv('HAPPIER_CLAUDE_PATH', executable);
+  const release = Promise.withResolvers<void>();
+  const observed = Promise.withResolvers<Readonly<{ timeoutMs: number | null | undefined; result: unknown }>>();
+  let relayCalls = 0;
+  const h = await createHarness(actionId, 'allowed');
+  h.holdMachineInventoryReply(async (timeoutMs, result) => {
+    relayCalls += 1;
+    observed.resolve({ timeoutMs, result });
+    await release.promise;
+  });
+  try {
+    const agentId = 'claude';
+    const inventory = h.runRootControl({ machineId: 'machine', agentId, refresh: true }, actionId, { localHost: true });
+    const received = await Promise.race([observed.promise, inventory]);
+    expect(received).toHaveProperty('timeoutMs');
+    if (!('timeoutMs' in received)) throw new Error('Inventory did not reach the Home relay');
+    expect(parseCapabilitiesDetectResponse(received.result)).toMatchObject({
+      results: { [`cli.${agentId}`]: { ok: true, data: { available: true, version: '1.2.3' } } },
+    });
+    // Machine RPC's generic cutoff is 20 seconds. Keep the actual reply
+    // withheld past it without freezing daemon, network, or process timers.
+    await wait(20_001);
+    release.resolve();
+    const outcome = await inventory;
+    expect(outcome.ok ? 'inventory_available' : outcome.errorCode).toBe('inventory_available');
+    expect(outcome).toMatchObject({ ok: true, result: {
+      items: [{ agentId, installed: true, version: '1.2.3' }],
+    } });
+    expect(received.timeoutMs).toBeNull();
+    expect(relayCalls).toBe(1);
+  } finally {
+    release.resolve();
+    await h.close();
+  }
+}, 120_000);
 
 it('replays the original Provider Batch submit through explicit public CLI approval under default Ask', async () => {
   const actionId = 'providers.batch.submit';

@@ -99,7 +99,7 @@ export function createCliMachineInventoryActionDeps(
               ? args.draftDefinitions.filter(definition => definition.definitionId === args.definitionId) : args.draftDefinitions;
             const request = buildMachineAgentsDetectRequest({ agents: [], definitions, refresh: args.refresh });
             const response = await callMachineAction({ machineId: args.machineId, serverId: args.serverId,
-              method: RPC_METHODS.CAPABILITIES_DETECT, request, ...protectedRequest, ...(context.signal ? { signal: context.signal } : {}) });
+              method: RPC_METHODS.CAPABILITIES_DETECT, timeoutMs: null, request, ...protectedRequest, ...(context.signal ? { signal: context.signal } : {}) });
             return projectMachineAgentsDetectResponse({ agents: [], definitions, response });
           }
           const binding = context.externalActionExecutionAuthorization?.binding;
@@ -145,6 +145,7 @@ export function createCliMachineInventoryActionDeps(
             machineId: args.machineId,
             serverId: args.serverId,
             method: RPC_METHODS.CAPABILITIES_DETECT,
+            timeoutMs: null,
             request,
             ...protectedRequest,
             ...(context.signal ? { signal: context.signal } : {}),

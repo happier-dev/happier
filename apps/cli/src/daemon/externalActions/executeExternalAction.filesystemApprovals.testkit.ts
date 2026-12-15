@@ -42,6 +42,8 @@ import { ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateInputV1Schema, P
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema,
+  PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { MachineUpdateStateRequestSchema, MachineUpdateStateResponseSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -525,6 +527,17 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     networkPaths.push('POST ' + path);
     const admitted = homeRequest('POST', path, body, options?.headers);
     if (admitted) return await admitted;
+    if (actionId === 'machines.agents.list' && path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+      const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
+      if (!pluginIds) throw new Error('Expected named plugin availability');
+      return { status: 200, data: PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+        availabilityCursor: 1, pluginIds, failedPluginIds: [], intentReads: pluginIds.map(pluginId => ({ pluginId,
+          response: { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+            release: null, uiArtifacts: [], packageAssets: [] },
+        })),
+      }) };
+    }
     if (path === '/v1/artifacts/read') return artifactReadResponse(body,
       (id) => artifact?.id === id && !(foreignReviewerToken && options?.headers?.Authorization === `Bearer ${foreignReviewerToken}`)
         ? { ...artifact, id } : null);
@@ -885,6 +898,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   }) : undefined;
   let installedSocket: ReturnType<typeof createApiSessionSocketStub> | undefined;
   let sourcePreparationDeliveryFailure: (() => never) | undefined;
+  let holdMachineInventoryReply: ((timeoutMs: SocketRpcRequestPayload['timeoutMs'], result: unknown) => Promise<void>) | undefined;
   socketBoundary.create.mockImplementation((_url: unknown, options?: Readonly<{ auth?: Readonly<{ clientType?: string }> }>) => {
     const boundary = createApiSessionSocketStub({ emit(event, args, socket) {
       if (event !== SOCKET_RPC_EVENTS.REGISTER) return;
@@ -897,6 +911,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (options?.auth?.clientType === 'machine-scoped') installedSocket = boundary;
     const socket = Object.assign(boundary, {
       emitWithAck: async (event: string, packet: Readonly<{ method: string; params: unknown; requestId?: string;
+        timeoutMs?: SocketRpcRequestPayload['timeoutMs'];
         originalActionEnvelope?: Parameters<typeof executeExternalAction>[0]['envelope'];
         externalActionExecution?: SocketRpcRequestPayload['externalActionExecution'] }>
         & Pick<RpcRequest, 'workspaceSyncSourceRouting' | 'workspaceSyncSourceWriterTargetRouting' | 'workspaceSyncTargetRouting'>) => {
@@ -1045,6 +1060,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           ...(execution ? { callerInputAuthorization: execution.authorization } : {}) }));
         if (packet.method === `${receiverMachineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`) {
           await deploymentChildDelivery?.(DeploymentChildRpcV1Schema.parse(packet.params), result);
+        }
+        if (packet.method === `${receiverMachineId}:${RPC_METHODS.CAPABILITIES_DETECT}`) {
+          await holdMachineInventoryReply?.(packet.timeoutMs, result);
         }
         rpcOutcomes.push(result);
         return { ok: true, result };
@@ -1302,6 +1320,11 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     copies = 0;
   }
   const runtimeActionExecute = api.createBrowserRuntimeActionExecutor();
+  if (actionId === 'machines.agents.list') {
+    pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
+      controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.claude'], resolveCurrentMachineId: () => target.machineId } });
+  }
   if (actionId === 'agents.models.list' || actionId === 'agents.config_options.list') {
     // The admitted external plugin is the native discovery boundary; Home
     // admission, capability dispatch and inventory projection remain real.
@@ -1463,8 +1486,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     nativeAgentRoots,
     connectInstalledMachine,
     useNativeStreamCopy() { nativeStreamCopy = true; },
-    runRootControl: (input: unknown, requestedActionId: Parameters<typeof requestDaemonSignedRootActionExecution>[0]['actionId']) => requestDaemonSignedRootActionExecution({
-      actionId: requestedActionId, input, target,
+    holdMachineInventoryReply(hold: NonNullable<typeof holdMachineInventoryReply>) { holdMachineInventoryReply = hold; },
+    runRootControl: (input: unknown, requestedActionId: Parameters<typeof requestDaemonSignedRootActionExecution>[0]['actionId'],
+      options?: Readonly<{ localHost?: true }>) => requestDaemonSignedRootActionExecution({
+      actionId: requestedActionId, input, ...(options?.localHost ? {} : { target }),
     }, { target: { pid: process.pid, httpPort: runtime.controlPort, controlToken: runtime.controlToken },
       authorityCeiling: 'account_automation' }),
     async ensureWorkerLink() {
