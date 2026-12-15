@@ -14903,9 +14903,12 @@ registered source. A managed manifest-authority-only update keeps its generation
 selection and existing rollback behavior. Rollback metadata remains bound to the
 selected distribution lineage; unrelated plugins' retained history is unchanged.
 `plugins change status` inspects pending and retained terminal daemon custody.
-A daemon restart expires that custody. In 0.3 development, `plugins.install`
-returns `outcome_unknown` when the installation transaction cannot confirm
-durability or adoption. The Action failure carries the registry's typed
+A daemon restart expires that custody. In 0.3 development, managed installs
+seed required defaults against the prepared runtime before making its generation
+current. If seeding fails, the install discards the candidate and reports
+`plugin_install_defaults_failed`. A previously selected generation stays current.
+`plugins.install` returns `outcome_unknown` when the installation transaction
+cannot confirm durability or adoption. The Action failure carries the registry's typed
 `failureCause` and the exact candidate generation when available. Inspect
 installed state before retrying the effect. Optional resource and credential
 grants retain their canonical owners.

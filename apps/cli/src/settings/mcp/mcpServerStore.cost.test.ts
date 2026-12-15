@@ -9,6 +9,9 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { createAccountEncryptionCurrentnessObservation } from '@happier-dev/sync-client';
 import { registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { PluginMcpServerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/mcp';
+import { mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { seedPluginMcpServerDefaults } from '@/mcp/runtime/seedPluginMcpServerDefaults';
 import { createCliMcpServerStore, createCliMcpServerStoreForOperation } from './mcpServerStore';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
@@ -48,6 +51,43 @@ function makeCatalog(revision: number, title?: string): McpServerCatalogV1 {
 }
 
 describe('CLI mcpServerStore cost contracts (CM2-S6)', () => {
+  it('writes defaults for a candidate declaration before it enters the installed catalog', async () => {
+    const credentials = seedAccount();
+    const pluginId = 'acme.unpublished.defaults';
+    const serverId = mcpPluginItemIdV1({ pluginId, localId: 'tools' });
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 7,
+          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+        return { status: 200, data: { status: 'present', revision: 3, content: { t: 'plain', v: makeCatalog(3) } } };
+      }
+      throw new Error(`Unexpected GET: ${path}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (_input, body: unknown) => {
+      expect(body).toMatchObject({ expectedRevision: 3, content: { t: 'plain', v: {
+        bindings: [{ serverId, enabled: true }],
+      } } });
+      return { status: 200, data: { status: 'updated', revision: 4, cursor: 4 } };
+    });
+
+    await seedPluginMcpServerDefaults({
+      store: createCliMcpServerStore({ credentials }),
+      declarations: [{
+        pluginId,
+        provenance: 'external',
+        source: { kind: 'path' },
+        definition: PluginMcpServerContributionV1Schema.parse({ id: 'tools', title: 'Tools', kind: 'dynamic' }),
+      }],
+    });
+    expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog).toMatchObject({
+      revision: 4,
+      catalog: { bindings: [{ serverId, enabled: true }] },
+    });
+  });
+
   it('uses connected currentness for the legacy source read and checks fresh authority before initializing the catalog', async () => {
     const serverBaseUrl = 'https://mcp-catalog-source.test';
     const accountId = 'mcp-cost-account';

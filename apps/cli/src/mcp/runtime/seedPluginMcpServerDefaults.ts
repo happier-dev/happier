@@ -16,6 +16,11 @@ export async function seedPluginMcpServerDefaults(input: Readonly<{
     return snapshot.catalog.bindings.some(rule => rule.serverId === serverId) ? [] : [serverId];
   });
   if (serverIds.length === 0) return;
-  const receipt = await input.store.mutate({ kind: 'plugin-defaults', serverIds }, snapshot.revision, snapshot);
+  const receipt = await input.store.mutate(
+    { kind: 'plugin-defaults', serverIds },
+    snapshot.revision,
+    snapshot,
+    serverIds,
+  );
   if (receipt.status !== 'updated') throw new Error(`mcp_plugin_defaults_${receipt.status}`);
 }

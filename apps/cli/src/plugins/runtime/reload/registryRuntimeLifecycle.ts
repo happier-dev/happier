@@ -737,6 +737,18 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           return Object.freeze({ abort: async () => undefined, adopt: async () => undefined });
         }
         await settlePluginRuntimeReadiness(registry);
+        // Default seeding can fail. The install candidate must still be
+        // discardable when it runs, before the durable registry selects it.
+        if (candidate?.mutationKind === 'install' && params.beforeInstallPublish) {
+          try {
+            await params.beforeInstallPublish(registry, candidate.changedPluginIds, firstInstallPluginIds);
+          } catch (cause) {
+            throw new PluginError({
+              code: 'plugin_install_defaults_failed',
+              message: 'Could not apply plugin installation defaults',
+            }, { cause });
+          }
+        }
       } catch (error) {
         await disposeOnce();
         throw error;
@@ -874,7 +886,6 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
               ...(durableCandidate.runtimeRefresh ? { admissionRefresh: true } : {}),
               runningSessionDisposition: durableCandidate.runningSessionDisposition,
               beforePublish: async (candidateRegistry, publish) => {
-                if (durableCandidate.mutationKind === 'install') await params.beforeInstallPublish?.(candidateRegistry, durableCandidate.changedPluginIds, firstInstallPluginIds);
                 if (params.beforePublish) await params.beforePublish(candidateRegistry, publish);
                 else publish();
               },

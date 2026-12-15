@@ -324,7 +324,12 @@ function createCapturedStore(input: Readonly<{
   return { assertCurrent: input.assertCurrent, readRow, readStorageContext, readSourceSnapshot: () => readSourceSnapshot(),
     readCatalog, readCatalogForOperation, writeCatalog,
     recordRegistryUpstream,
-    mutate: async (change: McpServerCatalogMutationV1, expectedRevision?: number | 'absent', capturedCatalog?: McpServerCatalogSnapshotV1) => {
+    mutate: async (
+      change: McpServerCatalogMutationV1,
+      expectedRevision?: number | 'absent',
+      capturedCatalog?: McpServerCatalogSnapshotV1,
+      preparedPluginItemIds?: readonly string[],
+    ) => {
       await verifyCurrent();
       const incumbent = input.readSnapshot()?.mcpServerCatalog;
       if (capturedCatalog && capturedCatalog !== incumbent && capturedCatalog !== admittedCatalog) {
@@ -337,10 +342,16 @@ function createCapturedStore(input: Readonly<{
         code: 'mcp_catalog_unavailable', reason: snapshot.status === 'unavailable' ? snapshot.reason : snapshot.status });
       if (expectedRevision !== undefined && snapshot.revision !== expectedRevision) return { status: 'conflict' as const,
         revision: snapshot.revision };
-      const pluginItemIds = change.kind === 'plugin-defaults'
-        || change.kind === 'rules-change' && change.serverIds.some(id => id.startsWith('plugin:'))
+      let pluginItemIds: readonly string[] = [];
+      if (change.kind === 'plugin-defaults') {
+        // Install defaults operate on admitted declarations from the prepared runtime.
+        pluginItemIds = preparedPluginItemIds ?? [];
+      } else if (
+        change.kind === 'rules-change' && change.serverIds.some(id => id.startsWith('plugin:'))
         || (change.kind === 'tools-change' || change.kind === 'tools-snapshot') && change.serverId.startsWith('plugin:')
-        ? (await readPluginMcpServerMetadata()).map(item => item.id) : [];
+      ) {
+        pluginItemIds = (await readPluginMcpServerMetadata()).map(item => item.id);
+      }
       await verifyCurrent();
       const commit = (current: Extract<McpServerCatalogSnapshotV1, { status: 'ready' }> & { revision: number }) =>
         commitMcpServerCatalogMutationV1({ catalog: current.catalog, revision: current.revision, change, scope,

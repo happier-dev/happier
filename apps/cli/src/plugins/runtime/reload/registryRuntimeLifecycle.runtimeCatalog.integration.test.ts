@@ -1,5 +1,5 @@
 import { readIndexedBundledDeclarationManifest } from '../../projection/registry/builtIn/declarationAssetFormat.mjs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import axios from 'axios';
@@ -601,6 +601,41 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       await rm(happyHomeDir, { recursive: true, force: true });
     }
   });
+  it('discards the candidate when install defaults fail before publication, and allows a fresh install', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-install-defaults-failure-'));
+    const pluginId = 'acme.library.defaults.failure';
+    const fixture = await createExecutableInstallFixture(happyHomeDir, pluginId, { descriptorOnly: true });
+    const reloadController = createPluginReloadController({ happyHomeDir });
+    let defaultsUnavailable = true;
+    const lifecycle = createDaemonPluginRegistryRuntimeLifecycle({
+      happyHomeDir,
+      reloadController,
+      beforeInstallPublish: async () => {
+        if (defaultsUnavailable) throw new Error('Fixture account defaults write failed');
+      },
+    });
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle: lifecycle });
+    try {
+      await store.initialize();
+      const priorCommit = await readPluginRegistryCommitRecord(store.paths);
+      const priorRuntime = reloadController.getState().activeRegistry;
+      const install = await installFixtureCandidate(store, fixture.input).catch((error: unknown) => error);
+
+      expect(await readPluginRegistryCommitRecord(store.paths)).toEqual(priorCommit);
+      expect((await store.read()).plugins[pluginId]).toBeUndefined();
+      expect(reloadController.getState().activeRegistry).toBe(priorRuntime);
+      expect(await readdir(store.paths.generationsDir)).toEqual([]);
+      expect(install).toMatchObject({ code: 'plugin_install_defaults_failed' });
+
+      defaultsUnavailable = false;
+      await expect(installFixtureCandidate(store, fixture.input)).resolves.toMatchObject({ status: 'committed' });
+      expect((await store.read()).plugins[pluginId]).toBeDefined();
+    } finally {
+      await reloadController.shutdown();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it('identifies first install from durable state without reseeding updates or re-enable', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-skill-first-install-'));
     const pluginId = 'acme.library.defaults';
