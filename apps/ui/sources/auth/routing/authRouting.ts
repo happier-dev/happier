@@ -1,4 +1,12 @@
+import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
+
 import { isDevRouteEnabled } from './devRoutePolicy';
+
+export const PROTECTED_DESTINATION_PARAM = 'onboardingDestination';
+
+export function readProtectedSignInDestinationParam(params: Readonly<Record<string, string | string[] | undefined>>): string {
+  return firstRouteParam(params[PROTECTED_DESTINATION_PARAM]);
+}
 
 /**
  * The two public Team entries a person opens from a link: an invitation (`/join/:token`) and the

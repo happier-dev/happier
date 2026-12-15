@@ -1,10 +1,10 @@
 import { Platform } from 'react-native';
-import { useCurrentRoutePathnameSelector } from './currentRouteLocation';
+import { useCurrentRouteParamsSelector, useCurrentRoutePathnameSelector } from './currentRouteLocation';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
-import { isPublicRouteForUnauthenticated } from '@/auth/routing/authRouting';
+import { isPublicRouteForUnauthenticated, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 
 /** The same shell eligibility owns both navigation and responsive chrome. */
@@ -26,11 +26,21 @@ function selectWebWorkspaceBypass(pathname: string): boolean {
     return isPublicRouteForUnauthenticated(normalized) && !matchWorkspaceDestinationRoute(pathname);
 }
 
+function hasProtectedSignInDestination(params: Parameters<typeof readProtectedSignInDestinationParam>[0]): boolean {
+    return Boolean(readProtectedSignInDestinationParam(params));
+}
+
+function selectWebSignInWorkspaceBypass(pathname: string): boolean {
+    // The root gate must finish applying the sign-in destination before the workspace can restore.
+    return (Platform.OS === 'web' && pathname === '/') || selectWebWorkspaceBypass(pathname);
+}
+
 export function useWorkspacePresentation(): 'shell' | 'destination' | 'phone' | 'entry' | null {
     const auth = useAuth();
     // Subscribe only to the web standalone-entry bypass boolean so authenticated navigations
     // across workspace routes never re-render the root sidebar navigator or shell wrapper.
-    const bypass = useCurrentRoutePathnameSelector(selectWebWorkspaceBypass);
+    const returningToDestination = useCurrentRouteParamsSelector(hasProtectedSignInDestination);
+    const bypass = useCurrentRoutePathnameSelector(returningToDestination ? selectWebSignInWorkspaceBypass : selectWebWorkspaceBypass);
     const isTablet = useIsTablet();
     const windowContext = resolveDesktopWindowContext();
     if (!auth.isAuthenticated || windowContext.role === 'presenter') return null;

@@ -57,7 +57,9 @@ describe('cold destination Home through boot and root redirect admission', () =>
         navigation.params = params;
         navigation.segments = ['(app)', ...pathname.split('/').filter(Boolean)];
         const query = new URLSearchParams(params);
-        const href = `https://app.example.test${pathname}${query.size ? `?${query}` : ''}#retained-target`;
+        // The Expo publication may be malformed. Its browser document still has an absolute URL.
+        const documentPath = pathname.startsWith('/') ? pathname : '/';
+        const href = `https://app.example.test${documentPath}${query.size ? `?${query}` : ''}#retained-target`;
         vi.stubGlobal('window', { localStorage: globalThis.localStorage, location: { href }, history: { replaceState: vi.fn() } });
         return href;
     }
@@ -87,7 +89,7 @@ describe('cold destination Home through boot and root redirect admission', () =>
         }
         const screen = await renderScreen(<App credentials={credentials} />);
         async function finishSignIn(options?: { abandon?: boolean; switchHome?: boolean; publishHomeIdentity?: string; signInOnSavedHome?: boolean }) {
-            const redirect = screen.findByType('Redirect').props.href;
+            const redirect = await vi.waitFor(() => screen.findByType('Redirect').props.href);
             expect(typeof redirect).toBe('string');
             const entry = new URL(redirect, 'https://app.example.test');
             navigate(entry.pathname, Object.fromEntries(entry.searchParams));
@@ -135,7 +137,7 @@ describe('cold destination Home through boot and root redirect admission', () =>
             const destination = pathname.startsWith('/session/') ? `${pathname}?serverId=${encodeURIComponent(home.id)}` : pathname;
             expect(entry).not.toContain('discard-me');
             expect(protectedMount).not.toHaveBeenCalled();
-            expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(destination);
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(destination));
         } finally { await screen.unmount(); }
     });
 
@@ -160,7 +162,7 @@ describe('cold destination Home through boot and root redirect admission', () =>
             expect(protectedMount).not.toHaveBeenCalled();
             expect(profiles.getActiveServerSnapshot().serverId).toBe(home.id);
             const destination = accountId ? '/' : `${pathname}?serverId=${encodeURIComponent(home.id)}`;
-            expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(destination);
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledExactlyOnceWith(destination));
         } finally {
             await screen.unmount();
             await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id });

@@ -5,7 +5,8 @@ import { AppLaunchState } from '@/components/appShell/workspace/AppLaunchState';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useAuth } from '@/auth/context/AuthContext';
-import { isPublicRouteForUnauthenticated } from '@/auth/routing/authRouting';
+import { isPublicRouteForUnauthenticated, PROTECTED_DESTINATION_PARAM, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
+import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import {
     isSessionRouteInAuthRecoverySubtree,
     resolveSessionRouteAuthRecoveryState,
@@ -46,8 +47,6 @@ class HomeConnectRequiresDraft extends Error {}
 class HomeConnectRefusal extends Error {
     constructor(readonly result: ConnectHomeAtAddressResult) { super(); }
 }
-
-const PROTECTED_DESTINATION_PARAM = 'onboardingDestination';
 
 function matchesSignedInAccount(expectedAccountId: string | null, token: string | undefined): boolean {
     if (expectedAccountId === null) return true;
@@ -112,6 +111,7 @@ const WebServerOverrideNavigationContext = React.createContext<Readonly<{
  */
 export function RootLayoutRedirectGate({ children }: { children: React.ReactNode }): React.ReactElement | null {
     const auth = useAuth();
+    const { replaceAdmitted } = useDestinationRouter();
     const isAuthenticated = auth.isAuthenticated;
     const segments = useCurrentRouteSegments();
     const pathname = useCurrentRoutePathname();
@@ -174,7 +174,7 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         && !isPublicRouteForUnauthenticated([...segments])
         && !shouldHoldProtectedRouteForAuthRecovery;
 
-    const pending = pathname === '/' ? firstRouteParam(globalSearchParams[PROTECTED_DESTINATION_PARAM]) : '';
+    const pending = pathname === '/' ? readProtectedSignInDestinationParam(globalSearchParams) : '';
     const destination = React.useMemo(() => pending ? readProtectedDestination(pending) : null, [pending]);
     const signInEntry = React.useMemo(() => {
         if (!destination) return null;
@@ -206,12 +206,12 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         let cancelled = false;
         fireAndForget(
             import('@/components/onboarding/state/resolvePostAuthLanding').then(({ resolvePostAuthLanding }) => {
-                if (!cancelled) resolvePostAuthLanding({ replace: router.replace, continuation });
+                if (!cancelled) resolvePostAuthLanding({ replace: replaceAdmitted, continuation });
             }),
             { tag: 'RootLayoutRedirectGate.resolvePostAuthLanding' },
         );
         return () => { cancelled = true; };
-    }, [activeServerSnapshot.serverId, auth.credentials?.token, destination, finishSignIn]);
+    }, [activeServerSnapshot.serverId, auth.credentials?.token, destination, finishSignIn, replaceAdmitted]);
 
     // Avoid rendering protected screens for a frame during redirect.
     if (suppliedHomeNavigation?.draftHref || finishSignIn) {
