@@ -3960,6 +3960,9 @@ function isAdmittedReadRootRequesterGet(verified: VerifiedSignedChildRequest,
     if (!root.success || verified.effectActionId !== binding.actionId || !('authentication' in binding) || binding.discussionTask !== undefined
         || verified.effectiveAuthority !== 'present_user'
         || !isRequesterOwnMachineRequest(verified)) return false;
+    // A Deployment metadata root is admitted to one Environment, so its own purpose decides each Deployment
+    // read (deployment_metadata_environment). Its content reads stay with the requester's own access.
+    if (isDeploymentEnvironmentMetadataReadActionIdV1(root.data) && proof.path.startsWith('/v1/deployments/')) return false;
     const spec = getActionSpec(root.data);
     return spec.sideEffectClass === 'read' && spec.executionPlacement === 'account'
         && proof.method.toUpperCase() === 'GET' && proof.body === undefined;
