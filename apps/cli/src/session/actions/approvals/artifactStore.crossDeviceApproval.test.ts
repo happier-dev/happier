@@ -14,7 +14,9 @@ import {
   type ApprovalExecutionOriginV1,
   type ApprovalRequest,
 } from '@happier-dev/protocol';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { x25519 } from '@noble/curves/ed25519';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -35,13 +37,11 @@ const { mockGet, mockPost, fixtureConfiguration } = vi.hoisted(() => ({
 // A Home without selected reads falls back to exact GETs. Count only mutation requests.
 const artifactWriteCount = () => mockPost.mock.calls.filter(([url]) => !url.endsWith('/v1/artifacts/read')).length;
 
-vi.mock('axios', () => ({
-  default: {
-    defaults: {},
-    get: mockGet,
-    post: mockPost,
-  },
-}));
+// Credentialed requests go through the real axios instance surface; only its transport is replaced.
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: Object.assign(actual.default.create(), actual.default, { get: mockGet, post: mockPost }) };
+});
 
 vi.mock('@/configuration', () => ({
   configuration: fixtureConfiguration,
@@ -62,20 +62,37 @@ type StoredArtifact = {
   updatedAt: number;
 };
 
+// The fake Home's Account is `account`; e2ee writes seal to that Account's enrolled key on this Home.
+const ACCOUNT_TOKEN = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+const HOME_ID = 'srv_home';
+
 describe('approval Artifact cross-device decision', () => {
+  let sealCredentials: StoredCredentials | null;
+  const accountCredentials = (machineKey: Uint8Array) => {
+    const credentials = { token: ACCOUNT_TOKEN, encryption: { type: 'dataKey' as const, machineKey,
+      publicKey: x25519.getPublicKey(machineKey), contentRoot: deriveAccountContentRootV2(machineKey) } };
+    sealCredentials = credentials;
+    return credentials;
+  };
   let artifacts: Map<string, StoredArtifact>;
   let fixtureDirectory: string;
   let encryptionMode: StoredArtifact['encryptionMode'];
 
   beforeEach(async () => {
     fixtureDirectory = await mkdtemp(join(tmpdir(), 'happier-approval-cross-device-'));
+    // The authenticated Home names itself; sealing reads its id from there.
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } })));
     fixtureConfiguration.activeServerDir = fixtureDirectory;
     artifacts = new Map();
+    sealCredentials = null;
     encryptionMode = 'e2ee';
     mockGet.mockReset();
     mockPost.mockReset();
 
     mockGet.mockImplementation(async (url: string) => {
+      if (new URL(url).pathname === '/v1/account/encryption/currentness' && sealCredentials)
+        return { status: 200, data: await createAccountSealCurrentnessFixture(sealCredentials, HOME_ID) };
       if (url.endsWith('/recipients')) {
         const artifactId = decodeURIComponent(url.split('/').at(-3) ?? '');
         const artifact = artifacts.get(artifactId);
@@ -141,15 +158,14 @@ describe('approval Artifact cross-device decision', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
     await rm(fixtureDirectory, { recursive: true, force: true });
   });
 
   it.each(['plain', 'e2ee'] as const)('settles a %s Sync Ask to a receipt and rejoins it on repeat', async mode => {
     encryptionMode = mode;
     const machineKey = new Uint8Array(32).fill(7);
-    const credentials: StoredCredentials = { token: 'account-token', encryption: mode === 'plain' ? null : {
-      type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
-    } };
+    const credentials: StoredCredentials = mode === 'plain' ? { token: ACCOUNT_TOKEN, encryption: null } : accountCredentials(machineKey);
     const createStore = () => createCliApprovalsArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
     const actionId = 'workspace.sync.relationship.create';
     const policy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
@@ -192,9 +208,7 @@ describe('approval Artifact cross-device decision', () => {
 
   it('rejoins a contributed Action request identity and refuses a changed input', async () => {
     const machineKey = new Uint8Array(32).fill(7);
-    const credentials: Credentials = { token: 'account-token', encryption: {
-      type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
-    } };
+    const credentials: Credentials = accountCredentials(machineKey);
     const createStore = () => createCliApprovalsArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
     const request = TargetActionApprovalRequestV1Schema.parse({
       v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -220,9 +234,7 @@ describe('approval Artifact cross-device decision', () => {
 
   it('rejoins one E2EE portable-Home request across local profiles and refuses changed operands without a write', async () => {
     const machineKey = new Uint8Array(32).fill(7);
-    const credentials: Credentials = { token: 'account-token', encryption: {
-      type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
-    } };
+    const credentials: Credentials = accountCredentials(machineKey);
     const createStore = () => createCliApprovalsArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'cli' }, actionId: 'session.title.set', summary: 'Set title',
@@ -246,9 +258,7 @@ describe('approval Artifact cross-device decision', () => {
 
   it('separates a managed acquire approval from its guest policy child with the same retained request correlation', async () => {
     const machineKey = new Uint8Array(32).fill(7);
-    const credentials: Credentials = { token: 'account-token', encryption: {
-      type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
-    } };
+    const credentials: Credentials = accountCredentials(machineKey);
     const store = createCliApprovalsArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
     const origin = { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
       serverId: 'home', serverIdentityId: 'srv_home', accountId: 'account', requestId: 'retained-creation' };
@@ -283,9 +293,7 @@ describe('approval Artifact cross-device decision', () => {
 
   it('retains the first private Discussion draft across explicit/final retries and terminal settlement', async () => {
     const machineKey = new Uint8Array(32).fill(7);
-    const credentials: Credentials = { token: 'account-token', encryption: {
-      type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
-    } };
+    const credentials: Credentials = accountCredentials(machineKey);
     const createStore = () => createCliApprovalsArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
     const store = createStore();
     const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: 'receiver', localId: 'original-input', acceptedTurnId: 'turn' });
@@ -366,14 +374,7 @@ describe('approval Artifact cross-device decision', () => {
 
   it('decides a creator-profile artifact from another profile on the same Home exactly once', async () => {
     const machineKey = new Uint8Array(32).fill(7);
-    const credentials: Credentials = {
-      token: 'account-token',
-      encryption: {
-        type: 'dataKey',
-        machineKey,
-        publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
-      },
-    };
+    const credentials: Credentials = accountCredentials(machineKey);
     const store = createCliApprovalsArtifactStore({
       credentials,
       getAccountEncryptionMode: async () => 'e2ee',
@@ -518,14 +519,7 @@ describe('approval Artifact cross-device decision', () => {
   it('keeps released V1 approval history approved when execution refuses before a claim', async () => {
     const machineKey = new Uint8Array(32).fill(8);
     const store = createCliApprovalsArtifactStore({
-      credentials: {
-        token: 'account-token',
-        encryption: {
-          type: 'dataKey',
-          machineKey,
-          publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
-        },
-      },
+      credentials: accountCredentials(machineKey),
       getAccountEncryptionMode: async () => 'e2ee',
     });
     const request = ApprovalRequestSchema.parse({
