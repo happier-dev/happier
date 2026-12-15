@@ -71,22 +71,33 @@ export function projectNeutralActionDtoDeclarations({ repoRoot = REPO_ROOT, reco
       || resolve(declarationRoot, fromRoot) !== target) throw new Error(`DTO dependency outside declaration closure: ${target}`);
     return target;
   };
-  const declaration = (path, name) => {
-    if (canonicalSdkTypes.has(name)) return canonicalSdkTypes.get(name);
-    const file = source(path);
-    for (const node of file.statements) {
-      if ((ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) && node.name.text === name) return { path, node };
-      if (ts.isImportDeclaration(node) && node.importClause?.namedBindings
-        && ts.isNamedImports(node.importClause.namedBindings)) {
-        const binding = node.importClause.namedBindings.elements.find((item) => item.name.text === name);
-        if (binding) return declaration(resolveImport(path, node.moduleSpecifier.text), (binding.propertyName ?? binding.name).text);
+  // The compacted shape module has thousands of aliases. Index each module in
+  // source order once, resolving imports only when the closure needs them.
+  const bindingsByPath = new Map();
+  const indexBindings = (path) => {
+    const bindings = new Map();
+    for (const node of source(path).statements) {
+      if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) {
+        if (!bindings.has(node.name.text)) bindings.set(node.name.text, { path, node });
+        continue;
       }
-      if (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause) && node.moduleSpecifier) {
-        const binding = node.exportClause.elements.find((item) => item.name.text === name);
-        if (binding) return declaration(resolveImport(path, node.moduleSpecifier.text), (binding.propertyName ?? binding.name).text);
+      const clause = ts.isImportDeclaration(node) ? node.importClause?.namedBindings
+        : ts.isExportDeclaration(node) && node.moduleSpecifier ? node.exportClause : undefined;
+      if (!clause || !(ts.isNamedImports(clause) || ts.isNamedExports(clause))) continue;
+      for (const item of clause.elements) {
+        if (!bindings.has(item.name.text)) bindings.set(item.name.text, {
+          specifier: node.moduleSpecifier.text, name: (item.propertyName ?? item.name).text,
+        });
       }
     }
-    throw new Error(`Unresolved DTO declaration ${name} in ${relative(repoRoot, path)}`);
+    return bindings;
+  };
+  const declaration = (path, name) => {
+    if (canonicalSdkTypes.has(name)) return canonicalSdkTypes.get(name);
+    if (!bindingsByPath.has(path)) bindingsByPath.set(path, indexBindings(path));
+    const binding = bindingsByPath.get(path).get(name);
+    if (!binding) throw new Error(`Unresolved DTO declaration ${name} in ${relative(repoRoot, path)}`);
+    return binding.node ? binding : declaration(resolveImport(path, binding.specifier), binding.name);
   };
   const references = (node) => {
     const names = new Set();
