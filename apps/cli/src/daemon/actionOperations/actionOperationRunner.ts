@@ -140,6 +140,7 @@ export function createActionOperationRunner(deps: Readonly<{
 
   const observe = async (request: Readonly<{
     actionId: string;
+    actor?: import('@happier-dev/protocol/actions').ActionOperationSnapshotV1['actor'];
     originRunId?: string;
     action?: ResolvedTrackedAction;
     /** Verified retained deployment correspondence from the receiving host, never wire input. */
@@ -778,6 +779,7 @@ export function createActionOperationRunner(deps: Readonly<{
     const created = deps.store.create({
       operationId,
       actionId: action.actionId,
+      ...(request.actor !== undefined ? { actor: request.actor } : {}),
       ...(request.originRunId !== undefined ? { originRunId: request.originRunId } : {}),
       scope: request.scope,
       ...(request.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: request.requesterWorkAttributionV1 } : {}),

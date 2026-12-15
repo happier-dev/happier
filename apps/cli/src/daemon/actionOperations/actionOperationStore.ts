@@ -79,6 +79,7 @@ function retainsReturnedRecoveryResult(actionId: string): boolean {
 type CreateActionOperationInput = Readonly<{
   operationId: string;
   actionId: string;
+  actor?: ActionOperationSnapshotV1['actor'];
   originRunId?: string;
   scope: ActionOperationScope;
   title: string;
@@ -549,6 +550,7 @@ export function createActionOperationStore(options?: Readonly<{
         operationId: input.operationId,
         revision: 1,
         actionId: input.actionId,
+        ...(input.actor !== undefined ? { actor: input.actor } : {}),
         ...(input.originRunId !== undefined ? { originRunId: input.originRunId } : {}),
         state: 'accepted',
         scope: input.scope,

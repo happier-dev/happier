@@ -7,7 +7,7 @@ import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machi
 import { MANAGED_EXEC_ACTION_ID_V1, isMachineSetupOperationActionIdV1, isOrdinaryMachineSetupNativeActionIdV1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionOperationDomainRefV1, ActionOperationSnapshotV1, ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 
 import { createActionOperationRpcHandlers, resolveActionOperationScope, type ActionOperationRpcContext, type ActionOperationRpcHandlers } from './actionOperationRpcHandlers';
@@ -439,6 +439,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         } : {}),
       } } : {}),
       scope,
+      actor: deriveActionActorV1(operationContext, spec.id),
       ...(originRunId !== undefined ? { originRunId } : {}),
       ...(restoredDeploymentOperationId ? { restoredDeploymentOperationId } : {}),
       ...(request.existingDeploymentOperationId ? { existingDeploymentOperationId: request.existingDeploymentOperationId } : {}),
@@ -622,6 +623,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         operation: request.operation,
       },
       scope,
+      actor: deriveActionActorV1(operationContext, 'action.invoke'),
       ...(originRunId !== undefined ? { originRunId } : {}),
       ...(attribution ? { requesterWorkAttributionV1: attribution } : {}),
       ...(request.requestId ? { requestId: request.requestId } : {}),
