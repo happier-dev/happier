@@ -10,11 +10,16 @@ import { runExactTreeValidation } from './commitPackageTypecheck.mjs';
 test('exact source transfers serialize per worker and release before dispatch completes', { timeout: 10_000 }, async t => {
   const repo = await mkdtemp(join(tmpdir(), 'happier-worker-transfer-'));
   const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
-  const originalHome = process.env[homeKey];
+  const waitKey = 'HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED';
+  const originalEnv = new Map([homeKey, waitKey].map(key => [key, process.env[key]]));
   process.env[homeKey] = repo;
+  // This fixture simulates a controller launching transfers before worker admission.
+  delete process.env[waitKey];
   t.after(async () => {
-    if (originalHome === undefined) delete process.env[homeKey];
-    else process.env[homeKey] = originalHome;
+    for (const [key, value] of originalEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await rm(repo, { recursive: true, force: true });
   });
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
