@@ -48,6 +48,7 @@ import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { prepareActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
@@ -960,6 +961,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   };
   const workflowAbort = new AbortController();
   let bridge: ExecutionRunHostBridge | undefined;
+  let sessionOpenAccountOperation: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
   const createDirectBridge = () => options?.directOwner && session && parentPermissionHandler ? new ExecutionRunHostBridge({
     onPublicStateUpdated: options.observePublicRunState,
     ...(options.observeLiveTranscript ? { streamedTranscriptSession: {
@@ -982,7 +984,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     resolveAccountSettings: () => accountSettings.rawSettings ?? null,
     resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: attribution.serverId, serverHttpBaseUrl: origin,
       accountId, readCredentials: async () => credentials, isCurrent: () => true }),
-    resolveAccountSettingsSnapshot: async () => accountSettings,
+    // A Session's Run host reads its own Account through the Session-open
+    // operation (runHostSessionRuntime) and knows that Account's id.
+    runtimeAccountId: accountId,
+    resolveAccountSettingsSnapshot: Object.assign(async () => accountSettings, {
+      readOperationContext: () => sessionOpenAccountOperation ??= createInvocationSavedSecretOperationContextV1({ credentials,
+        snapshot: accountSettings, serverHttpBaseUrl: origin, isCurrent: async () => true }) }),
     // This authored fixture has no prompt-library or Project entries. Bind
     // the real Voice owner to its genuine parent and Account credentials.
     resolveVoicePromptPreparation: async args => await resolveCliVoicePromptPreparation({ ...args, credentials,
