@@ -77,12 +77,17 @@ describe('settled customer referral rewards', () => {
         { source: null, scenario: 'keeps a credit until the referrer starts a paid subscription', dispute: false },
         { source: null, scenario: 'allows the twelfth reward across calendar years', dispute: false, priorRewards: 11 },
         { source: null, scenario: 'expires the thirteenth reward within the calendar year', dispute: false, priorRewards: 12 },
-    ])('$scenario after the second settled month', async ({ source, dispute, priorRewards }) => {
+        { source: null, scenario: 'earns from a reused Polar customer its subscription proves', dispute: false, reusedCustomer: true },
+    ])('$scenario after the second settled month', async ({ source, dispute, priorRewards, reusedCustomer }) => {
         const paidEndsAt = new Date(Date.now() + 10 * dayMs);
-        const [referrer, friend] = await Promise.all([
+        const [referrer, friend, previous] = await Promise.all([
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: source ? 'max' : null, planSource: source, planEndsAt: source ? paidEndsAt : null, planRenews: source === 'polar' } }),
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } }),
+            db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } }),
         ]);
+        // Polar reused the earlier Account's customer by email; its external ID still names that Account.
+        const friendCustomer = reusedCustomer
+            ? { customer_id: 'reused-customer', customer: { external_id: previous.id } } : { customer: { external_id: friend.id } };
         const subscriptionId = randomUUID();
         const discountId = randomUUID();
         const creditId = randomUUID();
@@ -155,7 +160,7 @@ describe('settled customer referral rewards', () => {
             id: randomUUID(), created_at: new Date(Date.now() - elapsedDays * dayMs).toISOString(),
             product_id: productId, subscription_id: subscriptionId, billing_reason,
             status: 'paid', paid: true, net_amount: 3_900, currency: 'usd',
-            refunded_amount: 0, metadata: { reference_id: friend.id }, customer: { external_id: friend.id },
+            refunded_amount: 0, metadata: { reference_id: friend.id }, ...friendCustomer,
             product: { metadata: { happier_kind: 'max' } }, ...overrides,
         });
         const refreshAsFriend = async () => {
@@ -187,6 +192,7 @@ describe('settled customer referral rewards', () => {
                 id: subscriptionId, status: 'active', recurring_interval: 'month', product_id: productId, currency: 'usd',
                 current_period_end: new Date(Date.now() + 20 * dayMs).toISOString(), cancel_at_period_end: false,
                 metadata: { reference_id: friend.id }, product: { metadata: { happier_kind: 'max' } },
+                ...(reusedCustomer ? { customer_id: friendCustomer.customer_id } : {}),
             };
             const initialOrder = paidOrder('subscription_create', 33, { discount_id: discountId });
             orders.push(initialOrder);
@@ -284,6 +290,42 @@ describe('settled customer referral rewards', () => {
             await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'applied', deliveredAt: expect.any(Date) })]);
         } finally {
             vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
+    it("applies a reused Polar customer's referral credit from the invoice that redeemed it", async () => {
+        const [referrer, previous] = await Promise.all([
+            db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: 'max', planSource: 'polar' } }),
+            db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } }),
+        ]);
+        const creditId = randomUUID();
+        const firstOrderId = randomUUID();
+        await db.customerReferralReward.create({ data: {
+            firstOrderId, referrerId: referrer.id, state: 'qualified', friendAmountMinor: 3_900, earnedAt: new Date(), polarDiscountId: creditId,
+        } });
+        const subscriptionId = randomUUID();
+        const reused = { customer_id: 'reused-customer', customer: { external_id: previous.id } };
+        const subscription = { id: subscriptionId, status: 'active', recurring_interval: 'month', product_id: productId, currency: 'usd',
+            current_period_end: new Date(Date.now() + 20 * dayMs).toISOString(), cancel_at_period_end: false, discount_id: null,
+            metadata: { reference_id: referrer.id }, product: { metadata: { happier_kind: 'max' } }, ...reused };
+        const invoice = { id: randomUUID(), created_at: new Date().toISOString(), product_id: productId, subscription_id: subscriptionId,
+            billing_reason: 'subscription_cycle', status: 'paid', paid: true, net_amount: 3_000, currency: 'usd', refunded_amount: 0,
+            discount_id: creditId, metadata: { reference_id: referrer.id }, product: { metadata: { happier_kind: 'max' } }, ...reused };
+        const fetchImpl: typeof fetch = async input => {
+            const url = new URL(String(input));
+            const ownRef = url.searchParams.get('metadata[reference_id]') === referrer.id;
+            const items = !ownRef ? [] : url.pathname === '/v1/orders/' ? [invoice] : url.pathname === '/v1/subscriptions/' ? [subscription] : [];
+            return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
+        };
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl });
+        try {
+            const refreshed = await app.inject({ method: 'POST', url: '/v1/billing/refresh', payload: {}, headers: { 'x-test-user-id': referrer.id } });
+            expect(refreshed.statusCode, refreshed.body).toBe(200);
+            await expect(db.customerReferralReward.findUnique({ where: { firstOrderId } }))
+                .resolves.toMatchObject({ state: 'applied', deliveredAt: expect.any(Date) });
+        } finally {
             await app.close();
         }
     });

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { provePolarCustomer } from "@/app/billing/polarCheckoutReceipt";
 import { createPolarClient } from "@/app/billing/polarClient";
 import { readPolarVoicePackOrders, readVoicePacksConfig } from "./voicePacksConfig";
 
@@ -48,7 +49,7 @@ describe("Voice Pack provider facts", () => {
         });
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: "fixture", baseUrl: "https://api.polar.sh" }, fetchImpl);
         const orders = await polar.listOrdersForRef(accountId);
-        expect(await readPolarVoicePackOrders(polar, orders, env, ["old-sku"], accountId)).toEqual([
+        expect(await readPolarVoicePackOrders(polar, orders, env, ["old-sku"], provePolarCustomer(accountId))).toEqual([
             { id: "order-1", grantSeconds: 12000, purchasedAt: new Date('2026-12-10T00:00:00Z'), refund: null },
             { id: "partial", grantSeconds: 12000, purchasedAt: new Date('2026-12-10T00:00:00Z'), refund: { refundedMinor: 300, orderNetMinor: 1400 } },
             { id: "chargeback", grantSeconds: 12000, purchasedAt: new Date('2026-12-10T00:00:00Z'), refund: "full" },
@@ -69,10 +70,10 @@ describe("Voice Pack provider facts", () => {
         });
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fetchImpl);
         const orders = [paidOrder, { ...paidOrder, id: "refunded", status: "refunded", refunded_amount: 1200 }];
-        expect(await readPolarVoicePackOrders(polar, orders, {}, ["refunded"], accountId)).toEqual([
+        expect(await readPolarVoicePackOrders(polar, orders, {}, ["refunded"], provePolarCustomer(accountId))).toEqual([
             { id: "refunded", grantSeconds: null, purchasedAt: undefined, refund: "full" },
         ]);
-        await expect(readPolarVoicePackOrders(polar, [{ ...paidOrder, status: "partially_refunded", refunded_amount: 100, net_amount: undefined }], env, [], accountId))
+        await expect(readPolarVoicePackOrders(polar, [{ ...paidOrder, status: "partially_refunded", refunded_amount: 100, net_amount: undefined }], env, [], provePolarCustomer(accountId)))
             .rejects.toMatchObject({ name: "PolarRequestError" });
     });
 
@@ -82,7 +83,7 @@ describe("Voice Pack provider facts", () => {
         }));
         const polar = createPolarClient({ accessToken: 'fixture', webhookSecret: null,
             baseUrl: 'https://api.polar.sh' }, fetchImpl);
-        await expect(readPolarVoicePackOrders(polar, [paidOrder], env, [], accountId))
+        await expect(readPolarVoicePackOrders(polar, [paidOrder], env, [], provePolarCustomer(accountId)))
             .rejects.toThrow('Polar paid-order event is unavailable');
     });
 

@@ -5,6 +5,7 @@ import {
 import { db, isPrismaErrorCode } from '@/storage/db';
 
 import { readCustomerReferral } from './accountReferralAttribution';
+import { isPolarOrderOfCustomer, provePolarCustomer } from './polarCheckoutReceipt';
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarTeamClient } from './polarClient';
 import { resolvePolarBillingProductKind } from './polarProductFacts';
 
@@ -14,7 +15,7 @@ export function hasCustomerReferralPrice(config: PlansConfigV1 | null): boolean 
 }
 
 export async function readNewPayingCustomerStatus(
-    polar: Pick<PolarClient, 'listOrdersForRef'>, accountId: string, config: PlansConfigV1,
+    polar: Pick<PolarClient, 'listOrdersForRef' | 'listSubscriptionsForRef'>, accountId: string, config: PlansConfigV1,
 ): Promise<'existing' | 'new'> {
     const planIds = new Set(config.plans.map(({ id }) => id));
     const planPrices = config.plans.flatMap(({ prices }) => prices);
@@ -22,7 +23,7 @@ export async function readNewPayingCustomerStatus(
         const productId = readPlanStoreProductId(price, store);
         return productId ? [productId] : [];
     })))];
-    const [account, priorStorePurchase, teamDiscount, orders] = await Promise.all([
+    const [account, priorStorePurchase, teamDiscount, orders, subscriptions] = await Promise.all([
         db.account.findUnique({ where: { id: accountId }, select: { plan: true, planSource: true } }),
         storeProducts.length ? db.billingRevenueEntry.findFirst({
             where: { accountId, provider: 'revenuecat', kind: 'purchase', grossCents: { gt: 0 }, featureKey: { in: storeProducts } },
@@ -33,9 +34,12 @@ export async function readNewPayingCustomerStatus(
             select: { discountId: true },
         }),
         polar.listOrdersForRef(accountId),
+        // The Account's own subscriptions prove a reused Polar customer's earlier plan orders.
+        polar.listSubscriptionsForRef(accountId),
     ]);
     if (!account || priorStorePurchase || teamDiscount || (account.plan && ['polar', 'app_store', 'play'].includes(account.planSource ?? ''))) return 'existing';
-    return orders.some(order => order.customer?.external_id === accountId && isPriorPaidOrder(order)
+    const customer = provePolarCustomer(accountId, { subscriptions, orders });
+    return orders.some(order => isPolarOrderOfCustomer(customer, order) && isPriorPaidOrder(order)
         && planIds.has(resolvePolarBillingProductKind(order, config.plans) ?? '')) ? 'existing' : 'new';
 }
 
@@ -44,7 +48,7 @@ function isPriorPaidOrder(order: PolarOrder): boolean {
         && (order.net_amount ?? 0) > 0;
 }
 
-export type PolarCustomerFirstMonthClient = Pick<PolarClient, 'listOrdersForRef'>
+export type PolarCustomerFirstMonthClient = Pick<PolarClient, 'listOrdersForRef' | 'listSubscriptionsForRef'>
     & Pick<PolarReferralDiscountClient, 'createReferralDiscount'>
     & Pick<PolarTeamClient, 'listOrdersForTeam'>;
 

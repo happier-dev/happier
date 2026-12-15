@@ -79,6 +79,7 @@ const PolarSubscriptionSchema = z.object({
     cancel_at_period_end: z.nullish(z.boolean()),
     started_at: z.nullish(z.string()),
     ended_at: z.nullish(z.string()),
+    customer_id: z.nullish(z.string()),
     customer: z.nullish(z.object({ email: z.nullish(z.string()), external_id: z.nullish(z.string()) })),
     metadata: MetadataSchema,
     product: ProductMetadataSchema,
@@ -186,10 +187,13 @@ export type PolarReferralDiscountClient = Readonly<{
     setReferralDiscount(subscriptionId: string, discountId: string | null): Promise<void>;
 }>;
 
+export type PolarEventCustomer = Readonly<{ customerIds: readonly string[] }> | Readonly<{ externalCustomerId: string }>;
+
 export type PolarClient = Readonly<{
     listSubscriptionsForRef(ref: string, version?: "units"): Promise<PolarSubscription[]>;
     listOrdersForRef(ref: string, subscriptionId?: string): Promise<PolarOrder[]>;
-    listOrderPaidEventsForRef?(ref: string): Promise<PolarOrderPaidEvent[]>;
+    /** Polar dates a paid order by its customer. A reused customer's events keep its older external ID. */
+    listOrderPaidEvents?(customer: PolarEventCustomer): Promise<PolarOrderPaidEvent[]>;
     listDisputesForOrders?(orderIds: readonly string[]): Promise<PolarDispute[]>;
     revokeSubscription?(subscriptionId: string): Promise<void>;
 }> & Partial<PolarReferralDiscountClient>;
@@ -321,8 +325,10 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             if (subscriptionId !== undefined) filter.push(["subscription_id", subscriptionId]);
             return await listAll("/v1/orders/", filter, PolarOrderSchema);
         },
-        listOrderPaidEventsForRef: async (ref) => await listAll('/v1/events/', [
-            ['external_customer_id', ref], ['name', 'order.paid'], ['source', 'system'],
+        listOrderPaidEvents: async (customer) => await listAll('/v1/events/', [
+            ...('customerIds' in customer ? customer.customerIds.map(id => ['customer_id', id] as const)
+                : [['external_customer_id', customer.externalCustomerId] as const]),
+            ['name', 'order.paid'], ['source', 'system'],
         ], PolarOrderPaidEventSchema, POLAR_API_VERSION),
         listOrdersForTeam: async (teamId) => await listAll("/v1/orders/", [["metadata[team_id]", teamId]], PolarOrderSchema, POLAR_API_VERSION),
         async getCheckoutReceipt(checkoutId) {

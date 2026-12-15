@@ -383,7 +383,7 @@ describe("authenticated billing sessions", () => {
             if (!config.ok || !config.config) throw new Error("Missing test plans configuration");
             const polar = createPolarClient({ accessToken: "test-token", baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
             await expect(cancelPolarAccountPlanSubscription(polar, accountId, config.config, "now", env))
-                .resolves.toEqual({ status: "revoked", subscriptionId: "multi-month" });
+                .resolves.toEqual({ status: "revoked", subscriptionId: "multi-month", customerId: null });
             expect(fetchImpl.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method])).toContainEqual(
                 ["/v1/subscriptions/multi-month", "DELETE"],
             );

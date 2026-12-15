@@ -56,7 +56,7 @@ export async function resolveNativeReferralOffer(input: Readonly<{
     store: NativePlanStoreV1;
     plans: PlansConfigV1;
     catalog: z.infer<typeof nativeOffersConfig>;
-    polar: Pick<PolarClient, 'listOrdersForRef'>;
+    polar: Pick<PolarClient, 'listOrdersForRef' | 'listSubscriptionsForRef'>;
     revenueCat: RevenueCatClient;
 }>): Promise<NativeReferralOfferV1> {
     const price = input.plans.plans.find(plan => plan.id === input.planId)?.prices.find(candidate =>

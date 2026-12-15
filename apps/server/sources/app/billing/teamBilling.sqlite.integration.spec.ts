@@ -610,6 +610,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             metadata: checkoutMetadata[0], customer_id: orderCustomerId, customer: { external_id: orderCustomerExternalId },
             product: { metadata: { happier_kind: "team" } },
         });
+        const renewals: Array<ReturnType<typeof order>> = [];
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             expect(new Headers(init?.headers).get("Polar-Version")).toBe("2026-10");
@@ -628,7 +629,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                     recurring_interval: "month",
                     current_period_end: periodEnd.toISOString(),
                     product: { metadata: { happier_kind: "team" } },
-                    metadata: { team_id: team.id },
+                    metadata: { team_id: team.id }, customer_id: "team-reused-customer",
                 }];
                 return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
             }
@@ -640,7 +641,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 return Response.json({ units });
             }
             if (url.pathname === '/v1/orders/') {
-                const items = units === 0 ? [] : [order()];
+                const items = units === 0 ? [] : [order(), ...renewals];
                 return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
             }
             if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order());
@@ -744,6 +745,12 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect((await deliver()).statusCode).toBe(200);
             await expect(db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${orderId}` } }))
                 .resolves.toMatchObject({ accountId: owner.id, grossCents: 2400 });
+            // A webhook renewal has no checkout: the Team's own subscription proves the reused customer's payer.
+            renewals.push({ ...order(), id: "team-reused-renewal", checkout_id: randomUUID(), customer_id: "team-reused-customer",
+                customer: { external_id: `team:${applicantTeam.id}` } });
+            expect((await deliver()).statusCode).toBe(200);
+            await expect.soft(db.billingRevenueEntry.findUnique({ where: { id: "polar:order:team-reused-renewal" }, select: { accountId: true } }))
+                .resolves.toEqual({ accountId: owner.id });
             expect(checkoutMetadata).toEqual([
                 { team_id: team.id, billing_account_id: owner.id },
                 { team_id: team.id, billing_account_id: owner.id, affonso_referral: "verified-team-click" },

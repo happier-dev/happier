@@ -320,11 +320,12 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                     const orderId = refund?.success ? refund.data.order_id : envelope.data.order_id;
                     if (typeof orderId !== 'string') return reply.code(202).send({ ok: true });
                     // A dispute has no order metadata. Resolve its current order instead of trusting event claims.
+                    // Its server-written metadata names the ref. That ref's reconcile proves the Polar customer
+                    // and attributes the order in the ledger, which the refund or dispute movement then follows.
                     order = await deps.readOrder(orderId);
                     ref = order.metadata?.reference_id;
                     teamId = order.metadata?.team_id;
                     if (typeof teamId === 'string') ref = teamId;
-                    else if (typeof ref !== 'string' || order.customer?.external_id !== ref) return reply.code(202).send({ ok: true });
                 }
                 if (typeof ref !== "string") return reply.code(202).send({ ok: true });
                 await (typeof teamId === 'string' ? deps.reconcileTeam : deps.reconcile)(ref, request);

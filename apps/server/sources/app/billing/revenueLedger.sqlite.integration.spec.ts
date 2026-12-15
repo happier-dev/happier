@@ -136,33 +136,35 @@ describe('verified revenue movements on SQLite', () => {
         } finally { await app.close(); }
     });
 
-    it('attributes a reused-customer order to the payer its signed checkout proved', async () => {
+    it('attributes a reused-customer order to the payer its customer proof names', async () => {
         const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
         const [payer, buyer, other] = await Promise.all([1, 2, 3].map(() => db.account.create({ data: { publicKey: randomUUID() } })));
         const teamId = randomUUID();
-        const order = (id: string, metadata: Record<string, string>, kind?: string) => ({
+        const order = (id: string, metadata: Record<string, string>, kind?: string, customerId = 'reused-polar-customer') => ({
             id, status: 'paid', paid: true, product_id: randomUUID(), net_amount: 2400, currency: 'usd',
             created_at: '2026-03-05T12:00:00.000Z', subscription_id: randomUUID(), billing_reason: 'subscription_cycle',
-            metadata, customer_id: 'reused-polar-customer', customer: { external_id: `team:${randomUUID()}` },
+            metadata, customer_id: customerId, customer: { external_id: `team:${randomUUID()}` },
             ...(kind ? { product: { metadata: { happier_kind: kind } } } : {}),
         });
+        // A ref's proof: the customers its signed checkout or its own subscriptions name.
+        const proof = (externalCustomerId: string) => ({ externalCustomerId, customerIds: new Set(['reused-polar-customer']) });
         const teamOrder = order(randomUUID(), { team_id: teamId, billing_account_id: payer.id }, 'team');
-        const unprovenTeamOrder = order(randomUUID(), { team_id: teamId, billing_account_id: payer.id }, 'team');
+        const unprovenTeamOrder = order(randomUUID(), { team_id: teamId, billing_account_id: payer.id }, 'team', 'another-customer');
         const accountOrder = order(randomUUID(), { reference_id: buyer.id });
         const entry = (id: string) => db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${id}` }, select: { accountId: true } });
 
-        // A webhook reconcile has no checkout and records the stale-customer order without a payer.
+        // Without a proof only the stale external ID is known, so the order is recorded without a payer.
         await recordVerifiedPolarTeamOrders(teamId, [teamOrder, unprovenTeamOrder], env);
         await expect(entry(teamOrder.id)).resolves.toEqual({ accountId: null });
-        await recordVerifiedPolarTeamOrders(teamId, [teamOrder, unprovenTeamOrder], env, undefined, teamOrder.id);
+        await recordVerifiedPolarTeamOrders(teamId, [teamOrder, unprovenTeamOrder], env, undefined, proof(`team:${teamId}`));
         await expect(entry(teamOrder.id)).resolves.toEqual({ accountId: payer.id });
         await expect(entry(unprovenTeamOrder.id)).resolves.toEqual({ accountId: null });
 
         await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [accountOrder], buyer.id, env));
         await expect(entry(accountOrder.id)).resolves.toBeNull();
-        await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [accountOrder], other.id, env, accountOrder.id));
+        await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [accountOrder], other.id, env, proof(other.id)));
         await expect(entry(accountOrder.id)).resolves.toBeNull();
-        await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [accountOrder], buyer.id, env, accountOrder.id));
+        await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [accountOrder], buyer.id, env, proof(buyer.id)));
         await expect(entry(accountOrder.id)).resolves.toEqual({ accountId: buyer.id });
     });
 

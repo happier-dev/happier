@@ -12,8 +12,8 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { isPolarSubscriptionPastDue } from "./billingFacts";
 import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
-import { PolarRequestError, type PolarClient, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
-import { findTeamPolarCheckoutOrder, type PaidPolarCheckout } from "./polarCheckoutReceipt";
+import { PolarRequestError, teamCustomerId, type PolarClient, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
+import { findTeamPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription } from "./polarProductFacts";
 import { schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 import type { RevenueCatClient } from './revenueCatClient';
@@ -163,8 +163,8 @@ export async function reconcileTeamBilling(
     ]);
     const checkoutOrder = input.paidCheckout && findTeamPolarCheckoutOrder(input.paidCheckout, teamId, orders);
     if (input.paidCheckout && !checkoutOrder) return;
-    const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId,
-        checkoutOrder ? checkoutOrder.id : undefined);
+    const customer = provePolarCustomer(teamCustomerId(teamId), { checkout: input.paidCheckout, subscriptions, orders });
+    const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId, customer);
     if (ended) {
         if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return;
         // A checkout opened before the lifecycle ended can still settle at Polar.

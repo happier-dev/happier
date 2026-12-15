@@ -8,6 +8,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, recordVerifiedReferralMilestoneInTx, revokeUnusedReferralRewardsForOrderInTx, type ReferralCreditRecipient } from './customerReferralRewards';
 import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
+import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { isPolarSettledOrderStatus, teamCustomerId, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
 import type { RevenueCatWebhookEvent } from './revenueCatClient';
 import { hasYearlyPlusProductTag } from './polarProductFacts';
@@ -48,13 +49,10 @@ function featureKey(order: PolarOrder): string | null {
     return typeof kind === 'string' ? kind : null;
 }
 
-/**
- * `checkoutOrderId` is the order the receipt owner matched to a signed checkout. That match already proved
- * the provider customer, so a reused customer's stale nested external ID cannot hide its payer.
- */
-function verifiedOrderAccountId(order: PolarOrder, checkoutOrderId?: string): string | null {
-    const customerVerified = (externalCustomerId: string) =>
-        order.id === checkoutOrderId || order.customer?.external_id === externalCustomerId;
+/** `customer` is the reconciled ref's proof. Without it only the order's nested external ID can attribute it. */
+function verifiedOrderAccountId(order: PolarOrder, customer?: PolarCustomerProof): string | null {
+    const customerVerified = (externalCustomerId: string) => isPolarOrderOfCustomer(
+        customer?.externalCustomerId === externalCustomerId ? customer : provePolarCustomer(externalCustomerId), order);
     const teamId = order.metadata?.team_id;
     const referenceId = order.metadata?.reference_id;
     const candidateId = typeof teamId === 'string'
@@ -79,12 +77,12 @@ function readVerifiedAnnualPeriod(order: PolarOrder) {
     return period;
 }
 
-function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | null, checkoutOrderId?: string) {
+function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | null, customer?: PolarCustomerProof) {
     const grossCents = verifiedOrderAmount(order);
     const currency = verifiedCurrency(order.currency);
     const occurredAt = verifiedDate(order.created_at);
     if (grossCents === null || !currency || !occurredAt) return null;
-    if (accountId && verifiedOrderAccountId(order, checkoutOrderId) !== accountId) return null;
+    if (accountId && verifiedOrderAccountId(order, customer) !== accountId) return null;
     const fee = order.platform_fee_amount;
     const feeMeasured = typeof fee === 'number' && Number.isSafeInteger(fee) && fee >= 0
         && verifiedCurrency(order.platform_fee_currency) === currency;
@@ -273,12 +271,12 @@ export async function recordVerifiedPolarDispute(
 
 /** Purchase sync obtains exact order IDs from Polar, including separate orders on one subscription. */
 export async function recordVerifiedPolarOrdersInTx(
-    tx: Tx, orders: readonly PolarOrder[], accountId: string, env: NodeJS.ProcessEnv, checkoutOrderId?: string,
+    tx: Tx, orders: readonly PolarOrder[], accountId: string, env: NodeJS.ProcessEnv, customer?: PolarCustomerProof,
 ): Promise<void> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     for (const order of orders) {
-        const entry = buildVerifiedPolarOrderEntry(order, accountId, checkoutOrderId);
+        const entry = buildVerifiedPolarOrderEntry(order, accountId, customer);
         if (entry) entries.push(entry);
     }
     await recordVerifiedPolarOrderEntriesBatchInTx(tx, entries);
@@ -286,13 +284,13 @@ export async function recordVerifiedPolarOrdersInTx(
 
 /** Attribute Team revenue only when the verified order preserves its checkout payer. */
 export async function recordVerifiedPolarTeamOrders(
-    teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv, referralProductId?: string, checkoutOrderId?: string,
+    teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv, referralProductId?: string, customer?: PolarCustomerProof,
 ): Promise<readonly ReferralCreditRecipient[] | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     for (const order of orders) {
         if (order.metadata?.team_id !== teamId || order.product?.metadata?.happier_kind !== 'team') continue;
-        const entry = buildVerifiedPolarOrderEntry(order, verifiedOrderAccountId(order, checkoutOrderId), checkoutOrderId);
+        const entry = buildVerifiedPolarOrderEntry(order, verifiedOrderAccountId(order, customer), customer);
         if (entry) entries.push(entry);
     }
     if (entries.length === 0) return;

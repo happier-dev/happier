@@ -197,7 +197,8 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
             }
             const refund = request.body.refundLastOrder
-                ? await refundLastVerifiedPolarOrder({ accountId, subscriptionId: mutation.subscriptionId, polar })
+                ? await refundLastVerifiedPolarOrder({ accountId, subscriptionId: mutation.subscriptionId,
+                    subscriptionCustomerId: mutation.customerId, polar })
                 : { status: 'not_requested' as const };
             let providerRecoveryNeeded = false;
             try {

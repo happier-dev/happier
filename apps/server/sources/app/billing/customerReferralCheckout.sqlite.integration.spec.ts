@@ -233,11 +233,13 @@ describe('customer referral admission and first-month checkout', () => {
         const discounts: Array<Record<string, unknown>> = [];
         const secondDiscountId = randomUUID();
         const pastOrders = new Map<string, Record<string, unknown>>();
+        const pastSubscriptions = new Map<string, Record<string, unknown>>();
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             const path = url.pathname;
             if (path === '/v1/subscriptions/' || path === '/v1/orders/') {
-                const order = path === '/v1/orders/' ? pastOrders.get(url.searchParams.get('metadata[reference_id]') ?? '') : undefined;
+                const ref = url.searchParams.get('metadata[reference_id]') ?? '';
+                const order = (path === '/v1/orders/' ? pastOrders : pastSubscriptions).get(ref);
                 const items = order ? [order] : [];
                 return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
             }
@@ -252,7 +254,7 @@ describe('customer referral admission and first-month checkout', () => {
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl });
         const account = () => db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } });
-        const [referrer, friend, affiliateFirst, returning] = await Promise.all([account(), account(), account(), account()]);
+        const [referrer, friend, affiliateFirst, returning, reusedCustomer] = await Promise.all([account(), account(), account(), account(), account()]);
         const request = (accountId: string, url: string, payload: object, cookie?: string) => app.inject({
             method: 'POST', url, payload, headers: { 'x-test-user-id': accountId, ...(cookie ? { cookie } : {}) },
         });
@@ -293,6 +295,11 @@ describe('customer referral admission and first-month checkout', () => {
                 created_at: '2026-01-01T00:00:00Z', status: 'paid', paid: true, net_amount: 599, currency: 'usd',
             });
             expect((await claim(returning.id, code)).statusCode).toBe(404);
+            // Polar reused the earlier Account's customer: its subscription, not the stale external ID, proves the payer.
+            pastOrders.set(reusedCustomer.id, { ...pastOrders.get(returning.id), id: randomUUID(), customer_id: 'reused-customer' });
+            pastSubscriptions.set(reusedCustomer.id, { id: randomUUID(), status: 'canceled', customer_id: 'reused-customer',
+                metadata: { reference_id: reusedCustomer.id } });
+            expect((await claim(reusedCustomer.id, code)).statusCode).toBe(404);
             expect((await checkout(returning.id, 'plan:plus:month')).statusCode).toBe(200);
             expect(checkouts[5]).not.toHaveProperty('discount_id');
             expect(discounts).toHaveLength(2);

@@ -4,6 +4,7 @@ import { z } from "zod/mini";
 
 import { BILLING_SERVER_CONFIG } from "@/app/billing/billingServerConfig";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { isPolarOrderOfCustomer, type PolarCustomerProof } from "@/app/billing/polarCheckoutReceipt";
 import { PolarRequestError, readPolarConfig, type PolarClient, type PolarOrder } from "@/app/billing/polarClient";
 import { isCloudPlansCatalog } from "@/app/plans/plansConfig";
 import type { PolarVoicePackOrder } from "./voicePackLedger";
@@ -61,26 +62,30 @@ export async function readPolarVoicePackOrders(
     orders: readonly PolarOrder[],
     env: NodeJS.ProcessEnv,
     knownOrderIds: readonly string[],
-    accountId: string,
+    customer: PolarCustomerProof,
     checkoutOrderId?: string,
 ): Promise<readonly PolarVoicePackOrder[]> {
+    const accountId = customer.externalCustomerId;
     const config = readVoicePacksConfig(env);
     // A typo disables new grants while old credits still receive refunds and chargebacks.
     const packs = new Map((config.ok ? config.config?.packs ?? [] : []).map(pack => [pack.polarProductId, pack]));
     const known = new Set(knownOrderIds);
     const relevant = orders.filter(order => order.metadata?.reference_id === accountId
-        && order.customer?.external_id === accountId
+        && isPolarOrderOfCustomer(customer, order)
         && (packs.has(order.product_id ?? "") || known.has(order.id)));
     if (relevant.length === 0) return [];
     if (!polar.listDisputesForOrders) throw new PolarRequestError("Polar dispute reader is unavailable", null);
     const newPaidPackOrders = relevant.filter(order => packs.has(order.product_id ?? '')
         && isPaidPackOrder(order) && !known.has(order.id));
-    if (newPaidPackOrders.length > 0 && !polar.listOrderPaidEventsForRef) {
+    if (newPaidPackOrders.length > 0 && !polar.listOrderPaidEvents) {
         throw new PolarRequestError('Polar paid-order event reader is unavailable', null);
     }
+    // Polar files order.paid under the paying customer. Query those customers; the external ID only when none is known.
+    const payers = newPaidPackOrders.flatMap(order => order.customer_id ? [order.customer_id] : []);
     const [disputes, paidEvents] = await Promise.all([
         polar.listDisputesForOrders(relevant.map(order => order.id)),
-        newPaidPackOrders.length > 0 ? polar.listOrderPaidEventsForRef!(accountId) : [],
+        newPaidPackOrders.length > 0 ? polar.listOrderPaidEvents!(payers.length === newPaidPackOrders.length
+            ? { customerIds: [...new Set(payers)] } : { externalCustomerId: accountId }) : [],
     ]);
     const paidAtByOrder = new Map<string, Date>();
     for (const event of paidEvents) {

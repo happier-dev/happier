@@ -8,6 +8,7 @@ import { log } from '@/utils/logging/log';
 
 import { selectPolarAccountPlanSubscription } from './accountPlanSubscription';
 import { deriveRevenueCatFacts } from './billingFacts';
+import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarSubscription } from './polarClient';
 import { isMonthlySubscription } from './polarProductFacts';
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber } from './revenueCatClient';
@@ -43,12 +44,12 @@ function isRecognizedMonthlyInvoice(order: PolarOrder): boolean {
     return Boolean(order.subscription_id) && order.currency?.toLowerCase() === 'usd';
 }
 
-function monthlyOrders(orders: readonly PolarOrder[], accountId: string, config: PlansConfigV1) {
+function monthlyOrders(orders: readonly PolarOrder[], customer: PolarCustomerProof, config: PlansConfigV1) {
     const prices = new Map(config.plans.flatMap(({ prices }) => prices
         .filter(price => price.interval === 'month' && price.currency.toLowerCase() === 'usd' && price.polarProductId)
         .map(price => [price.polarProductId, price.amountMinor] as const)));
     return orders.flatMap(order => {
-        if (order.customer?.external_id !== accountId || !isRecognizedMonthlyInvoice(order)) return [];
+        if (!isPolarOrderOfCustomer(customer, order) || !isRecognizedMonthlyInvoice(order)) return [];
         const amount = prices.get(order.product_id ?? undefined);
         const at = Date.parse(order.created_at);
         return amount && Number.isFinite(at) ? [{ order, amount, at }] : [];
@@ -60,6 +61,7 @@ export async function earnCustomerReferralRewardInTx(tx: Tx, input: Readonly<{
     accountId: string;
     orders: readonly PolarOrder[];
     config: PlansConfigV1;
+    customer?: PolarCustomerProof;
 }>): Promise<ReferralCreditRecipient | undefined> {
     const { accountId, orders, config } = input;
     const attribution = await tx.accountReferralAttribution.findUnique({
@@ -70,7 +72,7 @@ export async function earnCustomerReferralRewardInTx(tx: Tx, input: Readonly<{
     });
     if (!attribution?.polarDiscounts.length) return;
     const discountsById = new Map(attribution.polarDiscounts.map(row => [row.discountId, row]));
-    const invoices = monthlyOrders(orders, accountId, config);
+    const invoices = monthlyOrders(orders, input.customer ?? provePolarCustomer(accountId), config);
     const candidates: Array<Readonly<{ initial: ReferralInvoice; discountId: string; settledOrderId: string | null }>> = [];
     for (const initial of invoices) {
         const { order } = initial;
@@ -372,10 +374,10 @@ async function recordVerifiedReferralMilestoneInternalInTx(
 
 /** The paid provider invoice is the receipt. Preparing or attaching a coupon leaves the credit available. */
 export async function settlePolarCustomerReferralCreditsInTx(
-    tx: Tx, accountId: string, orders: readonly PolarOrder[], now: Date,
+    tx: Tx, accountId: string, orders: readonly PolarOrder[], now: Date, customer = provePolarCustomer(accountId),
 ): Promise<void> {
     const ids = [...new Set(orders.flatMap(order => {
-        if (order.customer?.external_id !== accountId || !order.discount_id || order.status !== 'paid' || order.paid === false) return [];
+        if (!isPolarOrderOfCustomer(customer, order) || !order.discount_id || order.status !== 'paid' || order.paid === false) return [];
         if (order.billing_reason !== 'subscription_create' && order.billing_reason !== 'subscription_cycle') return [];
         return [order.discount_id];
     }))];

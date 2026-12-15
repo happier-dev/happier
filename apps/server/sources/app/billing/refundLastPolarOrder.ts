@@ -2,6 +2,7 @@ import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { log } from "@/utils/logging/log";
 
+import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from "./polarCheckoutReceipt";
 import { isPolarSettledOrderStatus, PolarRequestError, type PolarOrder, type PolarRefundClient } from "./polarClient";
 
 export type PolarLastOrderRefundResult =
@@ -10,24 +11,30 @@ export type PolarLastOrderRefundResult =
     | Readonly<{ status: "refused"; reason: "provider_rejected"; providerStatus: number }>
     | Readonly<{ status: "outcome_unknown"; orderId: string }>;
 
-function belongsToSubscription(order: PolarOrder, accountId: string, subscriptionId: string): boolean {
-    return order.metadata?.reference_id === accountId && order.customer?.external_id === accountId
+function belongsToSubscription(order: PolarOrder, customer: PolarCustomerProof, subscriptionId: string): boolean {
+    return order.metadata?.reference_id === customer.externalCustomerId && isPolarOrderOfCustomer(customer, order)
         && order.metadata.team_id == null && order.subscription_id === subscriptionId;
 }
 
-/** A refund is a single outward financial write. The per-order key prevents a repeated POST after an uncertain result. */
-export async function refundLastVerifiedPolarOrder({ accountId, subscriptionId, polar }: Readonly<{
+/**
+ * A refund is a single outward financial write. The per-order key prevents a repeated POST after an uncertain result.
+ * `subscriptionCustomerId` is the Polar customer of the Account's own subscription, which proves a reused customer.
+ */
+export async function refundLastVerifiedPolarOrder({ accountId, subscriptionId, subscriptionCustomerId, polar }: Readonly<{
     accountId: string;
     subscriptionId: string;
+    subscriptionCustomerId: string | null;
     polar: PolarRefundClient;
 }>): Promise<PolarLastOrderRefundResult> {
+    let customer: PolarCustomerProof;
     let order: PolarOrder;
     let providerOrder: PolarOrder;
     let refunds: Awaited<ReturnType<PolarRefundClient["listRefundsForOrder"]>>;
     try {
         const orders = await polar.listOrdersForRef(accountId, subscriptionId);
+        customer = provePolarCustomer(accountId, { subscriptions: [{ customer_id: subscriptionCustomerId }], orders });
         const newest = orders
-            .filter(candidate => belongsToSubscription(candidate, accountId, subscriptionId)
+            .filter(candidate => belongsToSubscription(candidate, customer, subscriptionId)
                 && isPolarSettledOrderStatus(candidate.status)
                 && (candidate.net_amount ?? 0) > 0)
             .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id.localeCompare(a.id))[0];
@@ -50,7 +57,7 @@ export async function refundLastVerifiedPolarOrder({ accountId, subscriptionId, 
         return refundPreflightRefusal(error);
     }
     const currency = order.currency?.toLowerCase();
-    if (providerOrder.id !== order.id || !belongsToSubscription(providerOrder, accountId, subscriptionId)
+    if (providerOrder.id !== order.id || !belongsToSubscription(providerOrder, customer, subscriptionId)
         || !Number.isFinite(Date.parse(order.created_at)) || order.net_amount === undefined
         || providerOrder.net_amount !== order.net_amount || !currency || providerOrder.currency?.toLowerCase() !== currency) {
         return { status: "refused", reason: "provider_mismatch" };

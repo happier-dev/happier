@@ -9,6 +9,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { startBillingReconciliationWorker } from './billingReconciliationWorker';
 import { createPolarClient } from './polarClient';
 import { reconcileBillingForRef } from './reconcileBilling';
+import { deliverYearlyPlusRenewalNotice } from './yearlyPlusRenewal';
 
 const dayMs = 86_400_000;
 const yearlyProduct = '11111111-1111-4111-8111-111111111101';
@@ -108,4 +109,34 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
     } finally {
         vi.useRealTimers();
     }
+});
+
+it("notifies the payer of a reused Polar customer whose external ID names an earlier Account", async () => {
+    const [account, previous] = await Promise.all([1, 2].map(() =>
+        db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })));
+    const subscription = {
+        id: `subscription-${randomUUID()}`, status: 'active', product_id: yearlyProduct, recurring_interval: 'year',
+        recurring_interval_count: 1, current_period_end: new Date(Date.now() + 20 * dayMs).toISOString(),
+        cancel_at_period_end: false, product: { metadata: { happier_kind: 'plus', happier_interval: 'year' } },
+        customer_id: 'reused-customer', customer: { external_id: previous.id, email: 'payer@example.test' },
+        metadata: { reference_id: account.id }, amount: 6900, currency: 'usd',
+    };
+    const polar = createPolarClient({ accessToken: 'sandbox-fixture', webhookSecret: null, baseUrl: 'https://sandbox-api.polar.sh' },
+        async input => {
+            const url = new URL(String(input));
+            const items = url.pathname === '/v1/subscriptions/' && url.searchParams.get('metadata[reference_id]') === account.id
+                ? [subscription] : [];
+            return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        });
+    const mails: AuthEmailSmtpEnvelope[] = [];
+    const mailDelivery = createSmtpAuthEmailDelivery({
+        config: { host: 'smtp.example.test', port: 587, secure: false, username: null, password: null,
+            fromAddress: 'sender@example.test', fromName: 'Happier' },
+        transport: { send: async mail => { mails.push(mail); } },
+    });
+    await reconcileBillingForRef(account.id, { env, polar, onVerifiedYearlyRenewalReadback: (accountId, subscriptions, config) =>
+        deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, env, mailDelivery }) });
+    expect(mails.map(mail => mail.to)).toEqual(['payer@example.test']);
+    await expect(db.simpleCache.findUnique({ where: { key: `billing.yearly-plus-notice.v1:${account.id}` } }))
+        .resolves.toMatchObject({ value: String(Date.parse(subscription.current_period_end)) });
 });

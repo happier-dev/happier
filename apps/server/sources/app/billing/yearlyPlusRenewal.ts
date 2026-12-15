@@ -49,13 +49,11 @@ export async function deliverYearlyPlusRenewalNotice(input: Readonly<{
     const receipt = await db.simpleCache.findUnique({ where: { key }, select: { value: true } });
     if (receipt?.value === value) return;
 
+    // The subscription is listed by this Account's server-written metadata, so its Polar customer is the payer
+    // even when Polar reused a customer that still carries another Account's external ID.
     const { amount, currency, customer } = subscription;
     if (amount == null || !Number.isSafeInteger(amount) || amount < 0 || !currency || !/^[a-z]{3}$/i.test(currency)) {
         log({ module: 'billing', level: 'warn', reason: 'price_unavailable' }, 'Yearly Plus renewal notice pending');
-        return;
-    }
-    if (customer?.external_id && customer.external_id !== accountId) {
-        log({ module: 'billing', level: 'warn', reason: 'customer_mismatch' }, 'Yearly Plus renewal notice pending');
         return;
     }
     const to = normalizeVerifiedEmail(customer?.email ?? '') ?? await inReadSnapshot(

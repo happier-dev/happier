@@ -21,7 +21,7 @@ import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
-import { findAccountPolarCheckoutOrder, type PaidPolarCheckout } from "./polarCheckoutReceipt";
+import { findAccountPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, resolvePolarBillingProductKind } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
@@ -400,9 +400,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const plans = table.config?.plans ?? [];
         const polar = deriveBillingFacts({ subscriptions, orders, plans });
         const revenueCat = deriveRevenueCatFacts(subscriber, plans, now);
-        const checkoutOrder = deps.paidCheckout && id === refs[0] ? findAccountPolarCheckoutOrder(deps.paidCheckout, id, orders) : undefined;
+        const paidCheckout = deps.paidCheckout && id === refs[0] ? deps.paidCheckout : null;
+        const checkoutOrder = paidCheckout ? findAccountPolarCheckoutOrder(paidCheckout, id, orders) : undefined;
+        const knownOrderIds = knownPackOrders.get(id) ?? [];
+        const customer = provePolarCustomer(id, { checkout: paidCheckout, subscriptions, orders, creditedOrderIds: knownOrderIds });
         const voicePackOrders = isAccountIdForStorageKey(id) && deps.polar
-            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownPackOrders.get(id) ?? [], id, checkoutOrder?.id) : [];
+            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownOrderIds, customer, checkoutOrder?.id) : [];
         const addOns = addOnConfig && deps.polar ? {
             managedServers: readPolarAddOnSubscription(subscriptions, addOnConfig.managedServers.polarProductId),
             serverMonitors: readPolarAddOnSubscription(subscriptions, addOnConfig.serverMonitors.polarProductId),
@@ -414,7 +417,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
         const subscriberTerms = [...polar.subscriberTerms, ...revenueCat.subscriberTerms];
         return { id, revenueCat, subscriberTerms, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
-            addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder };
+            addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer };
     };
     const [first, ...rest] = refs;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
@@ -481,7 +484,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let checkoutReceipt: BillingCheckoutReceiptV1 | undefined;
             let verifiedPolarSubscriptions: readonly PolarSubscription[] | undefined;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, providerPlans, subscriberTerms, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder } of freshEntries) {
+            for (const { id, facts, providerPlans, subscriberTerms, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -500,10 +503,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                         voiceBillingBlocked: false });
                 }
                 await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberTerms);
-                await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env, checkoutOrder?.id);
+                await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env, customer);
                 if (table.config) {
-                    await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now);
-                    const referrer = await earnCustomerReferralRewardInTx(tx, { accountId: account.id, orders, config: table.config });
+                    await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now, customer);
+                    const referrer = await earnCustomerReferralRewardInTx(tx, { accountId: account.id, orders, config: table.config, customer });
                     if (referrer?.source === 'polar' && !referralCreditReferrers.has(referrer.id)) referralCreditReferrers.set(referrer.id, null);
                     if (referrer?.source === 'play' && !playCreditReferrers.has(referrer.id)) playCreditReferrers.set(referrer.id, null);
                     if (subscriptions.length) referralCreditReferrers.set(account.id, subscriptions);

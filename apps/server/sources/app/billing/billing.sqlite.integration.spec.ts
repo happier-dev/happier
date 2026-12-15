@@ -21,6 +21,7 @@ import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceSer
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { inTx } from "@/storage/inTx";
 import { eraseAccountSupporterProfileInTx } from "@/app/supporter/supporterPerks";
+import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 
@@ -394,6 +395,99 @@ describe("Polar billing end to end on a real database", () => {
             expect((await check(other.id)).json()).toEqual({ ok: true, checkoutReceipt: { status: "refused", reason: "checkout_unavailable" } });
             status = "expired";
             expect((await check()).json()).toEqual({ ok: true, checkoutReceipt: { status: "refused", reason: "checkout_failed" } });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("grants, records and refunds a reused Polar customer's purchases and leaves an unproven customer's order unattributed", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const previous = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fake = createFakePolar();
+        // Polar reused the earlier Account's customer by email; its external ID still names that Account.
+        const reused = { customer_id: "cus_reused", customer: { external_id: previous.id } };
+        const plus = subscription(account.id, PLUS.id, reused);
+        fake.state.subscriptions.push(plus);
+        const checkoutId = randomUUID();
+        const productId = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_FEATURE_VOICE__ENABLED: "true",
+            VOICE_BRIDGE_WS_URL: "wss://voice.example.test/v1/realtime",
+            VOICE_BRIDGE_SIGNING_SECRET: "test-signing-secret",
+            VOICE_BRIDGE_INTERNAL_SECRET: "test-internal-secret",
+            HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
+                { minutes: 200, polarProductId: productId, amountMinor: 1200, currency: "usd" },
+            ] }),
+        };
+        const paidAt = new Map<string, string>();
+        const app = await buildApp(env, async (input, init) => {
+            const url = new URL(String(input));
+            const { pathname } = url;
+            if (pathname === "/v1/checkouts/" && init?.method === "POST") {
+                return Response.json({ id: checkoutId, url: "https://buy.polar.sh/session" });
+            }
+            if (pathname === `/v1/checkouts/${checkoutId}`) {
+                return Response.json({ status: "succeeded", product_id: productId, external_customer_id: account.id, customer_id: "cus_reused" });
+            }
+            if (pathname === "/v1/events/" || pathname === "/v1/disputes/") {
+                // Polar files order.paid under the order's customer, whose external ID is the stale one.
+                const items = pathname === "/v1/disputes/" ? [] : fake.state.orders.filter(item => paidAt.has(String(item.id))
+                    && (url.searchParams.getAll("customer_id").includes(String(item.customer_id))
+                        || url.searchParams.get("external_customer_id") === (item.customer as { external_id?: string } | undefined)?.external_id))
+                    .map(item => ({ name: "order.paid", source: "system", timestamp: paidAt.get(String(item.id)), metadata: { order_id: item.id } }));
+                return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+            }
+            const exact = fake.state.orders.find(item => pathname === `/v1/orders/${item.id}`);
+            if (exact) return Response.json(exact);
+            return fake.fetchImpl(input, init);
+        });
+        const refresh = (payload: object = {}) => app.inject({ method: "POST", url: "/v1/billing/refresh",
+            headers: { "x-test-user-id": account.id }, payload });
+        const deliver = (type: string, data: object) => {
+            const body = JSON.stringify({ type, data });
+            return app.inject({ method: "POST", url: "/v1/billing/polar", payload: body, headers: signedWebhookHeaders(body) });
+        };
+        const ledger = (id: string) => db.billingRevenueEntry.findUnique({ where: { id }, select: { accountId: true } });
+        const balance = async () => (await inTx(tx => readVoicePackBalanceInTx(tx, account.id))).balance;
+        try {
+            expect((await refresh()).statusCode).toBe(200);
+            const opened = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers: { "x-test-user-id": account.id },
+                payload: { product: "voice_pack:200", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(opened.statusCode, opened.body).toBe(200);
+            const pack = { ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId, checkout_id: checkoutId,
+                net_amount: 1200, currency: "usd", refunded_amount: 0, ...reused };
+            const stranger = { ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId,
+                net_amount: 1200, currency: "usd", customer_id: "cus_stranger", customer: { external_id: previous.id } };
+            fake.state.orders.push(pack, stranger);
+            const packPaidAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+            paidAt.set(String(pack.id), packPaidAt);
+            paidAt.set(String(stranger.id), packPaidAt);
+
+            // Voice Packs: the signed checkout and the subscription prove the reused customer, and its paid time comes from Polar.
+            expect.soft((await refresh({ checkoutId })).json()).toEqual({ ok: true, checkoutReceipt: { status: "settled", purchasedMinutes: 200 } });
+            await expect.soft(db.voicePackCreditEntry.findMany({ where: { polarOrderId: String(pack.id) }, select: { accountId: true, seconds: true, createdAt: true } }))
+                .resolves.toEqual([{ accountId: account.id, seconds: 12_000, createdAt: new Date(packPaidAt) }]);
+
+            // Ledger: a webhook renewal on the reused customer's own subscription belongs to the Account.
+            const renewal = { ...order(account.id, PLUS.id, "paid"), paid: true, net_amount: 699, currency: "usd",
+                subscription_id: plus.id, billing_reason: "subscription_cycle", ...reused };
+            fake.state.orders.push(renewal);
+            expect((await deliver("order.paid", { id: renewal.id, metadata: renewal.metadata })).statusCode).toBe(200);
+            await expect.soft(ledger(`polar:order:${renewal.id}`)).resolves.toEqual({ accountId: account.id });
+
+            // Cross-person refusal: an unproven customer naming another Account earns nothing and is attributed to no one.
+            expect(await db.voicePackCreditEntry.count({ where: { polarOrderId: String(stranger.id) } })).toBe(0);
+            expect(await ledger(`polar:order:${stranger.id}`)).toBeNull();
+            expect(await db.billingRevenueEntry.count({ where: { accountId: previous.id } })).toBe(0);
+
+            // Refund webhook: the reused customer's refund reaches the Account's ledger and Voice Pack balance.
+            Object.assign(pack, { status: "refunded", refunded_amount: 1200 });
+            const refund = { id: randomUUID(), order_id: pack.id, status: "succeeded", amount: 1200, currency: "usd",
+                created_at: new Date().toISOString() };
+            expect((await deliver("refund.created", refund)).statusCode).toBe(200);
+            await expect.soft(ledger(`polar:refund:${refund.id}`)).resolves.toEqual({ accountId: account.id });
+            expect.soft(await balance()).toBe(0);
         } finally {
             await app.close();
         }
@@ -1124,6 +1218,36 @@ describe("Polar billing end to end on a real database", () => {
         expect(plan.offers?.portalUrl).toBe(PUBLIC_PORTAL_URL);
         expect(polar.state.calls).toBe(providerCalls);
         await app.close();
+    });
+
+    it("revokes a detached Supporter purchase from its refund webhook, like its order webhook granted it", async () => {
+        const previous = await db.account.create({ data: { encryptionMode: "plain" } });
+        const polar = createFakePolar();
+        const code = "abcdefabcdefabcdefabcdefabcdef03";
+        const purchase = { ...order(code, "supporter", "paid"), paid: true, net_amount: 1000, currency: "usd", refunded_amount: 0,
+            customer: { external_id: previous.id } };
+        polar.state.orders.push(purchase);
+        const app = await buildApp(CLOUD_ENV, async (input, init) =>
+            new URL(String(input)).pathname === `/v1/orders/${purchase.id}` ? Response.json(purchase) : polar.fetchImpl(input, init));
+        const deliver = (type: string, data: object) => {
+            const body = JSON.stringify({ type, data });
+            return app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(body), payload: body });
+        };
+        const lookup = async () => (await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } })).json();
+        try {
+            expect((await deliver("order.paid", { metadata: purchase.metadata })).statusCode).toBe(200);
+            expect(await lookup()).toMatchObject({ kind: "supporter_once", revokedAt: null });
+            Object.assign(purchase, { status: "refunded", refunded_amount: 1000 });
+            const refund = { id: randomUUID(), order_id: purchase.id, status: "succeeded", amount: 1000, currency: "usd",
+                created_at: new Date().toISOString() };
+            expect.soft((await deliver("refund.created", refund)).statusCode).toBe(200);
+            expect.soft((await lookup()).revokedAt).toEqual(expect.any(Number));
+            // A Supporter code is not an Account, and the stale external ID never becomes the payer.
+            await expect.soft(db.billingRevenueEntry.findUnique({ where: { id: `polar:refund:${refund.id}` }, select: { accountId: true, grossCents: true } }))
+                .resolves.toEqual({ accountId: null, grossCents: -1000 });
+        } finally {
+            await app.close();
+        }
     });
 
     it("a self-hosted server registers no billing route, calls out to nobody and stores its own supporter record", async () => {

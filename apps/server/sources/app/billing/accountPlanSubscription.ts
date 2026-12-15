@@ -158,15 +158,16 @@ export async function cancelPolarAccountPlanSubscription(
     timing: 'now' | 'period_end',
     env: NodeJS.ProcessEnv,
 ): Promise<PolarPlanRefusal
-    | Readonly<{ status: 'revoked'; subscriptionId: string }> | Readonly<{ status: 'scheduled'; subscriptionId: string }>> {
+    | Readonly<{ status: 'revoked' | 'scheduled'; subscriptionId: string; customerId: string | null }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
     if (found.status !== 'single') return found;
+    const { id: subscriptionId, customer_id: customerId = null } = found.subscription;
     if (timing === 'period_end') {
-        await polar.cancelSubscriptionAtPeriodEnd(found.subscription.id);
-        return { status: 'scheduled', subscriptionId: found.subscription.id };
+        await polar.cancelSubscriptionAtPeriodEnd(subscriptionId);
+        return { status: 'scheduled', subscriptionId, customerId };
     }
-    await polar.revokeSubscription(found.subscription.id);
-    return { status: 'revoked', subscriptionId: found.subscription.id };
+    await polar.revokeSubscription(subscriptionId);
+    return { status: 'revoked', subscriptionId, customerId };
 }
 
 /** Erasure retires every subscription purchased for this Account, including add-ons and Vault. */
