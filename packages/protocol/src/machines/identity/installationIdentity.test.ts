@@ -117,7 +117,7 @@ describe('machine installation identity protocol', () => {
         const sourceKeys = tweetnacl.sign.keyPair();
         const receiverKeys = tweetnacl.sign.keyPair();
         const originalActionEnvelope = { v: 1 as const, requestId: 'archive-root',
-            target: { kind: 'machine' as const, machineId: 'source' }, input: { sectionId: 'section' } };
+            target: { kind: 'machine' as const, machineId: 'source' }, input: { folderId: 'section' } };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
             accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
             serverIdentityId: 'home', machineId: 'source', custodianAccountId: 'account', installationId: 'source-installation',

@@ -98,7 +98,7 @@ vi.mock('@/storage/inTx', () => ({
 import { readManagedWakeTargetBindingsInTx } from './managed/managedWakeBinding';
 import { readAdmittedManagedWakeTargetsInTx } from './managed/managedWake';
 import { invalidateManagedWakeControllerInTx } from './managed/managedWakeAvailability';
-import { readMachinePresenceForAccountInTx, retainMachinePresenceTransitionInTx } from '@/app/presence/machinePresenceTransitions';
+import { readMachinePresenceForAccountInTx } from '@/app/presence/machinePresenceTransitions';
 import { migrateMachineAccountEncryptionInTx } from './migrateMachineAccountEncryptionInTx';
 import { registerMachineAdmissionRoutes } from '@/app/api/routes/machines/registerMachineAdmissionRoutes';
 
@@ -313,49 +313,9 @@ describe('server machine paths pass 3 cost contracts', () => {
         expect(mocks.markAccountsChanged).not.toHaveBeenCalled();
     });
 
-    it('batches machinePresenceTransitions account change writes and merges online/offline trigger reads', async () => {
-        const recipients = Array.from({ length: 25 }, (_, i) => `acct-${i}`);
-        mocks.readMachineAudienceAccountIdsForMachinesInTx.mockResolvedValue(new Map());
-
-        const txInitial = {
-            $queryRaw: vi.fn(async () => [{ presenceTransitions: null }]),
-            managedMachine: { findMany: vi.fn(async () => []) },
-        } as any;
-        await retainMachinePresenceTransitionInTx(txInitial, {
-            machineId: 'm-1',
-            active: true,
-            occurredAt: 1_700_000_000_000,
-            recipientAccountIds: recipients,
-        });
-        expect(mocks.markAccountsChanged).toHaveBeenCalledTimes(1);
-        expect(mocks.markAccountChanged).not.toHaveBeenCalled();
-
-        vi.clearAllMocks();
-        mocks.readCurrentServerIdentityId.mockResolvedValue('home-1');
-        mocks.readMachineAudienceAccountIdsForMachinesInTx.mockResolvedValue(new Map());
-        const txOffline = {
-            $queryRaw: vi.fn(async () => [{
-                presenceTransitions: JSON.stringify({ v: 1, revision: 1, offline: null, online: { revision: 1, occurredAt: 1_700_000_000_000 } }),
-            }]),
-            $executeRaw: vi.fn(async () => 1),
-            managedMachine: { findMany: vi.fn(async () => []) },
-            automationTrigger: {
-                findMany: vi.fn(async () => [
-                    { id: 't-1', automationId: 'a-1', revision: 1, sourceSelectorId: '11111111-1111-4111-8111-111111111111', automation: { accountId: 'acct-0' } },
-                    { id: 't-2', automationId: 'a-2', revision: 1, sourceSelectorId: '22222222-2222-4222-8222-222222222222', automation: { accountId: 'acct-1' } },
-                ]),
-            },
-        } as any;
-        await retainMachinePresenceTransitionInTx(txOffline, {
-            machineId: 'm-1',
-            active: false,
-            occurredAt: 1_700_000_005_000,
-            recipientAccountIds: recipients,
-        });
-        // 2 triggered accounts use point markAccountChanged with hints; remaining 23 batch into 1 markAccountsChanged.
-        expect(mocks.markAccountChanged).toHaveBeenCalledTimes(2);
-        expect(mocks.markAccountsChanged).toHaveBeenCalledTimes(1);
-
+    // Publication batching is exercised with real transactions and SQL telemetry in
+    // presenceAndSocialCost.sqlite.integration.spec.ts and machinePresenceTransitions.sqlite.integration.spec.ts.
+    it('reads online and offline presence triggers in one query', async () => {
         // readMachinePresenceForAccountInTx queries automationTrigger ONCE for both offline & online transitions.
         const triggerFindMany = vi.fn(async () => [
             { id: 't-off', automationId: 'a-1', revision: 1, sourceSelectorId: '11111111-1111-4111-8111-111111111111', eventLocalId: 'machine-offline', automation: { accountId: 'acct-0' } },

@@ -15,11 +15,28 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { eventRouter } from "@/app/events/eventRouter";
 
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { inTx } from "@/storage/inTx";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { computeMachineContentRootRequestIdV1, createMachineContentRootDirectAcknowledgementInputV1,
     signMachineContentRootRequestV1, type MachineContentRootUpgradeSlotV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
+
+async function readyContentRoot(accountId: string, machineId: string, installationId: string,
+    installation: tweetnacl.SignKeyPair, currentRecipient: Awaited<ReturnType<typeof createRotatedE2eeAccount>>['currentRecipient']) {
+    const homeId = await getOrCreateServerIdentityId();
+    const encode = (value: Uint8Array) => Buffer.from(value).toString('base64url');
+        const request = { v: 1 as const, homeId, accountId, machineId, installationId, signInId: null,
+            installationEd25519Pk: encode(installation.publicKey), xwingPk: encode(currentRecipient.publicKey) };
+        const acknowledgement = { v: 1 as const, requestId: computeMachineContentRootRequestIdV1(request),
+            accountXWingPk: encode(currentRecipient.publicKey), source: "local-recovery" as const };
+        const ready = { phase: "ready", request: { op: "request", request,
+            installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) }, acknowledgement,
+            installationSignature: encode(tweetnacl.sign.detached(createMachineContentRootDirectAcknowledgementInputV1(acknowledgement),
+                installation.secretKey)) } satisfies MachineContentRootUpgradeSlotV1;
+    return ready;
+}
 
 const writer = vi.hoisted(() => ({ active: false }));
 
@@ -32,24 +49,33 @@ describe("Machine content key transition (real route and SQLite)", () => {
     afterAll(async () => { if (harness) await harness.close(); });
 
     it("commits the complete basis once, identifies post-state on replay and leaves all content untouched on a stale envelope", async () => {
-        const binding = createSignedAccountContentBinding();
-        const account = await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } });
+        const { accountId, retiredContent, currentRecipient } = await createRotatedE2eeAccount();
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+        const installation = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        const target = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
+        if (!target) throw new Error('Expected the current owner recipient');
         const oldKey = randomBytes(32);
         const nextKey = randomBytes(32);
         const content = { host: "old-host", displayName: "User edit", finitePolicyV1: { accepting: false, runAtMost: 2 } };
         const daemonState = { status: "running", pid: 42 };
-        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes });
+        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: retiredContent.publicKey, randomBytes });
         const encode = (value: unknown, key: Uint8Array) => Buffer.from(encryptWithDataKey(value, key)).toString("base64");
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id, metadata: encode(content, oldKey), metadataVersion: 2,
+            id: randomUUID(), accountId: account.id, installationId, installationPublicKey: installation.publicKey, metadata: encode(content, oldKey), metadataVersion: 2,
             daemonState: encode(daemonState, oldKey), daemonStateVersion: 3, dataEncryptionKey: seal(oldKey),
         } });
+        await db.machine.update({ where: { id: machine.id }, data: {
+            contentRootUpgradeV1: await readyContentRoot(accountId, machine.id, installationId, installation, currentRecipient),
+        } });
+        const proposal = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: nextKey,
+            recipient: { kind: 'other', recipient: target.recipient }, randomBytes });
         const expected = { dataEncryptionKey: Buffer.from(machine.dataEncryptionKey!).toString("base64"), metadataVersion: 2, daemonStateVersion: 3 };
-        const next = { dataEncryptionKey: Buffer.from(seal(nextKey)).toString("base64"), metadata: encode(content, nextKey), daemonState: encode(daemonState, nextKey) };
+        const next = { dataEncryptionKey: proposal.encryptedDataKey, metadata: encode(content, nextKey), daemonState: encode(daemonState, nextKey) };
         // Observe the real producer at its socket transport boundary; owner/serialization logic stays real.
         const published = vi.spyOn(eventRouter, "emitUpdate");
         await withAuthenticatedTestApp(machinesRoutes, async (app) => {
-            const send = (body: unknown, userId = account.id) => app.inject({ method: "POST", url: `/v1/machines/${machine.id}/content-key/transition`, headers: { "x-test-user-id": userId }, payload: body });
+            const send = (body: unknown, userId = account.id) => app.inject({ method: "POST", url: `/v1/machines/${machine.id}/content-key/transition`, headers: { "x-test-user-id": userId }, payload: { ...body as Record<string, unknown>, recipientContentPublicKeyFingerprint: proposal.recipientContentPublicKeyFingerprint } });
             const foreign = await db.account.create({ data: { encryptionMode: "plain" } });
             expect((await send({ machineId: machine.id, expected, next }, foreign.id)).json()).toEqual({ kind: "refused", code: "forbidden" });
             const committed = await send({ machineId: machine.id, expected, next });
@@ -91,14 +117,7 @@ describe("Machine content key transition (real route and SQLite)", () => {
         const metadata = Buffer.from(encryptWithDataKey({ host: "machine" }, key)).toString("base64");
         const machine = await db.machine.create({ data: { id: machineId, accountId, metadata,
             dataEncryptionKey: Buffer.from(oldEnvelope), installationId, installationPublicKey: installation.publicKey } });
-        const request = { v: 1 as const, homeId, accountId, machineId, installationId, signInId: null,
-            installationEd25519Pk: encode(installation.publicKey), xwingPk: encode(currentRecipient.publicKey) };
-        const acknowledgement = { v: 1 as const, requestId: computeMachineContentRootRequestIdV1(request),
-            accountXWingPk: encode(currentRecipient.publicKey), source: "local-recovery" as const };
-        const ready = { phase: "ready", request: { op: "request", request,
-            installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) }, acknowledgement,
-            installationSignature: encode(tweetnacl.sign.detached(createMachineContentRootDirectAcknowledgementInputV1(acknowledgement),
-                installation.secretKey)) } satisfies MachineContentRootUpgradeSlotV1;
+        const ready = await readyContentRoot(accountId, machineId, installationId, installation, currentRecipient);
         const path = `/v1/machines/${machineId}/content-key/transition`;
         const headers = { "x-test-user-id": accountId };
         await withAuthenticatedTestApp(machinesRoutes, async app => {
@@ -281,24 +300,37 @@ describe("Machine content key transition (real route and SQLite)", () => {
     });
 
     it("advances the null-state basis and refuses malformed material without any content write", async () => {
-        const binding = createSignedAccountContentBinding();
-        const account = await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } });
+        const { accountId, currentRecipient } = await createRotatedE2eeAccount();
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+        const installation = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        const target = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
+        if (!target) throw new Error('Expected the current owner recipient');
         const key = randomBytes(32);
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id,
+            id: randomUUID(), accountId: account.id, installationId, installationPublicKey: installation.publicKey,
             metadata: Buffer.from(encryptWithDataKey({ host: "host" }, key)).toString("base64"),
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null,
         } });
+        await db.machine.update({ where: { id: machine.id }, data: {
+            contentRootUpgradeV1: await readyContentRoot(accountId, machine.id, installationId, installation, currentRecipient),
+        } });
+        const proposal = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: key,
+            recipient: { kind: 'other', recipient: target.recipient }, randomBytes });
         const expected = { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 };
-        const next = { dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes })).toString("base64"), metadata: machine.metadata, daemonState: null };
+        const next = { dataEncryptionKey: proposal.encryptedDataKey, metadata: machine.metadata, daemonState: null };
         const malformedEnvelope = Buffer.from(next.dataEncryptionKey, "base64");
         malformedEnvelope[0] = 255;
+        const beforeMalformed = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
         await withAuthenticatedTestApp(machinesRoutes, async (app) => {
-            const send = (value: typeof next, dataEncryptionKey: string | null = null) => app.inject({ method: "POST", url: `/v1/machines/${machine.id}/content-key/transition`, headers: { "x-test-user-id": account.id }, payload: { machineId: machine.id, expected: { ...expected, dataEncryptionKey }, next: value } });
-            expect((await send({ ...next, dataEncryptionKey: malformedEnvelope.toString("base64") })).json()).toEqual({ kind: "refused", code: "encryption_material_unavailable" });
-            expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toEqual(machine);
+            const send = (value: typeof next, dataEncryptionKey: string | null = null) => app.inject({ method: "POST", url: `/v1/machines/${machine.id}/content-key/transition`, headers: { "x-test-user-id": account.id }, payload: { recipientContentPublicKeyFingerprint: proposal.recipientContentPublicKeyFingerprint, machineId: machine.id, expected: { ...expected, dataEncryptionKey }, next: value } });
+            const malformed = await send({ ...next, dataEncryptionKey: malformedEnvelope.toString('base64') });
+            expect([malformed.statusCode, malformed.json()]).toEqual([400, { error: 'invalid-params' }]);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toEqual(beforeMalformed);
             await db.machine.update({ where: { id: machine.id }, data: { dataEncryptionKey: malformedEnvelope } });
-            expect((await send(next, malformedEnvelope.toString("base64"))).json()).toEqual({ kind: "refused", code: "encryption_material_unavailable" });
+            const malformedBasis = await send(next, malformedEnvelope.toString('base64'));
+            expect([malformedBasis.statusCode, malformedBasis.json()]).toEqual([200,
+                { kind: 'refused', code: 'encryption_material_unavailable' }]);
             expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).metadataVersion).toBe(0);
             await db.machine.update({ where: { id: machine.id }, data: { dataEncryptionKey: null } });
             expect((await send(next)).json()).toMatchObject({ kind: "committed", machine: { daemonState: null, metadataVersion: 1, daemonStateVersion: 1,

@@ -1,3 +1,4 @@
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { readFile } from "node:fs/promises";
@@ -382,7 +383,7 @@ describe("managed acquisition durable authority", () => {
             launch: { provider: { pluginId: 'fixture.workflow', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             allocation: 'may-exist', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
         const app = fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         let actorAccountId = owner.id;
         app.decorate('authenticate', async (request: FastifyRequest) => {
             Object.assign(request, createAuthenticatedRouteRequest({ userId: actorAccountId, authTokenLegacy: false }),
@@ -393,7 +394,7 @@ describe("managed acquisition durable authority", () => {
         const read = (requestId: string) => app.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.get'),
             payload: { homeId, creationRequestId: requestId } });
         const found = await read(creationRequestId);
-        expect(found.statusCode).toBe(200);
+        expect(found.statusCode, found.body).toBe(200);
         expect(found.json()).toMatchObject({ id: row.id, controller: { machineId: controller.id }, retainedWorkflowRoot });
         actorAccountId = custodian.id;
         const custodyRead = await read(creationRequestId);
@@ -1814,7 +1815,8 @@ describe("managed acquisition durable authority", () => {
         const native = createLumeNativeClient({ baseUrl: 'http://localhost:7777', command: {
             executable: { kind: 'managedDependency', id: { pluginId: 'happier.machine.lume', localId: 'lume-cli' } },
             exec: { run: async request => {
-                expect(request.args).toEqual(['delete', '--force', '--storage', value.storage, '--', value.vmName]);
+                expect(request.args).toEqual(['delete', '--storage', value.storage, '--', value.vmName]);
+                expect(new TextDecoder().decode(request.stdin)).toBe('y\n');
                 nativeRequests.push('CLI delete'); expect(exists).toBe(true); exists = false;
                 return lumeProcessResult(0);
             } } }, fetch: async (input, init) => {
@@ -2376,8 +2378,41 @@ describe("managed acquisition durable authority", () => {
             { requesterAccountId: other.id, committedSessionId: legacySession.id }))).toBe(true);
     });
 
+    it('retains the admitted finite-only capability when the current provisioner becomes non-finite', async () => {
+        const { homeId, account, controller, manifest, declaration, input, request } = await createManagedComputeFixture('finite-authority');
+        const finiteManifest = PluginManifestV2Schema.parse({ ...manifest, contributes: { ...manifest.contributes,
+            machineProvisioners: manifest.contributes.machineProvisioners!.map(provider => ({ ...provider,
+                retention: { ...provider.retention, finiteOnly: true } })) } });
+        const finiteDeclaration = createReleaseLessDeclarationV1(finiteManifest);
+        const publishDeclaration = async (value: typeof declaration) => {
+            await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: account.id, pluginId: manifest.id } },
+                data: { releaseLessDeclaration: value } });
+            await db.pluginMachineMaterialization.updateMany({ where: { accountId: account.id, pluginId: manifest.id },
+                data: { archiveDigestSha256: value.manifestDigestSha256 } });
+        };
+        await publishDeclaration(finiteDeclaration);
+        const retention = { kind: 'unused' as const, afterMs: 17, effect: 'stop' as const };
+        const created = await admitManagedAcquire({ ...request, input: { ...request.input,
+            input: { ...input, selection: { ...input.selection, retention } } } });
+        const correlation = { homeId, controller, managedId: created.machine.id,
+            requestId: request.input.requestId, expectedIntentRevision: 0 };
+        await submitManagedAcquire(correlation);
+        await reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource: {
+            contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { id: 'native-finite' },
+        } } });
+        await publishDeclaration(declaration);
+        await expect(admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id,
+            input: { action: 'machines.managed.retention.update', requestId: 'invalid-finite-keep', input: {
+                homeId, managedId: created.machine.id, expectedIntentRevision: 0,
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } } })).rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } })).toMatchObject({
+            intentRevision: 0, retention, wakeOnAcceptedMessage: false,
+        });
+    });
+
     it("creates one durable reviewed allocation through the real current provisioner declaration", async () => {
-        const { homeId, account, controller, controllerKeys, manifest, declaration, input, request, launch, native } = await createManagedComputeFixture('first');
+        const { homeId, account, controller, controllerKeys, manifest, declaration, input, request, launch, native } = await createManagedComputeFixture('first', { location: 'cloud', stoppedBilling: 'billed' });
         const created = await admitManagedAcquire(request);
         expect(created).toMatchObject({ replayed: false, machine: { allocation: "unsubmitted", custodianAccountId: account.id } });
         expect(await admitManagedAcquire(request)).toMatchObject({ replayed: true, machine: { id: created.machine.id } });
@@ -2412,20 +2447,6 @@ describe("managed acquisition durable authority", () => {
             retention: { kind: 'unused' as const, afterMs: 17, effect: 'delete' as const }, wakeOnAcceptedMessage: true,
         } };
         await expect(admitManagedControl({ ...control, input: policyEdit })).rejects.toMatchObject({ code: 'provider_unavailable' });
-        const finiteManifest = PluginManifestV2Schema.parse({ ...manifest, contributes: { ...manifest.contributes,
-            machineProvisioners: manifest.contributes.machineProvisioners!.map(provider => ({ ...provider,
-                retention: { ...provider.retention, finiteOnly: true } })) } });
-        const finiteDeclaration = createReleaseLessDeclarationV1(finiteManifest);
-        await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: account.id, pluginId: manifest.id } }, data: { releaseLessDeclaration: finiteDeclaration } });
-        await db.pluginMachineMaterialization.updateMany({ where: { accountId: account.id, pluginId: manifest.id }, data: { archiveDigestSha256: finiteDeclaration.manifestDigestSha256 } });
-        await expect(admitManagedControl({ ...control, input: { ...policyEdit, requestId: 'invalid-finite-keep', input: {
-            ...policyEdit.input, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-        } } })).rejects.toMatchObject({ code: 'provider_unavailable' });
-        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } })).toMatchObject({
-            intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-        });
-        await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: account.id, pluginId: manifest.id } }, data: { releaseLessDeclaration: declaration } });
-        await db.pluginMachineMaterialization.updateMany({ where: { accountId: account.id, pluginId: manifest.id }, data: { archiveDigestSha256: declaration.manifestDigestSha256 } });
         const stopped = await admitManagedControl({ ...control, input: { action: 'machines.managed.power.set', requestId: 'stop-request', input: { homeId, managedId: created.machine.id, when: 'after-idle', intent: 'stop', afterMs: 17.5 } } });
         expect(stopped.machine).toMatchObject({ id: created.machine.id, intentRevision: 1, desired: 'stop', desiredWhen: 'after-idle', desiredAfterMs: 17.5, resource });
         expect(stopped.machine.observation?.power).not.toBe('stopped');
@@ -2441,7 +2462,17 @@ describe("managed acquisition durable authority", () => {
         const edited = await admitManagedControl({ ...control, input: { action: 'machines.managed.retention.update', requestId: 'policy-request', input: { homeId, managedId: created.machine.id, expectedIntentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } });
         expect(edited.machine).toMatchObject({ intentRevision: 2, retention: { kind: 'until-delete' }, resource });
         expect(await reportManagedIntent({ ...stoppedCorrelation, result: { kind: 'unknown' } })).toMatchObject({ machine: { intentRevision: 2, retention: { kind: 'until-delete' }, resource } });
-        await expect(admitManagedControl({ ...control, input: { action: 'machines.managed.controller.update', requestId: 'local-move', input: { homeId, managedId: created.machine.id, expectedIntentRevision: 2, controller, reviewedPendingEffects: true } } })).rejects.toMatchObject({ code: 'controller_unavailable' });
+        const local = await createManagedComputeFixture('local-first');
+        const localCreated = await admitManagedAcquire(local.request);
+        const localCorrelation = { homeId, managedId: localCreated.machine.id, controller: local.controller,
+            expectedIntentRevision: 0, requestId: local.request.input.requestId };
+        await submitManagedAcquire(localCorrelation);
+        await reportManagedAcquire({ ...localCorrelation, result: { kind: 'bound',
+            resource: { ...resource, value: { id: 'native-local-first' } } } });
+        await expect(admitManagedControl({ actorAccountId: local.account.id, custodianAccountId: local.account.id,
+            input: { action: 'machines.managed.controller.update', requestId: 'local-move', input: { homeId,
+                managedId: localCreated.machine.id, expectedIntentRevision: 0, controller: local.controller,
+                reviewedPendingEffects: true } } })).rejects.toMatchObject({ code: 'controller_unavailable' });
         const cloud = PluginManifestV2Schema.parse({ ...manifest, contributes: { ...manifest.contributes,
             machineProvisioners: manifest.contributes.machineProvisioners!.map(provider => ({ ...provider, billing: { location: 'cloud', stoppedBilling: 'billed' } })) } });
         const cloudDeclaration = createReleaseLessDeclarationV1(cloud);

@@ -239,8 +239,6 @@ const lazyUnwrappingValidatorCompiler: typeof validatorCompiler = route => {
                     const fast = fastValidate(data);
                     if (fast !== null) return fast;
                 }
-                const result = core.safeParse(concrete, data);
-                if (!result.error) return { value: result.data };
                 return (errorFallback ??= validatorCompiler(route))(data);
             };
         }
@@ -267,8 +265,6 @@ const lazyUnwrappingValidatorCompiler: typeof validatorCompiler = route => {
             const fast = fastValidate(data);
             if (fast !== null) return fast;
         }
-        const result = core.safeParse(concreteSchema, data);
-        if (!result.error) return { value: result.data };
         return (fallbackValidate ??= validatorCompiler({ ...route, schema: concreteSchema }))(data);
     };
 };

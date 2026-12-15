@@ -36,6 +36,9 @@ import { createAdmittedPluginRuntimeFixture } from '../../../../cli/src/plugins/
 import { pluginReloadController } from '../../../../cli/src/plugins/runtime/reload/singleton';
 import { authorizeResolvedProjectExecLaunchForHost, createProjectNativeToolchainIoForHost } from '../../../../cli/src/plugins/runtime/invocation/services/exec';
 import { ApiMachineClient } from '../../../../cli/src/api/apiMachine';
+import { executeExternalAction } from '../../../../cli/src/daemon/externalActions/executeExternalAction';
+import { projectExternalActionRequesterHttpAuthorization } from '../../../../cli/src/api/externalActionExecutionAuthorization';
+import { createDaemonExternalActionTargetResolver } from '../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createWorkspaceSyncTargetContent, openWorkspaceSyncTargetContent } from '../../../../cli/src/api/rpc/workspaceSyncTargetContent';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
@@ -52,7 +55,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { logger } from '../../../../cli/src/ui/logger';
 import { adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIdentityId } from '../../../../cli/src/server/serverProfiles';
@@ -1260,12 +1263,15 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         if (version === 2) for (const machine of [source, target]) {
             const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: custodian.id, machineId: machine.id }));
             if ('kind' in census) throw new Error(census.code);
-            expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
-                expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!, expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
-                expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-                recipientKeyEnvelopes: [{ recipientAccountId: actor.id, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey),
-                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') }] })))
-                .toMatchObject({ appliedRecipientAccountIds: [actor.id] });
+            // This read/custody journey starts from a retained predecessor tuple;
+            // fresh writes require a current PQ recipient rather than a LEGACY wrap.
+            await db.machineKeyEnvelope.create({ data: {
+                machineId: machine.id, recipientAccountId: actor.id,
+                machineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey),
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                    dataKey: machineKey, recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes })),
+            } });
         }
         const admitted = await resolveMachineAdmission({ actorAccountId: actor.id, machineId: source.id, requiredRole: 'manage' });
         if (admitted.kind !== 'admitted') throw new Error('Shared source Manage admission missing');
@@ -1640,26 +1646,57 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 && detail !== null && typeof detail === 'object' ? [{ phase: Reflect.get(detail, 'phase'),
                     errorClass: Reflect.get(detail, 'errorClass'), refusalBranch: Reflect.get(detail, 'refusalBranch'),
                     httpStatus: Reflect.get(detail, 'httpStatus') }] : []), homeRequests });
-        const invoke = async (actor: string, actionId: ServiceAction, input: unknown) => {
+        const createInvocation = async (actor: string, actionId: ServiceAction, input: unknown) => {
+            const admission = await resolveMachineAdmission({ actorAccountId: actor, machineId: machine.id,
+                actionId, requireOnline: true });
+            if (admission.kind !== 'admitted') throw new Error('Expected current Service admission');
             const requestId = randomUUID();
             const envelope = { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: machine.id }, input };
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `service-custody-${requestId}`, binding: {
                 accountId: actor, custodianAccountId: custodian.id, authentication: { kind: 'account', tokenEpoch: 0 },
-                accountEncryptionMode: 'plain', machineId: machine.id, installationId: installation.installationId,
+                accountEncryptionMode: 'plain', admittedMachineRole: admission.role, machineId: machine.id, installationId: installation.installationId,
                 serverIdentityId: homeId, actionId, requestId, target: envelope.target,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
             authorizations.set(authorization.token, authorization);
-            const boxed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-                invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), credentials: { token: token(actor) },
-                randomBytes: length => new Uint8Array(randomBytes(length)) });
-            const prepared = await ingress.prepareRequesterAccountContext!({ authorization: boxed });
-            if (!prepared) return { ok: false as const, errorCode: 'requester_account_context_unavailable' };
-            try {
-                return await prepared.authorization.requesterAccountExecutor!.execute(actionId, input, {
-                    surface: 'ui', authority: 'present_user', externalActionTarget: envelope.target,
-                    externalActionExecutionAuthorization: prepared.authorization });
-            } finally { await prepared.dispose(); }
+            return { admission, envelope, authorization };
+        };
+        const invoke = async (actor: string, actionId: ServiceAction, input: unknown) => {
+            const { admission, envelope, authorization } = await createInvocation(actor, actionId, input);
+            const invocation = { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const };
+            const installationPublicKey = decodeBase64(installation.publicKey, 'base64url');
+            const boxed = usesManagedControllerExternalActionCodecV1(authorization.binding)
+                ? sealManagedControllerActionCodecV1({ authorization, invocation, installationPublicKey,
+                    material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, randomBytes: tweetnacl.randomBytes })
+                : sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
+                    invocation, installationPublicKey, credentials: { token: token(actor) }, randomBytes: tweetnacl.randomBytes });
+            const projected = usesManagedControllerExternalActionCodecV1(boxed.binding)
+                ? await projectExternalActionRequesterHttpAuthorization({ authorization: boxed,
+                    serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, target: envelope.target,
+                    installationId: installation.installationId, privateKey: decodeBase64(installation.privateKey, 'base64url') })
+                : boxed;
+            if (!projected) throw new Error('Expected authenticated requester HTTP projection');
+            const { kind: _admittedKind, ...machineAdmission } = admission;
+            const result = await executeExternalAction({ actionId, envelope,
+                principal: { accountId: actor, authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'present_user' },
+                executionAuthorization: projected, currentMachineId: machine.id, currentAccountId: custodian.id,
+                currentInstallationId: installation.installationId, currentServerId: homeId,
+                currentServerHttpBaseUrl: endpoint, surface: 'ui', signal: new AbortController().signal,
+                machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse(machineAdmission),
+                verifyMachineAdmissionCurrent: async () => {
+                    const current = await resolveMachineAdmission({ actorAccountId: actor, machineId: machine.id,
+                        actionId, requireOnline: true });
+                    return current.kind === 'admitted' && current.installationId === admission.installationId;
+                },
+                // Signature/currentness is the authenticated Home boundary substituted above.
+                verifyExecutionAuthorization: async ({ authorization: carried }) => authorizations.has(carried.token),
+                externalActionMachineRequestPrivateKey: decodeBase64(installation.privateKey, 'base64url'),
+                prepareRequesterAccountContext: ingress.prepareRequesterAccountContext,
+                executor: ingress.executor, resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+                invokeResource: (method, request, context) => apiMachine.invokeLocalMachineAction(method, request, {
+                    signal: context.signal, localActionContext: context.localActionContext, rpcContext: context,
+                }),
+            });
+            return result.kind === 'response' && result.response.v === 1 ? result.response.execution : result;
         };
         const root = process.cwd();
         const workspace = { id: randomUUID(), ...target, rootPath: root, createdAtMs: 1 };
@@ -1680,6 +1717,11 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                     launch: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: root, env: {}, release() {} } }),
             });
             stopSeededService = async () => { await service.stop(); };
+            const stop = { requestId: randomUUID(), action: 'stop_managed' as const, force: false,
+                target: { kind: 'managed_service' as const, machineId: machine.id, managedServiceId: service.instanceId,
+                    workspaceId: workspace.id, cwd: root, declaration } };
+            const confirmedStop = { ...stop, confirmationNonce: createLocalServiceActionConfirmationNonceV1(stop) };
+            const memberStop = await createInvocation(member.id, 'localServices.actions.stopManaged', confirmedStop);
             const rpc = new RpcHandlerManager({ scopePrefix: machine.id, encryptionMode: 'plain', logger: () => {},
                 authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId: machine.id,
                     resolveCustodianAccountId: async () => custodian.id, resolveInstallationId: () => machine.installationId,
@@ -1763,18 +1805,21 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                     externalActionExecutionAuthorization: ownerWire } })).toEqual({ kind: 'snapshot', services: [] });
 
             // Consume the incumbent Workspace Stop Action owner, not a captured member handle.
-            const stop = { requestId: randomUUID(), action: 'stop_managed' as const, force: false,
-                target: { kind: 'managed_service' as const, machineId: machine.id, managedServiceId: service.instanceId,
-                    workspaceId: workspace.id, cwd: root, declaration } };
-            const confirmedStop = { ...stop, confirmationNonce: createLocalServiceActionConfirmationNonceV1(stop) };
-            await expect(invoke(member.id, 'localServices.actions.stopManaged', confirmedStop))
-                .rejects.toThrow('managed_controller_credentials_forbidden');
+            expect(() => sealExternalActionRequesterAccountContextV1({ authorization: memberStop.authorization,
+                purpose: { kind: 'external_action' }, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+                credentials: { token: token(member.id) }, randomBytes: tweetnacl.randomBytes }))
+                .toThrow('managed_controller_credentials_forbidden');
             expect(service.snapshot().state).toBe('running');
             const ownerStop = await invoke(custodian.id, 'localServices.actions.stopManaged', confirmedStop);
             expect(ownerStop, failureDiagnostic('owner_stop', ownerStop)).toMatchObject({ ok: true,
                 result: { status: 'succeeded' } });
             expect(service.snapshot().state).toBe('stopped');
-            expect(serviceOwner.listProjectServices()).toEqual([]);
+            // The persistent Service owner retains a stopped declaration for retry.
+            expect(serviceOwner.listProjectServices()).toEqual([service]);
+            expect(serviceOwner.readProcessRoots().map(({ live, owner }) => ({ live, owner }))).toEqual([
+                { live: false, owner: { kind: 'service', serviceId: service.instanceId, workspaceId: workspace.id } },
+            ]);
         } finally {
             eventRouter.clearIo();
             await stopSeededService?.();

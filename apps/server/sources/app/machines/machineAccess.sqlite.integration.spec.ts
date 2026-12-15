@@ -1,3 +1,4 @@
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
@@ -78,6 +79,12 @@ describe('Machine current access (real SQLite)', () => {
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
             dataEncryptionKey: mode === 'plain' ? new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) : envelope } });
         return { owner, machine, key };
+    }
+    async function sealCurrentRecipientEnvelope(recipientId: string, key: Uint8Array) {
+        const current = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [recipientId]))).get(recipientId);
+        if (!current) throw new Error('Expected the signed current recipient');
+        return sealAccountRecipientDataKey({ purpose: 'machine', dataKey: key,
+            recipient: { kind: 'other', recipient: current.recipient }, randomBytes: tweetnacl.randomBytes });
     }
     const grant = async (actorAccountId: string, machineId: string, accountId: string, level: 'view' | 'admin' = 'view') => {
         await makeShareEligibleForTest(actorAccountId, accountId);
@@ -704,16 +711,15 @@ describe('Machine current access (real SQLite)', () => {
         if (mode === 'e2ee') {
             const census = await inTx(tx => access.readMachineRecipientCensusInTx(tx, { actorAccountId: f.owner.id, machineId: f.machine.id }));
             if ('kind' in census) throw new Error(census.code);
-            expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, {
-                actorAccountId: f.owner.id, machineId: f.machine.id,
-                expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
-                expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
-                expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-                recipientKeyEnvelopes: [{ recipientAccountId: requester.id,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key,
-                        recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requester.keys.publicKey) }],
-            }))).toMatchObject({ appliedRecipientAccountIds: [requester.id] });
+            // Retained predecessor ciphertext keeps this RPC authorization case
+            // independent of the current PQ writer and its custody restrictions.
+            await db.machineKeyEnvelope.create({ data: {
+                machineId: f.machine.id, recipientAccountId: requester.id,
+                machineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                    dataKey: f.key, recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requester.keys.publicKey),
+            } });
         }
         await db.machine.update({ where: { id: f.machine.id }, data: { active: true } });
         const installation = tweetnacl.sign.keyPair();
@@ -1491,16 +1497,15 @@ describe('Machine current access (real SQLite)', () => {
             expect(await admit(requester.id)).toEqual({ kind: 'denied', code: 'recipient_key_pending' });
             const census = await inTx(tx => access.readMachineRecipientCensusInTx(tx, { actorAccountId: f.owner.id, machineId: f.machine.id }));
             if ('kind' in census) throw new Error(census.code);
-            expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, {
-                actorAccountId: f.owner.id, machineId: f.machine.id,
-                expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
-                expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
-                expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-                recipientKeyEnvelopes: [{ recipientAccountId: requester.id,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key,
-                        recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requester.keys.publicKey) }],
-            }))).toMatchObject({ appliedRecipientAccountIds: [requester.id] });
+            // Retained predecessor ciphertext keeps this RPC authorization case
+            // independent of the current PQ writer and its custody restrictions.
+            await db.machineKeyEnvelope.create({ data: {
+                machineId: f.machine.id, recipientAccountId: requester.id,
+                machineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                    dataKey: f.key, recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requester.keys.publicKey),
+            } });
         }
         expect(await admit(requester.id)).toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: requester.id,
             custodianAccountId: f.owner.id, machineId: f.machine.id });
@@ -2157,6 +2162,7 @@ describe('Machine current access (real SQLite)', () => {
 
     it('E2EE refuses Plain, derives pending until current tuple and rejects stale holder, owner and recipient bindings atomically', async () => {
         const f = await fixture('e2ee'); const plain = await account(); const recipient = await account('e2ee');
+        await createRotatedE2eeAccount({ existingAccountId: recipient.id });
         // A native job supplies access authority, never recipient encryption material.
         const admittedOpening = async () => (await access.readAccessibleMachineOpeningsInTx(db, {
             actorAccountId: recipient.id, machineIds: [f.machine.id], admission: {
@@ -2170,6 +2176,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ actorAccountId: recipient.id, machineId: f.machine.id })).toEqual({ kind: 'denied', code: 'recipient_key_pending' });
         expect(await admittedOpening()).toMatchObject({ access: { accessState: 'key_pending' }, callerDataEncryptionKey: null });
         const third = await account('e2ee');
+        await createRotatedE2eeAccount({ existingAccountId: third.id });
         expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
         expect(await inTx(tx => access.readMachineRecipientCensusInTx(tx, { actorAccountId: recipient.id, machineId: f.machine.id }))).toEqual({ kind: 'refused', code: 'access_denied' });
         expect(await inTx(tx => access.removeMachineAccessGrantInTx(tx, { actorAccountId: recipient.id, machineId: f.machine.id, principal: { kind: 'account', accountId: third.id } }))).toEqual({ kind: 'removed', effectiveAccess: 'none' });
@@ -2178,7 +2185,7 @@ describe('Machine current access (real SQLite)', () => {
         if ('kind' in census) throw new Error(census.code);
         const input = { actorAccountId: f.owner.id, machineId: f.machine.id, expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-            recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key, recipientPublicKey: recipient.keys.publicKey, randomBytes: tweetnacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.keys.publicKey) }] };
+            recipientKeyEnvelopes: [await sealCurrentRecipientEnvelope(recipient.id, f.key)] };
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, input))).toMatchObject({ appliedRecipientAccountIds: [recipient.id] });
         expect(await access.resolveMachineAdmission({ actorAccountId: recipient.id, machineId: f.machine.id })).toMatchObject({ kind: 'admitted', role: 'manage' });
         const opening = await admittedOpening();
@@ -2191,7 +2198,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(foreignCensus.callerDataEncryptionKey).toBe(input.recipientKeyEnvelopes[0].encryptedDataKey);
         expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
         const managerCommit = { ...input, actorAccountId: recipient.id, expectedCallerDataEncryptionKey: foreignCensus.callerDataEncryptionKey!,
-            recipientKeyEnvelopes: [{ recipientAccountId: third.id, encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key, recipientPublicKey: third.keys.publicKey, randomBytes: tweetnacl.randomBytes })), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(third.keys.publicKey) }] };
+            recipientKeyEnvelopes: [await sealCurrentRecipientEnvelope(third.id, f.key)] };
         await grant(f.owner.id, f.machine.id, recipient.id, 'view');
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, managerCommit))).toEqual({ kind: 'refused', code: 'access_denied' });
         expect(await db.machineKeyEnvelope.count({ where: { machineId: f.machine.id, recipientAccountId: third.id } })).toBe(0);
@@ -2199,7 +2206,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, managerCommit))).toMatchObject({ appliedRecipientAccountIds: [third.id] });
         expect(await access.resolveMachineAdmission({ actorAccountId: third.id, machineId: f.machine.id, requiredRole: 'manage' })).toMatchObject({ kind: 'admitted', role: 'manage', custodianAccountId: f.owner.id });
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, { ...input, expectedDaemonStateVersion: 99 }))).toEqual({ kind: 'refused', code: 'machine_key_changed' });
-        await db.account.update({ where: { id: recipient.id }, data: createSignedAccountContentBinding() });
+        await db.account.update({ where: { id: recipient.id }, data: { xWingContentPublicKey: new Uint8Array(tweetnacl.randomBytes(1216)) } });
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, input))).toEqual({ kind: 'refused', code: 'recipient_binding_changed' });
         expect(await access.resolveMachineAdmission({ actorAccountId: recipient.id, machineId: f.machine.id })).toEqual({ kind: 'denied', code: 'recipient_key_pending' });
         expect(await admittedOpening()).toMatchObject({ access: { accessState: 'key_pending' }, callerDataEncryptionKey: null });
@@ -2232,6 +2239,7 @@ describe('Machine current access (real SQLite)', () => {
     it('set-acquires recipient material while preserving exception paging and all-before-write refusal', async () => {
         const f = await fixture('e2ee');
         const recipients = (await Promise.all(Array.from({ length: 13 }, () => account('e2ee')))).sort((a, b) => a.id.localeCompare(b.id));
+        for (const recipient of recipients) await createRotatedE2eeAccount({ existingAccountId: recipient.id });
         await db.machineGrant.createMany({ data: recipients.map(recipient => ({ principalKind: 'account', machineId: f.machine.id,
             accountId: recipient.id, accessLevel: 'view', createdByAccountId: f.owner.id })) });
         const actor = { actorAccountId: f.owner.id, machineId: f.machine.id };
@@ -2258,10 +2266,8 @@ describe('Machine current access (real SQLite)', () => {
         while (pages[pages.length - 1].value.nextCursor) pages.push(await read(pages[pages.length - 1].value.nextCursor!));
         expect(pages.flatMap(page => page.value.recipients).map(row => row.recipientAccountId))
             .toEqual(recipients.map(row => row.id));
-        const entries = recipients.map(recipient => ({ recipientAccountId: recipient.id,
-            encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key,
-                recipientPublicKey: recipient.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.keys.publicKey) }));
+        const entries = await Promise.all(recipients.map(recipient =>
+            sealCurrentRecipientEnvelope(recipient.id, f.key)));
         const input = { ...actor, expectedMachineOwnerEnvelopeFingerprint: first.value.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: first.value.callerDataEncryptionKey!, expectedMetadataVersion: first.value.content.metadataVersion,
             expectedDaemonStateVersion: first.value.content.daemonStateVersion, recipientKeyEnvelopes: entries };
@@ -2313,7 +2319,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(healthyTailLast.value.nextCursor).toBeNull();
         // A later stale binding must prevent even earlier valid entries from being written.
         await db.machineKeyEnvelope.deleteMany({ where: { machineId: f.machine.id } });
-        await db.account.update({ where: { id: recipients[4].id }, data: createSignedAccountContentBinding() });
+        await db.account.update({ where: { id: recipients[4].id }, data: { xWingContentPublicKey: new Uint8Array(tweetnacl.randomBytes(1216)) } });
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, input)))
             .toEqual({ kind: 'refused', code: 'recipient_binding_changed' });
         expect(await db.machineKeyEnvelope.count({ where: { machineId: f.machine.id } })).toBe(0);
@@ -2334,6 +2340,7 @@ describe('Machine current access (real SQLite)', () => {
     it('preserves mixed Team member compatibility and key recoverability while allowing grant level edits', async () => {
         const f = await fixture('e2ee');
         const eligible = await account('e2ee');
+        await createRotatedE2eeAccount({ existingAccountId: eligible.id });
         const incompatible = await account('plain');
         const unbound = await db.account.create({ data: { encryptionMode: 'e2ee', name: 'Unbound' } });
         const outsider = await account('e2ee');
@@ -2367,14 +2374,13 @@ describe('Machine current access (real SQLite)', () => {
         ]) }] });
         const census = await inTx(tx => access.readMachineRecipientCensusInTx(tx, actor));
         if ('kind' in census) throw new Error(census.code);
-        await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, { ...actor,
+        const eligibleEnvelope = await sealCurrentRecipientEnvelope(eligible.id, f.key);
+        expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, { ...actor,
             expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
             expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-            recipientKeyEnvelopes: [{ recipientAccountId: eligible.id,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: f.key, recipientPublicKey: eligible.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(eligible.keys.publicKey) }],
-        }));
+            recipientKeyEnvelopes: [eligibleEnvelope],
+        }))).toMatchObject({ appliedRecipientAccountIds: [eligible.id] });
         expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, { ...actor, principal, level: 'admin' })))
             .toMatchObject({ kind: 'saved', grant: { level: 'admin' }, canPrepareKeys: false });
         expect(await list()).toMatchObject({ grants: [{ level: 'admin', audience: expect.arrayContaining([

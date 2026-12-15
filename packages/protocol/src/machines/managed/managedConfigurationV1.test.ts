@@ -321,7 +321,8 @@ describe('reviewed managed configuration facts', () => {
     const preset = { selection: { kind: 'preset', homeId: 'home-a', id: 'preset', revision: 4 },
       controller, retention: selection.retention, wakeOnAcceptedMessage: false, presetContentOverride: override };
     expect(ManagedAcquireInputV1Schema.safeParse(preset).success).toBe(true);
-    expect(ManagedAcquireInputV1Schema.safeParse({ selection: preset.selection }).success).toBe(false);
+    expect(ManagedAcquireInputV1Schema.parse({ selection: preset.selection })).toEqual({ selection: preset.selection });
+    expect(ManagedAcquireInputV1Schema.safeParse({ selection: { ...preset.selection, revision: -1 } }).success).toBe(false);
   });
 
   it('resolves the receipt through the category owner without fabricating price or unmeasured headroom', () => {

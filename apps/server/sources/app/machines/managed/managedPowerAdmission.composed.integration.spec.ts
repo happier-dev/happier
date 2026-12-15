@@ -111,6 +111,7 @@ describe('managed power admission across the signed Home route and controller', 
                 effects.push(String(input.intent));
                 results.power = { kind: input.intent === 'stop' ? 'confirmed' : 'unknown' };
                 if (input.intent === 'start') results.inspect = { ...observation, power: 'unknown' };
+                if (input.intent === 'stop') results.inspect = { ...observation, observedAt: 30, power: 'stopped' };
             } });
         const driver = createManagedMachineAcquisitionDriver({ token, credentials: { token, encryption: null },
             serverUrl: 'https://power-admission.test', homeId, controller, externalActionMachineRequestPrivateKey: keys.secretKey,
@@ -152,7 +153,7 @@ describe('managed power admission across the signed Home route and controller', 
             } else {
                 expect(result).toMatchObject({ kind: 'accepted', managedId: row.id, intentRevision: 3 });
                 expect(effects).toEqual(['start', 'stop']);
-                // Stop's own settlement still requires its observed result.
+                // A later inspection retains Stop's observed settlement.
                 results.inspect = { ...observation, observedAt: 30, power: 'stopped' };
                 const inspected = await execute('inspect', 3);
                 expect(ManagedMachineActionOutputSchemasV1['machines.managed.inspect'].parse(inspected).machine).toMatchObject({ desired: 'stop', intentRevision: 3,

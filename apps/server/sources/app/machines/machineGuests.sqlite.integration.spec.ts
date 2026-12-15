@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { auth } from '@/app/auth/auth';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -39,13 +40,14 @@ describe('Machine Team-principal guest exclusion (real Accounts and HTTP)', () =
                 : scenario === 'account-guest' ? { kind: 'account', accountId: peer.id }
                     : { kind: 'team', teamId: team.id };
             const allowed = scenario !== 'team-guest';
-            const ownerToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-            const peerToken = await auth.createToken(peer.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-            const headers = (token: string) => ({ authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' });
+            const ownerToken = await auth.createToken(owner.id, undefined, { signIn: 'new', signInMethod: 'key', kind: 'account', authority: 'present_user' });
+            const peerToken = await auth.createToken(peer.id, undefined, { signIn: 'new', signInMethod: 'key', kind: 'account', authority: 'present_user' });
+            const headers = (token: string) => ({ authorization: `Bearer ${token}`,
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) });
             await withAuthenticatedTestApp(machinesRoutes, async app => {
                 const grant = await app.inject({ method: 'PUT', url: `/v1/machines/${machine.id}/access`,
                     headers: headers(ownerToken), payload: { principal, level: 'admin' } });
-                expect(grant.statusCode).toBe(200);
+                expect(grant.statusCode, grant.body).toBe(200);
                 expect(grant.json()).toMatchObject({ kind: 'saved' });
                 const ownerRead = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}`, headers: headers(ownerToken) });
                 expect(ownerRead.statusCode).toBe(200);

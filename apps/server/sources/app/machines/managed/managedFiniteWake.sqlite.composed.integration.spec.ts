@@ -83,7 +83,8 @@ import { measure } from './managedProjectionVolume.composed.testkit';
 import { eventRouter } from '@/app/events/eventRouter';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { preparePlainAccountApiTokenLabel, prepareE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { preparePlainAccountApiTokenLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { reportManagedIntent } from './managedMutations';
 
 describe('finite managed wake original Action authority (real storage)', () => {
@@ -1790,6 +1791,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const test = await setup();
         const keys = tweetnacl.box.keyPair();
         const requester = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+        await createRotatedE2eeAccount({ existingAccountId: requester.id });
         for (const machine of [test.controller, test.guest]) await inTx(tx => setMachineAccessGrantInTx(tx, {
             actorAccountId: test.account.id, machineId: machine.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin',
@@ -1798,7 +1800,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
             targets: { sessions: [], machines: [test.guest.id] } };
         const tokenId = randomUUID();
-        const pat = await auth.createApiToken({ accountId: requester.id, tokenId, label: await prepareE2eeAccountApiTokenLabel(requester.id, tokenId, 'passive only'), grant });
+        const pat = await auth.createApiToken({ accountId: requester.id, tokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(requester.id, tokenId, 'passive only'), grant });
         const envelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             binding: { serverIdentityId: homeId, accountId: requester.id, credentialId: pat.tokenId,
                 actionId, requestId: test.requestId, target: { kind: 'machine', machineId: test.guest.id } },

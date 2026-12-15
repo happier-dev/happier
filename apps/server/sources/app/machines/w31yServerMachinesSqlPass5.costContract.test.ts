@@ -198,6 +198,7 @@ describe('W31-Y Server machines SQL N+1 & narrow scalar select cost contracts', 
     const tx = {
       machine: {
         findMany: machineFindMany,
+        findUnique: vi.fn(async () => null),
         update: machineUpdate,
         updateMany: machineUpdateMany,
       },

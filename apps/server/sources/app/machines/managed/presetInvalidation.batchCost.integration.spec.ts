@@ -1,3 +1,4 @@
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -5,7 +6,7 @@ import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSavedSecretWriteRecipient } from '@/testkit/savedSecretWriteRecipient';
 import { readSqlTelemetrySummary, withSqlTelemetryScope } from '@/utils/sqlTelemetry';
 import {
     migrateAccountManagedMachinePresetsForModeInTx,
@@ -48,11 +49,8 @@ describe('machinePresetService migration batch invalidation SQL cost', () => {
 
     async function seedAndMigrate(pairCount: number) {
         const accountId = `preset-mig-cost-${pairCount}-${randomUUID()}`;
-        const keys = tweetnacl.box.keyPair();
-        const binding = createSignedAccountContentBinding(keys.publicKey);
-        await db.account.create({
-            data: { id: accountId, encryptionMode: 'e2ee', ...binding },
-        });
+        await db.account.create({ data: { id: accountId, encryptionMode: 'e2ee' } });
+        await createSavedSecretWriteRecipient(pairCount, accountId);
 
         const census = await readMachinePresetRecipientCensus({
             accountId,
@@ -60,9 +58,14 @@ describe('machinePresetService migration batch invalidation SQL cost', () => {
         });
         if (census.kind !== 'ready') throw new Error(`Expected ready recipient census, got ${census.kind}`);
 
+        const currentRecipient = await inTx(async tx =>
+            (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId));
+        if (!currentRecipient) throw new Error('Expected the enrolled migration recipient');
+
         let ownerContentPublicKeyFingerprint: string | null = null;
-        const presetDirectives = [];
-        const snapshotDirectives = [];
+        type MigrationDirective = NonNullable<Parameters<typeof migrateAccountManagedMachinePresetsForModeInTx>[1]['directive']>;
+        const presetDirectives: MigrationDirective['presets'] = [];
+        const snapshotDirectives: MigrationDirective['snapshots'] = [];
 
         for (let i = 0; i < pairCount; i += 1) {
             const presetId = `preset-${pairCount}-${i}-${randomUUID()}`;
@@ -97,16 +100,16 @@ describe('machinePresetService migration batch invalidation SQL cost', () => {
                 },
             });
 
-            const sealedSource = sealManagedMachinePresetContentV1({
+            const sealedSource = await sealManagedMachinePresetContentV1({
                 presetId,
-                mode: 'e2ee',
+                mode: 'e2ee', homeId: HOME_ID, actor: null,
                 content: sourceBody,
                 recipientCensus: census.recipients,
                 randomBytes: tweetnacl.randomBytes,
             });
-            const sealedSnapshot = sealManagedMachinePresetContentV1({
+            const sealedSnapshot = await sealManagedMachinePresetContentV1({
                 presetId,
-                mode: 'e2ee',
+                mode: 'e2ee', homeId: HOME_ID, actor: null,
                 content: snapshotBody,
                 recipientCensus: census.recipients,
                 randomBytes: tweetnacl.randomBytes,
@@ -134,6 +137,7 @@ describe('machinePresetService migration batch invalidation SQL cost', () => {
                 fromMode: 'plain',
                 toMode: 'e2ee',
                 ownerContentPublicKeyFingerprint,
+                targetRecipient: currentRecipient.recipient,
                 directive: {
                     presets: presetDirectives,
                     snapshots: snapshotDirectives,

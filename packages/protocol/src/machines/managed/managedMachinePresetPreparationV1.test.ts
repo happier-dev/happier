@@ -1,3 +1,4 @@
+import { sealHistoricalPresetFixture, enrollPresetRecipient, openPresetDataKey } from './managedMachinePresetContentV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
@@ -93,7 +94,7 @@ describe('private prepared preset content', () => {
       .toMatchObject({ nativeCause });
   });
 
-  it.each(['plain', 'e2ee'] as const)('refuses unreviewed or foreign provider/schema/Account execution through the real %s sealer', mode => {
+  it.each(['plain', 'e2ee'] as const)('refuses unreviewed or foreign provider/schema/Account execution through the real %s sealer', async mode => {
     const secret = new Uint8Array(32).fill(4);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
     let nonce = 80;
@@ -102,7 +103,7 @@ describe('private prepared preset content', () => {
       account: { service: { pluginId: 'test.service', localId: 'compute' }, accountId: 'selected-account' } }] };
     const source = { ...content, launch };
     const sealed = mode === 'plain' ? preset.sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: source })
-      : preset.sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: source, randomBytes,
+      : await sealHistoricalPresetFixture({ presetId: 'preset', mode, content: source, randomBytes,
         recipientCensus: [{ account: { kind: 'account', accountId: 'owner', firstName: 'Owner',
           lastName: null, username: 'owner', avatarUrl: null }, readiness: { status: 'available',
           contentPublicKey: encodeBase64(publicKey, 'base64'),
@@ -131,7 +132,7 @@ describe('private prepared preset content', () => {
     }
   });
 
-  it.each(['plain', 'e2ee'] as const)('refuses forged %s execution and drops per-Machine execution when editing the reusable author body', mode => {
+  it.each(['plain', 'e2ee'] as const)('refuses forged %s execution and drops per-Machine execution when editing the reusable author body', async mode => {
     const secret = new Uint8Array(32).fill(4);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
     let nonce = 50;
@@ -141,7 +142,7 @@ describe('private prepared preset content', () => {
       contentPublicKey: encodeBase64(publicKey, 'base64'),
       contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing' as const }];
     const sealed = mode === 'plain' ? preset.sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content })
-      : preset.sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content, recipientCensus, randomBytes });
+      : await sealHistoricalPresetFixture({ presetId: 'preset', mode, content, recipientCensus, randomBytes });
     const auth = mode === 'plain' ? { mode } : { mode, accountId: 'owner', accountKey: secret,
       recipients: sealed.recipients, randomBytes };
     const preparationExecution = { launch: { ...content.launch, choices: { image: 'selected-owned-artifact' } },
@@ -162,14 +163,17 @@ describe('private prepared preset content', () => {
     const projection = preset.projectManagedMachinePresetForRecipientV1({ content: admitted,
       recipients: sealed.recipients, recipientAccountId: 'owner' });
     const replacement = { presetId: 'preset', projection, content: { ...content, name: 'Edited author' } };
+    const owner = await enrollPresetRecipient('srv_12345678901234567890123456789012', 'owner', 4);
     const authored = mode === 'plain' ? preset.replaceManagedMachinePresetAuthorContentV1({ ...replacement, mode })
-      : preset.replaceManagedMachinePresetAuthorContentV1({ ...replacement, mode,
-        accountId: 'owner', accountKey: secret, recipientCensus, randomBytes });
+      : await preset.replaceManagedMachinePresetAuthorContentV1({ ...replacement, mode,
+        homeId: 'srv_12345678901234567890123456789012', readXWingPublicKey: async () => owner.recipient.publicKey,
+        accountId: 'owner', accountKey: secret, recipientCensus: [owner.census], randomBytes });
     expect(authored).not.toBeNull();
     const authoredOpened = mode === 'plain'
       ? preset.openManagedMachinePresetContentV1({ presetId: 'preset', mode, content: authored?.content })
-      : preset.openManagedMachinePresetContentV1({ presetId: 'preset', mode, content: authored?.content,
-        recipients: authored?.recipients ?? [], accountId: 'owner', accountKey: secret });
+      : await preset.openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: 'preset',
+        projection: preset.projectManagedMachinePresetForRecipientV1({ content: authored?.content,
+          recipients: authored?.recipients ?? [], recipientAccountId: 'owner' }), openDataKey: openPresetDataKey(owner) });
     expect(authoredOpened).toEqual(replacement.content);
     const forged = { ...content, preparationExecution, reviewedFacts };
     expect(mode === 'plain'
@@ -201,7 +205,7 @@ describe('private prepared preset content', () => {
       .toEqual({ t: 'plain', v: content });
   });
 
-  it.each(['plain', 'e2ee'] as const)('roundtrips private bindings in %s and rejects an acquire override changing them', mode => {
+  it.each(['plain', 'e2ee'] as const)('roundtrips private bindings in %s and rejects an acquire override changing them', async mode => {
     const preparation = { enabled: true, whenHappierUpdates: 'rebuild-automatically' as const };
     const policyContent = { ...content, preparation };
     const secret = new Uint8Array(32).fill(4);
@@ -210,7 +214,7 @@ describe('private prepared preset content', () => {
     const randomBytes = (length: number) => new Uint8Array(length).fill(nonce++);
     const sealed = mode === 'plain'
       ? preset.sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: policyContent })
-      : preset.sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: policyContent, randomBytes,
+      : await sealHistoricalPresetFixture({ presetId: 'preset', mode, content: policyContent, randomBytes,
         recipientCensus: [{ account: { kind: 'account', accountId: 'owner', firstName: 'Owner',
           lastName: null, username: 'owner', avatarUrl: null }, readiness: { status: 'available',
           contentPublicKey: encodeBase64(publicKey, 'base64'),
@@ -248,22 +252,21 @@ describe('private prepared preset content', () => {
       recipients: sealed.recipients,
       recipientAccountId: 'owner',
     });
+    const owner = await enrollPresetRecipient('srv_12345678901234567890123456789012', 'owner', 4);
     const authorDisabled = mode === 'plain'
       ? preset.replaceManagedMachinePresetAuthorContentV1({ presetId: 'preset', mode, projection,
         content: { ...content, preparation: { ...preparation, enabled: false } } })
-      : preset.replaceManagedMachinePresetAuthorContentV1({ presetId: 'preset', mode, projection,
+      : await preset.replaceManagedMachinePresetAuthorContentV1({ presetId: 'preset', mode, projection,
+        homeId: 'srv_12345678901234567890123456789012',
+        readXWingPublicKey: async () => owner.recipient.publicKey,
         content: { ...content, preparation: { ...preparation, enabled: false } }, accountId: 'owner', accountKey: secret,
-        recipientCensus: [{ account: { kind: 'account', accountId: 'owner', firstName: 'Owner',
-          lastName: null, username: 'owner', avatarUrl: null }, readiness: { status: 'available',
-          contentPublicKey: encodeBase64(publicKey, 'base64'),
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'prepared' }],
-        randomBytes });
+        recipientCensus: [{ ...owner.census, envelopeStatus: 'prepared' }], randomBytes });
     expect(authorDisabled).not.toBeNull();
     expect(mode === 'plain'
       ? preset.openManagedMachinePresetContentV1({ presetId: 'preset', mode, content: authorDisabled?.content })
-      : preset.openManagedMachinePresetContentV1({ presetId: 'preset', mode,
-        content: authorDisabled?.content, recipients: authorDisabled?.recipients ?? [],
-        accountId: 'owner', accountKey: secret }))
+      : await preset.openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: 'preset',
+        projection: preset.projectManagedMachinePresetForRecipientV1({ content: authorDisabled?.content,
+          recipients: authorDisabled?.recipients ?? [], recipientAccountId: 'owner' }), openDataKey: openPresetDataKey(owner) }))
       .toEqual({ ...content, preparation: { ...preparation, enabled: false }, prepared: writerPrepared });
     expect(mode === 'plain'
       ? preset.replaceManagedMachinePresetAuthorContentV1({ presetId: 'preset', mode, projection,
@@ -291,7 +294,7 @@ describe('private prepared preset content', () => {
         artifact: { ...reference, contributionRef: { pluginId: 'other.compute', localId: 'guest' } } } })).toBeNull();
   });
 
-  it('rotates the authored E2EE DEK to the current recipient census while retaining operational state', () => {
+  it('rotates the authored E2EE DEK to the current recipient census while retaining operational state', async () => {
     const ownerSecret = new Uint8Array(32).fill(4);
     const formerSecret = new Uint8Array(32).fill(5);
     const newSecret = new Uint8Array(32).fill(6);
@@ -307,7 +310,7 @@ describe('private prepared preset content', () => {
     };
     let nonce = 20;
     const randomBytes = (length: number) => new Uint8Array(length).fill(nonce++);
-    const initial = preset.sealManagedMachinePresetContentV1({
+    const initial = await sealHistoricalPresetFixture({
       presetId: 'preset', mode: 'e2ee', content, randomBytes,
       recipientCensus: [
         censusRecipient('owner', ownerSecret, 'missing'),
@@ -322,12 +325,15 @@ describe('private prepared preset content', () => {
     const projection = preset.projectManagedMachinePresetForRecipientV1({
       content: preparedWrite.content, recipients: initial.recipients, recipientAccountId: 'owner',
     });
-    const authored = preset.replaceManagedMachinePresetAuthorContentV1({
+    const owner = await enrollPresetRecipient('srv_12345678901234567890123456789012', 'owner', 4);
+    const joined = await enrollPresetRecipient('srv_12345678901234567890123456789012', 'new-member', 6);
+    const authored = await preset.replaceManagedMachinePresetAuthorContentV1({
+      homeId: 'srv_12345678901234567890123456789012', readXWingPublicKey: async () => owner.recipient.publicKey,
       presetId: 'preset', mode: 'e2ee', projection, accountId: 'owner', accountKey: ownerSecret,
       content: { ...content, name: 'Edited preset' }, randomBytes,
       recipientCensus: [
-        censusRecipient('owner', ownerSecret, 'prepared'),
-        censusRecipient('new-member', newSecret, 'missing'),
+        { ...owner.census, envelopeStatus: 'prepared' },
+        joined.census,
       ],
     });
     if (!authored) throw new Error('authored replacement must succeed');
@@ -337,15 +343,15 @@ describe('private prepared preset content', () => {
     const initialOwner = initial.recipients.find(recipient => recipient.accountId === 'owner');
     const authoredOwner = authored.recipients.find(recipient => recipient.accountId === 'owner');
     if (!initialOwner || !authoredOwner) throw new Error('owner envelope missing');
-    expect(openDataKey(authoredOwner.envelope.encryptedDataKey, ownerSecret))
+    expect(await openPresetDataKey(owner)(authoredOwner.envelope.encryptedDataKey))
       .not.toEqual(openDataKey(initialOwner.envelope.encryptedDataKey, ownerSecret));
-    expect(preset.openManagedMachinePresetContentV1({ presetId: 'preset', mode: 'e2ee',
-      content: authored.content, recipients: authored.recipients,
-      accountId: 'owner', accountKey: ownerSecret }))
+    expect(await preset.openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: 'preset',
+      projection: preset.projectManagedMachinePresetForRecipientV1({ content: authored.content, recipients: authored.recipients,
+        recipientAccountId: 'owner' }), openDataKey: openPresetDataKey(owner) }))
       .toEqual({ ...content, name: 'Edited preset', prepared });
-    expect(preset.openManagedMachinePresetContentV1({ presetId: 'preset', mode: 'e2ee',
-      content: authored.content, recipients: authored.recipients,
-      accountId: 'new-member', accountKey: newSecret }))
+    expect(await preset.openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: 'preset',
+      projection: preset.projectManagedMachinePresetForRecipientV1({ content: authored.content, recipients: authored.recipients,
+        recipientAccountId: 'new-member' }), openDataKey: openPresetDataKey(joined) }))
       .toEqual({ ...content, name: 'Edited preset', prepared });
     expect(preset.openManagedMachinePresetContentV1({ presetId: 'preset', mode: 'e2ee',
       content: authored.content, recipients: authored.recipients,

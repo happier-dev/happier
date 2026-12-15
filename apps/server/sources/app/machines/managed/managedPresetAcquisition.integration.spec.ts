@@ -37,6 +37,7 @@ import {
     readManagedWakeTargets,
 } from './managedWake';
 import { registerManagedMachineRoutes } from './managedRoutes';
+import { storeOpaquePresetLaunch } from './managedRows';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import {
     createManagedPolicyCensusProofV1,
@@ -135,6 +136,19 @@ describe('managed preset acquisition for unattended automation runs (real storag
             },
         });
         return { account, controller, keys };
+    }
+
+    async function createStoredPreset(accountId: string, controller: { id: string; installationId: string | null }, id: string) {
+        return db.managedMachinePreset.create({ data: {
+            id, homeId, custodianAccountId: accountId, name: '',
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+                content: { t: 'plain', v: { v: 1, name: 'Unattended preset', launch: {
+                    name: 'Unattended sandbox', provider: { pluginId: 'fixture.compute', localId: 'vm' },
+                    schemaVersion: 1, choices: {},
+                } } },
+            }),
+        } });
     }
 
     async function createEnrolledSandbox(params: Readonly<{
@@ -253,6 +267,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
     it('fires cron once with no user Machines and wakes the admitted preset controller without a second grant read', async () => {
         const { custodian, controller, requester } = await createCronRequester();
         const presetId = `preset_${randomUUID()}`;
+        await createStoredPreset(requester.id, controller, presetId);
         const { automation, triggerId, dueAt } = await createCronAutomation({
             accountId: requester.id,
             executionRecipe: createPresetWorkflowRecipe({ homeId, presetId, controllerMachineId: controller.id }, 1),
@@ -262,9 +277,9 @@ describe('managed preset acquisition for unattended automation runs (real storag
 
         let controllerGrantReads = 0;
         const stopObserving = observePrismaRequests(db, { before: request => {
-            if (request.model !== 'MachineGrant' || request.action !== 'findMany') return;
-            const args = request.args as { where?: { machineId?: { in?: readonly string[] } } };
-            if (args.where?.machineId?.in?.includes(controller.id)) controllerGrantReads += 1;
+            if (request.model !== 'Machine' || request.action !== 'findMany') return;
+            const args = request.args as { where?: { id?: { in?: readonly string[] } }; select?: { grants?: unknown } };
+            if (args.where?.id?.in?.includes(controller.id) && args.select?.grants) controllerGrantReads += 1;
         } });
         try {
             await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({ progressed: true, failed: false });
@@ -335,6 +350,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
     it('admits a preset-targeted run, wakes the controller, deduplicates retries, and binds the enrolled sandbox idempotently', async () => {
         const { account, controller } = await createControllerAccount();
         const presetId = `preset_${randomUUID()}`;
+        await createStoredPreset(account.id, controller, presetId);
         const automation = await db.automation.create({
             data: {
                 accountId: account.id,
@@ -494,6 +510,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
         const { account: custodian, controller } = await createControllerAccount();
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = `preset_${randomUUID()}`;
+        await createStoredPreset(requester.id, controller, presetId);
         const now = new Date();
 
         // 1. Wrong homeId is refused fail-closed even for the controller custodian.
@@ -518,7 +535,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
             triggerEvidenceEnvelope: null,
             now,
         }));
-        expect(wrongHomeResult).toEqual({ kind: 'ineligible', reason: 'target_unavailable' });
+        expect(wrongHomeResult).toEqual({ kind: 'ineligible', reason: 'permission_denied' });
 
         // 2. Cross-Account requester with NO grant on controller is refused at admission.
         const requesterAutomation = await db.automation.create({
@@ -542,7 +559,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
             triggerEvidenceEnvelope: null,
             now,
         }));
-        expect(noGrantResult).toEqual({ kind: 'ineligible', reason: 'target_unavailable' });
+        expect(noGrantResult).toEqual({ kind: 'ineligible', reason: 'permission_denied' });
 
         // 3. Cross-Account requester with `view` (use-only) grant is still refused (manage required).
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
@@ -559,7 +576,7 @@ describe('managed preset acquisition for unattended automation runs (real storag
             triggerEvidenceEnvelope: null,
             now,
         }));
-        expect(useOnlyResult).toEqual({ kind: 'ineligible', reason: 'target_unavailable' });
+        expect(useOnlyResult).toEqual({ kind: 'ineligible', reason: 'permission_denied' });
 
         // 4. Upgrading grant to `admin` (manage role) admits the run, surfaces runAccountId = requester.id, and allows binding.
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {

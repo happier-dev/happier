@@ -1,3 +1,8 @@
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ReusableRetentionV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
@@ -12,7 +17,7 @@ import { PluginManifestV2Schema } from "@happier-dev/protocol";
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { MachineSetupSourcesApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePresetResizeOverrideV1, createManagedMachinePresetSetupOverrideV1,
-    openManagedMachinePresetRecipientProjectionV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, rewrapManagedMachinePresetRecipientsV1,
+    openManagedMachinePresetRecipientProjectionWithDataKeyV1, rewrapManagedMachinePresetRecipientsV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -99,6 +104,26 @@ async function readReadyPresetRecipientCensus(accountId: string, input: object) 
     const result = ManagedMachinePresetRecipientCensusResultV1Schema.parse(response.json());
     if (result.kind !== 'ready') throw new Error(`Expected ready recipient census, received ${result.code}`);
     return result;
+}
+
+async function enrollPresetAccounts(...accountIds: string[]) {
+    const accounts = new Map(await Promise.all(accountIds.map(async accountId =>
+        [accountId, await createRotatedE2eeAccount({ existingAccountId: accountId })] as const)));
+    return {
+        publicKey(accountId: string) {
+            const account = accounts.get(accountId);
+            if (!account) throw new Error('Expected an enrolled preset recipient');
+            return account.currentRecipient.publicKey;
+        },
+        async dataKey(accountId: string, encryptedDataKey: string) {
+            const account = accounts.get(accountId);
+            if (!account) throw new Error('Expected an enrolled preset recipient');
+            const dataKey = await openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(encryptedDataKey),
+                purpose: 'machine-preset', recipient: account.currentRecipient, kem: await loadXWingDraft11() });
+            if (!dataKey) throw new Error('Expected a decryptable preset recipient envelope');
+            return dataKey;
+        },
+    };
 }
 
 describe("Machine preset relational owner", () => {
@@ -223,13 +248,14 @@ describe("Machine preset relational owner", () => {
             ...createSignedAccountContentBinding(keys.publicKey) } });
         const id = `preset-configuration-counter-${mode}`;
         const owner = { kind: 'account' as const, accountId };
+        if (mode === 'e2ee') await enrollPresetAccounts(accountId);
         const census = await readReadyPresetRecipientCensus(accountId, { homeId, owner });
         const seal = (presetId: string, image: string, name = 'Counter preset') => sealManagedMachinePresetContentV1({
-            presetId, mode, content: { v: 1, name, launch: { ...launch, choices: { image } } },
+            presetId, mode, homeId, actor: null, content: { v: 1, name, launch: { ...launch, choices: { image } } },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes,
         });
         // Legacy clients omit the additive counter; the persisted initial value is zero.
-        const definition = { homeId, id, owner, contentEncryptionMode: mode, ...seal(id, 'image-a') };
+        const definition = { homeId, id, owner, contentEncryptionMode: mode, ...await seal(id, 'image-a') };
         const created = await requestPreset(accountId, 'create', definition);
         expect(created.statusCode, created.body).toBe(200);
         expect(created.json()).toMatchObject({ kind: 'saved', preset: { configurationRevision: 0, revision: 0 } });
@@ -240,7 +266,7 @@ describe("Machine preset relational owner", () => {
         for (const [image, expectedCounter] of [['image-b', 1], ['image-c', 2]] as const) {
             const current = (await requestPreset(accountId, 'get', { homeId, id })).json().preset;
             const updated = await requestPreset(accountId, 'update', { homeId, id, expectedRevision: current.revision,
-                patch: { ...seal(id, image), configurationRevision: (current.configurationRevision ?? 0) + 1 } });
+                patch: { ...await seal(id, image), configurationRevision: (current.configurationRevision ?? 0) + 1 } });
             expect(updated.statusCode, updated.body).toBe(200);
             expect(updated.json()).toMatchObject({ kind: 'saved', preset: { configurationRevision: expectedCounter } });
         }
@@ -250,7 +276,7 @@ describe("Machine preset relational owner", () => {
         expect(metadataSave.json()).toMatchObject({ kind: 'saved', preset: { configurationRevision: 2, revision: 3 } });
         // Rename/reseal content writes omit the authored counter.
         const resealed = await requestPreset(accountId, 'update', { homeId, id, expectedRevision: 3,
-            patch: seal(id, 'image-c', 'Renamed counter preset') });
+            patch: await seal(id, 'image-c', 'Renamed counter preset') });
         expect(resealed.statusCode, resealed.body).toBe(200);
         expect(resealed.json()).toMatchObject({ kind: 'saved', preset: { configurationRevision: 2, revision: 4 } });
         expect((await requestPreset(accountId, 'list', { homeId })).json().presets).toContainEqual(resealed.json().preset);
@@ -258,7 +284,7 @@ describe("Machine preset relational owner", () => {
 
         const copiedId = `${id}-copy`;
         const copied = await requestPreset(accountId, 'create', { homeId, id: copiedId, owner, contentEncryptionMode: mode,
-            ...seal(copiedId, 'image-c'), configurationRevision: 2 });
+            ...await seal(copiedId, 'image-c'), configurationRevision: 2 });
         expect(copied.statusCode, copied.body).toBe(200);
         expect(copied.json()).toMatchObject({ kind: 'saved', preset: { configurationRevision: 2, revision: 0 } });
         expect(await db.managedMachinePreset.findUniqueOrThrow({ where: { id: copiedId } })).toMatchObject({ configurationRevision: 2 });
@@ -272,21 +298,22 @@ describe("Machine preset relational owner", () => {
             ...createSignedAccountContentBinding(keys.publicKey) } });
         const id = `preset-setup-counter-${mode}`;
         const owner = { kind: 'account' as const, accountId };
+        if (mode === 'e2ee') await enrollPresetAccounts(accountId);
         const census = await readReadyPresetRecipientCensus(accountId, { homeId, owner });
-        const seal = (name: string, setup = {}) => sealManagedMachinePresetContentV1({ presetId: id, mode,
+        const seal = (name: string, setup = {}) => sealManagedMachinePresetContentV1({ presetId: id, mode, homeId, actor: null,
             content: { v: 1, name, launch, setup }, recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
         const created = await requestPreset(accountId, 'create', { homeId, id, owner, contentEncryptionMode: mode,
-            ...seal('Initial'), setupRevision: 1 });
+            ...await seal('Initial'), setupRevision: 1 });
         expect(created.statusCode, created.body).toBe(200);
         expect(created.json()).toMatchObject({ kind: 'saved', preset: { id, setupRevision: 1, revision: 0 } });
         const updated = await requestPreset(accountId, 'update', { homeId, id, expectedRevision: 0,
-            patch: { ...seal('Changed', { scripts: [{ body: 'echo changed', affects: 'none' }] }), setupRevision: 3 } });
+            patch: { ...await seal('Changed', { scripts: [{ body: 'echo changed', affects: 'none' }] }), setupRevision: 3 } });
         expect(updated.statusCode, updated.body).toBe(200);
         expect(updated.json()).toMatchObject({ kind: 'saved', preset: { id, setupRevision: 3, revision: 1 } });
         expect((await requestPreset(accountId, 'get', { homeId, id })).json())
             .toMatchObject({ kind: 'found', preset: { setupRevision: 3 } });
         const renamed = await requestPreset(accountId, 'update', { homeId, id, expectedRevision: 1,
-            patch: seal('Renamed', { scripts: [{ body: 'echo changed', affects: 'none' }] }) });
+            patch: await seal('Renamed', { scripts: [{ body: 'echo changed', affects: 'none' }] }) });
         expect(renamed.json()).toMatchObject({ kind: 'saved', preset: { setupRevision: 3, revision: 2 } });
         const headers = await requestPreset(accountId, 'list', { homeId, projection: 'revisions', includeArchived: true });
         expect(headers.statusCode, headers.body).toBe(200);
@@ -312,11 +339,15 @@ describe("Machine preset relational owner", () => {
         const snapshotContent = { t: 'plain' as const, v: snapshotBody };
         await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: accountId,
             name: '', launch: { contentEncryptionMode: 'plain', content: sourceContent, recipients: [] } } });
+        await enrollPresetAccounts(accountId);
+        const currentRecipient = await inTx(async tx =>
+            (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId));
+        if (!currentRecipient) throw new Error('Expected enrolled migration recipient');
         const census = await readReadyPresetRecipientCensus(accountId, { homeId, owner: { kind: 'account', accountId } });
-        const seal = (content: typeof sourceBody) => sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content,
+        const seal = async (content: typeof sourceBody) => sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', homeId, actor: null, content,
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
-        const sealedSource = seal(sourceBody);
-        const sealedSnapshot = seal(snapshotBody);
+        const sealedSource = await seal(sourceBody);
+        const sealedSnapshot = await seal(snapshotBody);
         const managedId = 'preset-migration-resize-managed';
         const request = { action: 'machines.managed.resize' as const, requestId: 'preset-migration-resize-request', input: {
             homeId, managedId, size: { cpuCores: 8 }, reviewedFacts: { name: 'Old private review facts' },
@@ -331,7 +362,7 @@ describe("Machine preset relational owner", () => {
             admittedActionRequestId: 'preset-migration-resize-create', admittedInput: pendingAdmission,
             allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
-        const input = { accountId, fromMode: 'plain' as const, toMode: 'e2ee' as const,
+        const input = { accountId, targetRecipient: currentRecipient.recipient, fromMode: 'plain' as const, toMode: 'e2ee' as const,
             ownerContentPublicKeyFingerprint: sealedSource.recipients[0]!.envelope.recipientContentPublicKeyFingerprint,
             directive: {
                 presets: [{ presetId, expectedRevision: 0, replacement: { ...sealedSource, recipients: [...sealedSource.recipients] } }],
@@ -439,10 +470,11 @@ describe("Machine preset relational owner", () => {
 
         const id = 'preset-census-retired-controller';
         const target = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
+        await enrollPresetAccounts(manager, custodian);
         const census = await readReadyPresetRecipientCensus(manager, target);
         expect(census.recipients.map((recipient) => recipient.account.accountId)).toEqual([custodian, manager]);
-        const sealed = sealManagedMachinePresetContentV1({
-            presetId: id, mode: 'e2ee', content: { v: 1, name: 'Retired controller structural save', launch },
+        const sealed = await sealManagedMachinePresetContentV1({
+            presetId: id, mode: 'e2ee', homeId, actor: null, content: { v: 1, name: 'Retired controller structural save', launch },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes,
         });
         const saved = await requestPreset(manager, 'create', {
@@ -477,9 +509,10 @@ describe("Machine preset relational owner", () => {
         const id = 'preset-team-current-principals';
         const createTarget = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
         const target = { ...createTarget, presetId: id };
+        await enrollPresetAccounts(author, manager);
         const initialCensus = await readReadyPresetRecipientCensus(author, createTarget);
-        const initial = sealManagedMachinePresetContentV1({
-            presetId: id, mode: 'e2ee', content: { v: 1, name: 'Former author revision', launch },
+        const initial = await sealManagedMachinePresetContentV1({
+            presetId: id, mode: 'e2ee', homeId, actor: null, content: { v: 1, name: 'Former author revision', launch },
             recipientCensus: initialCensus.recipients, randomBytes: tweetnacl.randomBytes,
         });
         expect((await requestPreset(author, 'create', {
@@ -494,8 +527,8 @@ describe("Machine preset relational owner", () => {
         // rather than the persisted-row repair census that reports prepared envelopes.
         const managerCensus = await readReadyPresetRecipientCensus(manager, createTarget);
         expect(managerCensus.recipients.map((recipient) => recipient.account.accountId)).toEqual([manager]);
-        const revised = sealManagedMachinePresetContentV1({
-            presetId: id, mode: 'e2ee', content: { v: 1, name: 'Current manager revision', launch },
+        const revised = await sealManagedMachinePresetContentV1({
+            presetId: id, mode: 'e2ee', homeId, actor: null, content: { v: 1, name: 'Current manager revision', launch },
             recipientCensus: managerCensus.recipients, randomBytes: tweetnacl.randomBytes,
         });
         expect((await requestPreset(manager, 'update', { homeId, id, expectedRevision: 0,
@@ -515,15 +548,16 @@ describe("Machine preset relational owner", () => {
             ...createSignedAccountContentBinding(accountKeys.publicKey) } });
         const id = 'preset-scoped-copy';
         const owner = { kind: 'account' as const, accountId };
+        const recipientKeys = await enrollPresetAccounts(accountId);
         const census = await readReadyPresetRecipientCensus(accountId, { homeId, owner });
         const opened = { v: 1 as const, name: 'Private preset', launch };
-        const seal = { presetId: id, mode: 'e2ee' as const, content: opened, randomBytes: tweetnacl.randomBytes };
-        const original = sealManagedMachinePresetContentV1({ ...seal, recipientCensus: census.recipients });
+        const seal = { presetId: id, mode: 'e2ee' as const, homeId, actor: null, content: opened, randomBytes: tweetnacl.randomBytes };
+        const original = await sealManagedMachinePresetContentV1({ ...seal, recipientCensus: census.recipients });
         const saved = await requestPreset(accountId, 'create', { homeId, id, owner, contentEncryptionMode: 'e2ee', ...original });
         expect(saved.statusCode, saved.body).toBe(200);
         const currentCensus = await readReadyPresetRecipientCensus(accountId, { homeId, owner, presetId: id });
         const copyDataKey = tweetnacl.randomBytes(32);
-        const copy = sealManagedMachinePresetContentV1({ ...seal, copyDataKey, recipientCensus: currentCensus.recipients });
+        const copy = await sealManagedMachinePresetContentV1({ ...seal, copyDataKey, recipientCensus: currentCensus.recipients });
         const requestId = 'preset-scoped-copy-request';
         const managed = await admitManagedAcquire({ requesterAccountId: accountId, custodianAccountId: accountId,
             requestEnvelopeDigest: 'preset-scoped-copy-digest', input: { requestId, continuationPresent: false,
@@ -543,7 +577,7 @@ describe("Machine preset relational owner", () => {
         });
         if (!report) throw new Error('Expected scoped acquisition report');
         await reportManagedAcquire({ ...correlation, result: { kind: 'bound' }, presetContent: report.content,
-            presetRecipients: copy.recipients });
+            presetRecipients: [...copy.recipients] });
         const snapshot = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.machine.id } });
         expect(snapshot.admittedInput).not.toHaveProperty('presetContentOverride');
         expect(snapshot.resource).toBeNull();
@@ -553,9 +587,9 @@ describe("Machine preset relational owner", () => {
             openDataKey: async () => copyDataKey.slice() })).resolves.toMatchObject({ nativeResult });
         const read = await getManagedMachine({ actorAccountId: accountId, input: { homeId, managedId: managed.machine.id } });
         expect(read).toMatchObject({ presetContent: projection });
-        expect(openManagedMachinePresetRecipientProjectionV1({ presetId: id, projection,
-            mode: 'e2ee', accountId, accountKey: accountKeys.secretKey })).toMatchObject({ nativeResult });
-        expect(openManagedMachinePresetRecipientProjectionV1({ presetId: id, mode: 'e2ee', accountId, accountKey: accountKeys.secretKey,
+        expect(await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id, projection,
+            openDataKey: encrypted => recipientKeys.dataKey(accountId, encrypted) })).toMatchObject({ nativeResult });
+        expect(await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id, openDataKey: encrypted => recipientKeys.dataKey(accountId, encrypted),
             projection: { ...projection, recipientEnvelope: original.recipients[0]!.envelope } })).toBeNull();
     });
 
@@ -565,13 +599,14 @@ describe("Machine preset relational owner", () => {
         const accountKeys = tweetnacl.box.keyPair();
         await db.account.create({ data: { id: accountId, encryptionMode: 'e2ee', ...createSignedAccountContentBinding(accountKeys.publicKey) } });
         const id = 'preset-opaque-admission';
+        const recipientKeys = await enrollPresetAccounts(accountId);
         const census = await readReadyPresetRecipientCensus(accountId, {
             homeId, owner: { kind: 'account', accountId },
         });
         expect(census.contentEncryptionMode).toBe('e2ee');
-        const sealed = sealManagedMachinePresetContentV1({
+        const sealed = await sealManagedMachinePresetContentV1({
             presetId: id,
-            mode: 'e2ee',
+            mode: 'e2ee', homeId, actor: null,
             content: { v: 1, name: 'Private E2EE preset', launch },
             recipientCensus: census.recipients,
             randomBytes: tweetnacl.randomBytes,
@@ -591,7 +626,7 @@ describe("Machine preset relational owner", () => {
             mode: 'e2ee',
             projection: { content: sealed.content, recipientEnvelope: sealed.recipients[0]!.envelope },
             accountId,
-            accountKey: accountKeys.secretKey,
+            dataKey: await recipientKeys.dataKey(accountId, sealed.recipients[0]!.envelope.encryptedDataKey),
             launchName: 'Private allocation name',
             enrollmentIdentity,
             randomBytes: tweetnacl.randomBytes,
@@ -630,7 +665,7 @@ describe("Machine preset relational owner", () => {
             mode: 'e2ee',
             projection: { content: sealed.content, recipientEnvelope: sealed.recipients[0]!.envelope },
             accountId,
-            accountKey: accountKeys.secretKey,
+            dataKey: await recipientKeys.dataKey(accountId, sealed.recipients[0]!.envelope.encryptedDataKey),
             launchName: 'Conflicting retry name',
             enrollmentIdentity: { kind: 'existingUser', role: 'adopted' },
             randomBytes: tweetnacl.randomBytes,
@@ -692,7 +727,7 @@ describe("Machine preset relational owner", () => {
             content: presetContentOverride.content,
             recipients: sealed.recipients,
             accountId,
-            accountKey: accountKeys.secretKey,
+            dataKey: await recipientKeys.dataKey(accountId, sealed.recipients[0]!.envelope.encryptedDataKey),
             launchName: 'Daemon final private name',
             reviewedFacts: {
                 launch: { ...launch, name: 'Daemon final private name' }, optionStatus: 'current', prerequisites: [],
@@ -756,7 +791,7 @@ describe("Machine preset relational owner", () => {
             mode: 'e2ee',
             projection: { content: snapshotContent, recipientEnvelope: sealed.recipients[0]!.envelope },
             accountId,
-            accountKey: accountKeys.secretKey,
+            dataKey: await recipientKeys.dataKey(accountId, sealed.recipients[0]!.envelope.encryptedDataKey),
             size: { cpuCores: 16, memoryBytes: 68_719_476_736 },
             randomBytes: tweetnacl.randomBytes,
         });
@@ -775,7 +810,7 @@ describe("Machine preset relational owner", () => {
             content: resizeOverride.content,
             recipients: sealed.recipients,
             accountId,
-            accountKey: accountKeys.secretKey,
+            dataKey: await recipientKeys.dataKey(accountId, sealed.recipients[0]!.envelope.encryptedDataKey),
             launchName: 'Daemon final private name',
             nativeControlResult: {
                 kind: 'resize',
@@ -913,13 +948,14 @@ describe("Machine preset relational owner", () => {
         await db.account.create({ data: { id: accountId, encryptionMode: 'e2ee', ...createSignedAccountContentBinding(accountKeys.publicKey) } });
         const target = await seedCurrentProvisioner(accountId, homeId);
         const presetId = 'preset-opaque-setup';
+        const recipientKeys = await enrollPresetAccounts(accountId);
         const census = await readReadyPresetRecipientCensus(accountId, {
             homeId, owner: { kind: 'account', accountId },
         });
         const setup = { scripts: [{ body: 'echo private setup' }] };
-        const sealed = sealManagedMachinePresetContentV1({
+        const sealed = await sealManagedMachinePresetContentV1({
             presetId,
-            mode: 'e2ee',
+            mode: 'e2ee', homeId, actor: null,
             content: { v: 1, name: 'Private setup preset', setup },
             recipientCensus: census.recipients,
             randomBytes: tweetnacl.randomBytes,
@@ -947,7 +983,7 @@ describe("Machine preset relational owner", () => {
             mode: 'e2ee',
             projection: { content: sealed.content, recipientEnvelope: sealed.recipients[0]!.envelope },
             accountId,
-            accountKey: accountKeys.secretKey,
+            dataKey: await recipientKeys.dataKey(accountId, sealed.recipients[0]!.envelope.encryptedDataKey),
             setup: { scripts: [{ body: 'echo edited private setup' }] },
             randomBytes: tweetnacl.randomBytes,
         });
@@ -1207,8 +1243,9 @@ describe("Machine preset relational owner", () => {
         const controller = await seedCurrentProvisioner(owner, homeId);
         const id = 'preset-late-snapshot';
         const target = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
+        const recipientKeys = await enrollPresetAccounts(owner, member, outsider, former);
         const census = await readReadyPresetRecipientCensus(owner, target);
-        const original = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+        const original = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null,
             content: { v: 1, name: 'Original retained private setup', launch },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
         expect((await requestPreset(owner, 'create', { ...target, id, teamAcquireDelegated: true,
@@ -1232,7 +1269,7 @@ describe("Machine preset relational owner", () => {
         await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: former } },
             data: { status: 'suspended' } });
         const current = await readReadyPresetRecipientCensus(owner, target);
-        const revised = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+        const revised = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null,
             content: { v: 1, name: 'Later authored private setup', launch },
             recipientCensus: current.recipients, randomBytes: tweetnacl.randomBytes });
         expect((await requestPreset(owner, 'update', { homeId, id, expectedRevision: 0,
@@ -1244,8 +1281,9 @@ describe("Machine preset relational owner", () => {
             .toMatchObject({ kind: 'refused', code: 'permission_denied' });
         expect((await requestPreset(outsider, 'recipient-census', { homeId, managedId: admission.machine.id })).json())
             .toMatchObject({ kind: 'refused', code: 'permission_denied' });
-        const recipients = rewrapManagedMachinePresetRecipientsV1({ recipients: original.recipients,
-            accountId: owner, accountKey: ownerKeys.secretKey, recipientCensus: snapshotCensus.recipients,
+        const recipients = await rewrapManagedMachinePresetRecipientsV1({ recipients: original.recipients,
+            accountId: owner, homeId, openDataKey: encrypted => recipientKeys.dataKey(owner, encrypted),
+            readXWingPublicKey: async () => recipientKeys.publicKey(owner), recipientCensus: snapshotCensus.recipients,
             randomBytes: tweetnacl.randomBytes });
         if (!recipients) throw new Error('Expected retained snapshot recipient envelopes');
         await expect(reportManagedAcquire({ ...correlation, result: { kind: 'bound' },
@@ -1260,8 +1298,8 @@ describe("Machine preset relational owner", () => {
         await reportManagedAcquire({ ...correlation, result: { kind: 'bound' }, presetContent: original.content });
         const repaired = await getManagedMachine({ actorAccountId: member, input: { homeId, managedId: admission.machine.id } });
         if (!('presetContent' in repaired)) throw new Error('Expected opaque snapshot');
-        expect(openManagedMachinePresetRecipientProjectionV1({ presetId: id, mode: 'e2ee', projection: repaired.presetContent,
-            accountId: member, accountKey: memberKeys.secretKey })).toMatchObject({ name: 'Original retained private setup' });
+        expect(await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id, projection: repaired.presetContent,
+            openDataKey: encrypted => recipientKeys.dataKey(member, encrypted) })).toMatchObject({ name: 'Original retained private setup' });
         const retained = await db.managedMachine.findUniqueOrThrow({ where: { id: admission.machine.id } });
         expect(retained.launch).toMatchObject({ content: original.content, recipients });
         expect((await db.managedMachinePreset.findUniqueOrThrow({ where: { id } })).launch).toMatchObject({ content: revised.content });
@@ -1286,12 +1324,13 @@ describe("Machine preset relational owner", () => {
         ] });
         const controller = await seedCurrentProvisioner(owner, homeId);
         const id = 'preset-managed-read-projection';
+        const recipientKeys = await enrollPresetAccounts(owner, member);
         const census = await readReadyPresetRecipientCensus(owner, {
             homeId, owner: { kind: 'team', teamId: team.id }, controller,
         });
-        const sealed = sealManagedMachinePresetContentV1({
+        const sealed = await sealManagedMachinePresetContentV1({
             presetId: id,
-            mode: 'e2ee',
+            mode: 'e2ee', homeId, actor: null,
             content: { v: 1, name: 'Private Team machine', launch },
             recipientCensus: census.recipients,
             randomBytes: tweetnacl.randomBytes,
@@ -1307,7 +1346,7 @@ describe("Machine preset relational owner", () => {
         if (!expectedEnvelope) throw new Error('Expected member recipient envelope');
         const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({
             presetId: id, mode: 'e2ee', projection: { content: sealed.content, recipientEnvelope: expectedEnvelope },
-            accountId: member, accountKey: memberKeys.secretKey,
+            accountId: member, dataKey: await recipientKeys.dataKey(member, expectedEnvelope.encryptedDataKey),
             enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, randomBytes: tweetnacl.randomBytes,
         });
         if (!presetContentOverride) throw new Error('Expected managed read override');
@@ -1903,6 +1942,7 @@ describe("Machine preset relational owner", () => {
             id: owner, encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey),
         } });
         const id = 'preset-account-hosted';
+        const recipientKeys = await enrollPresetAccounts(owner);
         const census = await readReadyPresetRecipientCensus(owner, {
             homeId, owner: { kind: 'account', accountId: owner },
         });
@@ -1910,8 +1950,8 @@ describe("Machine preset relational owner", () => {
             provider: { pluginId: 'account.hosted.not-installed', localId: 'opaque-host' },
             schemaVersion: 1, name: 'Account-hosted private launch', choices: { deferredCredential: 'opaque' },
         };
-        const sealed = sealManagedMachinePresetContentV1({
-            presetId: id, mode: 'e2ee',
+        const sealed = await sealManagedMachinePresetContentV1({
+            presetId: id, mode: 'e2ee', homeId, actor: null,
             content: { v: 1, name: 'Account-hosted private preset', launch: accountHostedLaunch },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes,
         });
@@ -1931,7 +1971,7 @@ describe("Machine preset relational owner", () => {
         if (!ownerEnvelope) throw new Error('Expected Account-hosted recipient envelope');
         const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({
             presetId: id, mode: 'e2ee', projection: { content: sealed.content, recipientEnvelope: ownerEnvelope },
-            accountId: owner, accountKey: keys.secretKey,
+            accountId: owner, dataKey: await recipientKeys.dataKey(owner, ownerEnvelope.encryptedDataKey),
             enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, randomBytes: tweetnacl.randomBytes,
         });
         if (!presetContentOverride) throw new Error('Expected Account-hosted override');

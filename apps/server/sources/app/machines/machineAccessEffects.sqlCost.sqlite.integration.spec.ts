@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
+import { buildMachineAutomationAssignmentResidencyChangeEntityIdV1, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -93,9 +93,21 @@ describe('machineAccessEffects SQL cost (SQLite integration)', () => {
         const large = await seedTeamFleet(12);
 
         const measureFleetMutation = async (fixture: Awaited<ReturnType<typeof seedTeamFleet>>) => {
-            let changeWrites = 0;
-            const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {
-                if (model === 'AccountChange' && (action === 'upsertOne' || action === 'createMany')) changeWrites++;
+            const changeWriteKinds: string[] = [];
+            const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (model !== 'AccountChange' || (action !== 'upsertOne' && action !== 'createMany')) return;
+                expect(action).toBe('createMany');
+                if (!args || typeof args !== 'object') throw new Error('Expected AccountChange write arguments');
+                const data: unknown = Reflect.get(args, 'data');
+                if (!Array.isArray(data)) throw new Error('Expected batched AccountChange rows');
+                const kinds = new Set(data.map((row: unknown) => {
+                    if (!row || typeof row !== 'object') throw new Error('Expected AccountChange row');
+                    const kind: unknown = Reflect.get(row, 'kind');
+                    if (typeof kind !== 'string') throw new Error('Expected AccountChange kind');
+                    return kind;
+                }));
+                expect(kinds.size).toBe(1);
+                changeWriteKinds.push(...kinds);
             } });
             const applyMeasured = await measureSql(() =>
                 inTx(async (tx) => {
@@ -128,8 +140,16 @@ describe('machineAccessEffects SQL cost (SQLite integration)', () => {
             expect(changes).toEqual(expect.arrayContaining(fixture.machineIds.flatMap(entityId =>
                 expectedAccounts.map(accountId => ({ entityId, accountId })))));
 
+            const residencyChanges = await db.accountChange.findMany({ where: { kind: 'account',
+                entityId: { in: fixture.machineIds.map(buildMachineAutomationAssignmentResidencyChangeEntityIdV1) } },
+                select: { accountId: true, entityId: true } });
+            expect(residencyChanges).toHaveLength(fixture.machineIds.length);
+            expect(residencyChanges).toEqual(expect.arrayContaining(fixture.machineIds.map(machineId => ({
+                accountId: fixture.custodianId, entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machineId),
+            }))));
+
             return {
-                changeWrites,
+                changeWriteKinds: changeWriteKinds.sort(),
                 applySqlCount: applyMeasured.sqlCount,
             };
         };
@@ -138,7 +158,10 @@ describe('machineAccessEffects SQL cost (SQLite integration)', () => {
         const largeCounts = await measureFleetMutation(large);
 
         console.info({ smallCounts, largeCounts });
-        expect([smallCounts.changeWrites, largeCounts.changeWrites]).toEqual([1, 1]);
+        // Each distinct projection has one batch, independent of Machine/recipient count.
+        const expectedKinds = ['account', MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1].sort();
+        expect(smallCounts.changeWriteKinds).toEqual(expectedKinds);
+        expect(largeCounts.changeWriteKinds).toEqual(expectedKinds);
         expect(largeCounts.applySqlCount).toBe(smallCounts.applySqlCount);
     });
 });

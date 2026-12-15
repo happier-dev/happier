@@ -25,14 +25,15 @@ import { ManagedListOutputV1Schema, ManagedMachineActionOutputSchemasV1, managed
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCreatorFixture } from './managedCreatorAccess.testkit';
 import tweetnacl from 'tweetnacl';
-import { encodeBase64 } from 'privacy-kit';
-import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readMachineRecipientCensusInTx, commitMachineRecipientKeyEnvelopesInTx, resolveMachineAccessInTx } from '@/app/machines/machineAccess';
 import { setTeamMembershipStatusInTx } from '@/app/teams/memberships/membershipService';
 import { createProtectedRawSessionTargetGuard } from '@/app/api/socket/rpc/protectedRawSessionTargetGuard';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 
 describe('managed guest grants and controller Manage', () => {
@@ -318,11 +319,10 @@ describe('managed guest grants and controller Manage', () => {
     });
 
     it('requires an actual guest recipient envelope for inherited Manage and refuses key commit after its withdrawal', async () => {
-        const { custodian, creator, stranger, controller, row } = await createCreatorFixture();
+        const { homeId, custodian, creator, stranger, controller, row } = await createCreatorFixture();
         const ownerKeys = tweetnacl.box.keyPair();
-        const recipientKeys = tweetnacl.box.keyPair();
+        await createRotatedE2eeAccount({ existingAccountId: stranger.id });
         await db.account.update({ where: { id: creator.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
-        await db.account.update({ where: { id: stranger.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(recipientKeys.publicKey) } });
         await db.machine.update({ where: { id: controller.id }, data: {
             metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -342,12 +342,15 @@ describe('managed guest grants and controller Manage', () => {
         if ('kind' in census) throw new Error(census.code);
         expect(census.recipients).toEqual(expect.arrayContaining([expect.objectContaining({ recipientAccountId: stranger.id })]));
         expect(census.recipients.find(recipient => recipient.recipientAccountId === custodian.id)).toMatchObject({ contentKey: { status: 'unavailable' } });
+        const offered = census.recipients.find(recipient => recipient.recipientAccountId === stranger.id);
+        const recipient = offered && await resolveVerifiedResourceRecipientV1({ ...offered, homeId, accountId: stranger.id });
+        if (!recipient) throw new Error('Expected the signed current guest recipient');
+        const tuple = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: key,
+            recipient: { kind: 'other', recipient }, randomBytes: tweetnacl.randomBytes });
         const commit = { actorAccountId: creator.id, machineId: guest.id,
             expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!, expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
             expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-            recipientKeyEnvelopes: [{ recipientAccountId: stranger.id,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey) }] };
+            recipientKeyEnvelopes: [tuple] };
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, commit))).toMatchObject({ appliedRecipientAccountIds: [stranger.id] });
         expect(await access()).toMatchObject({ role: 'manage', accessState: 'ready' });
         await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: controller.id,

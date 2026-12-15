@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import fastify from 'fastify';
@@ -110,6 +111,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
         // allocation through the current Lima provider at its 4 GiB default.
         const choices = createProtocolStoredReadSchema(LimaLaunchSchema).parse({
             ...managedQb56Input.selection.launch.choices,
+            store: `${realpathSync('/tmp')}/mcr`,
             memoryGiB: 4,
         });
         const launch = { ...managedQb56Input.selection.launch, name: 'happier-qb79-defaults',
@@ -595,15 +597,18 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                     );
                     return;
                 }
-                // An independent Inspect can settle custody before the original
-                // native command reports its newer outcome. Both are facts of
-                // this admitted request, including after credential withdrawal.
+                // An inconclusive power Inspect retains the admitted command until
+                // its settling observation arrives, including after credential withdrawal.
+                // Observed absence already settles Delete.
                 const inspected = await signedPost({ ...controlReport, result: { kind: 'unknown' }, observation: {
                     ...observation, observedAt: observation.observedAt - 1,
                     ...(intent === 'delete' ? {} : { power: intent === 'stop' ? 'running' : 'stopped' }),
                 } });
                 expect(inspected.statusCode, inspected.body).toBe(200);
-                expect(ManagedControllerMachineOutputV1Schema.parse(inspected.json()).machine.submittedNativeEffect).toBeUndefined();
+                const inspectedEffect = ManagedControllerMachineOutputV1Schema.parse(inspected.json()).machine.submittedNativeEffect;
+                if (intent !== 'stop') expect(inspectedEffect).toBeUndefined();
+                else expect(inspectedEffect).toEqual({ controller, intent, requestId: controlRequestId,
+                    intentRevision: correlation.expectedIntentRevision });
                 const settled = await signedPost(controlReport);
                 expect(settled.statusCode, settled.body).toBe(200);
                 controlled = ManagedControllerMachineOutputV1Schema.parse(settled.json()).machine;

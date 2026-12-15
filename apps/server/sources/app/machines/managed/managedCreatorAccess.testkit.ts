@@ -12,7 +12,7 @@ import { decodeBase64 } from 'privacy-kit';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isManagedOpaquePresetReadV1, ManagedGetBatchOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { db, getActivePrismaRuntime } from '@/storage/db';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
@@ -153,7 +153,11 @@ export async function exerciseManagedExactBatchRead() {
     await db.managedMachine.update({ where: { id: plain.id }, data: { presetId: null, presetRevision: null, launch } });
     await db.managedMachine.update({ where: { id: foreign.id }, data: { homeId: otherHomeId } });
     const [requesterKey, ownerKey] = [tweetnacl.box.keyPair(), tweetnacl.box.keyPair()];
-    const sealed = sealManagedMachinePresetContentV1({
+    const { sealHistoricalPresetFixture } = await vi.importActual<{
+        sealHistoricalPresetFixture: (params: Extract<Parameters<typeof sealManagedMachinePresetContentV1>[0], { mode: 'e2ee' }>) =>
+            Promise<ReturnType<typeof sealManagedMachinePresetContentV1>>;
+    }>('../../../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit');
+    const sealed = await sealHistoricalPresetFixture({
         presetId: row.presetId!, mode: 'e2ee', content: { v: 1, name: launch.name, launch },
         recipientCensus: ([[creator.id, requesterKey.publicKey], [custodian.id, ownerKey.publicKey]] as const).map(([accountId, publicKey]) => ({
             account: { kind: 'account', accountId, name: 'Recipient', firstName: null, lastName: null, username: null, avatarUrl: null },
@@ -563,7 +567,11 @@ export async function exerciseManagedBoundSetupRecovery() {
     const accountKey = new Uint8Array(32).fill(73);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
     const randomBytes = (length: number) => new Uint8Array(length).fill(19);
-    const sealed = sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'e2ee',
+    const { sealHistoricalPresetFixture } = await vi.importActual<{
+        sealHistoricalPresetFixture: (params: Extract<Parameters<typeof sealManagedMachinePresetContentV1>[0], { mode: 'e2ee' }>) =>
+            Promise<ReturnType<typeof sealManagedMachinePresetContentV1>>;
+    }>('../../../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit');
+    const sealed = await sealHistoricalPresetFixture({ presetId: input.presetId, mode: 'e2ee',
         content: { v: 1, name: 'Private bound Setup', launch, setup },
         recipientCensus: [{ account: { kind: 'account', accountId: custodian.id, name: 'Controller', firstName: 'Controller',
             lastName: null, username: null, avatarUrl: null }, readiness: { status: 'available',

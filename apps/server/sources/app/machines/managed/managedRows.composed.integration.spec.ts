@@ -57,7 +57,7 @@ describe('retained managed rows across declaration changes', () => {
             uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
         // Short stores keep Lima's socket paths inside the Unix limit, so the fixture
         // never depends on the test host's home directory (machineLima.mjs fallback).
-        const choices = { store: '/tmp/mr-power', image: 'fixture:ubuntu', arch: 'x86_64' as const,
+        const choices = { store: '/tmp/mrp', image: 'fixture:ubuntu', arch: 'x86_64' as const,
             vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 16, mounts: [] };
         const input = { enrollmentIdentity: { kind: 'existingUser' as const, role: 'adopted' as const },
             selection: { kind: 'one-off' as const, homeId, controller,
@@ -100,7 +100,7 @@ describe('retained managed rows across declaration changes', () => {
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: '{}', active: true,
             installationId: controller.installationId, pluginMaterializationRevision: 1n } });
         const manifest = await seedBundledManagedAvailability(account.id, homeId, controller, ['machine-lima.json']);
-        const choices = { store: '/tmp/mr-cleanup', image: 'fixture:ubuntu', arch: 'x86_64' as const,
+        const choices = { store: '/tmp/mrc', image: 'fixture:ubuntu', arch: 'x86_64' as const,
             vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 16, mounts: [] };
         const input = { enrollmentIdentity: { kind: 'existingUser' as const, role: 'adopted' as const },
             selection: { kind: 'one-off' as const, homeId, controller,
@@ -157,7 +157,7 @@ describe('retained managed rows across declaration changes', () => {
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: '{}', active: true,
             installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), pluginMaterializationRevision: 1n } });
         const manifest = await seedBundledManagedAvailability(account.id, homeId, controller, ['machine-lima.json']);
-        const choices = { store: '/tmp/mr-observe', image: 'fixture:ubuntu', arch: 'x86_64' as const,
+        const choices = { store: '/tmp/mro', image: 'fixture:ubuntu', arch: 'x86_64' as const,
             vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 16, mounts: [] };
         const input = { enrollmentIdentity: { kind: 'existingUser' as const, role: 'adopted' as const },
             selection: { kind: 'one-off' as const, homeId, controller,
@@ -247,7 +247,7 @@ describe('retained managed rows across declaration changes', () => {
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: '{}', active: true,
             installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), pluginMaterializationRevision: 1n } });
         const manifest = await seedBundledManagedAvailability(account.id, homeId, controller);
-        const choices = { store: '/tmp/mr-skew', image: 'fixture:ubuntu', arch: 'x86_64' as const,
+        const choices = { store: '/tmp/mrs', image: 'fixture:ubuntu', arch: 'x86_64' as const,
             vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 16, mounts: [] };
         const input = { enrollmentIdentity: { kind: 'existingUser' as const, role: 'adopted' as const },
             selection: { kind: 'one-off' as const, homeId, controller,
