@@ -367,7 +367,8 @@ export async function mountDesignPage(context: RenderContext) {
                 element: selected,
                 opened,
                 openWork: artifactId => hostApi.openResource({ kind: 'artifact', artifactId }, options),
-                openRepoShare: source => hostApi.openResource({ kind: 'design_repo_work', presentation: 'share', ...source }, options),
+                openRepoShare: (source, anchor) => hostApi.openResource({ kind: 'design_repo_work', presentation: 'share', ...source },
+                    anchor ? { ...options, anchor } : options),
                 openSourceControl: () => hostApi.openResource({
                     kind: 'workspace_source_control', workspaceId: ref.workspaceId, machineId: ref.machineId,
                 }, options),
@@ -495,7 +496,8 @@ export async function mountDesignPage(context: RenderContext) {
                     onCreatedWork: (id: string) => open(id, { followLocation: true }),
                     onStoreReplace: recover,
                     ...(['owner', 'admin'].includes(basis.artifact.access) ? {
-                        openWorkShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource }, options),
+                        openWorkShare: anchor => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource },
+                            anchor ? { ...options, anchor } : options),
                     } : {}),
                     ...(studioProject?.checkout?.serverId === serverId ? {
                         copyToRepo: { checkout: studioProject.checkout, onCopied: (ref: DesignRepoRef) => openRepoCopy(ref, artifactId) },

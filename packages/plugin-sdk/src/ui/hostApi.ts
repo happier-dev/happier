@@ -946,9 +946,21 @@ export interface PluginUiHostApi {
     readClipboard(options?: PluginCancellationOptions): Promise<string>;
     writeClipboard(value: string, options?: PluginCancellationOptions): Promise<void>;
     openExternalLink(url: string, options?: PluginCancellationOptions): Promise<void>;
-    /** Open an exact integration resource using the Account's preferred destination. */
-    openResource(resource: import('../protocol/resourceIntent.js').PluginUiOpenResourceIntentV1, options?: PluginCancellationOptions): Promise<void>;
+    /**
+     * Open an exact integration resource using the Account's preferred destination. A Share presentation hangs from
+     * `options.anchor` on wide layouts when the host can place it; without one it opens centred, and a phone always
+     * uses a bottom sheet.
+     */
+    openResource(resource: import('../protocol/resourceIntent.js').PluginUiOpenResourceIntentV1, options?: PluginOpenResourceOptions): Promise<void>;
 }
+
+export type PluginOpenResourceOptions = PluginCancellationOptions & Readonly<{
+    /**
+     * The control that opened it, as `{ rect, viewport }` in this frame's client coordinates, for example
+     * `{ rect: button.getBoundingClientRect(), viewport: { width: innerWidth, height: innerHeight } }`.
+     */
+    anchor?: import('../protocol/resourceIntent.js').PluginUiOpenResourceAnchorV1;
+}>;
 
 export type PluginUiHostApiVersion = ReturnType<PluginUiHostApi['version']>;
 /**

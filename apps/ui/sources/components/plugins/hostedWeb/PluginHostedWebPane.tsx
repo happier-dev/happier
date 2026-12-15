@@ -928,7 +928,7 @@ export function PluginHostedWebPane(props: Readonly<{
             // Forwarded verbatim, including the absence of cancellation: an
             // invented `undefined` second argument would change what the mount
             // observes about how it was called.
-            return request.method === 'updateEntityDragDrop'
+            return request.method === 'updateEntityDragDrop' || request.method === 'openResource'
                 ? current(request, { ...options, getHostedFrameBounds })
                 : options === undefined ? current(request) : current(request, options);
         },

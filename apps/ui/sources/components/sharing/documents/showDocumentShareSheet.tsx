@@ -78,9 +78,9 @@ function RepoDocumentShareModal(props: CustomModalInjectedProps & Readonly<{ sco
     return <DocumentShareSheet scope={props.scope} repo={props.repo} />;
 }
 
-export function showDesignRepoShareSheet(scope: ServerAccountScope, repo: DesignRepoShareIntent): void {
+export function showDesignRepoShareSheet(scope: ServerAccountScope, repo: DesignRepoShareIntent, anchor?: ShareSheetAnchor): void {
     presentShareSheet({ component: RepoDocumentShareModal, props: { scope, repo }, testID: 'document-share-modal',
-        title: t('shareSheet.documents.shareTitle', { name: repo.name }) });
+        title: t('shareSheet.documents.shareTitle', { name: repo.name }), ...(anchor ? { anchor } : {}) });
 }
 
 type IssuedDocumentLink = Readonly<{ shareUrl: string; scope: ServerAccountScope; audience: 'anonymous' | 'signed_in' }>;

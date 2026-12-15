@@ -13516,6 +13516,14 @@ Account's Home through the canonical viewer. Matching SDK and UI readers reload
 together; earlier strict readers reject the Artifact branch. No persisted
 format, migration, wire epoch or mixed-development adapter is added.
 
+Unreleased 0.3 `openResource` requests can carry an optional `anchor`
+(`{ rect, viewport }` in the guest frame) beside the intent's fields. The host
+parses it with `parsePluginUiOpenResourceRequestV1` and hangs a Share sheet from
+it. `PluginUiOpenResourceIntentV1` itself is unchanged, so Workflow wait links
+and Action DTOs keep their shapes. Earlier development hosts reject a request
+that carries an anchor; matching SDK and UI readers reload together. Omitting it
+keeps the centred sheet. No persisted format, migration or wire epoch changes.
+
 Unreleased 0.3 bundled Action declarations optionally carry `personOnly: true`
 for a UI Action whose author omits agent access. The bundled parity test
 recognizes this exception. The declared surfaces continue to drive invocation

@@ -49,6 +49,32 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
 ]);
 export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourceIntentV1Schema.parse>;
 
+/**
+ * The control that opened a presentation, in the guest's own viewport: a hosted frame's host maps it through the
+ * frame it measures, so a Share sheet hangs from the button that opened it. Presentation only: it travels beside the
+ * intent on an openResource request and is never part of the intent, so stored intents (Workflow wait links) never
+ * carry screen coordinates.
+ */
+export const PluginUiOpenResourceAnchorV1Schema = lazyZodSchema(() => z.strictObject({
+  rect: z.strictObject({
+    x: z.number(), y: z.number(), width: z.number().check(z.nonnegative()), height: z.number().check(z.nonnegative()),
+  }),
+  viewport: z.strictObject({ width: z.number().check(z.positive()), height: z.number().check(z.positive()) }),
+}));
+export type PluginUiOpenResourceAnchorV1 = z.infer<typeof PluginUiOpenResourceAnchorV1Schema>;
+
+/** One openResource request as it crosses the frame: the intent's own fields, plus an optional `anchor` beside them. */
+export function parsePluginUiOpenResourceRequestV1(payload: unknown):
+  { resource: PluginUiOpenResourceIntentV1; anchor?: PluginUiOpenResourceAnchorV1 } | null {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const { anchor, ...intent } = payload as Record<string, unknown>;
+  const resource = PluginUiOpenResourceIntentV1Schema.safeParse(intent);
+  if (!resource.success) return null;
+  if (anchor === undefined) return { resource: resource.data };
+  const parsedAnchor = PluginUiOpenResourceAnchorV1Schema.safeParse(anchor);
+  return parsedAnchor.success ? { resource: resource.data, anchor: parsedAnchor.data } : null;
+}
+
 /** Integration-owned recognition and a local or qualified destination, carried by its declared UI view. */
 export const PluginUiResourceLinkV1Schema = lazyZodSchema(() => z.strictObject({
   kind: PluginUiResourceKindV1Schema,

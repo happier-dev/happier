@@ -135,7 +135,7 @@ export function DesignMenu({
           aria-label={label}
           style={open}
         >
-          {children(() => setOpen(null))}
+          {children(() => { setOpen(null); button.current?.focus(); })}
         </div>
       ) : null}
     </span>

@@ -14,6 +14,7 @@
  * Play turns the Studio canvas into a read-only flow preview: a press on an element with `data-design-target="<frameId>"`
  * opens that frame, Back returns to the previous one, and Stop or Escape hands back Select.
  */
+import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
   useCallback,
   useEffect,
@@ -126,6 +127,7 @@ import {
   DesignProposalBanner,
   type DesignCommentExpressionHost,
   type DesignCommentInput,
+  type DesignCommentSubmissionResult,
   DesignProposalReview,
   type DesignCommentModeration,
   type DesignCommentThread,
@@ -243,9 +245,10 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Shared expression/pack/GIF resolution and picker host for rich comments. */
   expressionHost?: DesignCommentExpressionHost;
   /** Post a comment on a layer (a new thread, or a reply when `parent` is set). */
-  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => void;
+  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => Promise<DesignCommentSubmissionResult | undefined>;
   /** Hand the thread (or a new note on the layer) to an agent Session. */
-  onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => void | Promise<string | undefined>;
+  onCommentDraftChange?: () => void;
+  onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => Promise<DesignCommentSubmissionResult | undefined>;
   /** Agent edit proposals waiting for a person. */
   proposals?: readonly DesignProposalReviewItem[];
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
@@ -311,8 +314,17 @@ export type DesignShareChoice = Readonly<{
   label: string;
   description: string;
   icon: DesignIconName;
-  onSelect: () => void;
+  /** `anchor`: the band's Share control, so the host's Share sheet hangs from it on wide layouts. */
+  onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => void;
 }>;
+
+/** Where a Share control sits in this frame, for the host to hang its sheet from. */
+function shareAnchorOf(control: Element | null | undefined): PluginUiOpenResourceAnchorV1 | undefined {
+  const view = control?.ownerDocument.defaultView;
+  if (!control || !view) return undefined;
+  const { x, y, width, height } = control.getBoundingClientRect();
+  return { rect: { x, y, width, height }, viewport: { width: view.innerWidth, height: view.innerHeight } };
+}
 
 /** What the canvas offers the editor's commands (keyboard zoom, the level bar's Fit, a Text press's inline edit). */
 type CanvasCommands = {
@@ -584,7 +596,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
   const [strokes, setStrokes] = useState<readonly DesignMarkupStroke[]>([]);
   const [markNote, setMarkNote] = useState('');
-  const [thread, setThread] = useState<{ threadId: string | null; frameId: string; nodeId: string; x: number; y: number } | null>(null);
+  const [thread, setThread] = useState<{ threadId: string | null; openingThreadId: string | null; frameId: string; nodeId: string; x: number; y: number } | null>(null);
   const [review, setReview] = useState<{ proposalId: string; mode: 'side' | 'slider' } | null>(null);
   const reviewing = review ? props.proposals?.find((proposal) => proposal.id === review.proposalId) ?? null : null;
   // Play: the frames visited in the flow preview, the last one in view; empty when the canvas is not playing.
@@ -592,7 +604,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const playFrameId = playTrail.at(-1) ?? null;
   const playing = playFrameId !== null && work.frames[playFrameId] !== undefined;
   const openThread = useCallback((threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number }) => {
-    setThread({ threadId, frameId, nodeId, x: at.x, y: at.y });
+    setThread({ threadId, openingThreadId: threadId, frameId, nodeId, x: at.x, y: at.y });
   }, []);
   const addStroke = useCallback((stroke: DesignMarkupStroke) => setStrokes((current) => [...current, stroke]), []);
 
@@ -1396,7 +1408,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   })();
   const threadPopover = thread ? (
     <DesignCommentPopover
-      key={`${thread.threadId ?? 'new'}:${thread.nodeId}`}
+      key={`${thread.frameId}:${thread.openingThreadId ?? 'new'}:${thread.nodeId}`}
       thread={openedThread}
       where={openedThread?.where ?? threadWhere}
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
@@ -1405,10 +1417,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       // A preview-link thread is moderated (not resolved); the owner can still privately Ask agent via Side Chat.
       canAskAgent={Boolean(props.onAskAgent && (openedThread || (chrome === 'touch' && thread.threadId === null)))}
       expressionHost={props.expressionHost}
-      onReply={(draft) => props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null)}
-      onAskAgent={async (draft) => {
-        const threadId = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null);
+      onDraftChange={props.onCommentDraftChange}
+      onReply={async (draft) => {
+        const result = await props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null);
+        const threadId = result?.threadId;
         if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
+        return result;
+      }}
+      onAskAgent={async (draft) => {
+        const result = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null);
+        const threadId = result?.threadId;
+        if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
+        return result;
       }}
       {...(props.onResolveThread && openedThread && openedThread.source !== 'link' ? { onResolve: async () => {
         if (await props.onResolveThread?.(openedThread.id)) setThread(current => current === thread ? null : current);
@@ -1457,7 +1477,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const addViewport = live && props.onAddViewport ? props.onAddViewport : undefined;
   const newFrame = live && props.onCreateFrame ? () => createFrame.current() : undefined;
   const share = props.share?.length ? props.share : undefined;
-  const shareNow = share?.length === 1 ? share[0]!.onSelect : share ? () => setSheet('share') : undefined;
+  const shareNow: ((anchor?: PluginUiOpenResourceAnchorV1) => void) | undefined = share?.length === 1 ? share[0]!.onSelect
+    : share ? () => setSheet('share') : undefined;
   const { checkoutRefresh } = props;
   const studioMenuAvailable = Boolean(props.onImportFigma || props.history || props.onCommitCheckout || checkoutRefresh);
   const checkoutRefreshButton = (close?: () => void, className = 'dce-btn ghost') => checkoutRefresh ? (
@@ -1582,7 +1603,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {strokes.length && !sheet ? markupBar : null}
           {sheet === 'history' ? <div ref={setHistoryPreviewHost} /> : null}
         </Canvas>
-        <DesignTouchTopBar title={props.title} onBack={props.onBack} onShare={shareNow} onMore={quickBar || sheet || threadOpen ? undefined : openMore}
+        <DesignTouchTopBar title={props.title} onBack={props.onBack} onShare={shareNow && (() => shareNow())} onMore={quickBar || sheet || threadOpen ? undefined : openMore}
+          {...(props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} /> } : {})}
           {...(surfaceSwitch ? { center: surfaceSwitch } : {})} />
         {props.notice}
         {quickBar ? (
@@ -1696,7 +1718,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               {(close) => <DesignShareChoices choices={share} onChosen={close} />}
             </DesignMenu>
           ) : shareNow ? (
-            <button type="button" className="dce-btn ghost" title="Share" onClick={shareNow}>
+            <button type="button" className="dce-btn ghost" title="Share" onClick={(event) => shareNow(shareAnchorOf(event.currentTarget))}>
               <DesignIcon name="share" />
               Share
             </button>
@@ -2155,9 +2177,11 @@ function DesignShareChoices({ choices, onChosen }: { choices: readonly DesignSha
           type="button"
           className="dce-mi"
           role="menuitem"
-          onClick={() => {
+          onClick={(event) => {
+            // In the band's Share menu the sheet hangs from the menu's trigger; the phone sheet has none.
+            const anchor = shareAnchorOf(event.currentTarget.closest('.dce-crumbw')?.querySelector(':scope > button'));
             onChosen();
-            choice.onSelect();
+            choice.onSelect(anchor);
           }}
         >
           <span className="g"><DesignIcon name={choice.icon} /></span>

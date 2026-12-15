@@ -300,6 +300,8 @@ export function DesignMixBar(props: {
 export function DesignTouchTopBar(props: {
   title: string;
   subtitle?: string;
+  /** The title as its menu (the Studio band's Work title), when the person can rename and place the Work. */
+  titleControl?: ReactNode;
   /** A control in place of the title (Fill | Design on a parameterised Work). */
   center?: ReactNode;
   onBack?: () => void;
@@ -320,7 +322,7 @@ export function DesignTouchTopBar(props: {
         <div className="dce-flt dce-tcenter">{props.center}</div>
       ) : (
         <div className="dce-flt dce-ttitle">
-          <b>{props.title}</b>
+          {props.titleControl ?? <b>{props.title}</b>}
           {props.subtitle ? <span>{props.subtitle}</span> : null}
         </div>
       )}
@@ -1315,6 +1317,8 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tcenter .dce-seg{background:none;padding:0}
 .dce-ttitle{flex:1;min-width:0;height:44px;border-radius:22px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 14px}
 .dce-ttitle b{font-size:var(--dce-label-size);line-height:18px;font-weight:var(--dce-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.dce-ttitle .dce-crumbw{max-width:100%;min-width:0}
+.dce-ttitle button.dce-title{max-width:100%;min-width:0}
 .dce-ttitle span{font-size:var(--dce-micro-size);line-height:14px;color:var(--dce-text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .dce-tquick{left:16px;right:16px;bottom:92px;height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 4px}
 .dce-tquick button{flex:1;height:40px;border-radius:20px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:var(--dce-label-size);font-weight:var(--dce-semi);white-space:nowrap}

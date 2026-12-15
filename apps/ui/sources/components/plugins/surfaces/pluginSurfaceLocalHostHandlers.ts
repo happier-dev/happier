@@ -7,7 +7,8 @@ import {
     PluginUiHostApiDiagnosticV1Schema,
     PluginUiHostApiOpenExternalLinkRequestV1Schema,
     PluginUiHostApiWriteClipboardRequestV1Schema,
-    PluginUiOpenResourceIntentV1Schema,
+    parsePluginUiOpenResourceRequestV1,
+    type PluginUiOpenResourceAnchorV1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiJsonValueV1,
     type PluginUiSurfaceContextV1,
@@ -16,6 +17,8 @@ import {
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
+import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
+import { entityHostedRectToWindow } from '@/components/ui/treeDragDrop/geometry/entityDragCoordinateSpace';
 import { t } from '@/text';
 import {
     getClipboardStringSafe,
@@ -39,6 +42,21 @@ type LocalHostHandlerInput = Readonly<{
     executeAction?: PluginSurfaceHostApiMethodHandler;
     resourceContext?: Pick<OpenResourceContext, 'navigation' | 'projection'>;
 }>;
+
+/**
+ * The guest's opening control in window coordinates, through the frame its host measured for this request; a Share
+ * sheet hangs from it. No anchor, or a host without a measured frame (a native mount), keeps the centred card.
+ */
+async function readShareSheetAnchor(
+    anchor: PluginUiOpenResourceAnchorV1 | undefined,
+    options: PluginSurfaceHostApiRequestOptions | undefined,
+): Promise<ShareSheetAnchor | undefined> {
+    if (!anchor || !options?.getHostedFrameBounds) return undefined;
+    const frame = await options.getHostedFrameBounds();
+    const rect = frame && entityHostedRectToWindow(anchor.rect,
+        { bounds: frame, localWidth: anchor.viewport.width, localHeight: anchor.viewport.height });
+    return rect ? { kind: 'rect', rect: { left: rect.x, top: rect.y, width: rect.width, height: rect.height }, coordinateSpace: 'window' } : undefined;
+}
 
 function unavailable(reason: string): PluginUiJsonValueV1 {
     return createPluginSurfaceHostApiError('unavailable', [reason]);
@@ -86,18 +104,19 @@ export function createPluginSurfaceLocalHostHandlers(
             catch { return { status: 'unavailable', reason: 'storage_unavailable' }; }
         },
         openResource: async (request: PluginUiHostApiRequestEnvelopeV1, options?: PluginSurfaceHostApiRequestOptions): Promise<PluginUiJsonValueV1> => {
-            const parsed = PluginUiOpenResourceIntentV1Schema.safeParse(request.payload);
-            if (!parsed.success) return invalidPayload('plugin_surface_resource_payload_invalid');
+            const parsed = parsePluginUiOpenResourceRequestV1(request.payload);
+            if (!parsed) return invalidPayload('plugin_surface_resource_payload_invalid');
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
-            const resource = parsed.data;
+            const { resource } = parsed;
+            const anchor = await readShareSheetAnchor(parsed.anchor, options);
             if (resource.kind === 'design_repo_work') {
                 const scope = input.deviceScope;
                 if (!scope) return unavailable('plugin_surface_resource_open_unavailable');
                 const { showDesignRepoShareSheet } = await import('@/components/sharing/documents/showDocumentShareSheet');
                 const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
                 if (retired) return retired;
-                showDesignRepoShareSheet(scope, resource);
+                showDesignRepoShareSheet(scope, resource, anchor);
                 return null;
             }
             if (resource.kind === 'artifact' && 'presentation' in resource) {
@@ -122,6 +141,7 @@ export function createPluginSurfaceLocalHostHandlers(
                     linkPath: artifactResourceRoute(resource, scope.serverId),
                     revision: artifact.data.revision,
                     ...(projectSourceId ? { projectSourceId } : {}),
+                    ...(anchor ? { anchor } : {}),
                 });
                 return null;
             }

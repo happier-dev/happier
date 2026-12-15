@@ -20,6 +20,7 @@ import type {
 export {
   createPluginCollectionTableQuery,
 } from './collectionTableQuery.js';
+export { summarizeMessageReactions } from './messageReactionSummary.js';
 export type {
   PluginUiCollectionTableField,
   PluginUiCollectionTableQuery,

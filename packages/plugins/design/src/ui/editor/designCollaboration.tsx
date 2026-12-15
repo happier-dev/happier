@@ -10,8 +10,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { formatExpressionFallbackV1, type readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
-import { summarizeMessageReactions } from '@happier-dev/plugin-ui/presentation';
+import { formatExpressionFallbackV1, type DiscussionMessagePartV1, type readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
+import { summarizeMessageReactions } from '@happier-dev/plugin-ui/data';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignFramePreview } from '../designPanelCard.js';
@@ -110,12 +110,12 @@ export type DesignCommentExpressionHost = Readonly<{
 }>;
 
 /** Builds canonical Discussion message parts from either plain text or a rich draft with expressions. */
-export function buildDesignCommentParts(draft: DesignCommentInput): readonly Record<string, unknown>[] {
+export function buildDesignCommentParts(draft: DesignCommentInput): readonly DiscussionMessagePartV1[] {
     if (typeof draft === 'string') {
         const trimmed = draft.trim();
         return trimmed ? [{ t: 'text', text: trimmed }] : [];
     }
-    const parts: Record<string, unknown>[] = [];
+    const parts: DiscussionMessagePartV1[] = [];
     const trimmed = draft.text.trim();
     if (trimmed) parts.push({ t: 'text', text: trimmed });
     for (const [index, expression] of (draft.expressions ?? []).entries()) {
@@ -130,7 +130,7 @@ export function buildDesignCommentParts(draft: DesignCommentInput): readonly Rec
                 attachment: { pluginId: 'happier.core', localId: 'expression' },
                 key,
                 value: expression,
-                presentation: { label: expression.label },
+                presentation: { label: expression.label, typeLabel: expression.kind === 'linked_gif' ? 'GIF' : 'Expression' },
             },
         });
     }
@@ -340,6 +340,9 @@ function DesignCommentReactions({ reactions, viewerAccountId, expressionHost, ch
     );
 }
 
+/** Acknowledgment from the submitting host; an adopted thread can survive a failed Side Chat handoff. */
+export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; threadId?: string }>;
+
 /** A thread anchored to its pin (or, on a phone, the bottom sheet's body), or the composer of a new one on a layer. */
 export function DesignCommentPopover(props: {
     thread: DesignCommentThread | null;
@@ -348,8 +351,9 @@ export function DesignCommentPopover(props: {
     style: React.CSSProperties;
     canAskAgent: boolean;
     expressionHost?: DesignCommentExpressionHost;
-    onReply: (draft: DesignCommentInput) => void;
-    onAskAgent: (draft: DesignCommentInput) => void;
+    onDraftChange?: () => void;
+    onReply: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
+    onAskAgent: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
     /** Resolve the thread; offered only for an existing thread when the host can close it. */
     onResolve?: () => void;
     /** Hide, show or delete one preview-link comment; offered on link threads the owner moderates. */
@@ -368,17 +372,28 @@ export function DesignCommentPopover(props: {
     const pickerRequest = useRef<AbortController | null>(null);
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
     const [pickerFailed, setPickerFailed] = useState(false);
+    const [submitting, setSubmitting] = useState(false);
+    useEffect(() => { props.onDraftChange?.(); }, [draft, pendingExpressions, props.onDraftChange]);
     const hasContent = Boolean(draft.trim() || pendingExpressions.length > 0);
-    const send = (ask: boolean) => {
+    const send = async (ask: boolean) => {
+        if (submitting) return;
         const text = draft.trim();
         if (!text && pendingExpressions.length === 0 && (!ask || !threadId)) return;
         const payload: DesignCommentInput = pendingExpressions.length > 0
-            ? { text, expressions: pendingExpressions }
-            : text;
-        if (ask) props.onAskAgent(payload);
-        else props.onReply(payload);
-        setDraft('');
-        setPendingExpressions([]);
+            ? { text: draft, expressions: pendingExpressions }
+            : draft;
+        setSubmitting(true);
+        try {
+            const result = await (ask ? props.onAskAgent(payload) : props.onReply(payload));
+            if (result?.accepted || result?.threadId) {
+                setDraft('');
+                setPendingExpressions([]);
+            }
+        } catch {
+            // The host presents submission failures; a rejected callback also keeps the draft.
+        } finally {
+            setSubmitting(false);
+        }
     };
     const canAttachExpression = Boolean(props.expressionHost?.openExpressionPicker);
     const pickExpression = async (mode?: 'react') => {
@@ -454,6 +469,7 @@ export function DesignCommentPopover(props: {
                             key={index}
                             type="button"
                             className="dce-expr-chip"
+                            disabled={submitting}
                             onClick={() => setPendingExpressions((current) => current.filter((_, i) => i !== index))}
                         >
                             {expr.label} ×
@@ -463,15 +479,15 @@ export function DesignCommentPopover(props: {
             ) : null}
             {pickerFailed ? <div role="status">Expressions are unavailable. Try again.</div> : null}
             <div className="compose">
-                <input ref={composer} className="dce-prompt" value={draft} autoFocus={!props.thread} placeholder={props.thread ? 'Reply or @mention' : 'Add a comment'}
+                <input ref={composer} className="dce-prompt" value={draft} disabled={submitting} autoFocus={!props.thread} placeholder={props.thread ? 'Reply or @mention' : 'Add a comment'}
                     onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') send(false); if (event.key === 'Escape') props.onClose(); }} />
                 {canAttachExpression ? (
-                    <button type="button" className="dce-ib" aria-label="Add expression" title="Add expression" onClick={openPicker}>
+                    <button type="button" className="dce-ib" disabled={submitting} aria-label="Add expression" title="Add expression" onClick={openPicker}>
                         <DesignIcon name="sparkle" size={14} />
                     </button>
                 ) : null}
-                {props.canAskAgent ? <button type="button" className="dce-btn ghost sm" disabled={!threadId && !hasContent} onClick={() => send(true)}><DesignIcon name="sparkle" size={14} />Ask agent</button> : null}
-                <button type="button" className="send" aria-label="Send" disabled={!hasContent} onClick={() => send(false)}><DesignIcon name="arrowUp" size={15} /></button>
+                {props.canAskAgent ? <button type="button" className="dce-btn ghost sm" disabled={submitting || (!threadId && !hasContent)} onClick={() => send(true)}><DesignIcon name="sparkle" size={14} />Ask agent</button> : null}
+                <button type="button" className="send" aria-label="Send" disabled={submitting || !hasContent} onClick={() => send(false)}><DesignIcon name="arrowUp" size={15} /></button>
             </div>
         </div>
     );

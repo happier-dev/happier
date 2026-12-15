@@ -6,7 +6,7 @@ import {
     type EntityDragItemV1,
     type PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
-import { entityHostedPointerToWindow } from '@/components/ui/treeDragDrop/geometry/entityDragCoordinateSpace';
+import { entityHostedPointerToWindow, entityHostedRectToWindow } from '@/components/ui/treeDragDrop/geometry/entityDragCoordinateSpace';
 import type { WindowBounds } from '@/components/ui/treeDragDrop/treeDragDropTypes';
 import type { EntityDragCarry } from '@/components/ui/treeDragDrop/entityDragDropTypes';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -193,9 +193,7 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                         getBounds: () => {
                             if (!frameBounds) return null;
                             const viewport = { bounds: frameBounds, localWidth: layout.viewport.width, localHeight: layout.viewport.height };
-                            const start = entityHostedPointerToWindow(layout.bounds, viewport);
-                            const end = entityHostedPointerToWindow({ x: layout.bounds.x + layout.bounds.width, y: layout.bounds.y + layout.bounds.height }, viewport);
-                            return start && end ? { ...start, width: end.x - start.x, height: end.y - start.y } : null;
+                            return entityHostedRectToWindow(layout.bounds, viewport);
                         } });
                     if (!target) return { accepted: false };
                     mounts.set(command.mountId, { id: target.id, dispose: () => { target.dispose(); releaseDemand?.(); }, target, layout });

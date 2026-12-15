@@ -117,7 +117,7 @@ export { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from './collecti
 export type { PluginJsonSchema } from './protocolFacade.js';
 export type { PluginUiActionOperationHostReadResultV1 } from './projectExecution.js';
 export { PluginUiActionOperationHostReadResultV1ProtocolSchema } from './projectExecution.js';
-export type { PluginUiOpenResourceIntentV1 } from './resourceIntent.js';
+export type { PluginUiOpenResourceIntentV1, PluginUiOpenResourceAnchorV1 } from './resourceIntent.js';
 export { PluginUiOpenResourceIntentV1Schema } from './resourceIntent.js';
 export type { PluginUiResourceIntentV1 } from './resourceIntent.js';
 export { PluginUiResourceIntentV1Schema } from './resourceIntent.js';

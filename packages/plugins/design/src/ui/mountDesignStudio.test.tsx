@@ -182,7 +182,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           },
         };
       if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-      if (id === DESIGN_ACTION_IDS.commentsList)
+      if (id === 'discussion.list')
         return scenario.comments?.(work) ?? {
           v: 1,
           serverId: 'home',
@@ -400,7 +400,7 @@ it('picks an offline emoji through the hosted Studio comment picker and posts it
     workAction: async (id, value) => {
       if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
         hasMoreOlder: false, messageSeq: 1, incomplete: false };
-      if (id === DESIGN_ACTION_IDS.commentsReply) {
+      if (id === 'discussion.reply') {
         posted.push(value);
         return { v: 1, serverId: 'home', messageSeq: 2, message: { ...firstMessage, id: 'reply', seq: 2 } };
       }
@@ -417,7 +417,11 @@ it('picks an offline emoji through the hosted Studio comment picker and posts it
   const field = composer.querySelector<HTMLInputElement>('input')!;
   expect(field.value).toBe('👍');
   await act(async () => button(composer, 'Send').click());
-  expect(posted).toEqual([expect.objectContaining({ content: { v: 1, parts: [{ t: 'text', text: '👍' }] } })]);
+  expect(posted).toEqual([expect.objectContaining({
+    discussionId,
+    replyTarget: { kind: 'message', messageId: firstMessage.id },
+    content: expect.objectContaining({ kind: 'canvas_node_comment', content: { v: 1, parts: [{ t: 'text', text: '👍' }] } }),
+  })]);
 });
 
 function button(root: HTMLElement, label: string) {
@@ -674,12 +678,17 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(reads).toBe(2);
   expect(writes).toHaveLength(3);
   expect(repoHeadline(studio.root).textContent).toBe('From another editor');
-  await act(async () => button(studio.root, 'Share').click());
+  // jsdom has no layout: place the band's Share trigger where a browser would, so the host can hang its sheet there.
+  const shareTrigger = button(studio.root, 'Share');
+  shareTrigger.getBoundingClientRect = () => ({ x: 900, y: 12, width: 72, height: 32 }) as DOMRect;
+  await act(async () => shareTrigger.click());
   await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
     .find(candidate => candidate.textContent?.includes('Publish frozen preview'))!.click());
   expect(studio.openResource).toHaveBeenCalledWith(
     { kind: 'design_repo_work', presentation: 'share', ref: REPO,
-      name: expect.any(String), repoSaveBasis: head.repoSaveBasis }, expect.anything(),
+      name: expect.any(String), repoSaveBasis: head.repoSaveBasis },
+    expect.objectContaining({ anchor: { rect: { x: 900, y: 12, width: 72, height: 32 },
+      viewport: { width: window.innerWidth, height: window.innerHeight } } }),
   );
   expect(studio.executeAction.mock.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.previewPublish);
   await act(async () => button(studio.root, 'Commit…').click());

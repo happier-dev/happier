@@ -145,6 +145,7 @@ export type {
     PluginDeclarativeDocumentV1,
 } from './declarativeDocument.js';
 export type { OpenSurfaceOptions } from './hostApi.js';
+export type { PluginOpenResourceOptions } from './hostApi.js';
 export type { OpenAutomationEventRequest } from './hostApi.js';
 export type { UiAuthoringInput } from './surface.js';
 export type { OpenConnectedAccountsRequest, OpenConnectedAccountsResult } from './hostApi.js';

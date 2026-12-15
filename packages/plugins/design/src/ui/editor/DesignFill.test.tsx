@@ -35,7 +35,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
   const lifetime = new AbortController();
   const applied: unknown[] = [];
   const executeAction = vi.fn(async (id: string, input: unknown) => {
-    if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+    if (id === 'discussion.list') return emptyDiscussions;
     if (id === DESIGN_ACTION_IDS.templateApply) {
       applied.push(input);
       return {

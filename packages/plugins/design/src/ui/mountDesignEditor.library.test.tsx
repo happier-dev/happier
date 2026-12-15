@@ -238,7 +238,7 @@ describe('Studio component library', () => {
       } } },
     } as unknown as PluginAccountActionContext;
     const { host, statuses } = await mount(work, async (id, value) => {
-      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'discussion.list') return emptyDiscussions;
       if (id === 'artifact.list') return {
         items: [
           { artifactId: 'other', access: 'owner', header: { title: 'Unrelated System' } },
@@ -400,7 +400,7 @@ describe('Studio component library', () => {
       frameRevision: 2, insertedRootIds: [nodeId], inverse: [{ op: 'delete', nodeId }],
     }));
     const { host } = await mount(work, async (id, value) => {
-      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'discussion.list') return emptyDiscussions;
       if (id === 'artifact.list') return { items: systems, nextCursor: null };
       if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [{ id: 'cta', title: 'Hero CTA', revision: 3, category: 'Marketing' }] };
       if (id === DESIGN_BLOCK_ACTION_IDS.insert) return insert(value);
@@ -432,7 +432,7 @@ describe('Studio component library', () => {
     let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: behind };
     const { host } = await mount(behind, async (id, input) => {
       calls.push([id, input]);
-      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'discussion.list') return emptyDiscussions;
       if (id === DESIGN_BLOCK_ACTION_IDS.list)
         return {
           revision: { headerVersion: 1, bodyVersion: 4 },
@@ -581,10 +581,10 @@ describe('Studio component library', () => {
     const calls: string[] = [];
     const { host } = await mount(createPricingWork(), async (id) => {
       calls.push(id);
-      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'discussion.list') return emptyDiscussions;
       throw new Error(id);
     });
-    expect(calls).toEqual([DESIGN_ACTION_IDS.commentsList]);
+    expect(calls).toEqual(['discussion.list']);
     expect(
       host.querySelector('button[aria-label$="from your libraries"]'),
     ).toBeNull();
@@ -681,7 +681,7 @@ describe('Studio component library', () => {
     let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: behind };
     const { host } = await mount(behind, async (id, input) => {
       calls.push([id, input]);
-      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'discussion.list') return emptyDiscussions;
       if (id === DESIGN_BLOCK_ACTION_IDS.list) {
         return {
           revision: { headerVersion: 1, bodyVersion: 4 },
@@ -788,7 +788,7 @@ describe('Studio component library', () => {
           return { revision: { headerVersion: 1, bodyVersion: 2 + editCount }, frameRevision: 2 + editCount,
             rebased: false, result: { inverse: [{ op: 'set_asset', nodeId: imgId, assetId: restoring ? cutout.assetId : original.assetId }] } };
         }
-        if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+        if (id === 'discussion.list') return emptyDiscussions;
         if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) {
           if (scenario === 'offline') throw refusal;
           return await new Promise((resolve) => { resolveRemove = resolve; });
@@ -995,7 +995,7 @@ describe('Studio component library', () => {
       work,
       async (id, input) => {
         calls.push([id, input]);
-        if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+        if (id === 'discussion.list') return emptyDiscussions;
         if (id === DESIGN_BLOCK_ACTION_IDS.list) {
           return {
             revision: { headerVersion: 1, bodyVersion: 4 },

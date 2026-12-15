@@ -200,11 +200,13 @@ it('returns Connect account references through the real fixture host and SDK cli
 
 it('advertises typed resource opening only with its installed host boundary', async () => {
     const received: unknown[] = [];
+    const anchors: unknown[] = [];
     const create = (installed: boolean) => createPluginUiTestkit({ identity,
         authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' }, surface: { kind: 'author-surface' },
         surfaceContext: initialSurface, adapter: createSemanticAdapter().adapter,
-        handlers: installed ? { openResource: async (input: Readonly<{ resource: unknown; signal: AbortSignal }>) => {
+        handlers: installed ? { openResource: async (input: Readonly<{ resource: unknown; anchor?: unknown; signal: AbortSignal }>) => {
             received.push(input.resource);
+            if (input.anchor) anchors.push(input.anchor);
         } } : {},
     });
     const resource = { kind: 'ciRun' as const, url: 'https://forge.example/acme/repo/actions/runs/42' };
@@ -220,6 +222,12 @@ it('advertises typed resource opening only with its installed host boundary', as
         await expect(installed.context.hostApi.openResource({ ...resource, kind: 'repository' } as never))
             .rejects.toMatchObject({ code: 'invalid_payload' });
         expect(received).toEqual([resource]);
+        // The opening control rides beside the intent; a DOMRect's prototype getters arrive as plain numbers.
+        class Rect { get x() { return 900; } get y() { return 12; } get width() { return 72; } get height() { return 32; } }
+        const share = { kind: 'artifact' as const, artifactId: 'work', presentation: 'share' as const };
+        await installed.context.hostApi.openResource(share, { anchor: { rect: new Rect(), viewport: { width: 1180, height: 760 } } });
+        expect(received).toEqual([resource, share]);
+        expect(anchors).toEqual([{ rect: { x: 900, y: 12, width: 72, height: 32 }, viewport: { width: 1180, height: 760 } }]);
     } finally { await installed.dispose(); }
 });
 

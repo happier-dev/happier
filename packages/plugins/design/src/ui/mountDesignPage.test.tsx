@@ -54,7 +54,7 @@ it.each(['work', 'preview', 'signed-in link'] as const)('mounts a full-height ph
         if (id === 'artifact.get') return { artifact: frozen
             ? { ...artifact, access: 'view', header: { ...artifact.header, kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 } }
             : artifact };
-        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        if (id === 'discussion.list') return discussions;
         throw new PluginError({ code: 'internal_error' });
     });
     await act(() => mountDesignPageFixture({ ...context,
@@ -146,7 +146,7 @@ it('opens live Design Work sharing without offering a separate preview publicati
     const executeAction = vi.fn(async (id: string) => {
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        if (id === 'discussion.list') return discussions;
         throw new Error(id);
     });
     await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction, openResource } }));
@@ -171,7 +171,7 @@ it('keeps the mounted canvas usable when background comments fail, and clears th
         async executeAction(id: string) {
             if (id === 'artifact.get') return { artifact };
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === DESIGN_ACTION_IDS.commentsList && !fail) return discussions;
+            if (id === 'discussion.list' && !fail) return discussions;
             throw new PluginError({ code: 'internal_error' });
         },
     } }));
@@ -221,7 +221,7 @@ it('renders pushed daemon operation progress in the mounted Studio and cancels t
         async executeAction(id: string, _input: unknown, options?: { requestId?: string; signal?: AbortSignal }) {
             if (id === 'artifact.get') return { artifact: { ...artifact, body: JSON.stringify(work) } };
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-            if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+            if (id === 'discussion.list') return discussions;
             if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) {
                 operationRequestId = options?.requestId;
                 actionSignal = options?.signal;
@@ -272,7 +272,7 @@ it('retries the same revision after a typed package transfer failure', async () 
             async executeAction(id: string) {
                 if (id === 'artifact.get') return { artifact: packed };
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-                if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+                if (id === 'discussion.list') return discussions;
                 throw new Error(id);
             },
         },
@@ -303,7 +303,7 @@ it('opens an available Work while breakpoint preferences are pending', async () 
                     requestPreferences();
                     return preferences;
                 }
-                if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+                if (id === 'discussion.list') return discussions;
                 throw new Error(id);
             },
         } });
@@ -350,7 +350,7 @@ it('reads preferences during a packaged Work transfer and reads its Project and 
                 if (id === 'projects.sources.read') return { ok: true, source: {
                     id: 'source', revision: 1, name: 'Project', audience: [], createdByAccountId: 'owner', designBreakpoints: [768],
                 } };
-                if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+                if (id === 'discussion.list') return discussions;
                 throw new Error(id);
             } },
         });
@@ -361,7 +361,7 @@ it('reads preferences during a packaged Work transfer and reads its Project and 
     });
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
     expect(transfers).toBe(1);
-    expect(calls).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', DESIGN_ACTION_IDS.commentsList]);
+    expect(calls).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list']);
     expect(beforeTransferSettled).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings]);
 });
 
@@ -412,7 +412,7 @@ it('does not subscribe to the mounted renderer in Session Details before Work op
             ownerAccountId: 'owner', access: 'owner', body: JSON.stringify(work),
             revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+        if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
         throw new Error(id);
     };
     const context = { surface, signal: lifetime.signal, hostApi: { executeAction },
@@ -485,7 +485,7 @@ it('sends a media-bearing Studio edit through the same revision-bound Action as 
     const executeAction = vi.fn(async (id: string, input: unknown, _options: unknown) => {
         if (id === 'artifact.get') return { artifact: artifact() };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+        if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
         if (id === DESIGN_ACTION_IDS.edit) return runEdit(input);
         throw new Error(id);
     });
@@ -547,7 +547,7 @@ it('cancels the superseded Work open and starts follow-up reads only for the sel
             ownerAccountId: 'owner', access: 'owner', body: JSON.stringify(work), revision: { headerVersion: 1, bodyVersion: 2 },
             seq: 1, createdAt: 1, updatedAt: 1 } };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+        if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
         throw new Error(id);
     });
     await mountDesignPageFixture({
@@ -563,7 +563,7 @@ it('cancels the superseded Work open and starts follow-up reads only for the sel
     expect(firstRequest?.aborted).toBe(true);
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
     expect(executeAction.mock.calls.map(([id]) => id)).toEqual([
-        'artifact.list', 'artifact.get', 'artifact.get', DESIGN_ACTION_IDS.settings, DESIGN_ACTION_IDS.commentsList,
+        'artifact.list', 'artifact.get', 'artifact.get', DESIGN_ACTION_IDS.settings, 'discussion.list',
     ]);
     expect(root.querySelector('#status')?.textContent).toBe('');
 });
@@ -590,7 +590,7 @@ it('keeps only the active Figma import diagnostics and retires them with the pag
             return { artifactId: `import-${imports}`, diagnostics: imports === 3 ? [] : [{ code: 'unsupported_gradient', sourceNodeId: `node-${imports}` }] };
         }
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+        if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
         throw new Error(id);
     });
     await act(() => mountDesignPageFixture({
@@ -637,7 +637,7 @@ it('H-R4-1 inserts a PNG and its new layer through one own-Account Design edit',
     const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        if (id === 'discussion.list') return discussions;
         if (id === DESIGN_ACTION_IDS.edit) {
             return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 3 }, frameRevision: 2, rebased: false, createdIds: ['img-1'], inverse: [] };
         }
@@ -668,7 +668,7 @@ it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so
     const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        if (id === 'discussion.list' && 'anchorCanvasArtifactId' in input) return discussions;
         if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }] };
         if (id === 'artifact.public_link.list') return { publicShares: [] };
         if (id === 'discussion.list') {
@@ -802,7 +802,7 @@ it('scopes fetchPublicReviewDiscussions strictly to the requested preview artifa
     const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        if (id === 'discussion.list' && 'anchorCanvasArtifactId' in input) return discussions;
         if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-work-a' }] };
         if (id === 'artifact.public_link.list') return { publicShares: [] };
         if (id === 'discussion.list') {

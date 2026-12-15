@@ -229,7 +229,7 @@ describe('mounted Design panel result', () => {
                 seq: 1, createdAt: 1, updatedAt: 2,
             } };
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [1120, 520] } };
-            if (id === DESIGN_ACTION_IDS.commentsList) return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
+            if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
             if (id === DESIGN_ACTION_IDS.mixHandoff) return { kind: 'sendResult' };
             if (id === DESIGN_ACTION_IDS.panelStart) return { run: { ...run(false), id: value.runId }, admission: 'created' };
             throw new Error(id);

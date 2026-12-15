@@ -5,6 +5,7 @@
  * appear after the Action acknowledges them. Artifact writes can rebase. Repo writes use the acknowledged checkout
  * basis, and a refused save keeps the draft on screen until the person chooses to refresh from disk.
  */
+import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -18,7 +19,7 @@ import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
-import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
@@ -86,6 +87,7 @@ import {
   designPresenceViewers,
   type DesignCommentExpressionHost,
   type DesignCommentInput,
+  type DesignCommentSubmissionResult,
   type DesignCommentModeration,
   type DesignCommentThread,
   type DesignPresenceSnapshot,
@@ -163,11 +165,11 @@ export type DesignEditorMountInput = Readonly<{
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
   onStatus: (message: string, action?: Readonly<{ label: string; run(): Promise<void> }>) => void;
   presentFailure?(error: PluginError, signal: AbortSignal): Promise<string | undefined>;
-  openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis'] }): Promise<void>;
+  openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis'] }, anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
   /** Open another Work in this Studio (the copy Duplicate Work made). */
   openWork?(artifactId: string): Promise<void>;
   onStoreReplace?(): void;
-  openWorkShare?(): Promise<void>;
+  openWorkShare?(anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
   openSourceControl?(): Promise<void>;
   copyToRepo?: Readonly<{ checkout: CopyRepoCheckout; onCopied(ref: DesignRepoRef): Promise<void> }>;
   /** The host's pushed room for this work (`hostApi.watchPresence`); absent where the host does not offer it. */
@@ -380,8 +382,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const { ref } = artifact;
     loadingPage = true;
     try {
-      const page = DiscussionListResultV1Schema.parse(await input.executeAction(DESIGN_ACTION_IDS.commentsList, {
-        ref, ...(cursor === null ? {} : { cursor }),
+      const page = DiscussionListResultV1Schema.parse(await input.executeAction('discussion.list', {
+        state: 'active', anchorCanvasArtifactId: ref.artifactId, ...(cursor === null ? {} : { cursor }),
       }, { signal: observationSignal }));
       if (!root || input.signal.aborted || page.serverId !== ref.serverId) return;
       for (const thread of page.discussions) {
@@ -706,24 +708,45 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (linkReviewInvalidated) { linkReviewInvalidated = false; openLinkReview(); }
     });
   }
-  async function replyOnLink(parent: DesignLinkReviewParent, draft: DesignCommentInput) {
+  async function presentCommentFailure(error: unknown, fallback: string) {
+    if (!root || input.signal.aborted) return;
+    const presented = isPluginError(error)
+      ? await input.presentFailure?.(error, input.signal).catch(() => undefined)
+      : undefined;
+    if (root && !input.signal.aborted) input.onStatus(presented ?? errorMessage(error, fallback));
+  }
+  let preparedComment: { key: string; action: ReturnType<typeof prepareCanvasDiscussionMutationV1> } | undefined;
+  let preparedLinkReply: { key: string; action: JsonValue } | undefined;
+  function clearPreparedComment() { preparedComment = undefined; preparedLinkReply = undefined; }
+  async function replyOnLink(parent: DesignLinkReviewParent, draft: DesignCommentInput): Promise<DesignCommentSubmissionResult | undefined> {
     try {
-      // Guests see the name a reply carries; the owner's profile name, else "Owner".
-      const profile = await input.executeAction('account.profile.get', {}, options);
-      const name = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
-        ? profile.name.trim() : 'Owner';
-      const parts = buildDesignCommentParts(draft);
-      const result = await input.executeAction('artifact.public_link.comments.reply', {
-        artifactId: parent.artifactId, shareId: parent.shareId,
-        ...(parent.cloudDestination ? { cloudDestination: parent.cloudDestination } : {}),
-        comment: { localId: globalThis.crypto.randomUUID(), replyTo: parent.commentId,
-          content: { t: 'plain', v: { v: 1, parts, publicReview: { name } } } },
-      } as unknown as JsonValue, options);
-      if (isPluginActionApprovalRequestCreated(result) || !root || input.signal.aborted) return;
+      const key = JSON.stringify([parent, draft]);
+      if (preparedLinkReply?.key !== key) {
+        // Guests see the name a reply carries; the owner's profile name, else "Owner".
+        const profile = await input.executeAction('account.profile.get', {}, options);
+        const name = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
+          ? profile.name.trim() : 'Owner';
+        const parts = buildDesignCommentParts(draft);
+        const action = {
+          artifactId: parent.artifactId, shareId: parent.shareId,
+          ...(parent.cloudDestination ? { cloudDestination: parent.cloudDestination } : {}),
+          comment: { localId: globalThis.crypto.randomUUID(), replyTo: parent.commentId,
+            content: { t: 'plain', v: { v: 1, parts, publicReview: { name } } } },
+        } as unknown as JsonValue;
+        preparedLinkReply = { key, action };
+      }
+      const result = await input.executeAction('artifact.public_link.comments.reply', preparedLinkReply.action, options);
+      if (!root || input.signal.aborted) return;
+      if (isPluginActionApprovalRequestCreated(result)) {
+        input.onStatus('Approve the request to post this reply.');
+        return;
+      }
+      preparedLinkReply = undefined;
       input.onStatus('');
       openLinkReview();
+      return { accepted: true };
     } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The reply was not posted.');
+      await presentCommentFailure(error, 'The reply was not posted.');
     }
   }
   function moderateLinkComment(thread: DesignCommentThread, commentId: string, change: DesignCommentModeration) {
@@ -819,23 +842,33 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (discussion.throughSeq !== undefined && post.message.seq === discussion.throughSeq + 1) discussion.throughSeq = post.message.seq;
     projectDiscussion(discussion);
   }
-  function comment(actionId: string, target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, extra: Record<string, JsonValue>) {
-    const content = { v: 1, parts: buildDesignCommentParts(draft) };
-    return input.executeAction(actionId, {
-      target: nodeRef(target), localId: globalThis.crypto.randomUUID(), content, ...(parent ? { parentMessageRef: parent as JsonValue } : {}), ...extra,
-    } as unknown as JsonValue, options).then(result => {
-      if (!root || input.signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
+  async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) {
+    try {
+      const key = JSON.stringify([target, parent, draft]);
+      if (preparedComment?.key !== key) preparedComment = { key, action: prepareCanvasDiscussionMutationV1({
+        target: nodeRef(target), localId: globalThis.crypto.randomUUID(),
+        content: { v: 1, parts: buildDesignCommentParts(draft) },
+        ...(parent ? { parentMessageRef: parent } : {}),
+      }, input.serverId) };
+      const { action } = preparedComment;
+      const result = await input.executeAction(action.actionId, projectNativeJsonValueForTransport(action.input), options);
+      if (!root || input.signal.aborted) return;
+      if (isPluginActionApprovalRequestCreated(result)) {
+        input.onStatus('Approve the request to post this comment.');
+        return;
+      }
       const created = parent ? undefined : DiscussionCreateResultV1Schema.parse(result);
       if (created) {
         if (created.serverId !== input.serverId) return;
         addDiscussion(created.firstMessage);
       } else applyPostedMessage(result);
+      preparedComment = undefined;
       input.onStatus('');
       render();
-      return created?.firstMessage.messageRef;
-    }).catch((error: unknown) => {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment was not posted.');
-    });
+      return { accepted: true, ...(created ? { threadId: created.discussion.id, messageRef: created.firstMessage.messageRef } : {}) };
+    } catch (error) {
+      await presentCommentFailure(error, 'The comment was not posted.');
+    }
   }
   function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>) {
     const contextDetail = { ...(projectKey ? { projectKey } : {}), ...detail };
@@ -850,7 +883,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } });
   }
 
-  async function askAgent(target: { frameId: string; nodeId: string }, draft: DesignCommentInput, parent: unknown) {
+  async function askAgent(target: { frameId: string; nodeId: string }, draft: DesignCommentInput, parent: unknown): Promise<DesignCommentSubmissionResult | undefined> {
     if (!input.hostApi || !root || input.signal.aborted) return;
     const text = designCommentInputText(draft);
     if (isDesignLinkReviewParent(parent)) {
@@ -869,24 +902,27 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             })),
           },
         });
+        if (root && !input.signal.aborted) return { accepted: true };
       } catch (error) {
-        if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not open Side Chat.'));
+        await presentCommentFailure(error, 'Could not open Side Chat.');
       }
       return undefined;
     }
     const hasDraft = buildDesignCommentParts(draft).length > 0;
-    const created = !parent && hasDraft ? await comment(DESIGN_ACTION_IDS.commentsReply, target, draft, null, {}) : undefined;
-    const committedParent = DiscussionMessageRefV1Schema.safeParse(parent ?? created);
+    const created = !parent && hasDraft ? await comment(target, draft, null) : undefined;
+    const committedParent = DiscussionMessageRefV1Schema.safeParse(parent ?? created?.messageRef);
+    const result = { accepted: false, ...(created?.threadId ? { threadId: created.threadId } : {}) };
     if (committedParent.success && root && !input.signal.aborted) {
       try {
         await openAgent(parent && text ? text : 'Please look at this Design comment.', {
           target: nodeRef(target), parentMessageRef: committedParent.data,
         });
+        result.accepted = Boolean(root && !input.signal.aborted);
       } catch (error) {
-        if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not open Side Chat.'));
+        await presentCommentFailure(error, 'Could not open Side Chat.');
       }
     }
-    return created?.discussion.discussionId;
+    return result;
   }
 
   function mix(parts: readonly DesignMixPart[], prompt: string) {
@@ -936,10 +972,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  async function openRepoShare() {
+  async function openRepoShare(anchor?: PluginUiOpenResourceAnchorV1) {
     await pending;
     if (!repo || repo.failure || !root || input.signal.aborted) return;
-    await input.openRepoShare?.({ ref: repo.ref, name: title, repoSaveBasis: repo.basis });
+    await input.openRepoShare?.({ ref: repo.ref, name: title, repoSaveBasis: repo.basis }, anchor);
   }
 
   async function commitCheckout() {
@@ -1012,9 +1048,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
   const shareChoices: DesignShareChoice[] = [
     ...(input.openWorkShare ? [{ id: 'work', label: 'Share Work', icon: 'users' as const,
-      description: 'Invite people to view or edit this live Work.', onSelect: reportOperation(input.openWorkShare) }] : []),
+      description: 'Invite people to view or edit this live Work.', onSelect: anchor => reportOperation(() => input.openWorkShare!(anchor))() }] : []),
     ...(input.openRepoShare ? [{ id: 'preview', label: 'Publish frozen preview', icon: 'link' as const,
-      description: 'A read-only link pinned to this version.', onSelect: reportOperation(openRepoShare) }] : []),
+      description: 'A read-only link pinned to this version.', onSelect: anchor => reportOperation(() => openRepoShare(anchor))() }] : []),
     ...(repo ? [{ id: 'copy-home', label: 'Copy to Happier Home', icon: 'copy' as const,
       description: 'Create a separate Work in your Home.', onSelect: reportOperation(copyRepoToHome) }] : []),
     ...(input.copyToRepo ? [{ id: 'copy-repo', label: 'Save copy to repo', icon: 'copy' as const,
@@ -1853,6 +1889,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             {...(input.figmaImport && !input.readOnly ? { onImportFigma: (file: File) => { void importFigma(file); } } : {})}
             exportRevision={artifact?.revision.bodyVersion ?? repo?.basis}
             {...(input.frozenPreview && artifact ? { frozenPreview: { revision: artifact.revision.bodyVersion } } : {})}
+            onCommentDraftChange={clearPreparedComment}
             comments={projected.comments}
             proposals={projected.proposals}
             {...(shareChoices.length && !repo?.failure ? { share: shareChoices } : {})}
@@ -1940,7 +1977,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             {...(artifact ? {
               onResolveThread: resolveThread,
               onComment: (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown) => isDesignLinkReviewParent(parent)
-                ? void replyOnLink(parent, draft) : comment(DESIGN_ACTION_IDS.commentsReply, target, draft, parent, {}),
+                ? replyOnLink(parent, draft) : comment(target, draft, parent),
               ...(!input.frozenPreview && !input.readOnly ? { onModerateComment: moderateLinkComment } : {}),
               ...(input.hostApi ? { onAskAgent: askAgent } : {}),
               onMix: mix,

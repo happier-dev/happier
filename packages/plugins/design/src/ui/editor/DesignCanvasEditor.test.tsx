@@ -314,6 +314,23 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('Phone: the Work title in the top bar opens Name and Project, as the Studio band title does', async () => {
+    const onRename = vi.fn();
+    const editor = await mount({
+      work: createPricingWork(), chrome: 'touch', initialSelection: null,
+      place: { listProjects: async () => ({ projects: [], complete: true }), onRename, onPlace: vi.fn() },
+    });
+    const title = editor.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Pricing hero: rename or link to a Project"]');
+    expect(title).not.toBeNull();
+    await act(async () => title!.click());
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"][aria-label="Name and Project"] input[name="title"]');
+    expect(input).not.toBeNull();
+    input!.value = 'Pricing hero v2';
+    await act(async () => input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    expect(onRename).toHaveBeenCalledWith('Pricing hero v2');
+    await editor.unmount();
+  });
+
   it('opens inline text editing when pointer capture retargets the double-click to the canvas', async () => {
     const work = createPricingWork();
     const editor = await mount({ work, chrome: 'studio' });
@@ -1061,6 +1078,16 @@ describe('Studio canvas tools', () => {
     await editor.unmount();
   });
 
+  it('shares from a selected layer on phone without passing a click event as its anchor', async () => {
+    const work = createPricingWork();
+    const onSelect = vi.fn();
+    const editor = await mount({ work, chrome: 'touch', initialSelection: { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team') },
+      share: [{ id: 'work', label: 'Share Work', description: 'Invite people', icon: 'users', onSelect }] });
+    await act(async () => editor.button('Share')!.click());
+    expect(onSelect).toHaveBeenCalledWith();
+    await editor.unmount();
+  });
+
   it('Share: several ways to share open one styled menu on the Share button, never a native dialog', async () => {
     const work = vi.fn();
     const preview = vi.fn();
@@ -1077,6 +1104,7 @@ describe('Studio canvas tools', () => {
     expect(preview).toHaveBeenCalledOnce();
     expect(work).not.toHaveBeenCalled();
     expect(editor.container.querySelector('[role=menu][aria-label=Share]')).toBeNull();
+    expect(document.activeElement).toBe(editor.button('Share'));
     await editor.unmount();
   });
 });

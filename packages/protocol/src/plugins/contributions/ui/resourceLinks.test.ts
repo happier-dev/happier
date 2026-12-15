@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginUiViewV2Schema } from './v2.js';
 import { projectPluginUiDeclarationEntriesV1 } from './declarationProjection.js';
-import { PluginUiOpenResourceIntentV1Schema, PluginUiResourceIntentV1Schema } from './resourceLinks.js';
+import { parsePluginUiOpenResourceRequestV1, PluginUiOpenResourceIntentV1Schema, PluginUiResourceIntentV1Schema } from './resourceLinks.js';
 
 it('opens an Artifact by identity without accepting a caller-selected Home or widening provider URL lookups', () => {
     const artifact = { kind: 'artifact', artifactId: 'review/one' };
@@ -17,6 +17,15 @@ it('allows an ordinary HTTPS navigation intent without treating it as a forge UR
     expect(PluginUiOpenResourceIntentV1Schema.parse(link)).toEqual(link);
     expect(PluginUiResourceIntentV1Schema.safeParse(link).success).toBe(false);
     expect(PluginUiOpenResourceIntentV1Schema.safeParse({ ...link, url: 'javascript:alert(1)' }).success).toBe(false);
+});
+
+it('carries the opening control beside the intent, never inside a stored intent', () => {
+    const resource = { kind: 'artifact', artifactId: 'work', presentation: 'share' } as const;
+    const anchor = { rect: { x: 900, y: 12, width: 72, height: 32 }, viewport: { width: 1180, height: 760 } };
+    expect(parsePluginUiOpenResourceRequestV1({ ...resource, anchor })).toEqual({ resource, anchor });
+    expect(parsePluginUiOpenResourceRequestV1(resource)).toEqual({ resource });
+    expect(PluginUiOpenResourceIntentV1Schema.safeParse({ ...resource, anchor }).success).toBe(false);
+    expect(parsePluginUiOpenResourceRequestV1({ ...resource, anchor: { ...anchor, viewport: { width: 0, height: 760 } } })).toBeNull();
 });
 
 describe('SCM resource link contribution', () => {

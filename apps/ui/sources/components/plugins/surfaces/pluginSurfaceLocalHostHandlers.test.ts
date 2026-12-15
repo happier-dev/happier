@@ -62,6 +62,35 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     }
 });
 
+it('hangs a hosted frame\'s Share sheet from the button that opened it, mapped through the measured frame', async () => {
+    const scope = { serverId: 'home', accountId: 'author' };
+    const executeAction = vi.fn(async (_request: unknown) => ({
+        artifact: {
+            artifactId: 'design-artifact', ownerAccountId: 'author', access: 'owner', publicAudience: 'none',
+            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing' }, seq: 1, createdAt: 1, updatedAt: 1,
+            revision: { headerVersion: 1, bodyVersion: 1 }, body: '{}',
+        },
+    }));
+    const host = createPluginSurfaceHostApi({ surfaceContext: workbench,
+        handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: workbench, deviceScope: scope, executeAction }) });
+    const shown = vi.mocked(showDocumentShareSheet);
+    shown.mockClear();
+    try {
+        // The guest's Share button at (900, 12) in its 1180×760 viewport; the frame sits at (100, 50) in the window.
+        const payload = { kind: 'artifact', artifactId: 'design-artifact', presentation: 'share',
+            anchor: { rect: { x: 900, y: 12, width: 72, height: 32 }, viewport: { width: 1180, height: 760 } } };
+        const request = { version: 1, requestId: 'share', surface: workbench, method: 'openResource', payload } as const;
+        await host.handleRequest(request, { getHostedFrameBounds: async () => ({ x: 100, y: 50, width: 1180, height: 760 }) });
+        expect(shown.mock.calls[0]?.[0]).toMatchObject({ artifactId: 'design-artifact',
+            anchor: { kind: 'rect', rect: { left: 1000, top: 62, width: 72, height: 32 }, coordinateSpace: 'window' } });
+        // Without a measured frame (a native mount) the same request keeps the centred card.
+        await host.handleRequest({ ...request, requestId: 'share-2' });
+        expect(shown.mock.calls[1]?.[0]).not.toHaveProperty('anchor');
+    } finally {
+        host.dispose?.();
+    }
+});
+
 function mountDeviceState(serverId: string, accountId: string, requestSurface = workbench,
     target: ReturnType<typeof createPluginSurfaceContextFixture>['target'] = { kind: 'app' }) {
     const host = createPluginSurfaceHostApi({

@@ -1514,7 +1514,13 @@ export async function createPluginUiHostApiClientFromTransport(
         },
         writeClipboard: async (value, requestOptions) => { await request('writeClipboard', { value }, requestOptions?.signal); },
         openExternalLink: async (url, requestOptions) => { await request('openExternalLink', { url }, requestOptions?.signal); },
-        openResource: async (resource, requestOptions) => { await request('openResource', resource, requestOptions?.signal); },
+        openResource: async (resource, requestOptions) => {
+            const anchor = requestOptions?.anchor;
+            // The anchor rides beside the intent's own fields; the intent itself never carries screen coordinates.
+            await request('openResource', anchor ? { ...resource, anchor: { rect: { x: anchor.rect.x, y: anchor.rect.y,
+                width: anchor.rect.width, height: anchor.rect.height }, viewport: { width: anchor.viewport.width, height: anchor.viewport.height } } }
+                : resource, requestOptions?.signal);
+        },
     } satisfies PluginUiHostApi;
     return api;
 }

@@ -4,6 +4,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
+import { readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
+
 import { projectDesignLinkReview } from '../../actions/designCommentActions.js';
 import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
 import { DesignCanvasEditor, type DesignCanvasEditorProps } from './DesignCanvasEditor.js';
@@ -47,7 +50,7 @@ describe('Design collaboration', () => {
             id: 't1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, parent: { messageId: 'm1' },
             messages: [{ id: 'm1', author: { name: 'Jules Ortega', initials: 'JO', color: '#E0862D', agent: false, relation: 'Friend' }, text: 'Can this carry more contrast?', at: '10:14' }],
         };
-        const onComment = vi.fn();
+        const onComment = vi.fn(async () => ({ accepted: true }));
         const onAskAgent = vi.fn();
         const editor = await mount({ work, comments: [thread], onComment, onAskAgent, presence: designPresenceViewers({ state: 'active', viewers: [{ account: account('mt', 'Mika Tanaka'), typing: false }] }, null), initialSelection: null });
         expect(editor.container.querySelector('.dce-band .dce-pres')?.getAttribute('aria-label')).toBe('Here now: Mika Tanaka');
@@ -386,6 +389,16 @@ describe('Design collaboration', () => {
             { messageId: 'm1' },
         );
 
+        // The same attached sticker must pass the native canvas Discussion write before it can reopen.
+        const target = { v: 1, ref: { serverId: 'home', artifactId: 'work-1' },
+            baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'pricing-page', frameRevision: 1, nodeId: cta };
+        const parts = buildDesignCommentParts({ text: '', expressions: [admittedSticker] });
+        const prepared = prepareCanvasDiscussionMutationV1({ target, localId: 'sticker-comment', content: { v: 1, parts } }, 'home');
+        if (prepared.actionId !== 'discussion.create') throw new Error('Expected a new canvas Discussion');
+        const content = prepared.input.firstMessage.content;
+        if (!('kind' in content) || content.kind !== 'canvas_node_comment') throw new Error('Expected the authored canvas note');
+        expect(content.content.parts.map(readDiscussionMessageExpressionV1)).toEqual([admittedSticker]);
+
         // Link review projection preserves expression-only guest comments through canonical expression parts.
         const projected = projectDesignLinkReview([
             {
@@ -394,7 +407,7 @@ describe('Design collaboration', () => {
                 hidden: false,
                 author: 'guest',
                 content: {
-                    parts: buildDesignCommentParts({ text: '', expressions: [admittedSticker] }) as readonly Readonly<{ t: string; text?: string; attachment?: unknown; reference?: unknown }>[],
+                    parts: content.content.parts,
                     publicReview: { name: 'Guest', pin: { frameId: 'pricing-page', nodeId: cta } },
                 },
             },

@@ -10,7 +10,7 @@ import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionReplyInputV1Schema, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -97,7 +97,7 @@ describe('hosted Design editor mounted observation', () => {
             opened, reopen: async () => opened, onStatus: message => { statuses.push(message); },
             editorOptions: { initialSelection: { frameId, layerId: first.layerTree.roots[0]! } },
             async executeAction(id, value) {
-                if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+                if (id === 'discussion.list') return emptyDiscussions;
                 if (id === DESIGN_BLOCK_ACTION_IDS.list) return designBlockActions[id].run(value, boundary);
                 if (id === DESIGN_ACTION_IDS.edit) return designActions[id].run(value, boundary);
                 throw new Error(id);
@@ -203,7 +203,7 @@ describe('hosted Design editor mounted observation', () => {
             opened, reopen: async () => opened, onStatus: message => { statuses.push(message); },
             editorOptions: { initialSelection: { frameId, layerId: layerTree.roots[0]! } },
             async executeAction(id, value) {
-                if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+                if (id === 'discussion.list') return emptyDiscussions;
                 if (id === DESIGN_BLOCK_ACTION_IDS.list || id === DESIGN_BLOCK_ACTION_IDS.refresh) return designBlockActions[id].run(value, boundary);
                 throw new Error(id);
             },
@@ -320,7 +320,7 @@ describe('hosted Design editor mounted observation', () => {
             },
         };
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<h1>Pricing</h1>' };
             const selected = value as { frameId: string };
             expect(slideIds).toContain(selected.frameId);
@@ -486,7 +486,7 @@ describe('hosted Design editor mounted observation', () => {
             } } },
         } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             // Supply renderer geometry at the hosted Action boundary; the canonical producer builds the report.
             if (id === DESIGN_ACTION_IDS.lint) {
                 expect(value).toMatchObject({
@@ -699,7 +699,7 @@ describe('hosted Design editor mounted observation', () => {
         const layerId = layerIdByName(work, frameId, 'Start a Team');
         const revision = { headerVersion: 3, bodyVersion: 2 };
         const executeAction = vi.fn(async (id: string, input: unknown) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.exportCode || id === DESIGN_ACTION_IDS.exportTokens) {
                 return { code: input && typeof input === 'object' && 'revision' in input
                     ? 'Selected revision content'
@@ -738,7 +738,7 @@ describe('hosted Design editor mounted observation', () => {
         const onImportedFigma = vi.fn(async () => {});
         const diagnostics = [{ code: 'unsupported_node', sourceNodeId: 'shape', feature: 'CONNECTOR' }];
         const executeAction = vi.fn(async (id: string) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.importFigma) return { artifactId: 'figma-work', diagnostics };
             throw new Error(id);
         });
@@ -805,10 +805,10 @@ describe('hosted Design editor mounted observation', () => {
             return { dispose: disposeDiscussion };
         });
         const executeAction = vi.fn(async (id: string, input: unknown) => {
-            if (id === DESIGN_ACTION_IDS.commentsList && input && typeof input === 'object' && 'cursor' in input) {
+            if (id === 'discussion.list' && input && typeof input === 'object' && 'cursor' in input) {
                 return emptyDiscussions;
             }
-            if (id === DESIGN_ACTION_IDS.commentsList) return {
+            if (id === 'discussion.list') return {
                 v: 1, serverId: 'home', nextCursor: 'later-page', incomplete: false, discussions: [{
                     firstMessage: root, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
                     anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
@@ -830,7 +830,7 @@ describe('hosted Design editor mounted observation', () => {
             }
             if (id === DESIGN_ACTION_IDS.proposalsDecide) return { proposalRef: open.messageRef,
                 docEditProposalDispositionV1: declined.docEditProposalDispositionV1 };
-            if (id === DESIGN_ACTION_IDS.commentsReply) return { v: 1, serverId: 'home', messageSeq: 5,
+            if (id === 'discussion.reply') return { v: 1, serverId: 'home', messageSeq: 5,
                 message: message('latest-reply', 5, { v: 1, parts: [{ t: 'text', text: 'Looks clearer now.' }] }) };
             if (id === 'discussion.archive') return archiveRequiresApproval
                 ? { kind: 'approval_request_created', artifactId: 'archive-approval', actionId: id }
@@ -853,7 +853,7 @@ describe('hosted Design editor mounted observation', () => {
             watchDiscussion,
             onStatus: showStatus,
         }); });
-        expect(executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.commentsList]);
+        expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list']);
         const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
         expect(pin, host.dataset.status).not.toBeNull();
         await act(async () => pin!.click());
@@ -869,7 +869,9 @@ describe('hosted Design editor mounted observation', () => {
             composer.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
-        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.commentsReply, expect.objectContaining({ parentMessageRef: root.messageRef }), expect.anything());
+        expect(executeAction).toHaveBeenCalledWith('discussion.reply', expect.objectContaining({
+            discussionId, replyTarget: { kind: 'message', messageId: root.id },
+        }), expect.anything());
         expect(historyReads()).toBe(2);
         expect(formatMessageTime).toHaveBeenCalledTimes(1);
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Looks clearer now.');
@@ -955,7 +957,7 @@ describe('hosted Design editor mounted observation', () => {
         const resolvePackAsset = vi.fn(async () => ({ mediaType: 'image/png', dataUrl: 'data:image/png;base64,AA==' }));
         let pushChange: ((sequences: readonly number[]) => void) | undefined;
         const executeAction = vi.fn(async (id: string, input: unknown) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return {
+            if (id === 'discussion.list') return {
                 v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [{
                     firstMessage: message, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
                     anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
@@ -1031,11 +1033,19 @@ describe('hosted Design editor mounted observation', () => {
                 { actorId: 'guest:jules', equalityToken: 'A'.repeat(43), reaction: approval, mine: false },
                 { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
             ] };
-        let comments: unknown[] = [guest];
+        const otherGuest = { ...guest, id: 'c2', content: { ...guest.content,
+            publicReview: { ...guest.content.publicReview, name: 'Another guest' } } };
+        let comments: unknown[] = [guest, otherGuest];
+        const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
+        const refused = new PluginError({ code: 'plugin_operation_aborted', message: 'Not posted.' });
+        let replyOutcome: 'refused' | 'approval' | 'lost' | 'posted' = 'refused';
+        let acknowledgeReply: (() => void) | undefined;
+        const presentFailure = vi.fn(async () => 'Please try posting again.');
+        const openSideChat = vi.fn(async () => { throw refused; });
         let pushReviewChange: ((messageSeqs?: readonly number[]) => void) | undefined;
         const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
         const executeAction = vi.fn(async (id: string, input: unknown) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }, { artifactId: 'older-preview' }] };
             if (id === 'artifact.public_link.list') return {
                 publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [],
@@ -1047,6 +1057,14 @@ describe('hosted Design editor mounted observation', () => {
                     : comments };
             if (id === 'account.profile.get') return { id: 'self', name: 'Mika Tanaka' };
             if (id === 'artifact.public_link.comments.reply') {
+                if (replyOutcome === 'refused') throw refused;
+                if (replyOutcome === 'approval') return { kind: 'approval_request_created', artifactId: 'pending-reply', actionId: id };
+                if (replyOutcome === 'lost') {
+                    comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
+                        content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
+                    throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
+                }
+                await new Promise<void>(resolve => { acknowledgeReply = resolve; });
                 comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
                     content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
                 return { comment: { id: 'r1' } };
@@ -1070,7 +1088,8 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
-            selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction },
+            selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction, openExpressionPicker: async () => sticker },
+            presentFailure, hostApi: { openSideChat, publishCurrentUiContext() {} },
             watchDiscussion: async (discussionId, listener) => {
                 expect(discussionId).toBe('review');
                 pushReviewChange = listener;
@@ -1079,7 +1098,7 @@ describe('hosted Design editor mounted observation', () => {
             onStatus: message => { host.dataset.status = message; },
         }); });
         // Mounting reads only the Work's Discussions; the link review is read when the person opens Comments.
-        expect(executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.commentsList]);
+        expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list']);
         await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
         expect(host.dataset.status ?? '').toBe('');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.previewList, { ref: { serverId: 'home', artifactId: 'work' } }, expect.anything());
@@ -1094,6 +1113,17 @@ describe('hosted Design editor mounted observation', () => {
         expect(pin).not.toBeNull();
         await act(async () => pin!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('jules@example.test');
+        const firstComposer = host.querySelector<HTMLInputElement>('.dce-thread input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(firstComposer, 'Only for Jules.');
+            firstComposer.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click());
+        const otherPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')].find(button => button.getAttribute('aria-label')?.includes('Another guest'))!;
+        await act(async () => otherPin.click());
+        expect(host.querySelector<HTMLInputElement>('.dce-thread input')!.value).toBe('');
+        expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
+        await act(async () => pin!.click());
         const reactionGroups = host.querySelectorAll('.dce-thread [aria-label="Reactions"] [role="listitem"][aria-label]');
         expect(reactionGroups).toHaveLength(1);
         expect(reactionGroups[0]?.getAttribute('aria-label')).toBe('👍, 2 reactions, including yours');
@@ -1115,11 +1145,51 @@ describe('hosted Design editor mounted observation', () => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle.');
             composer.dispatchEvent(new Event('input', { bubbles: true }));
         });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click());
+        const assertDraft = () => {
+            expect(composer.value).toBe('Adding a toggle.');
+            expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
+        };
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        assertDraft();
+        expect(presentFailure).toHaveBeenLastCalledWith(refused, lifetime.signal);
+        expect(host.dataset.status).toBe('Please try posting again.');
+        const firstReply = executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[0]![1];
+        replyOutcome = 'approval';
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        assertDraft();
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[1]![1]).toEqual(firstReply);
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('.dce-thread button')].find(button => button.textContent?.trim() === 'Ask agent')!.click());
+        assertDraft();
+        expect(openSideChat).toHaveBeenCalledOnce();
+        expect(presentFailure).toHaveBeenLastCalledWith(refused, lifetime.signal);
+        replyOutcome = 'lost';
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        assertDraft();
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[2]![1]).toEqual(firstReply);
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        assertDraft();
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[3]![1]).toEqual(firstReply);
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle. ');
+            composer.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        replyOutcome = 'posted';
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
+        const changedReply = executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[4]![1];
+        // Hosted Action operands are unknown at this transport boundary.
+        const originalReply = firstReply as { comment: { localId: string } };
+        expect(changedReply).not.toMatchObject({ comment: { localId: originalReply.comment.localId } });
+        expect(composer.value).toBe('Adding a toggle. ');
+        expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
+        expect(composer.disabled).toBe(true);
+        await act(async () => acknowledgeReply!());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply', {
             artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: 'c1',
-                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } } },
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }, expect.objectContaining({ t: 'expression', attachment: expect.objectContaining({ value: sticker }) })], publicReview: { name: 'Mika Tanaka' } } } },
         }, expect.anything());
+        expect(composer.value).toBe('');
+        expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
         expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.commentsReply)).toBe(false);
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Adding a toggle.');
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Hide from guests"]')!.click());
@@ -1157,7 +1227,7 @@ describe('hosted Design editor mounted observation', () => {
         let reply: string | undefined;
         const notices: string[] = [];
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'home-preview' }], cloudPreviews: [cloudPreview] };
             if (id === 'account.profile.get') return { id: 'mika', name: 'Mika' };
             const cloud = (value as { cloudDestination?: unknown }).cloudDestination !== undefined;
@@ -1207,7 +1277,7 @@ describe('hosted Design editor mounted observation', () => {
                 return { dispose() {} };
             },
         }); });
-        expect(executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.commentsList]);
+        expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list']);
         const open = async (label: string) => act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
             .find(button => button.textContent?.includes(label))!.click());
         await open('Comments');
@@ -1243,7 +1313,7 @@ describe('hosted Design editor mounted observation', () => {
         let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: fresh as typeof pricing };
         const calls: Array<[string, Record<string, unknown>]> = [];
         const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: head.revision, work: head.work };
             calls.push([id, input]);
             const bodyVersion = head.revision.bodyVersion + 1;
@@ -1352,7 +1422,7 @@ describe('hosted Design editor mounted observation', () => {
         layer.assetId = image.assetId;
         const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image, font],
             fontFaces: [{ assetId: font.assetId, family: 'FixtureSerif' }] }));
-        const executeAction = vi.fn(async (id: string) => id === DESIGN_ACTION_IDS.commentsList ? emptyDiscussions : undefined);
+        const executeAction = vi.fn(async (id: string) => id === 'discussion.list' ? emptyDiscussions : undefined);
         async function mountAndObserve(openedMedia?: typeof media) {
             await act(async () => {
                 detach?.();
@@ -1381,18 +1451,21 @@ describe('hosted Design editor mounted observation', () => {
         if (!ready || !target) throw new Error('Editor did not publish its committed scene.');
         const handlers = new Map<string, Parameters<HostedMountedRenderScope['register']>[1]>();
         hostBridge = createHostedMountedRenderBridge({
-            accountId: 'designer', machineId: 'machine', serverId: 'home',
-            onRetire(cancel) {
-                lifetime.signal.addEventListener('abort', cancel, { once: true });
-                return { dispose: () => lifetime.signal.removeEventListener('abort', cancel) };
-            },
-            register(method, handler) {
-                handlers.set(method, handler);
-                return () => { handlers.delete(method); };
-            },
-            watchArtifactAccess(_artifactId, changed) {
-                changed(true);
-                return () => {};
+            serverId: 'home',
+            scope: {
+                accountId: 'designer', machineId: 'machine', serverId: 'home',
+                onRetire(cancel) {
+                    lifetime.signal.addEventListener('abort', cancel, { once: true });
+                    return { dispose: () => lifetime.signal.removeEventListener('abort', cancel) };
+                },
+                register(method, handler) {
+                    handlers.set(method, handler);
+                    return () => { handlers.delete(method); };
+                },
+                watchArtifactAccess(_artifactId, changed) {
+                    changed(true);
+                    return () => {};
+                },
             },
             push(message) { deliver?.(message); },
         });
@@ -1414,7 +1487,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(revokeUrl).not.toHaveBeenCalled();
         expect(faces.size).toBe(0);
         expect(oldFrameHosts.every(frameHost => frameHost.shadowRoot?.childElementCount === 0)).toBe(true);
-        expect(executeAction.mock.calls.filter(([id]) => id !== DESIGN_ACTION_IDS.commentsList)).toEqual([]);
+        expect(executeAction.mock.calls.filter(([id]) => id !== 'discussion.list')).toEqual([]);
     });
 
     it('observes only the committed Design scene through mode changes and edits, and reports screenshots unavailable', async () => {
@@ -1453,7 +1526,7 @@ describe('hosted Design editor mounted observation', () => {
         const frame = work.frames['pricing-page']!;
         frame.layerTree = importDesignHtml('<div style="color: rgb(1, 2, 3)">Hello</div>');
         const saved = Promise.withResolvers<unknown>();
-        const executeAction = vi.fn(async (id: string) => id === DESIGN_ACTION_IDS.commentsList ? emptyDiscussions : saved.promise);
+        const executeAction = vi.fn(async (id: string) => id === 'discussion.list' ? emptyDiscussions : saved.promise);
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision: { headerVersion: 5, bodyVersion: 7 }, title: 'Pricing', work },
@@ -1488,7 +1561,7 @@ describe('hosted Design editor mounted observation', () => {
         deliver?.({ kind: 'capture', requestId: 'image-dark', request: { ...request, target: { ...light, modeId: 'dark' }, operation: { kind: 'screenshot' } } });
         await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ kind: 'result', requestId: 'image-dark',
             response: { status: 'unavailable', reason: 'capture_unavailable' } }));
-        expect(executeAction.mock.calls.filter(([id]) => id !== DESIGN_ACTION_IDS.commentsList)).toEqual([]);
+        expect(executeAction.mock.calls.filter(([id]) => id !== 'discussion.list')).toEqual([]);
         const canvas = host.querySelector(`[data-dce-placement="${frame.frameId}:mobile"]`)!;
         const layer = canvas.shadowRoot!.querySelector<HTMLElement>('[data-sc-layer]')!;
         await act(async () => {
@@ -1502,7 +1575,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(sent.at(-1)).toMatchObject({ kind: 'ready', targets: expect.arrayContaining([{
             ...light, modeId: 'dark', revision: { headerVersion: 5, bodyVersion: 8 }, frameRevision: 8,
         }]) });
-        expect(executeAction.mock.calls.filter(([id]) => id !== DESIGN_ACTION_IDS.commentsList)).toHaveLength(1);
+        expect(executeAction.mock.calls.filter(([id]) => id !== 'discussion.list')).toHaveLength(1);
         await act(async () => { detach?.(); detach = undefined; });
         expect(sent.at(-1)).toEqual({ kind: 'retired' });
     });
@@ -1658,7 +1731,13 @@ describe('hosted Studio parity', () => {
         const ref = { serverId: 'home', artifactId: 'work' };
         const discussionId = 'thread';
         const publishCurrentUiContext = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['publishCurrentUiContext']>>();
-        const openSideChat = vi.fn(async () => {});
+        const sticker = { kind: 'pack_asset' as const, packId: 'party', assetId: 'ship', version: '1', label: 'Ship it' };
+        let replyAttempt = 0;
+        const sideChatFailure = new PluginError({ code: 'plugin_operation_aborted', message: 'Side Chat was canceled.' });
+        let refuseSideChat = !hasThread;
+        const openSideChat = vi.fn(async () => {
+            if (refuseSideChat) throw sideChatFailure;
+        });
         const parentMessageRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'root' };
         const target = { v: 1, ref, baseRevision: revision, frameId, nodeId, frameRevision: work.frames[frameId]!.frameRevision };
         const firstMessage = {
@@ -1674,12 +1753,26 @@ describe('hosted Studio parity', () => {
                 restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
             latestMessage: { id: 'root', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
         };
-        const executeAction = vi.fn(async (id: string) => {
-            if (id === DESIGN_ACTION_IDS.commentsReply) return { v: 1, serverId: 'home', firstMessage, discussion };
-            if (id === DESIGN_ACTION_IDS.commentsList) return hasThread
-                ? { ...emptyDiscussions, discussions: [{ ...discussion, firstMessage }] } : emptyDiscussions;
+        const secondDiscussionId = 'another-design-thread';
+        const secondTarget = { ...target, nodeId: layerIdByName(work, frameId, 'Hero') };
+        const secondMessage = { ...firstMessage, id: 'another-root', discussionId: secondDiscussionId,
+            messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: secondDiscussionId }, messageId: 'another-root' },
+            content: { ...firstMessage.content, node: secondTarget, content: { v: 1, parts: [{ t: 'text', text: 'A different layer decision.' }] } } };
+        const executeAction = vi.fn(async (id: string, _input: unknown) => {
+            if (id === 'discussion.create') return { v: 1, serverId: 'home', firstMessage, discussion };
+            if (id === 'discussion.list') return hasThread
+                ? { ...emptyDiscussions, discussions: [{ ...discussion, firstMessage }, { ...discussion, id: secondDiscussionId,
+                    firstMessage: secondMessage, latestMessage: { ...discussion.latestMessage, id: secondMessage.id } }] } : emptyDiscussions;
+            if (id === 'discussion.read' && _input && typeof _input === 'object' && 'discussionId' in _input && _input.discussionId === secondDiscussionId)
+                return { v: 1, serverId: 'home', discussionId: secondDiscussionId, messages: [secondMessage], hasMoreOlder: false, messageSeq: 1, incomplete: false };
             if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
                 hasMoreOlder: false, messageSeq: 1, incomplete: false };
+            if (id === 'discussion.reply') {
+                replyAttempt++;
+                if (replyAttempt === 2) return { kind: 'approval_request_created', artifactId: 'pending-native-reply', actionId: id };
+                if (replyAttempt === 3) throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
+                throw sideChatFailure;
+            }
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
@@ -1687,6 +1780,7 @@ describe('hosted Studio parity', () => {
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
             serverId: 'home', sessionId: 'design-session', chrome: 'touch', opened: { artifactId: 'work', revision, title: 'Pricing', work, projectKey },
             hostApi: { openSideChat, publishCurrentUiContext },
+            expressionHost: { openExpressionPicker: async () => sticker },
             editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus() {},
         }); });
         expect(publishCurrentUiContext.mock.lastCall?.[0]?.detail?.projectKey).toBe(projectKey);
@@ -1694,25 +1788,86 @@ describe('hosted Studio parity', () => {
         await act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
         const thread = host.querySelector('[aria-label="Comment thread"]')!;
         if (hasThread) expect(thread?.textContent).toContain('Raise contrast.');
-        else {
+        {
             const field = thread.querySelector<HTMLInputElement>('input')!;
             await act(async () => {
                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Raise contrast.');
                 field.dispatchEvent(new Event('input', { bubbles: true }));
             });
         }
+        if (hasThread) {
+            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Add expression"]')!.click());
+            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            expect(executeAction).toHaveBeenCalledWith('discussion.reply', expect.objectContaining({ discussionId,
+                replyTarget: { kind: 'message', messageId: 'root' } }), expect.anything());
+            expect(thread.querySelector<HTMLInputElement>('input')!.value).toBe('Raise contrast.');
+            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            const retries = executeAction.mock.calls.filter(([id]) => id === 'discussion.reply');
+            expect(retries).toHaveLength(4);
+            const firstPrepared = DiscussionReplyInputV1Schema.parse(retries[0]![1]);
+            expect(firstPrepared.content).toMatchObject({ kind: 'canvas_node_comment', content: { v: 1, parts: [
+                { t: 'text', text: 'Raise contrast.' }, { t: 'expression', attachment: { value: sticker } },
+            ] } });
+            for (const [, request] of retries) expect(DiscussionReplyInputV1Schema.parse(request)).toEqual(firstPrepared);
+            const field = thread.querySelector<HTMLInputElement>('input')!;
+            for (const text of ['Raise contrast. ', 'Raise contrast.']) await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            const edited = executeAction.mock.calls.filter(([id]) => id === 'discussion.reply')[4]![1];
+            expect(DiscussionReplyInputV1Schema.parse(edited).localId).not.toBe(DiscussionReplyInputV1Schema.parse(retries[0]![1]).localId);
+        }
         await act(async () => ask(thread).click());
+        if (!hasThread) {
+            const retained = host.querySelector<HTMLInputElement>('[aria-label="Comment thread"] input')!;
+            expect(retained.value).toBe('');
+            refuseSideChat = false;
+            await act(async () => ask(host.querySelector('[aria-label="Comment thread"]')!).click());
+        }
+        expect(host.querySelector<HTMLInputElement>('[aria-label="Comment thread"] input')!.value).toBe('');
         const writes = executeAction.mock.calls.map(([id]) => id)
-            .filter(id => id === DESIGN_ACTION_IDS.commentsReply || id === DESIGN_ACTION_IDS.commentsAskAgent);
-        expect(writes).toEqual(hasThread ? [] : [DESIGN_ACTION_IDS.commentsReply]);
+            .filter(id => id === 'discussion.create' || id === DESIGN_ACTION_IDS.commentsReply || id === DESIGN_ACTION_IDS.commentsAskAgent);
+        expect(writes).toEqual(hasThread ? [] : ['discussion.create']);
         expect(thread.textContent).toContain('Raise contrast.');
-        expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        expect(openSideChat).toHaveBeenCalledTimes(hasThread ? 1 : 2);
+        expect(openSideChat).toHaveBeenLastCalledWith(expect.objectContaining({
             kind: 'seed',
             seed: expect.objectContaining({ currentUiContext: expect.objectContaining({
                 entity: expect.objectContaining({ reference: ref }),
                 detail: expect.objectContaining({ parentMessageRef, ...(projectKey ? { projectKey } : {}) }),
             }) }),
         }));
+        if (hasThread) {
+            // Retry next on another real layer/thread, so a stale target or parent cannot pass.
+            const typeDraft = async (container: Element) => {
+                const field = container.querySelector<HTMLInputElement>('input')!;
+                await act(async () => {
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Raise contrast.');
+                    field.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+            };
+            const current = host.querySelector('[aria-label="Comment thread"]')!;
+            await typeDraft(current);
+            await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            const previous = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
+            await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+            const nextPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
+                .find(button => button.getAttribute('aria-label')?.endsWith(' › Hero'));
+            expect(nextPin, 'The other layer has its own comment pin').toBeDefined();
+            await act(async () => nextPin!.click());
+            const next = host.querySelector('[aria-label="Comment thread"]')!;
+            expect(next.textContent).toContain('A different layer decision.');
+            await typeDraft(next);
+            await act(async () => next.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
+            const changed = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
+            expect(changed).toMatchObject({ discussionId: secondDiscussionId, replyTarget: { kind: 'message', messageId: secondMessage.id },
+                content: { kind: 'canvas_node_comment', node: { nodeId: secondTarget.nodeId } } });
+            expect(changed.localId).not.toBe(previous.localId);
+        }
+
     });
 });
 
@@ -1728,7 +1883,7 @@ describe('Studio tools on a brand-new Work', () => {
         let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: blank };
         const calls: Array<[string, Record<string, unknown>]> = [];
         const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: head.revision, header: { title: 'Untitled design' }, work: head.work };
             calls.push([id, input]);
             const bodyVersion = head.revision.bodyVersion + 1;
@@ -1784,7 +1939,7 @@ describe('Studio tools on a brand-new Work', () => {
         const openWork = vi.fn(async () => undefined);
         const studio = await mountBlank({ openWork });
         studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             studio.calls.push([id, input]);
             return { artifactId: 'copy', revision: { headerVersion: 1, bodyVersion: 1 } };
         });
@@ -1864,7 +2019,7 @@ describe('Studio tools on a brand-new Work', () => {
         const studio = await mountBlank({ sessionId: 'session-1', opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
             title: 'Untitled design', work: pricing, canEdit: true } });
         studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             studio.calls.push([id, input]);
             if (id === 'action.options.resolve') return { actionId: null, fieldPath: null, optionsSourceId: 'execution.backends.enabled', options: [
                 { value: 'agent:happier.agent.claude/claude', label: 'Claude' }, { value: 'agent:happier.agent.codex/codex', label: 'Codex' },
@@ -1901,7 +2056,7 @@ describe('Studio tools on a brand-new Work', () => {
         const studio = await mountBlank({ opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
             title: 'Untitled design', work: pricing, canEdit: true }, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } } });
         studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             studio.calls.push([id, input]);
             return { revision: { headerVersion: 1, bodyVersion: 5 }, rebased: false, frameRevision: 2, result: { inverse: [] } };
         });
@@ -2025,7 +2180,7 @@ describe('Studio editing commands', () => {
                 return { artifactId: 'work', revision };
             } } } } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
-            if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            if (id === 'discussion.list') return emptyDiscussions;
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             if (rejectEdit) throw new Error('The Design work changed.');
             expect(value).toMatchObject({ expectedRevision: head.revision, expectedFrameRevision: head.work.frames[frameId]!.frameRevision });

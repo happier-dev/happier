@@ -3541,6 +3541,12 @@ with `openResource({ kind: 'artifact', artifactId, presentation: 'share' })`.
 Pass `projectSourceId` when the work opened through a Project Source. The host
 reads the Artifact as the mounted caller in that Home before showing the sheet,
 which applies the Artifact's ordinary sharing rules.
+Pass the Share control as `openResource(intent, { anchor: { rect, viewport } })`
+(its client rect and the frame's inner size) so the sheet hangs from it on wide
+layouts. A hosted frame's host maps the rect through the frame it measures. With
+no anchor, or a native mount, the sheet opens centred. A phone always uses a
+bottom sheet. The anchor travels beside the intent, never inside it, so stored
+intents such as Workflow wait links carry no screen coordinates.
 
 The presented Session Git pane demands the existing branch list operation on
 mount, branch change, successful push/publish and explicit Refresh. Snapshot
