@@ -10698,13 +10698,6 @@ export type ActionDtoShape_2c165cb87cb8afd4 = [
         error: 'conflict' | 'forbidden' | 'invalid_request' | 'unavailable';
     }
 ][0];
-export type ActionDtoShape_2c19aee717fe79bd = [
-    {
-        visible: boolean;
-    } & {
-        clientId?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_2c19e3ff1d6a92e5 = [
     undefined | ActionDtoShape_523a2284137b7d51 | ActionDtoShape_283275430c536177
 ][0];

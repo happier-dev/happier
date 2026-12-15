@@ -184,21 +184,6 @@ export async function postSupporterAskClose(ask: 'star' | 'supporter_prompt', si
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
 }
 
-export async function putSupporterRing(visible: boolean, options: Readonly<{
-    signal?: AbortSignal; request?: ServerFetch; includePublicProfile?: boolean;
-}> = {}) {
-    const path = '/v1/account/supporter/ring';
-    const { signal, request = serverFetch, includePublicProfile } = options;
-    const response = await request(path, {
-        signal,
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ visible, includePublicProfile }),
-    });
-    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
-    return z.object({ visible: z.boolean(), hasPublishedPublicProfile: z.optional(z.boolean()) }).parse(await response.json());
-}
-
 /** The session's own supporter record, including its code. Never an Action: the code is a bearer. */
 export async function fetchAccountSupporter(signal?: AbortSignal, request: ServerFetch = serverFetch): Promise<AccountSupporterResponseV1> {
     const path = '/v1/account/supporter';

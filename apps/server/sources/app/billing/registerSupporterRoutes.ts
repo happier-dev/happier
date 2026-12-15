@@ -5,6 +5,9 @@ import {
     SupporterLookupResponseV1Schema,
 } from "@happier-dev/protocol";
 import { z } from "zod/mini";
+import {
+    SUPPORTER_RING_PATH_V1, SupporterRingSetInputV1Schema, SupporterRingSetRefusalV1Schema, SupporterRingSetResultV1Schema,
+} from "@happier-dev/protocol/plans/supporterV1";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -78,17 +81,17 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
 
     // `supporter.ring.set`: the person's own consent to show the ring to others. Only their own
     // session writes true (a purchase never does), with a Supporter grant or verified Contributor record.
-    gated.put("/v1/account/supporter/ring", {
+    gated.put(SUPPORTER_RING_PATH_V1, {
         preHandler: app.authenticate,
         schema: {
-            body: z.object({ visible: z.boolean(), includePublicProfile: z.optional(z.boolean()) }),
+            body: z.object(SupporterRingSetInputV1Schema.shape),
             response: {
-                200: z.object({ visible: z.boolean(), hasPublishedPublicProfile: z.optional(z.boolean()) }),
-                409: z.object({ error: z.literal("not_a_supporter") }),
+                200: SupporterRingSetResultV1Schema,
+                409: SupporterRingSetRefusalV1Schema,
             },
         },
     }, async (request, reply) => {
-        const { visible, includePublicProfile } = request.body as { visible: boolean; includePublicProfile?: boolean };
+        const { visible, includePublicProfile } = request.body as z.infer<typeof SupporterRingSetInputV1Schema>;
         const env = includePublicProfile ? await readRequestHomeEnv(request) : null;
         const result = await inTx(async (tx) => {
             if (visible && !await hasAccountSupporterPerksInTx(tx, request.userId)) return "not_a_supporter" as const;

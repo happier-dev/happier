@@ -191,6 +191,53 @@ describe('PlanSupporterScreen', () => {
         await screen.unmount();
     });
 
+    it.each(['off', 'allowed'] as const)('uses the Account Action policy (%s) when the thank-you enables the Supporter ring', async (policy) => {
+        const { SupporterThanksForAccount } = await import('@/components/plans/offer/SupporterThanks');
+        const accountId = 'supporter-thanks-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Supporter Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true, paidPlansEnabled: true,
+            credentials: { token: createServedHomeAccountToken(accountId, true) },
+        });
+        const previousScopes = { profileScope: storage.getState().profileScope, settingsScope: storage.getState().settingsScope };
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId } });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        homes.answer(serverId, '/v1/account/plan', { body: {
+            ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null },
+        } });
+        const ringRequests: unknown[] = [];
+        homes.answer(serverId, 'PUT /v1/account/supporter/ring', { select: input => {
+            ringRequests.push(input);
+            return { body: { visible: true, hasPublishedPublicProfile: true } };
+        } });
+        try {
+            await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', policy);
+            const screen = await renderScreen(<SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} />);
+            try {
+                if (policy === 'off') {
+                    await vi.waitFor(() => expect(
+                        ringRequests.length > 0 || screen.getTextContent().includes(t('planSurface.ringFailed')),
+                    ).toBe(true));
+                    expect(ringRequests).toEqual([]);
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('planSurface.ringFailed')));
+                } else {
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('planSurface.thanksPublicProfileRingHint')));
+                    expect(ringRequests).toEqual([{ visible: true, includePublicProfile: true }]);
+                }
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            await homes.reset();
+            storage.setState(previousScopes);
+        }
+    });
+
     it('honors the Account Action policy before changing the Supporter ring', async () => {
         const accountId = 'supporter-ring-account';
         const homes = createHomeGovernanceHarness();

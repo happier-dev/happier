@@ -26,6 +26,19 @@ export function isSupporterPurchaseKind(kind: SupporterKindV1 | null): boolean {
   return kind === 'supporter_once' || kind === 'supporter_monthly';
 }
 
+export const SUPPORTER_RING_PATH_V1 = '/v1/account/supporter/ring';
+export const SupporterRingSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  visible: z.boolean(),
+  includePublicProfile: z.optional(z.boolean()),
+}));
+export const SupporterRingSetResultV1Schema = lazyZodSchema(() => z.strictObject({
+  visible: z.boolean(),
+  hasPublishedPublicProfile: z.optional(z.boolean()),
+}));
+export const SupporterRingSetRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('not_a_supporter'),
+}));
+
 /** Public facts about a supporter record. `number` null = pending (code minted, nothing paid yet). */
 export const SupporterRecordFactsV1Schema = lazyZodSchema(() => z.object({
   number: z.nullable(z.int().check(z.minimum(1))),

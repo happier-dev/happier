@@ -13,6 +13,7 @@ import {
     COMMUNITY_INDEX_ACTION_IDS_V1,
     SESSION_SUBAGENTS_GET_ACTION_ID,
     SESSION_SUBAGENTS_LIST_ACTION_ID,
+    SUPPORTER_RING_SET_ACTION_ID_V1,
     type ActionId,
 } from "@happier-dev/protocol/actions/actionIds";
 import { BROWSER_BRIDGE_ACTION_IDS } from "@happier-dev/protocol/actions/actionIdsBrowser";
@@ -42,6 +43,8 @@ import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamBillingRoutes } from "@/app/billing/registerTeamBillingRoutes";
 import { createPolarClient } from "@/app/billing/polarClient";
+import { registerSupporterRoutes } from "@/app/billing/registerSupporterRoutes";
+import { generateSupporterCode } from "@/app/billing/supporterRecords";
 import { registerCommunityIndexRoutes } from "@/app/api/routes/communityIndex/registerCommunityIndexRoutes";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -624,6 +627,65 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 }
             }
             expect(fetchPolar).toHaveBeenCalledTimes(1);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("keeps Supporter ring consent behind approval and the signed Account's eligibility", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_SUPPORTER__ENABLED", "1");
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const actionId = SUPPORTER_RING_SET_ACTION_ID_V1;
+        const toolName = getActionSpec(actionId).bindings?.mcpToolName;
+        const app = createComposedParityApp();
+        registerSupporterRoutes(app, { billingConfigured: false });
+        const headers = { authorization: `Bearer ${token}` };
+        const readRing = async () => (await db.account.findUniqueOrThrow({
+            where: { id: account.id }, select: { supporterRing: true },
+        })).supporterRing;
+        const mcp = async (method: string, params: object = {}) => {
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp", headers,
+                payload: { jsonrpc: "2.0", id: 1, method, params },
+            }));
+            expect(response.statusCode).toBe(200);
+            return readRemoteMcpTestResponse(response);
+        };
+        const call = async (visible: boolean) => {
+            const response = await mcp("tools/call", { name: toolName, arguments: { visible } }) as {
+                result: { content: Array<{ text: string }> };
+            };
+            return JSON.parse(response.result.content[0].text);
+        };
+        try {
+            const listed = await mcp("tools/list");
+            expect(listed).toMatchObject({ result: { tools: expect.arrayContaining([expect.objectContaining({ name: toolName })]) } });
+            expect(await call(true)).toMatchObject({ errorCode: "approval_required" });
+            expect(await readRing()).toBe(false);
+
+            await db.account.update({
+                where: { id: account.id },
+                data: { settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: {
+                    v: 1, approvalWaivedSurfaces: { [actionId]: ["mcp"] },
+                } } }) },
+            });
+            const directRefusal = await app.inject({
+                method: "PUT", url: "/v1/account/supporter/ring", headers, payload: { visible: true },
+            });
+            expect(directRefusal.statusCode).toBe(409);
+            expect(await call(true)).toMatchObject({ errorCode: directRefusal.json().error });
+            expect(await readRing()).toBe(false);
+
+            await db.supporterRecord.create({ data: {
+                accountId: account.id, code: generateSupporterCode(), kind: "supporter_once", number: 7, grantedAt: new Date(),
+            } });
+            expect(await call(true)).toEqual({ visible: true });
+            expect(await readRing()).toBe(true);
+            expect(await call(false)).toEqual({ visible: false });
+            expect(await readRing()).toBe(false);
         } finally {
             await app.close();
         }

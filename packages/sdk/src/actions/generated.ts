@@ -1018,6 +1018,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "subagents.delegate.start",
   "subagents.plan.start",
   "subagents.side_question.start",
+  "supporter.ring.set",
   "tasks.internal.create",
   "tasks.internal.delete",
   "tasks.internal.edit",
@@ -4161,6 +4162,11 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly sideQuestion: Readonly<{
       readonly start: (input: PublicActionInputById["subagents.side_question.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"subagents.side_question.start">>;
+    }> ;
+  }> ;
+  readonly supporter: Readonly<{
+    readonly ring: Readonly<{
+      readonly set: (input: PublicActionInputById["supporter.ring.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"supporter.ring.set">>;
     }> ;
   }> ;
   readonly tasks: Readonly<{
@@ -7868,6 +7874,13 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           start: (input: PublicActionInputById["subagents.side_question.start"], options?: ActionExecutionOptions) => execute("subagents.side_question.start", input, options),
         },
       }) as GeneratedActions["subagents"];
+    },
+    get supporter() {
+      return (namespaces["supporter"] ??= {
+        ring: {
+          set: (input: PublicActionInputById["supporter.ring.set"], options?: ActionExecutionOptions) => execute("supporter.ring.set", input, options),
+        },
+      }) as GeneratedActions["supporter"];
     },
     get tasks() {
       return (namespaces["tasks"] ??= {

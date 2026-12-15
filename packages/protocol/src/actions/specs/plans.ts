@@ -41,7 +41,7 @@ import {
 } from '../../machines/managed/repairBrokerV1.js';
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
-import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
+import { SUPPORTER_RING_PATH_V1, SupporterCodeV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '../../retention/sessionRetentionSummaryV1.js';
 import { SESSION_RETENTION_LEAVING_KEEP_PATH_V1, SessionLeavingKeepInputV1Schema, SessionLeavingKeepResultV1Schema } from '../../retention/sessionLeavingV1.js';
@@ -74,7 +74,6 @@ const SupporterProfileUpdateInputSchema = z.strictObject({
   publicLink: z.optional(z.nullable(z.url().check(z.startsWith('https://')))),
   label: z.optional(z.boolean()),
 });
-const SupporterRingSetInputSchema = z.strictObject({ visible: z.boolean() });
 const SupporterAskCloseInputSchema = z.strictObject({ ask: z.enum(['star', 'supporter_prompt']) });
 const AppIconSetInputSchema = z.strictObject({ iconId: trimmed });
 export const AppIconListOutputSchema = z.object({
@@ -589,7 +588,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'List supporter credits', fields: [] },
   },
-  {
+  homeDomainActionRow({
     id: SUPPORTER_RING_SET_ACTION_ID_V1,
     title: 'Show supporter ring',
     description: 'Show or hide the supporter ring others see on your avatar. Agents ask first by default.',
@@ -597,19 +596,17 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     sideEffectClass: 'write',
     approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'cli'], uiConfirmation: 'direct' },
-    placements: [],
-    executionPlacement: 'client',
-    requiredAuthority: 'account_automation',
-    surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
-    bindings: { mcpToolName: 'supporter_ring_set' },
-    cli: { acceptsServerId: true, commands: [{ path: ['supporter', 'ring', 'set'], visibility: 'canonical' }] },
-    outputSchema: z.strictObject({ visible: z.boolean() }),
-    inputSchema: SupporterRingSetInputSchema,
+    mcpToolName: 'supporter_ring_set',
+    cliPath: ['supporter', 'ring', 'set'],
+    method: 'PUT',
+    path: SUPPORTER_RING_PATH_V1,
+    outputSchema: SupporterRingSetResultV1Schema,
+    inputSchema: SupporterRingSetInputV1Schema,
     inputHints: {
       title: 'Show supporter ring',
       fields: [{ path: 'visible', title: 'Visible', widget: 'boolean', required: true }],
     },
-  },
+  }),
   {
     id: SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
     title: 'Link GitHub for supporter perks',

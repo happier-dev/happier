@@ -13,7 +13,6 @@ import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
-import { putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
@@ -160,14 +159,22 @@ export function SupporterThanksForAccount(props: Readonly<{
     }, [onClose, router]);
     const [error, setError] = React.useState<string | null>(null);
     const [hasPublishedPublicProfile, setHasPublishedPublicProfile] = React.useState(false);
+    const actions = React.useMemo(createDefaultActionExecutor, []);
     const ringWritten = React.useRef(false);
     React.useEffect(() => {
         if (ringWritten.current) return;
         ringWritten.current = true;
-        void putSupporterRing(true, { includePublicProfile: true }).then((result) => {
-            setHasPublishedPublicProfile(result.hasPublishedPublicProfile === true);
+        void actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible: true, includePublicProfile: true }, { surface: 'ui' }).then((execution) => {
+            if (!execution.ok) {
+                setError(t('planSurface.ringFailed'));
+                return;
+            }
+            const result = execution.result;
+            if (typeof result === 'object' && result !== null && 'hasPublishedPublicProfile' in result) {
+                setHasPublishedPublicProfile(result.hasPublishedPublicProfile === true);
+            }
         }).catch(() => setError(t('planSurface.ringFailed')));
-    }, []);
+    }, [actions]);
 
     const number = supporter?.active ? supporter.number : null;
     const since = supporter?.since ?? null;
@@ -175,7 +182,6 @@ export function SupporterThanksForAccount(props: Readonly<{
         () => (number === null || number === undefined ? null : { number, name: props.profileName, sinceMs: since }),
         [number, props.profileName, since],
     );
-    const actions = React.useMemo(createDefaultActionExecutor, []);
     const onRingChange = React.useCallback(async (visible: boolean) => {
         setError(null);
         const result = await actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible }, { surface: 'ui' });
