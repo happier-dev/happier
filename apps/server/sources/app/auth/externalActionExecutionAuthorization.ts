@@ -3929,6 +3929,22 @@ function isRequesterOwnMachineRequest(verified: VerifiedExternalActionExecutionR
 }
 
 /**
+ * The Machine that signed reads its requester's Session only when it is the requester's own receiving
+ * Machine or that Session runs on it. A Machine holding a root for another purpose reads none of it.
+ */
+async function isSessionReadFromItsMachine(verified: VerifiedExternalActionExecutionRequest,
+    proof: Pick<ExternalActionExecutionRequestProof, 'resolveCurrentSessionMachine'>, sessionId: string): Promise<boolean> {
+    if (isRequesterOwnMachineRequest(verified)) return true;
+    // A cross-Machine Session root is also signed by the source Machine that hosts its caller.
+    const signerMachineId = verified.boundMachineSigned ? verified.binding.machineId
+        : 'authentication' in verified.binding ? verified.binding.sessionActionSource?.machineId : undefined;
+    if (!signerMachineId || !proof.resolveCurrentSessionMachine) return false;
+    try {
+        return await proof.resolveCurrentSessionMachine({ accountId: verified.binding.accountId, sessionId }) === signerMachineId;
+    } catch { return false; }
+}
+
+/**
  * An Agent Session's admitted root reads its requester's own Machine inventory (the list or one
  * exact row) as that requester, for example the target presence read before a cross-Machine send.
  * The source host decided reach and approval before Home signed the root; Home only signs, and
@@ -6482,12 +6498,12 @@ export async function verifyExternalActionDomainExecutionRequest(
                             || isSessionSurfaceReadRootActionIdV1(verified.binding.actionId)
                                 && (proof.sessionRouteTarget.actionId !== 'session.transcript.get'
                                     || isExactSessionDetailHttpRead(proof, proof.sessionRouteTarget.sessionId)))
-                    || verified.binding.actionId === 'action.invoke'
                     || isScmDiffSummaryRunAction(verified.binding.actionId)
                         && !verified.binding.sessionActionOrigin && !verified.binding.sessionActionSource
                         && proof.sessionRouteTarget.actionId === 'session.transcript.get'
-                    || verified.binding.sessionActionOrigin
+                    || (verified.binding.actionId === 'action.invoke' || verified.binding.sessionActionOrigin
                         && proof.sessionRouteTarget.sessionId === verified.binding.sessionActionOrigin.caller.sessionId)
+                        && await isSessionReadFromItsMachine(verified, proof, proof.sessionRouteTarget.sessionId))
                 && verified.binding.target.kind === 'machine' && verified.target.kind === 'machine'
                 && proof.method.toUpperCase() === 'GET' && proof.body === undefined)) {
         // The HTTP auth adapter uses the same route operation/selector owner

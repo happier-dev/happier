@@ -9561,6 +9561,81 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('lets a contributed root on another person\'s Machine read only the requester Session that runs there', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { accountId: custodian.id, active: true, lastActiveAt: new Date() } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: fixture.machine.id,
+            principal: { kind: 'account', accountId: fixture.account.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        const elsewhere = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        const hosted = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        // Session presence is the socket boundary: only `hosted` runs on the custodian's Machine.
+        const { app } = await createApp(fixture.team.id, false, async ({ accountId, sessionId }) =>
+            accountId === fixture.account.id && sessionId === hosted.id ? fixture.machine.id : null);
+        try {
+            const terminal = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' });
+            const root = await mint(app, fixture, 'action.invoke', { ...fixture.envelope,
+                input: { action: { pluginId: 'happier.channels', localId: 'session-pull-request-binding-v1' },
+                    input: { kind: 'list', sessionId: hosted.id } } }, terminal);
+            expect(root.binding).toMatchObject({ accountId: fixture.account.id, custodianAccountId: custodian.id,
+                target: { kind: 'machine', machineId: fixture.machine.id } });
+            const read = (sessionId: string) => {
+                const path = `/v1/sessions/${sessionId}/messages?afterSeq=0&limit=100&scope=main&roles=user%2Cagent&projection=externalShareableV1`;
+                return app.inject({ method: 'GET', url: path, headers: machineHeaders({ authorizationToken: root.token,
+                    effectActionId: root.binding.actionId, method: 'GET', path, body: undefined, privateKey: fixture.keyPair.secretKey }) });
+            };
+            const own = await read(hosted.id);
+            expect(own.statusCode, own.body).toBe(200);
+            const foreign = await read(elsewhere.id);
+            expect(foreign.statusCode, foreign.body).toBe(401);
+        } finally { await app.close(); }
+    });
+
+    it('lets the source Machine of a cross-Machine Session root read its own Session while the receiving Machine cannot', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { accountId: custodian.id, active: true, lastActiveAt: new Date() } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: fixture.machine.id,
+            principal: { kind: 'account', accountId: fixture.account.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        const sourceKeys = tweetnacl.sign.keyPair();
+        const sourceMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, active: true,
+            lastActiveAt: new Date(), installationId: crypto.randomUUID(), installationPublicKey: Uint8Array.from(sourceKeys.publicKey),
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', active: true, lastActiveAt: new Date() } });
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: sourceMachine.id, sessionId: session.id, data: 'opaque-source-key' } });
+        const { app } = await createApp(fixture.team.id, false, async ({ accountId, sessionId }) =>
+            accountId === fixture.account.id && sessionId === session.id ? sourceMachine.id : null);
+        try {
+            const actionId = 'action.invoke';
+            const terminal = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' });
+            const requestId = crypto.randomUUID();
+            const source = { machineId: sourceMachine.id, installationId: sourceMachine.installationId! };
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'cross-machine-turn',
+                callerPermissionMode: 'default', caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: { kind: 'machine', machineId: fixture.machine.id },
+                input: { action: { pluginId: 'happier.channels', localId: 'session-pull-request-binding-v1' }, input: { kind: 'list', sessionId: session.id } } });
+            const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${terminal}` }, payload: { v: 1, machineId: fixture.machine.id, envelope,
+                    sessionActionOrigin: origin, sessionActionSource: source,
+                    installationProof: signMachineInstallationProof({ privateKey: sourceKeys.secretKey, payload: { version: 1,
+                        accountId: fixture.account.id, ...source, externalActionOrigin: { homeId: await getOrCreateServerIdentityId(), actionId, requestId,
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } }) } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            authorizationRequests.set(root.token, { target: root.binding.target, installationId: fixture.machine.installationId!, requestId });
+            const path = `/v1/sessions/${session.id}/messages?afterSeq=0&limit=100&scope=main&roles=user%2Cagent&projection=externalShareableV1`;
+            const read = (privateKey: Uint8Array) => app.inject({ method: 'GET', url: path, headers: machineHeaders({
+                authorizationToken: root.token, effectActionId: actionId, method: 'GET', path, body: undefined, privateKey }) });
+            const bySource = await read(sourceKeys.secretKey);
+            expect(bySource.statusCode, bySource.body).toBe(200);
+            const byReceiver = await read(fixture.keyPair.secretKey);
+            expect(byReceiver.statusCode, byReceiver.body).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it.each(['full', 'root-and-child', 'root-only', 'machine-only'] as const)(
         'preserves the independent Artifact read grant below a contributed Analytics read (%s)',
         async scope => {
