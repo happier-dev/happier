@@ -3,7 +3,7 @@ import { railwayVendor } from './vendor.js';
 
 /** Railway API v2 / files wire v3.16.0 boundary for the shared provider conformance suite. */
 export const providerConformanceFixture: ProviderConformanceFixture = world => {
-    const railway = railwayVendor();
+    const railway = railwayVendor(world.guest);
     return {
         foreignId: 'happier-foreign', launch: { environmentId: 'environment-one' },
         async http(request, { method }) {

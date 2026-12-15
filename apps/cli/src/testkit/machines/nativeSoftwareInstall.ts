@@ -6,6 +6,7 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { randomBytes } from 'node:crypto';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sealAccountSettingsV2RawContent } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -39,6 +40,7 @@ import type { Machine } from '@/api/types';
 import { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
@@ -200,9 +202,11 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       ? { type: 'legacy', secret: options.accountRecoverySecret }
       : { type: 'dataKey', machineKey: accountMachineKey,
         publicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey,
-        ...(options.accountContentRoot ? { contentRoot: options.accountContentRoot } : {}) }, credentialProvenance: 'stored_session' };
+        contentRoot: options.accountContentRoot ?? new Uint8Array(32).fill(24) }, credentialProvenance: 'stored_session' };
   osStore.credentials = credentials;
-  const accountEncryptionCurrentness = { mode: encryptionMode, version: 1,
+  const accountEncryptionCurrentness = { ...await createAccountSealCurrentnessFixture(credentials, homeId),
+    ...(options.accountSignedXWingRecipient ? { signedXWingRecipient: options.accountSignedXWingRecipient } : {}),
+    mode: encryptionMode, version: 1,
     signingKeyFingerprint: null, contentKeyFingerprint: encryptionMode === 'plain' ? null
       : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey), updatedAt: 1 };
   const issuerCredentials: StoredCredentials = nativeConfirmed ? { ...credentials, token: issuerToken } : credentials;
@@ -386,6 +390,11 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   }, { runActionOperation: operations.runActionOperation, machineSetupPlan: nativeDeps.machineSetupPlan,
     ...overrides }).executor;
   let startup: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | undefined;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const activateNativePlatform = () => Object.defineProperty(process, 'platform', {
+    value: manager === 'apt' ? 'linux' : 'darwin',
+  });
+  onTestFinished(() => Object.defineProperty(process, 'platform', platform));
   const connectedServiceRegistry = new ConnectedServiceRuntimeRegistry();
   const startInstalledRuntime = async () => {
     if (!nativeConfirmed || startup) throw new Error('Native startup must be installed once');
@@ -456,6 +465,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
     writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
       httpPort: startup.runtime.controlPort, controlToken: startup.runtime.controlToken,
       machineId, accountId });
+    activateNativePlatform();
   };
   const publicExecutor = { execute: async (actionId: string, input: unknown, invocation: ActionExecutorContext = {}): Promise<ActionExecuteResult> => {
     const phase = actionId === 'machines.setup.plan' ? 'public_plan'
@@ -676,16 +686,18 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       if ((request.operation !== 'get' && request.operation !== 'admit') || typeof request.runId !== 'string')
         throw new Error('Expected an exact Workflow lookup or admission');
       const accountPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey;
+      const accountContentSigner = tweetnacl.sign.keyPair.fromSeed(accountMachineKey);
       const [{ computeContentPublicKeyFingerprint }, { projectVerifiedOtherResourceRecipientV1 }] = await Promise.all([
         import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint'),
         import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1'),
       ]);
-      const projectedOwner = encryptionMode === 'e2ee' && options.accountSignedXWingRecipient
-        ? projectVerifiedOtherResourceRecipientV1(options.accountSignedXWingRecipient.binding) : null;
+      const signedXWingRecipient = accountEncryptionCurrentness.signedXWingRecipient;
+      const projectedOwner = encryptionMode === 'e2ee' && signedXWingRecipient
+        ? projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding) : null;
       workflowStorage = createWorkflowRunStorageTestkit({ runId: request.runId, machineId, accountId,
         keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId: request.runId, accountId }),
             encryptionMode, ownerAccountCurrentness: projectAutomationAccountCurrentnessWitnessV1(accountEncryptionCurrentness)!,
-            ...(projectedOwner && options.accountSignedXWingRecipient ? {
+            ...(projectedOwner && signedXWingRecipient ? {
               ownerWriteRecipient: {
                 kind: 'other' as const,
                 publicKey: Buffer.from(projectedOwner.publicKey).toString('base64'),
@@ -693,10 +705,15 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
               },
               recipients: [{
                 recipientAccountId: accountId,
-                contentKey: { status: 'available' as const, contentPublicKey: Buffer.from(accountPublicKey).toString('base64') },
+                contentKey: { status: 'available' as const,
+                  accountSigningPublicKey: Buffer.from(accountContentSigner.publicKey).toString('hex'),
+                  contentPublicKey: Buffer.from(accountPublicKey).toString('base64'),
+                  contentPublicKeySignature: Buffer.from(signAccountContentKeyBindingV1({
+                    accountSigningSecretKey: accountContentSigner.secretKey, contentPublicKey: accountPublicKey,
+                  })).toString('base64') },
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountPublicKey),
-                signedXWingRecipient: options.accountSignedXWingRecipient,
-                recipientEd25519Pk: options.accountSignedXWingRecipient.binding.ed25519Pk,
+                signedXWingRecipient,
+                recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
                 encryptedDataKey: null,
                 recipientContentPublicKeyFingerprint: null,
               }],
@@ -771,6 +788,9 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
     recordFixturePhase('cleanup.end');
   };
   onTestFinished(dispose);
+  // Plugin admission uses the physical host. The admitted fixture's native
+  // command boundary models its selected target independently of that host.
+  if (!nativeConfirmed) activateNativePlatform();
   recordFixturePhase('fixture_ready');
   return { machine, client, runtime, installation, pair, sources, context, apply, statePath, metadataWrites, rootLaunches, rootPlans, nativeCommands,
     machineSetupPlan: nativeDeps.machineSetupPlan, machineSetupApply: nativeDeps.machineSetupApply, machineSetupRemove: nativeDeps.machineSetupRemove,

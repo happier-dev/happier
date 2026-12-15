@@ -1,3 +1,5 @@
+import { bindTransferEnvelope } from '@happier-dev/transfers';
+import { startAdmittedTransferTcpProxy } from './admittedTransferTcpProxy.testkit';
 import { setup as setupApprovedTransfer } from './approvedTransferCustody.testkit';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -10,8 +12,9 @@ import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseActions } from '../../../../../packages/plugins/database-workbench/src/actions';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
-import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
 import { activate as activateGithub } from '../../../../../packages/plugins/scm-github/src/activate';
 import { createStubGithubTransport } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
@@ -122,7 +125,12 @@ describe('admitted plugin file download', () => {
       expect((await fixture.list('alice')).items).toEqual([]);
       const receiver = createPreparedFilesystemTransferClient({
         executeAction: async () => ({ ok: true, result: receipt }),
-        openMachineTunnel: async () => ({ localPort: await fixture.lifecycle.ensureListening(), observedPath: 'direct', close: async () => {} }),
+        openMachineTunnel: async () => {
+          const admission = { homeId: 'srv_transfer_custody', accountId: 'bob', grantId: 'receiver' };
+          const proxy = await startAdmittedTransferTcpProxy(() => fixture.lifecycle.resolveFiniteTransferApplicationTarget(
+            admission.grantId, new AbortController().signal, admission));
+          return { ...proxy, finiteAdmission: admission };
+        },
       });
       expect(await receiver.download({ targetMachineId: 'machine', rootPath: fixture.directory, path: 'selected-rows', asZip: false,
         destinationId: 'browser-receiver', destinationPath: receivedPath })).toMatchObject({ success: true, status: 'completed' });
@@ -138,6 +146,7 @@ describe('admitted plugin file download', () => {
     const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
     const github = createStubGithubTransport({
       respond: request => {
+        expect(new Headers(request.headers).get('authorization')).toBe('Bearer fixture-bob-github');
         const path = new URL(request.url).pathname;
         if (path === '/repos/acme/widgets') return { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true } };
         if (path === '/repos/acme/widgets/releases/7') return { status: 200, body: { id: 7, tag_name: 'v7', target_commitish: 'main',
@@ -149,16 +158,26 @@ describe('admitted plugin file download', () => {
         if (path === '/repos/acme/widgets/releases/assets/71') return { status: 200, rawBody: bytes };
         return undefined;
       } });
-    let stored: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [] };
-    const unavailable = async () => { throw new Error('Native-login fixture cannot select or materialize a configured Account'); };
-    // Store and native credential materialization are external boundaries;
-    // purpose selection and the admitted host services remain real.
-    const connectedAccounts = createConnectedAccountPurposeBindingOwner({
-      store: { read: async () => stored, async update(mutate) { stored = mutate(stored); return stored; } },
-      selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
-      projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
-      materializeNative: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }),
-    });
+    const account = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'bob-release-account' };
+    const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+    const readRequesterHome = (url: URL) => {
+      if (url.pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: {
+        status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [{
+          purpose: { consumer: { pluginId: GITHUB_MANIFEST.id, localId }, purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE },
+          target: { kind: 'account', account },
+        }] } } },
+      } };
+      if (url.pathname === '/v4/connect/qualified/configuration') return { status: 404, data: null };
+      if (url.pathname === '/v4/connect/qualified/accounts') return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
+        service: account.service, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'fine-grained-pat',
+          revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] }],
+      }) };
+      if (url.pathname === '/v4/connect/qualified/credential') return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ref: account, authenticationModeId: 'fine-grained-pat', revisionSemantics: 'revisioned', credentialRevision,
+        configurationRevision: null, metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: { token: 'fixture-bob-github' } } },
+      }) };
+      return undefined;
+    };
     // The full manifest's packaged Resources belong to the same physical source
     // inventory as its daemon entry. Preserve their real bytes, not dummy assets.
     const resourceFiles = Object.fromEntries(await Promise.all(GITHUB_MANIFEST.contributes.resources.flatMap(resource =>
@@ -188,7 +207,8 @@ describe('admitted plugin file download', () => {
           ...installed.loadedPlugins,
         ] },
       }));
-    }, connectedAccounts);
+    }, readRequesterHome);
+    let tunnel: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     const primaryFailures: unknown[] = [];
     try {
       const request = await fixture.invoke('action.invoke', { action: { pluginId: GITHUB_MANIFEST.id, localId },
@@ -206,13 +226,17 @@ describe('admitted plugin file download', () => {
       if (!receipt.success || receipt.status !== 'accepted') throw new Error('Expected real release operation acceptance');
       expect((await fixture.list()).items).toMatchObject([{ operationId: receipt.operationId, state: 'running' }]);
       expect((await fixture.list('alice')).items).toEqual([]);
-      const localPort = await fixture.lifecycle.ensureListening();
+      const admission = { homeId: 'srv_transfer_custody', accountId: 'bob', grantId: receipt.prepared.transferId };
+      tunnel = await startAdmittedTransferTcpProxy(() => fixture.lifecycle.resolveFiniteTransferApplicationTarget(
+        admission.grantId, new AbortController().signal, admission));
+      const { localPort } = tunnel;
       const endpointCandidates = receipt.prepared.endpointCandidates.map(candidate => {
         const url = new URL(candidate.url); url.hostname = '127.0.0.1'; url.port = String(localPort);
         return { ...candidate, url: url.toString() };
       });
       const destinationPath = join(fixture.directory, 'release.bin');
       const received = await requestDirectPeerTransferToFile({ transferId: receipt.prepared.transferId, endpointCandidates, destinationPath,
+        envelope: bindTransferEnvelope(admission),
         expectedSizeBytes: receipt.prepared.sizeBytes, expectedManifestHash: receipt.prepared.manifestHash });
       expect(await readFile(destinationPath)).toEqual(Buffer.from(bytes));
       expect(await fixture.read(receipt.operationId, false)).toMatchObject({ kind: 'found', operation: { state: 'running' } });
@@ -228,7 +252,7 @@ describe('admitted plugin file download', () => {
     } finally {
       const activationFacts = fixture.readProviderActivationFacts();
       const cleanupFailures: unknown[] = [];
-      try { await fixture.close(); } catch (error) { cleanupFailures.push(error); }
+      try { await tunnel?.close(); await fixture.close(); } catch (error) { cleanupFailures.push(error); }
       if (cleanupFailures.length) throw new AggregateError([...primaryFailures, ...cleanupFailures],
         `Registered release download cleanup failed; activation facts: ${JSON.stringify(activationFacts)}`);
     }
@@ -342,7 +366,12 @@ describe('admitted plugin file download', () => {
       if ('retire' in scenario) registry.dispose();
       if ('revoke' in scenario) accountCurrent = false;
       const receiver = createPreparedFilesystemTransferClient({ executeAction: async () => ({ ok: true, result: receipt }),
-        openMachineTunnel: async () => ({ localPort: await lifecycle.ensureListening(), observedPath: 'direct', close: async () => {} }) });
+        openMachineTunnel: async () => {
+          const admission = { homeId: 'home', accountId: 'account', grantId: 'receiver' };
+          const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+            admission.grantId, new AbortController().signal, admission));
+          return { ...proxy, finiteAdmission: admission };
+        } });
       const downloaded = await receiver.download({ targetMachineId: 'machine', rootPath: directory, path: 'unused', asZip: false,
         destinationId: destination.destinationId, destinationPath: join(directory, 'received.bin') });
       if ('retire' in scenario || 'revoke' in scenario) expect(downloaded).toMatchObject({ success: false, status: 'failed' });

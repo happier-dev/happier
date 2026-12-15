@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { createEncryptedTransferChunkEnvelope, createFiniteUploadSender } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
 import { TRANSFER_CHUNK_HARD_MAX_BYTES } from '@happier-dev/transfers/node';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
@@ -16,9 +16,10 @@ import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { DirectTransferImportOpenRequestSchema } from './directTransferImportOpenRequest';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 
+const carrierAdmission = { homeId: 'home', accountId: 'requester', grantId: 'grant' };
+
 let failNextUploadPromotionWithExdev = false;
 let failNextUploadSourceCleanup = false;
-let beforeImportDestinationCommit: ((path: string) => Promise<void>) | undefined;
 
 
 vi.mock('node:fs/promises', async () => {
@@ -26,11 +27,6 @@ vi.mock('node:fs/promises', async () => {
 
   return {
     ...actual,
-    stat: vi.fn(async (...args: Parameters<typeof actual.stat>) => {
-      const result = await actual.stat(...args);
-      await beforeImportDestinationCommit?.(String(args[0]));
-      return result;
-    }),
     rename: vi.fn(async (from: string, to: string) => {
       if (failNextUploadPromotionWithExdev && from.endsWith('.upload')) {
         failNextUploadPromotionWithExdev = false;
@@ -55,7 +51,6 @@ vi.mock('node:fs/promises', async () => {
 afterEach(() => {
   failNextUploadPromotionWithExdev = false;
   failNextUploadSourceCleanup = false;
-  beforeImportDestinationCommit = undefined;
 
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -124,13 +119,12 @@ describe('direct transfer import session manager', () => {
         path: 'accepted.dat', sizeBytes: 4, overwrite: false }, scope);
       if (!prepared.success) throw new Error(prepared.error);
       const uploadId = prepared.response.uploadId;
-      const envelope = (text: string) => createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: 0,
-        payload: Buffer.from(text), recipientPublicKeyBase64: prepared.response.recipientPublicKeyBase64 });
-      const accepted = envelope('good');
-      await expect(manager.writeImportTransferChunk({ uploadId, index: 0,
+      const sender = createFiniteUploadSender(prepared.response, carrierAdmission);
+      const accepted = await sender.prepareChunk(0, Buffer.from('good'));
+      await expect(manager.writeImportTransferChunk({ admission: carrierAdmission, uploadId, index: 0,
         payloadBase64: accepted.payloadBase64, encryptedDataKeyEnvelopeBase64: accepted.encryptedDataKeyEnvelopeBase64 }))
         .resolves.toEqual({ success: true });
-      await expect(manager.finalizeImportTransferSession({ uploadId })).resolves.toMatchObject({ success: true });
+      await expect(manager.finalizeImportTransferSession({ admission: carrierAdmission, uploadId })).resolves.toMatchObject({ success: true });
       expect(await readFile(join(root, 'accepted.dat'), 'utf8')).toBe('good');
       expect(authorityReads).toBe(0);
     } finally { await manager.close(); await rm(root, { recursive: true, force: true }); }
@@ -150,11 +144,11 @@ describe('direct transfer import session manager', () => {
       const authorization = manager.issueImportOpenAuthorizationToken(parsed);
       const opened = await manager.openImportSession({ ...parsed, authorizationToken: authorization.authorizationToken });
       if (!opened.success) throw new Error(opened.error);
-      const chunk = createEncryptedTransferChunkEnvelope({ transferId: opened.response.uploadId, sequence: 0,
-        payload: replacement, recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64 });
-      expect(await manager.writeImportTransferChunk({ uploadId: opened.response.uploadId, index: 0,
+      const sender = createFiniteUploadSender(opened.response, carrierAdmission);
+      const chunk = await sender.prepareChunk(0, replacement);
+      expect(await manager.writeImportTransferChunk({ admission: carrierAdmission, uploadId: opened.response.uploadId, index: 0,
         payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 })).toEqual({ success: true });
-      const finalized = await manager.finalizeImportTransferSession({ uploadId: opened.response.uploadId });
+      const finalized = await manager.finalizeImportTransferSession({ admission: carrierAdmission, uploadId: opened.response.uploadId });
       expect(finalized).toMatchObject(variant === 'match' ? { success: true } : {
         success: false, errorCode: variant === 'absent' ? 'expected_file_absent' : 'hash_mismatch',
       });
@@ -170,7 +164,8 @@ describe('direct transfer import session manager', () => {
     const admissionDrain = createDaemonAdmissionDrain();
     const manager = createDirectTransferImportSessionManager({ admissionDrain,
       accessPolicy: { kind: 'restrictedRoots', roots: [root] } });
-    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null, importSessionManager: manager });
+    const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null,
+      readTransferEnvelope: () => ({ format: 'finite_manifest_v1', admission: carrierAdmission }), importSessionManager: manager });
     const bytes = Buffer.from([0, 255, 128, 10]);
     const request = { t: 'session_file_upload_v1' as const, workingDirectory: root,
       path: 'binary.dat', sizeBytes: bytes.length, overwrite: false };
@@ -189,8 +184,8 @@ describe('direct transfer import session manager', () => {
       expect(opened.statusCode).toBe(200);
       const prepared = opened.json<import('./directTransferImportSession').DirectTransferImportOpenResponse>();
       admissionDrain.beginUnusedStopDrain();
-      const encrypted = createEncryptedTransferChunkEnvelope({ transferId: prepared.uploadId, sequence: 0,
-        payload: bytes, recipientPublicKeyBase64: prepared.recipientPublicKeyBase64 });
+      const sender = createFiniteUploadSender(prepared, carrierAdmission);
+      const encrypted = await sender.prepareChunk(0, bytes);
       const chunk = await app.inject({ method: 'PUT',
         url: `/machine-transfers/direct/imports/${prepared.uploadId}/chunks/0`,
         payload: { payloadBase64: encrypted.payloadBase64, encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 } });
@@ -201,7 +196,7 @@ describe('direct transfer import session manager', () => {
       expect(manager.countActiveImportSessions()).toBe(0);
     } finally { await app.close(); await manager.close(); await rm(root, { recursive: true, force: true }); }
   });
-  it('preserves incumbent bytes when the retained custody callback refuses during destination observation before commit', async () => {
+  it('preserves incumbent bytes when the retained custody callback refuses at the staged destination commit', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-import-current-owner-'));
     const path = join(root, 'binary.dat');
     const incumbent = Buffer.from([0, 255, 128]);
@@ -214,21 +209,22 @@ describe('direct transfer import session manager', () => {
     let observed!: () => void; let release!: () => void;
     const observation = new Promise<void>(resolve => { observed = resolve; });
     const continueCommit = new Promise<void>(resolve => { release = resolve; });
-    beforeImportDestinationCommit = async candidate => {
-      if (candidate === path) { observed(); await continueCommit; }
-    };
-    const manager = createDirectTransferImportSessionManager({ accessPolicy: { kind: 'restrictedRoots', roots: [root] } });
+    const manager = createDirectTransferImportSessionManager({ accessPolicy: { kind: 'restrictedRoots', roots: [root] },
+      finalizeFileOperations: () => ({ copyFile, rename, rm, prepareCommit: async () => {
+        observed(); await continueCommit;
+      } }) });
     try {
       const prepared = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: root,
         path, overwrite: true, sizeBytes: replacement.length, sha256: createHash('sha256').update(replacement).digest('hex') }, scope);
       if (!prepared.success) throw new Error(prepared.error);
+      const carrierAdmission = { homeId: 'home', accountId: scope.requesterAccountId, grantId: 'grant' };
       const uploadId = prepared.response.uploadId;
       const settlement = manager.waitForImportTransferSettlement(uploadId, scope);
-      const encrypted = createEncryptedTransferChunkEnvelope({ transferId: uploadId, sequence: 0,
-        payload: replacement, recipientPublicKeyBase64: prepared.response.recipientPublicKeyBase64 });
-      await expect(manager.writeImportTransferChunk({ uploadId, index: 0,
+      const sender = createFiniteUploadSender(prepared.response, carrierAdmission);
+      const encrypted = await sender.prepareChunk(0, replacement);
+      await expect(manager.writeImportTransferChunk({ admission: carrierAdmission, uploadId, index: 0,
         payloadBase64: encrypted.payloadBase64, encryptedDataKeyEnvelopeBase64: encrypted.encryptedDataKeyEnvelopeBase64 })).resolves.toEqual({ success: true });
-      const finalized = manager.finalizeImportTransferSession({ uploadId });
+      const finalized = manager.finalizeImportTransferSession({ admission: carrierAdmission, uploadId });
       await observation;
       current = false;
       release();
@@ -237,7 +233,7 @@ describe('direct transfer import session manager', () => {
       expect(await readFile(path)).toEqual(incumbent);
       expect(manager.countActiveImportSessions()).toBe(0);
     } finally {
-      release(); beforeImportDestinationCommit = undefined;
+      release();
       await manager.close(); await rm(root, { recursive: true, force: true });
     }
   });
@@ -254,7 +250,10 @@ describe('direct transfer import session manager', () => {
       if (!prepared.success) throw new Error(prepared.error);
       await expect(manager.abortImportTransferSession({ uploadId: prepared.response.uploadId }, { ...scope, requesterAccountId: 'other' })).rejects.toMatchObject({ errorCode: 'FILESYSTEM_TRANSFER_SCOPE_MISMATCH' });
       const settled = manager.waitForImportTransferSettlement(prepared.response.uploadId, scope);
-      expect((await manager.finalizeImportTransferSession({ uploadId: prepared.response.uploadId })).success).toBe(true);
+      const admission = { homeId: 'home', accountId: scope.requesterAccountId, grantId: 'grant' };
+      const sender = createFiniteUploadSender(prepared.response, admission);
+      expect((await manager.finalizeImportTransferSession({ uploadId: prepared.response.uploadId, admission,
+        ...await sender.prepareFinalize() })).success).toBe(true);
       await expect(settled).resolves.toMatchObject({ success: true, finalized: { path: input.path } });
       expect((await manager.openTrustedImportSession({ ...input, path: join(root, 'escape') }, scope, staging)).success).toBe(false);
     } finally { await manager.close(); await Promise.all([root, staging].map(path => rm(path, { recursive: true, force: true }))); }
@@ -310,18 +309,19 @@ describe('direct transfer import session manager', () => {
       await expect(manager.abortImportTransferSession({ uploadId }, scope)).resolves.toEqual({ aborted: false });
       expect(manager.countActiveImportSessions()).toBe(0);
       expect(manager.activity.read()).toEqual({ items: [], coverage: 'complete' });
+      const carrierAdmission = { homeId: 'home', accountId: scope.requesterAccountId, grantId: 'grant' };
       const payload = Buffer.from([0, 255, 128, 10]);
       const sha256 = createHash('sha256').update(payload).digest('hex');
       const replacement = await manager.openTrustedImportSession({ workingDirectory,
         t: 'session_file_upload_v1', path: 'binary.dat', sizeBytes: payload.length, overwrite: false, sha256 }, scope);
       if (!replacement.success) throw new Error(replacement.error);
       const completed = manager.waitForImportTransferSettlement(replacement.response.uploadId, scope);
-      const chunk = createEncryptedTransferChunkEnvelope({ transferId: replacement.response.uploadId,
-        sequence: 0, payload, recipientPublicKeyBase64: replacement.response.recipientPublicKeyBase64 });
-      await expect(manager.writeImportTransferChunk({ uploadId: replacement.response.uploadId, index: 0,
+      const sender = createFiniteUploadSender(replacement.response, carrierAdmission);
+      const chunk = await sender.prepareChunk(0, payload);
+      await expect(manager.writeImportTransferChunk({ admission: carrierAdmission, uploadId: replacement.response.uploadId, index: 0,
         payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 }))
         .resolves.toEqual({ success: true });
-      await expect(manager.finalizeImportTransferSession({ uploadId: replacement.response.uploadId }))
+      await expect(manager.finalizeImportTransferSession({ admission: carrierAdmission, uploadId: replacement.response.uploadId }))
         .resolves.toMatchObject({ success: true, sha256 });
       await expect(completed).resolves.toMatchObject({ success: true, sha256,
         finalized: { path: replacement.response.destDisplayPath, sizeBytes: payload.length } });
@@ -471,6 +471,7 @@ describe('direct transfer import session manager', () => {
       });
       manager = createDirectTransferImportSessionManager({
         ttlMs: 1_000,
+        chunkSizeBytes: 4,
         onActiveSessionCountChanged: (count) => activeCounts.push(count),
       });
       const first = await manager.openTrustedImportSession({
@@ -495,13 +496,9 @@ describe('direct transfer import session manager', () => {
         throw new Error(second.error);
       }
       nowSpy.mockReturnValue(1_500);
-      const refreshedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: first.response.uploadId,
-        sequence: 0,
-        payload: Buffer.from('data', 'utf8'),
-        recipientPublicKeyBase64: first.response.recipientPublicKeyBase64,
-      });
-      await expect(manager.writeImportTransferChunk({
+      const sender = createFiniteUploadSender(first.response, carrierAdmission);
+      const refreshedChunk = await sender.prepareChunk(0, Buffer.from('data', 'utf8'));
+      await expect(manager.writeImportTransferChunk({ admission: carrierAdmission,
         uploadId: first.response.uploadId,
         index: 0,
         payloadBase64: refreshedChunk.payloadBase64,
@@ -531,7 +528,7 @@ describe('direct transfer import session manager', () => {
       expect(manager.countActiveImportSessions()).toBe(1);
       expect(activeCounts.at(-1)).toBe(1);
       expect(importExpiryOwner.getNextImportSessionExpiryAt()).toBe(first.response.expiresAt + 500);
-      await expect(manager.writeImportTransferChunk({
+      await expect(manager.writeImportTransferChunk({ admission: carrierAdmission,
         uploadId: second.response.uploadId,
         index: 0,
         contentBase64: Buffer.from('data', 'utf8').toString('base64'),
@@ -635,21 +632,17 @@ describe('direct transfer import session manager', () => {
         throw new Error(open.error);
       }
 
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: open.response.uploadId,
-        sequence: 0,
-        payload,
-        recipientPublicKeyBase64: open.response.recipientPublicKeyBase64,
-      });
+      const sender = createFiniteUploadSender(open.response, carrierAdmission);
+      const encryptedChunk = await sender.prepareChunk(0, payload);
 
-      expect(await manager.writeImportTransferChunk({
+      expect(await manager.writeImportTransferChunk({ admission: carrierAdmission,
         uploadId: open.response.uploadId,
         index: 0,
         payloadBase64: encryptedChunk.payloadBase64,
         encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
       })).toEqual({ success: true });
 
-      const finalized = await manager.finalizeImportTransferSession({ uploadId: open.response.uploadId });
+      const finalized = await manager.finalizeImportTransferSession({ admission: carrierAdmission, uploadId: open.response.uploadId });
       expect(finalized).toMatchObject({
         success: true,
         sha256: expect.any(String),
@@ -710,21 +703,17 @@ describe('direct transfer import session manager', () => {
         throw new Error(open.error);
       }
 
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: open.response.uploadId,
-        sequence: 0,
-        payload,
-        recipientPublicKeyBase64: open.response.recipientPublicKeyBase64,
-      });
+      const sender = createFiniteUploadSender(open.response, carrierAdmission);
+      const encryptedChunk = await sender.prepareChunk(0, payload);
 
-      expect(await manager.writeImportTransferChunk({
+      expect(await manager.writeImportTransferChunk({ admission: carrierAdmission,
         uploadId: open.response.uploadId,
         index: 0,
         payloadBase64: encryptedChunk.payloadBase64,
         encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
       })).toEqual({ success: true });
 
-      const finalized = await manager.finalizeImportTransferSession({ uploadId: open.response.uploadId });
+      const finalized = await manager.finalizeImportTransferSession({ admission: carrierAdmission, uploadId: open.response.uploadId });
       expect(finalized).toMatchObject({
         success: true,
         sha256: expect.any(String),
@@ -821,29 +810,20 @@ describe('direct transfer import session manager', () => {
         index * chunkSizeBytes,
         Math.min(content.byteLength, (index + 1) * chunkSizeBytes),
       );
+      const sender = createFiniteUploadSender(opened.response, carrierAdmission);
       if (chunkCount > 1) {
-        const outOfOrderChunk = createEncryptedTransferChunkEnvelope({
-          transferId: opened.response.uploadId,
-          sequence: 1,
-          payload: chunkAt(1),
-          recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64,
-        });
-        await expect(manager.writeImportTransferChunk({
+        const outOfOrderChunk = await sender.prepareChunk(1, chunkAt(1));
+        await expect(manager.writeImportTransferChunk({ admission: carrierAdmission,
           uploadId: opened.response.uploadId,
           index: 1,
           payloadBase64: outOfOrderChunk.payloadBase64,
           encryptedDataKeyEnvelopeBase64: outOfOrderChunk.encryptedDataKeyEnvelopeBase64,
-        })).resolves.toEqual({ success: false, error: 'Unexpected chunk index' });
+        })).resolves.toEqual({ success: false, error: 'Upload transfer admission does not match' });
       }
 
       for (let index = 0; index < chunkCount; index += 1) {
-        const chunk = createEncryptedTransferChunkEnvelope({
-          transferId: opened.response.uploadId,
-          sequence: index,
-          payload: chunkAt(index),
-          recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64,
-        });
-        await expect(manager.writeImportTransferChunk({
+        const chunk = await sender.prepareChunk(index, chunkAt(index));
+        await expect(manager.writeImportTransferChunk({ admission: carrierAdmission,
           uploadId: opened.response.uploadId,
           index,
           payloadBase64: chunk.payloadBase64,
@@ -851,7 +831,7 @@ describe('direct transfer import session manager', () => {
         })).resolves.toEqual({ success: true });
       }
 
-      const finalized = await manager.finalizeImportTransferSession({ uploadId: opened.response.uploadId });
+      const finalized = await manager.finalizeImportTransferSession({ admission: carrierAdmission, uploadId: opened.response.uploadId });
       expect(finalized).toMatchObject({
         success: true,
         sha256,
@@ -909,21 +889,17 @@ describe('direct transfer import session manager', () => {
         throw new Error(open.error);
       }
 
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: open.response.uploadId,
-        sequence: 0,
-        payload,
-        recipientPublicKeyBase64: open.response.recipientPublicKeyBase64,
-      });
+      const sender = createFiniteUploadSender(open.response, carrierAdmission);
+      const encryptedChunk = await sender.prepareChunk(0, payload);
 
-      expect(await manager.writeImportTransferChunk({
+      expect(await manager.writeImportTransferChunk({ admission: carrierAdmission,
         uploadId: open.response.uploadId,
         index: 0,
         payloadBase64: encryptedChunk.payloadBase64,
         encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
       })).toEqual({ success: true });
 
-      const finalized = await manager.finalizeImportTransferSession({ uploadId: open.response.uploadId });
+      const finalized = await manager.finalizeImportTransferSession({ admission: carrierAdmission, uploadId: open.response.uploadId });
       expect(finalized).toMatchObject({
         success: true,
         sha256: expect.any(String),

@@ -1,4 +1,5 @@
 import { guestCliExecutable } from './enrollmentPayload.testkit';
+import { createLinuxGuestEnvironment } from '../../../../../packages/plugin-sdk/src/testing/linuxGuestEnvironment';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { Server as SocketServer } from 'socket.io';
@@ -413,7 +414,9 @@ describe('runManagedMachineEnrollment', () => {
         role: 'deployTarget' as const, adminAccessAtCreation: 'preauthorized' as const,
       } }),
       native: {
-        exec: async ({ command }) => { commands.push(command); return { status: 0, stdout: 'Darwin\n501\nguest\n', stderr: '' }; },
+        // The guest account preflight reports unsupported OS/service managers
+        // through its closed command result, before payload installation.
+        exec: async ({ command }) => { commands.push(command); return { status: 1, stdout: 'dedicated_identity_unsupported\n', stderr: '' }; },
         putFile: async () => { throw new Error('Unsupported identity must not receive an installer'); },
       },
     })).rejects.toMatchObject({ code: 'dedicated_identity_unsupported' });
@@ -707,6 +710,7 @@ describe('runManagedMachineEnrollment', () => {
     try {
       await mkdir(payloadRoot);
       await mkdir(guestHome);
+      const guestEnvironment = createLinuxGuestEnvironment(guestHome);
       // The executable is the OS boundary; it records invocation and returns no auth material.
       const executable = guestCliExecutable('printf "%s\\n" "$@" > "$HOME/invoked-args"\n');
       await writeFile(join(payloadRoot, 'happier'), executable);
@@ -719,7 +723,7 @@ describe('runManagedMachineEnrollment', () => {
       const native: ManagedNativeBootstrapIO = {
         exec: async ({ command, input }) => {
           if (input) enrollmentInput = input;
-          const result = await execFileAsync('/bin/sh', ['-c', command], { env: { ...process.env, HOME: guestHome } });
+          const result = await execFileAsync('/bin/sh', ['-c', command], { env: { ...process.env, ...guestEnvironment } });
           return { status: 0, stdout: result.stdout, stderr: result.stderr };
         },
         putFile: async ({ path, bytes }) => {
@@ -757,6 +761,7 @@ describe('runManagedMachineEnrollment', () => {
     try {
       await mkdir(payloadRoot);
       await mkdir(guestHome);
+      const guestEnvironment = createLinuxGuestEnvironment(guestHome);
       // The guest CLI is the process boundary: it answers `auth request` with a v3 pairing request.
       const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1, publicKey: Buffer.alloc(32, 1).toString('base64'),
         homeServerIdentityId: correlation.homeId, pairing: { secretB64Url: Buffer.alloc(32, 2).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 15 * 60_000 },
@@ -767,7 +772,7 @@ describe('runManagedMachineEnrollment', () => {
       const native: ManagedNativeBootstrapIO = {
         exec: async ({ command, input }) => {
           commands.push(command);
-          const child = execFileAsync('/bin/sh', ['-c', command], { env: { ...process.env, HOME: guestHome } });
+          const child = execFileAsync('/bin/sh', ['-c', command], { env: { ...process.env, ...guestEnvironment } });
           child.child.stdin?.on('error', () => {}); // Commands that never read stdin close it early.
           child.child.stdin?.end(input ?? '');
           const result = await child;
@@ -850,13 +855,14 @@ describe('runManagedMachineEnrollment', () => {
     try {
       await mkdir(payloadRoot);
       await mkdir(guestHome);
+      const guestEnvironment = createLinuxGuestEnvironment(guestHome);
       // The guest executable is the OS boundary, recording the actual service command.
       const executable = guestCliExecutable(`printf "%s\\n" "$@" >> "$HOME/invoked-args"\nif [ "$1 $2" = "daemon status" ]; then printf '%s\\n' '{"daemon":{"running":true,"healthy":true},"service":{"installed":true},"auth":{"needsAuth":false,"machineId":"ordinary-machine"}}'; exit 0; fi\nexit ${serviceExit}\n`);
       await writeFile(join(payloadRoot, 'happier'), executable);
       vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payloadRoot);
       const native: ManagedNativeBootstrapIO = {
         exec: ({ command }) => new Promise((resolve, reject) => {
-          execFile('/bin/sh', ['-c', command], { env: { ...process.env, HOME: guestHome } }, (error, stdout, stderr) => {
+          execFile('/bin/sh', ['-c', command], { env: { ...process.env, ...guestEnvironment } }, (error, stdout, stderr) => {
             if (error && typeof error.code !== 'number') reject(error);
             else resolve({ status: typeof error?.code === 'number' ? error.code : 0, stdout, stderr });
           });

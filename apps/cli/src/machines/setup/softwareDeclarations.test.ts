@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { MachineSetupNativeCommand, MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
@@ -11,6 +11,13 @@ import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/ma
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { installPackage } from '../../../../../packages/plugins/machine-recipes/src/installPackage';
 import { googleChrome } from '../../../../../packages/plugins/machine-recipes/src/googleChrome';
+
+// Native repository observations model a Linux /etc directory on every host.
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, lstat: async (...args: Parameters<typeof actual.lstat>) =>
+    actual.lstat(args[0] === '/etc' ? await actual.realpath('/etc') : args[0], args[1]) };
+});
 
 const pluginId = 'happier.machine.recipes';
 const ok = (stdout = ''): MachineSetupNativeCommandResult => ({ code: 0, stdout, stderr: '' });

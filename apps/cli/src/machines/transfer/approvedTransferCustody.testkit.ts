@@ -34,7 +34,6 @@ import { DaemonPluginStructuredMessageActionExecuteRequestSchema, DaemonPluginSt
 import { prepareWorkspaceFileExport } from './prepareWorkspaceFileExport';
 import type { ActionOperationRpcContext } from '@/daemon/actionOperations/actionOperationRpcHandlers';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -66,7 +65,7 @@ export const transferRootToken = (accountId: string, actionId: string, requestId
 export async function setup(approvalRequired: boolean, providerDownload = false, postDownloadRead = false,
   providerPlugin?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['plugins'][number],
   resolveContributes?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['resolveContributes'],
-  connectedAccounts?: StablePluginConnectedAccountsOwner) {
+  readRequesterHome?: (url: URL) => Readonly<{ status: number; data: unknown }> | undefined) {
   boundary.home = await mkdtemp(join(tmpdir(), 'happier-approved-transfer-'));
   const directory = boundary.home;
   // Observe the real file-log boundary; preserve its implementation and the
@@ -114,6 +113,14 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: settings }, version: 1 } };
+    const requesterResponse = readRequesterHome?.(new URL(String(url)));
+    if (requesterResponse) {
+      // A foreign Machine's installed Account cannot lend its catalog or credentials.
+      if (![token('bob'), token('bob', true)].some(value => options?.headers?.Authorization === `Bearer ${value}`)) {
+        return { status: 403, data: { error: 'access_denied' } };
+      }
+      return requesterResponse;
+    }
     if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), artifact ? [artifact] : []) };
     if (artifact && path === `/v1/artifacts/${artifact.id}`) return { status: 200, data: artifact };
     if (/^\/v1\/artifacts\/[^/]+$/u.test(path)) return { status: 404, data: {} };
@@ -218,7 +225,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
         return completed;
       });
     }` } }],
-    runtimeOptions: { ...(connectedAccounts ? { connectedAccounts } : {}), ...(postDownloadRead ? { scopedActionRuntime: { credentials,
+    runtimeOptions: { ...(postDownloadRead ? { scopedActionRuntime: { credentials,
       actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse(settings), allowEnvironmentOverride: false }) } } : {}),
       resolveCurrentMachineId: () => 'machine',
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeId }) },

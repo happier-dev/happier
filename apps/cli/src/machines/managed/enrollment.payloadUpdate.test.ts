@@ -11,6 +11,7 @@ import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 import { runManagedMachineEnrollment, type ManagedNativeBootstrapIO } from './enrollment';
+import { createLinuxGuestEnvironment } from '../../../../../packages/plugin-sdk/src/testing/linuxGuestEnvironment';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,6 +33,7 @@ describe('retained guest QA payload replacement', () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-retained-payload-'));
         const payloadRoot = join(root, 'payload');
         const guestHome = join(root, 'guest');
+        const guestEnvironment = createLinuxGuestEnvironment(guestHome);
         const resource = { contributionRef: { pluginId: 'test.provisioner', localId: 'vm' }, schemaVersion: 1,
             value: { nativeId: 'retained-instance' } };
         const retained = ManagedMachineV1Schema.parse({
@@ -53,7 +55,7 @@ describe('retained guest QA payload replacement', () => {
             exec: async ({ command }) => {
                 commands.push(command);
                 try {
-                    const result = await execFileAsync('/bin/sh', ['-c', command], { env: { ...process.env, HOME: guestHome } });
+                    const result = await execFileAsync('/bin/sh', ['-c', command], { env: { ...process.env, ...guestEnvironment } });
                     return { status: 0, ...result };
                 } catch (error) {
                     if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'number') throw error;
@@ -86,7 +88,6 @@ describe('retained guest QA payload replacement', () => {
         try {
             await mkdir(payloadRoot);
             await writeFile(join(payloadRoot, 'package.json'), JSON.stringify({ version: '0.2.10' }));
-            await mkdir(guestHome);
             vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payloadRoot);
             const installedBinary = join(guestHome, '.happier/cli/current/happier');
             for (const build of ['create-time-build', 'newer-qa-build']) {

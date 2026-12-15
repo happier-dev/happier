@@ -151,7 +151,8 @@ export function registerMachineDirectTransferExportRpcHandlers(params: Readonly<
             return {
                 success: false,
                 error: error instanceof Error ? error.message : 'Direct transfer export prepare failed',
-                ...(request.t === 'session_handoff_finite_export_v1' && errorCode ? { errorCode } : {}),
+                ...((request.t === 'session_handoff_finite_export_v1' || request.t === 'workspace_file_download_v1')
+                    && errorCode ? { errorCode } : {}),
                 ...(request.t === 'workspace_sync_seed_v1' ? {
                     code: readFilesystemTransferErrorCode(error, 'action_failed'),
                     failureCause: projectActionFailureCauseV1(error, 'workspace.seed.export', { allowUnknownErrorCode: true }),

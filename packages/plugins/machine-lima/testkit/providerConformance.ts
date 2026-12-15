@@ -1,11 +1,10 @@
-import { join } from 'node:path';
 import type { ProviderConformanceFixture } from '@happier-dev/plugin-sdk/testing';
 
 /** `limactl` boundary for the shared provider conformance suite. */
 export const providerConformanceFixture: ProviderConformanceFixture = world => {
     const { state: s, result, guest } = world;
     const foreignId = 'happier-foreign';
-    const launch = { store: join(world.directory, 'lima'), image: 'https://example.test/ubuntu.img', arch: 'x86_64', vmType: 'qemu', cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] };
+    const launch = { store: world.directory, image: 'https://example.test/ubuntu.img', arch: 'x86_64', vmType: 'qemu', cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] };
     let instance = '', cpus = 2;
     return {
         foreignId, launch,

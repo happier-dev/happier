@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { PassThrough } from 'node:stream';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { createActionExecutor, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -36,7 +36,8 @@ vi.mock('node:fs/promises', async importOriginal => {
     ? (dockerFiles.directory + path.slice('/etc/docker'.length)) as T : path;
   return { ...actual,
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
-      const stat = await actual.lstat(pathFor(args[0]), args[1]);
+      // Linux /etc is a directory; macOS's /etc symlink is outside this fixture.
+      const stat = await actual.lstat(args[0] === '/etc' ? dirname(dockerFiles.directory) : pathFor(args[0]), args[1]);
       return target(args[0]) ? Object.assign(stat, { uid: typeof stat.uid === 'bigint' ? 0n : 0,
         gid: typeof stat.gid === 'bigint' ? 0n : 0 }) : stat;
     },
@@ -83,7 +84,7 @@ it('carries authored vendor install review descriptions from the public Plan int
 // Action discovery/Plan, package selection and Apply's interpreter remain real.
 async function fixture(family: 'ubuntu' | 'debian' | 'other', engine: 'absent' | 'cliOnly' | 'stopped' | 'ready' | 'denied' = 'absent', refreshFails = false) {
   const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ coldStart: true, plugins: [{ files: {}, manifest: PLUGIN_MANIFEST }] });
-  dockerFiles.directory = join(runtime.happyHomeDir, 'docker');
+  dockerFiles.directory = join(await realpath(runtime.happyHomeDir), 'docker');
   await mkdir(dockerFiles.directory);
   await writeFile(join(dockerFiles.directory, 'daemon.json'), '{}\n');
   await chmod(join(dockerFiles.directory, 'daemon.json'), 0o644);
@@ -149,9 +150,9 @@ async function fixture(family: 'ubuntu' | 'debian' | 'other', engine: 'absent' |
     }
     if (command.executable === 'lslocks') return ok('{"locks":[]}');
     if (command.executable === 'apt-cache') {
-      const name = command.args.at(-1)!.split('=')[0]!;
-      return ok(command.args[0] === 'policy' ? `${name}:\n  Candidate: 1\n  Version table:\n     1 500\n`
-        : `Package: ${name}\nVersion: 1\nArchitecture: amd64\n\n`);
+      const names = command.args.slice(command.args.indexOf('--') + 1).map(spec => spec.split('=')[0]!);
+      return ok(names.map(name => command.args[0] === 'policy' ? `${name}:\n  Candidate: 1\n  Version table:\n     1 500\n`
+        : `Package: ${name}\nVersion: 1\nArchitecture: amd64\n\n`).join(''));
     }
     throw new Error(`Unexpected OS command: ${command.executable} ${command.args.join(' ')}`);
   };

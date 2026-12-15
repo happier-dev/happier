@@ -2,9 +2,10 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync }
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import type { ProviderConformanceWorld } from '@happier-dev/plugin-sdk/testing';
 
 /** Network/guest OS boundary only; constructed from Railway API v2 and files wire v3.16.0. */
-export function railwayVendor() {
+export function railwayVendor(guest?: ProviderConformanceWorld['guest']) {
   const home = mkdtempSync(join(tmpdir(), 'railway-'));
   const calls: { query: string; variables: Record<string, unknown> }[] = [];
   const sockets: { url: string; protocols: string[]; closed: boolean }[] = [];
@@ -40,7 +41,10 @@ export function railwayVendor() {
     }
     else if (query.includes('sandboxExec(')) {
       const command = String(variables.command);
-      const result = spawnSync('sh', ['-c', command], { env: { ...process.env, HOME: home } });
+      const observed = guest?.(['sh', '-c', command]);
+      const result = observed ? { status: observed.termination.observed.kind === 'exit' ? observed.termination.observed.exitCode : null,
+        stdout: Buffer.from(observed.stdout), stderr: Buffer.from(observed.stderr) }
+        : spawnSync('sh', ['-c', command], { env: { ...process.env, HOME: home } });
       if ('error' in result && result.error) throw result.error;
       const commandTimedOut = timedOut && command.includes('2>');
       data = { sandboxExec: { exitCode: commandTimedOut ? -1 : result.status ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString(), truncated: false, timedOut: commandTimedOut } };

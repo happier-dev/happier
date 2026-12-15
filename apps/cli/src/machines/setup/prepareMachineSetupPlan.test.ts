@@ -172,7 +172,7 @@ describe('Machine setup current-copy plan entry', () => {
     native.set('a', refused);
     expect(await executor.execute('machines.setup.plan', { homeId: 'home', machineId: 'b', targets }, { surface: 'cli', authority: 'present_user' }))
       .toMatchObject({ ok: false, errorCode: 'target_mismatch' });
-    expect(snapshotReads).toEqual(['b', 'c']);
+    expect(snapshotReads).toEqual(['b', 'c', 'b', 'c']);
   });
   it('retains target-owned sibling facts through Plan without copying them into managed creation input', async () => {
     const ref = { pluginId: 'com.example.machine-tools', recipeId: 'unavailable', revision: '1' };

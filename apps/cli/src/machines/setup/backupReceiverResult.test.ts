@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
@@ -22,7 +22,7 @@ const identity = { machineId: 'receiver', installationId: 'installation-b' };
 
 describe('receiving daemon backup receiver result', () => {
   it.each([false, 'first', 'later'] as const)('returns the receiver result after native Setup settles (script recovery %s)', async recoverScript => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-receiver-action-'));
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'happier-receiver-action-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const account = userInfo(), keyPath = join(root, 'host_ed25519'), policy = join(root, 'receiver.conf');
     await writeFile(`${keyPath}.pub`, `${publicKey} receiver\n`);

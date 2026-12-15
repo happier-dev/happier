@@ -2,11 +2,12 @@ import fastify from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { projectManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -21,6 +22,7 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
 }>) => Promise<void>) {
     const app = fastify();
     const accountId = 'preset-owner';
+    const homeId = 'srv_12345678901234567890123456789012';
     const serverUrl = 'http://preset-custody.test';
     const secret = new Uint8Array(32).fill(7);
     const crypto = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
@@ -36,14 +38,20 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
         return { mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null,
             contentKeyFingerprint: refusal === 'different-key' ? `aemk1_${'A'.repeat(43)}` : fingerprint, updatedAt: 1 };
     });
-    const plain = ManagedMachinePresetV1Schema.parse({ id: 'preset', homeId: 'srv_home', revision: 5,
+    const plain = ManagedMachinePresetV1Schema.parse({ id: 'preset', homeId, revision: 5,
         owner: { kind: 'account', accountId }, contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
             v: 1, name: 'Kept image', launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' },
                 schemaVersion: 1, name: 'Kept image', choices: {} },
         } } });
+    const signedXWingRecipient = mode === 'e2ee' ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId, accountId, recoverySecret: secret, randomBytes,
+    }) : undefined;
+    const targetAccountRecipient = signedXWingRecipient ? await resolveVerifiedResourceRecipientV1({
+        homeId, accountId, signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+    }) : undefined;
     const sealed = mode === 'e2ee' ? await transitionManagedMachinePresetContentEncryptionModeV1({ presetId: plain.id,
         fromMode: 'plain', toMode: 'e2ee', source: projectManagedMachinePresetForRecipientV1({ ...plain, recipientAccountId: accountId }),
-        accountId, targetContentPublicKey: libsodiumPublicKeyFromSecretKey(resolveAccountContentSecretKey(crypto.material)), randomBytes }) : null;
+        accountId, targetAccountRecipient: targetAccountRecipient ?? undefined, randomBytes }) : null;
     if (mode === 'e2ee' && !sealed) throw new Error('Expected encrypted preset fixture');
     const preset = sealed ? ManagedMachinePresetV1Schema.parse({ ...plain, ...sealed, contentEncryptionMode: 'e2ee' }) : plain;
     // HTTP is the boundary; Account currentness, encryption and custody remain real.

@@ -23,13 +23,15 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
                         writeFileSync(url.searchParams.get('path')!, request.body!, { mode: Number(url.searchParams.get('mode') ?? 0o600) }); return { status: 204 };
                     }
                     if (path.endsWith('/processes/exec')) {
-                        const completed = guest(body(request).cmd as string[]);
+                        const input = body(request);
+                        const completed = guest(input.cmd as string[], undefined, input.env as Record<string, string> | undefined);
                         return { value: { exitCode: completed.termination.observed.kind === 'exit' ? completed.termination.observed.exitCode : 1,
                             stdout: Buffer.from(completed.stdout).toString('base64'), stderr: Buffer.from(completed.stderr).toString('base64'), incomplete: false } };
                     }
                     throw new Error(`Unexpected Docker cloud guest HTTP ${method} ${path}`);
                 }
-                if (path.endsWith('/endpoint-credentials')) return { value: endpointCredentialFixture };
+                if (path.endsWith('/endpoint-credentials')) return { value: { ...endpointCredentialFixture,
+                    expireTime: new Date(Date.now() + Date.parse(endpointCredentialFixture.expireTime) - Date.parse(sandboxFixture.core.createdAt)).toISOString() } };
                 if (path.endsWith('/sandboxes') && method === 'POST') { s.allocations++; s.present = true; s.owned.add('sandbox'); return { value: native(), status: 201 }; }
                 if (path.endsWith('/sandboxes')) return { value: { sandboxes: [...(s.present ? [native()] : []), ...(s.foreignPresent ? [native(foreignId)] : [])] } };
                 if (path.endsWith('/start') || path.endsWith('/stop')) { s.power = path.endsWith('/start') ? 'running' : 'stopped'; return { value: native() }; }

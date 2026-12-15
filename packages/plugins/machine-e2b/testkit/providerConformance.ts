@@ -21,7 +21,8 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
                     const envelope = request.body!;
                     const start = object(JSON.parse(decode.decode(envelope.subarray(5))));
                     const config = object(start.process);
-                    const completed = guest([String(config.cmd), ...(config.args as string[] ?? [])]);
+                    const completed = guest([String(config.cmd), ...(config.args as string[] ?? [])], undefined,
+                        config.envs as Record<string, string> | undefined);
                     const frame = (payload: unknown, flag = 0) => {
                         const bytes = Buffer.from(JSON.stringify(payload)); const header = Buffer.alloc(5); header[0] = flag; header.writeUInt32BE(bytes.length, 1); return Buffer.concat([header, bytes]);
                     };

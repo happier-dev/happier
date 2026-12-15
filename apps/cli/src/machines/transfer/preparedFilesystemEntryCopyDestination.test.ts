@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -12,7 +12,7 @@ import { readTransferPayloadChunk, resolveTransferPayloadSizeBytes } from './tra
 import { createPreparedFilesystemEntryCopyDestination } from './preparedFilesystemEntryCopyDestination';
 
 async function fixture() {
-  const owner = await mkdtemp(join(tmpdir(), 'prepared-entry-copy-'));
+  const owner = await realpath(await mkdtemp(join(tmpdir(), 'prepared-entry-copy-')));
   const source = join(owner, 'source');
   const root = join(owner, 'root');
   const stagingDirectory = join(owner, 'staging');

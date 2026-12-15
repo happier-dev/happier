@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createEmptyActionAutomationPortV1 } from '../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -57,6 +58,7 @@ describe('CLI Account opaque preset native roles', () => {
         const archiveInput = { homeId: 'home', id: 'preset', expectedRevision: 7 };
         const observed: unknown[] = [];
         const executor = createActionExecutor({
+            actionAutomations: createEmptyActionAutomationPortV1(member ? 'member' : 'owner'),
             prepareHostReviewedChildren: async request => request.actionId !== 'machines.presets.archive' ? null : {
                 children: [{ action: { pluginId: launch.provider.pluginId, localId: provisioner.preparation!.actions.inspect }, role: 'preparationInspect' },
                     { action: { pluginId: launch.provider.pluginId, localId: provisioner.preparation!.actions.destroy }, role: 'preparationDestroy' }],

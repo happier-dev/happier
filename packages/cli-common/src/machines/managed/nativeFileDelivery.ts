@@ -69,7 +69,7 @@ export async function deliverManagedNativeArchive(input: Readonly<{
           if (installed.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', 'Native payload transfer failed.');
         } else {
           await native.putFile({ path: partial, bytes: onlyChunk, signal: input.signal });
-          await exec(`chmod 600 -- ${quotedPartial} && mv -- ${quotedPartial} ${quotedGuestPath}`);
+          await exec(`chmod 600 ${quotedPartial} && mv -- ${quotedPartial} ${quotedGuestPath}`);
         }
         transferredBytes += onlyChunk.byteLength;
         report();

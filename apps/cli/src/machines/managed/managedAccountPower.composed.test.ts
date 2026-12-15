@@ -71,7 +71,7 @@ it('settles a delayed Account wake with one final native report and preserves th
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const homeId = await getOrCreateServerIdentityId();
     const serverUrl = 'https://account-power-composed.example';
-    const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
     await upsertAndActivateServer({ serverUrl });
     await setServerProfileIdentityForUrl(serverUrl, homeId);
     await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token });

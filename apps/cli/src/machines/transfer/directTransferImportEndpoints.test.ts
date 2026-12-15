@@ -4,14 +4,16 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { createEncryptedTransferChunkEnvelope, createTransferManifestHash, startFiniteTransfer, TRANSFER_CHUNK_HARD_MAX_BYTES } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender, createTransferManifestHash, startFiniteTransfer, TRANSFER_CHUNK_HARD_MAX_BYTES } from '@happier-dev/transfers/node';
 import { createDirectPeerTransferApp } from './directPeerTransport';
 import { createDirectTransferImportSessionManager } from './directTransferImportSession';
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { resolveDirectPeerTransferOpenBodyMaxBytes } from './transferRuntimeConfig';
-import type { DirectTransferImportOpenRequest } from './directTransferImportSession';
+import type { DirectTransferImportOpenRequest, DirectTransferImportOpenResponse } from './directTransferImportSession';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createComposerMediaStageStore } from '@/transfers/staging/composerMediaStageStore';
+
+const importAdmission = { homeId: 'home', accountId: 'requester', grantId: 'verified-carrier-grant' };
 
 async function expectPathMissing(path: string): Promise<void> {
   await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -256,6 +258,7 @@ describe('direct transfer import endpoints', () => {
 
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,
+      readTransferEnvelope: () => ({ format: 'finite_manifest_v1', admission: importAdmission }),
       importSessionManager,
     });
 
@@ -292,12 +295,8 @@ describe('direct transfer import endpoints', () => {
       expect(opened.chunkSizeBytes).toBeGreaterThan(0);
       expect(opened.expiresAt).toBeGreaterThan(0);
 
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: opened.uploadId,
-        sequence: 0,
-        payload,
-        recipientPublicKeyBase64: opened.recipientPublicKeyBase64,
-      });
+      const sender = createFiniteUploadSender(open.json<DirectTransferImportOpenResponse>(), importAdmission);
+      const encryptedChunk = await sender.prepareChunk(0, payload);
 
       const chunk = await app.inject({
         method: 'PUT',
@@ -347,6 +346,7 @@ describe('direct transfer import endpoints', () => {
     const openAuthorization = importSessionManager.issueImportOpenAuthorizationToken(request);
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,
+      readTransferEnvelope: () => ({ format: 'finite_manifest_v1', admission: importAdmission }),
       importSessionManager,
     });
 
@@ -376,12 +376,8 @@ describe('direct transfer import endpoints', () => {
         uploadId: string;
         recipientPublicKeyBase64: string;
       };
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: opened.uploadId,
-        sequence: 0,
-        payload,
-        recipientPublicKeyBase64: opened.recipientPublicKeyBase64,
-      });
+      const sender = createFiniteUploadSender(open.json<DirectTransferImportOpenResponse>(), importAdmission);
+      const encryptedChunk = await sender.prepareChunk(0, payload);
 
       const chunk = await app.inject({
         method: 'PUT',
@@ -472,6 +468,7 @@ describe('direct transfer import endpoints', () => {
     });
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,
+      readTransferEnvelope: () => ({ format: 'finite_manifest_v1', admission: importAdmission }),
       importSessionManager,
     });
 
@@ -523,12 +520,8 @@ describe('direct transfer import endpoints', () => {
       };
       expect(opened.uploadId).toEqual(expect.any(String));
 
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: opened.uploadId,
-        sequence: 0,
-        payload,
-        recipientPublicKeyBase64: opened.recipientPublicKeyBase64,
-      });
+      const sender = createFiniteUploadSender(open.json<DirectTransferImportOpenResponse>(), importAdmission);
+      const encryptedChunk = await sender.prepareChunk(0, payload);
 
       const chunk = await app.inject({
         method: 'PUT',
@@ -628,6 +621,7 @@ describe('direct transfer import endpoints', () => {
     });
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,
+      readTransferEnvelope: () => ({ format: 'finite_manifest_v1', admission: importAdmission }),
       importSessionManager,
     });
 
@@ -660,12 +654,8 @@ describe('direct transfer import endpoints', () => {
       expect(open.statusCode).toBe(200);
       const opened = open.json() as { uploadId: string; recipientPublicKeyBase64: string };
 
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: opened.uploadId,
-        sequence: 0,
-        payload,
-        recipientPublicKeyBase64: opened.recipientPublicKeyBase64,
-      });
+      const sender = createFiniteUploadSender(open.json<DirectTransferImportOpenResponse>(), importAdmission);
+      const encryptedChunk = await sender.prepareChunk(0, payload);
 
       const chunk = await app.inject({
         method: 'PUT',
@@ -726,6 +716,7 @@ describe('direct transfer import endpoints', () => {
     });
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: () => null,
+      readTransferEnvelope: () => ({ format: 'finite_manifest_v1', admission: importAdmission }),
       importSessionManager,
     });
 
@@ -747,15 +738,11 @@ describe('direct transfer import endpoints', () => {
       });
       expect(open.statusCode).toBe(200);
       const opened = open.json() as { uploadId: string; recipientPublicKeyBase64: string };
+      const sender = createFiniteUploadSender(open.json<DirectTransferImportOpenResponse>(), importAdmission);
       const chunk = await app.inject({
         method: 'PUT',
         url: `/machine-transfers/direct/imports/${opened.uploadId}/chunks/0`,
-        payload: createEncryptedTransferChunkEnvelope({
-          transferId: opened.uploadId,
-          sequence: 0,
-          payload,
-          recipientPublicKeyBase64: opened.recipientPublicKeyBase64,
-        }),
+        payload: await sender.prepareChunk(0, payload),
       });
       expect(chunk.statusCode).toBe(200);
 

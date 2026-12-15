@@ -1,3 +1,5 @@
+import { bindTransferEnvelope } from '@happier-dev/transfers';
+import { startAdmittedTransferTcpProxy } from './admittedTransferTcpProxy.testkit';
 import { setup, DOWNLOAD_PLUGIN_ID } from './approvedTransferCustody.testkit';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -24,7 +26,12 @@ describe('installed filesystem Action operation custody', () => {
           admission = result;
           return result;
         },
-        openMachineTunnel: async () => ({ localPort: await fixture.lifecycle.ensureListening(), observedPath: 'direct', close: async () => {} }),
+        openMachineTunnel: async () => {
+          const admission = { homeId: 'srv_transfer_custody', accountId: 'alice', grantId: 'receiver' };
+          const proxy = await startAdmittedTransferTcpProxy(() => fixture.lifecycle.resolveFiniteTransferApplicationTarget(
+            admission.grantId, new AbortController().signal, admission));
+          return { ...proxy, finiteAdmission: admission };
+        },
       });
       const downloaded = await client.download({ targetMachineId: 'machine', rootPath: fixture.directory, path: 'recording.webm', asZip: false,
         destinationId: 'stored-recording-viewer', destinationPath: join(fixture.directory, 'playback.webm') });
@@ -36,6 +43,7 @@ describe('installed filesystem Action operation custody', () => {
   });
   it.each(['agent deferred approval', 'present-person Account Action'] as const)('completes a physical provider download as its original requester through %s until receiver ACK', async ingress => {
     const fixture = await setup(false, true, true);
+    let tunnel: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     let executionFailureCode: string | null = null;
     let downloadStatus: string | null = null;
     try {
@@ -87,9 +95,11 @@ describe('installed filesystem Action operation custody', () => {
       const rootVerificationsAtAcceptance = fixture.originalRootVerifications();
       expect(fixture.lifecycle.getState().publishedTransferCount).toBe(1);
       const receivedPath = join(fixture.directory, 'provider.bin');
-      // The normal receiver substitutes its established Machine tunnel port.
-      // This in-process transport boundary reaches that real listener directly.
-      const localPort = await fixture.lifecycle.ensureListening();
+      // Substitute the admitted native carrier boundary; retain real HTTP, custody and ACK.
+      const admission = { homeId: 'srv_transfer_custody', accountId: 'bob', grantId: receipt.prepared.transferId };
+      tunnel = await startAdmittedTransferTcpProxy(() => fixture.lifecycle.resolveFiniteTransferApplicationTarget(
+        admission.grantId, new AbortController().signal, admission));
+      const { localPort } = tunnel;
       const endpointCandidates = receipt.prepared.endpointCandidates.map(candidate => {
         const url = new URL(candidate.url);
         url.hostname = '127.0.0.1';
@@ -97,7 +107,7 @@ describe('installed filesystem Action operation custody', () => {
         return { ...candidate, url: url.toString() };
       });
       const received = await requestDirectPeerTransferToFile({ transferId: receipt.prepared.transferId,
-        endpointCandidates, destinationPath: receivedPath,
+        endpointCandidates, destinationPath: receivedPath, envelope: bindTransferEnvelope(admission),
         expectedSizeBytes: receipt.prepared.sizeBytes, expectedManifestHash: receipt.prepared.manifestHash,
         fetchFn: async (url, init) => {
           const response = await fetch(url, init);
@@ -124,7 +134,7 @@ describe('installed filesystem Action operation custody', () => {
       expect(fixture.postDownloadReadCredentials()).toEqual([originalCredential, originalCredential]);
       expect(fixture.originalRootVerifications()).toBe(rootVerificationsAtAcceptance);
       expect(fixture.lifecycle.getState().publishedTransferCount).toBe(0);
-    } finally { await fixture.close(); }
+    } finally { await tunnel?.close(); await fixture.close(); }
   });
   it('refuses revoked original provider custody instead of borrowing the approval decider credentials', async () => {
     const fixture = await setup(false, true);
@@ -176,7 +186,10 @@ describe('installed filesystem Action operation custody', () => {
           expect((await fixture.list()).items).toMatchObject([{ operationId, actionId: 'daemon.filesystem.download',
             requestId: 'annotation-download', state: 'running' }]);
           expect((await fixture.list(false)).items).toEqual([]);
-          return { localPort: await fixture.lifecycle.ensureListening(), observedPath: 'direct', close: async () => {} };
+          const admission = { homeId: 'srv_transfer_custody', accountId: 'bob', grantId: 'annotation-download' };
+          const proxy = await startAdmittedTransferTcpProxy(() => fixture.lifecycle.resolveFiniteTransferApplicationTarget(
+            admission.grantId, new AbortController().signal, admission));
+          return { ...proxy, finiteAdmission: admission };
         },
       });
       const downloading = client.download({ targetMachineId: 'machine', rootPath: fixture.directory, path: 'annotation.png', asZip: false,
@@ -216,6 +229,7 @@ describe('installed filesystem Action operation custody', () => {
   });
   it.each(['receiver_refused', 'owner_stopped'] as const)('projects actual native provider settlement %s without succeeding on failure JSON', async reason => {
     const fixture = await setup(false, true);
+    let tunnel: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     try {
       expect(await fixture.invoke('action.invoke', { action: { pluginId: DOWNLOAD_PLUGIN_ID, localId: 'download' },
         input: { destination: { destinationId: 'failed-provider-reader' } } }, 'failed-provider-download', false, 'bob', 'agent'))
@@ -234,7 +248,10 @@ describe('installed filesystem Action operation custody', () => {
         if (!candidate) throw new Error('Expected an admitted transfer endpoint');
         const url = new URL(candidate.url);
         url.hostname = '127.0.0.1';
-        url.port = String(await fixture.lifecycle.ensureListening());
+        const admission = { homeId: 'srv_transfer_custody', accountId: 'bob', grantId: receipt.prepared.transferId };
+        tunnel = await startAdmittedTransferTcpProxy(() => fixture.lifecycle.resolveFiniteTransferApplicationTarget(
+          admission.grantId, new AbortController().signal, admission));
+        url.port = String(tunnel.localPort);
         const refused = await fetch(`${url.toString()}/complete`, { method: 'POST',
           headers: { 'content-type': 'application/json', Authorization: `Bearer ${candidate.authorizationToken}` },
           body: JSON.stringify({ success: false, destinationId: receipt.destinationId,
@@ -248,6 +265,6 @@ describe('installed filesystem Action operation custody', () => {
         ? { state: 'failed', error: { errorCode: 'receiver_refused' } }
         : { state: 'running', observation: { kind: 'outcome_uncertain', code: 'indeterminate' } } });
       expect(fixture.lifecycle.getState().publishedTransferCount).toBe(0);
-    } finally { await fixture.close(); }
+    } finally { await tunnel?.close(); await fixture.close(); }
   });
 });

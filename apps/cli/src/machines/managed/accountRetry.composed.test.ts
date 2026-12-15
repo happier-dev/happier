@@ -33,6 +33,8 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 
+import { createLinuxGuestEnvironment } from '../../../../../packages/plugin-sdk/src/testing/linuxGuestEnvironment';
+
 const execFileAsync = promisify(execFile);
 
 it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)('replays signed Agent Retry with %s requester custody without allocating a new guest', async custody => {
@@ -155,6 +157,7 @@ it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)
     });
     try {
         await mkdir(guestHome);
+        const guestEnvironment = createLinuxGuestEnvironment(guestHome);
         await mkdir(payloadRoot);
         await writeFile(join(payloadRoot, 'happier'), executable);
         await writeFile(join(payloadRoot, 'package.json'), JSON.stringify({ version: '0.3.0' }));
@@ -186,7 +189,7 @@ it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)
                     return { ok: true, result: { kind: 'confirmed' } };
                 }
                 if (role !== 'exec' || !('argv' in body.input) || !Array.isArray(body.input.argv)) throw new Error(`Unexpected native role ${role}`);
-                const result = await execFileAsync('/bin/sh', body.input.argv.slice(1), { env: { ...process.env, HOME: guestHome } })
+                const result = await execFileAsync('/bin/sh', body.input.argv.slice(1), { env: { ...process.env, ...guestEnvironment } })
                     .then(({ stdout, stderr }) => ({ exitCode: 0, stdout, stderr }), error => {
                         if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'number') throw error;
                         return { exitCode: error.code, stdout: 'stdout' in error ? String(error.stdout) : '',

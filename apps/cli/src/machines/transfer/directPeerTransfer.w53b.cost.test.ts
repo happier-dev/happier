@@ -9,6 +9,7 @@ import { createActionOperationRpcHandlers } from '@/daemon/actionOperations/acti
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { createPreparedFilesystemTransferActionExecutor, projectPreparedFilesystemActionResult } from './createPreparedFilesystemTransferActionExecutor';
 import { createPreparedFilesystemTransferClient } from './preparedFilesystemTransferClient';
+import { startAdmittedTransferTcpProxy } from './admittedTransferTcpProxy.testkit';
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -94,7 +95,12 @@ describe('Entry-tree prepared filesystem transfer W53-B bounded-concurrency cost
 
     try {
       const client = createPreparedFilesystemTransferClient({
-        openMachineTunnel: async () => ({ localPort: await rawLifecycle.ensureListening(), observedPath: 'direct' as const, close: async () => {} }),
+        openMachineTunnel: async ({ targetMachineId }) => {
+          const admission = { homeId: 'home-w53b', accountId: 'account-w53b', grantId: `${targetMachineId}-w53b` };
+          const proxy = await startAdmittedTransferTcpProxy(() => rawLifecycle.resolveFiniteTransferApplicationTarget(
+            admission.grantId, new AbortController().signal, admission));
+          return { ...proxy, finiteAdmission: admission };
+        },
         executeAction: async (actionId, input, context) => {
           if (actionId === 'action.operations.get') {
             return {

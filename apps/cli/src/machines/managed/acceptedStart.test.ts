@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { generateKeyPairSync } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -31,7 +31,7 @@ import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
-import { withSocketTempDir, withTempDir } from '@/testkit/fs/tempDir';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { createManagedMachineAcquisitionDriver, type ManagedMachineExecutionOptions } from './acquire';
 
 const controller = { machineId: 'controller', installationId: 'installation' };
@@ -208,7 +208,7 @@ else process.exit(9);
             launch: row.launch, retention: row.retention, wakeOnAcceptedMessage: false } }, options) };
 }
 
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('accepted native start at the real acquisition boundary', () => {
     it.skipIf(process.platform === 'win32')(
@@ -259,14 +259,16 @@ describe('accepted native start at the real acquisition boundary', () => {
                         expect(await settled).toMatchObject({ code: 'native_resource_unavailable' });
                         expect(fixture.entries.filter(entry => entry.role === 'bootstrap')).toEqual([]);
                     } else {
-                        await vi.advanceTimersByTimeAsync(5000);
+                        await vi.advanceTimersByTimeAsync(250);
                         await finishRole('inspect', 2);
-                        await vi.advanceTimersByTimeAsync(10000);
+                        await vi.advanceTimersByTimeAsync(500);
                         await finishRole('inspect', 3);
-                        expect(fixture.entries.filter(entry => entry.role === 'inspect').map(entry => entry.at)).toEqual([0, 5000, 15000]);
+                        expect(fixture.entries.filter(entry => entry.role === 'inspect').map(entry => entry.at)).toEqual([0, 250, 750]);
                         fixture.native.status = 'running';
                         if (scenario === 'stopped-after-running') fixture.native.connection = 'pending';
-                        await vi.advanceTimersByTimeAsync(20000);
+                        // Reach the first Running observation without consuming
+                        // later bootstrap-readiness retries while the guest is pending.
+                        await vi.advanceTimersByTimeAsync(1000);
                         await finishRole('bootstrap', 1);
                         expect(fixture.entries.filter(entry => entry.role === 'bootstrap')).toHaveLength(1);
                         if (scenario === 'stopped-after-running') {
@@ -285,11 +287,14 @@ describe('accepted native start at the real acquisition boundary', () => {
         });
 
     it.skipIf(process.platform === 'win32')('does not invent an accepted start for a retained stopped Lima Retry', async () => {
-        await withSocketTempDir(async root => {
-            const fixture = await setup(root, 'lima');
+        await withTempDir('', async root => {
+            // Lima's socket budget includes the physical home path on macOS.
+            const home = await realpath(root);
+            vi.stubEnv('HOME', home);
+            const fixture = await setup(home, 'lima');
             await expect(fixture.execute()).rejects.toMatchObject({ code: 'native_resource_unavailable' });
             expect(fixture.entries.map(entry => entry.role)).toEqual(['bootstrap']);
             expect(fixture.native.runCount).toBe(0);
-        });
+        }, '/tmp/');
     });
 });

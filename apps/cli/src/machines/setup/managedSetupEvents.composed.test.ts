@@ -13,7 +13,7 @@ it('bridges retained managed setup settlement through the ordinary Event runner 
     const { createManagedSetupEventSourceAdapter } = await import('../../../../../packages/plugins/machine-services/src/managedSetupEvents');
     let machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
         launch: { provider: { pluginId: 'fixture.setup', localId: 'machine' }, schemaVersion: 1, name: 'private', choices: {} },
-        preset: { id: 'preset', revision: 1 }, allocation: 'bound',
+        preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, allocation: 'bound',
         resource: { contributionRef: { pluginId: 'fixture.setup', localId: 'machine' }, schemaVersion: 1, value: { id: 'native' } },
         creationState: 'active', enrolledMachineId: 'guest',
         desired: 'start', desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,

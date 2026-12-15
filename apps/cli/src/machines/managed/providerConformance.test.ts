@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { buildMachineProvisionerShellCommand } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -46,6 +46,7 @@ async function loadProviderFixture(leaf: string) {
 }
 
 const providerWorker = vi.hoisted(() => ({ preload: '', state: '', entry: '' }));
+afterEach(() => vi.unstubAllEnvs());
 
 it('machine-upstash-box native fixture preserves guest bytes through its text exec response', async () => {
     const { fixture } = await loadProviderFixture('machine-upstash-box');
@@ -117,6 +118,9 @@ for (const leaf of leaves) {
         describe(`${leaf}/${provisioner.id} shared provider conformance`, () => {
             async function host(options: Readonly<{ accountOnly?: boolean }> = {}) {
                 const vendor = createMachineProvisionerConformanceFixture({ pluginId: manifest.id, contribution: provisioner.id, fixture });
+                // Native controller fallbacks (including Lima's socket-safe home)
+                // belong to this disposable host, not the test runner's HOME.
+                vi.stubEnv('HOME', vendor.directory);
                 Object.assign(providerWorker, vendor.worker ?? { preload: '', state: '', entry: '' });
                 const kit = await createPluginTestkit({ manifest, module: { ...definition, ...source } as NonNullable<Parameters<typeof createPluginTestkit>[0]['module']>, services: vendor.services,
                     ...(options.accountOnly ? { resolveCurrentPluginMaterializationRef: () => null } : {}) });

@@ -58,6 +58,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpB
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { reloadConfiguration } from '@/configuration';
 import { createMachineProvisionerSpecializedPreparationAuthorFixture } from '../../../../../packages/plugin-sdk/fixtures/authoring-inference/machineProvisioners';
+import { createLinuxGuestEnvironment } from '../../../../../packages/plugin-sdk/src/testing/linuxGuestEnvironment';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -175,7 +176,7 @@ exit 91
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload);
     vi.stubGlobal('fetch', async () => Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' } } }));
     onTestFinished(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
-    return { guestHome, binaryPath };
+    return { guestHome, binaryPath, guestEnvironment: createLinuxGuestEnvironment(guestHome) };
 }
 
 describe('Session-target authority for managed provider channel roles', () => {
@@ -1228,7 +1229,7 @@ describe('Session placement on a managed target (driver)', () => {
 
     it.skipIf(process.platform === 'win32').each(['reuse', 'required update', 'failed install', 'refused report'] as const)(
       'settles verified Workspace Sync CLI installs across independent target admissions (%s)', async scenario => {
-        const { guestHome, binaryPath } = await installableGuestCliPayload();
+        const { guestHome, binaryPath, guestEnvironment } = await installableGuestCliPayload();
         const lifetime = new AbortController();
         onTestFinished(() => lifetime.abort());
         const timing = vi.spyOn(logger, 'infoFile');
@@ -1241,7 +1242,7 @@ describe('Session placement on a managed target (driver)', () => {
                     return { ...guestExec(body), stdoutBase64: Buffer.from(`Linux\naarch64\n${guestHome}\n`).toString('base64') };
                 }
                 const shell = promisify(execFile)(request.argv[0]!, request.argv.slice(1), {
-                    cwd: guestHome, env: { ...process.env, HOME: guestHome },
+                    cwd: guestHome, env: { ...process.env, ...guestEnvironment },
                 });
                 shell.child.stdin?.on('error', () => {});
                 shell.child.stdin?.end(request.inputBase64 ? Buffer.from(request.inputBase64, 'base64') : undefined);
@@ -1447,7 +1448,7 @@ describe('Session placement on a managed target (driver)', () => {
     it.skipIf(process.platform === 'win32')('replaces the bundled CLI for a selected warm image even without deferred Setup or enrollment', async () => {
         const timing = vi.spyOn(logger, 'infoFile');
         onTestFinished(() => timing.mockRestore());
-        const { guestHome, binaryPath } = await installableGuestCliPayload();
+        const { guestHome, binaryPath, guestEnvironment } = await installableGuestCliPayload();
         await mkdir(join(binaryPath, '..'), { recursive: true });
         await writeFile(binaryPath, '#!/bin/sh\n# old-prepared-cli\nprintf \'%s\\n\' \'0.3.0-alpha.1\'\n');
         await chmod(binaryPath, 0o755);
@@ -1455,7 +1456,7 @@ describe('Session placement on a managed target (driver)', () => {
             const request = body as { argv: string[]; inputBase64?: string };
             if (request.argv[2]!.includes('uname -s')) return { ...guestExec(body), stdoutBase64: Buffer.from(`Linux\naarch64\n${guestHome}\n`).toString('base64') };
             if (request.argv[2]!.includes('sha256sum') && request.argv[2]!.includes('happier-session-holder')) return guestExec(body);
-            const child = promisify(execFile)('/bin/sh', ['-c', request.argv[2]!], { cwd: guestHome, env: { ...process.env, HOME: guestHome } });
+            const child = promisify(execFile)('/bin/sh', ['-c', request.argv[2]!], { cwd: guestHome, env: { ...process.env, ...guestEnvironment } });
             child.child.stdin?.on('error', () => {});
             child.child.stdin?.end(request.inputBase64 ? Buffer.from(request.inputBase64, 'base64') : '');
             const result = await child;
@@ -1515,7 +1516,7 @@ describe('Session placement on a managed target (driver)', () => {
             inputSchema: { type: 'object', properties: {}, additionalProperties: false },
             steps: [{ id: 'tool', kind: 'command', executable: 'true', args: [],
                 check: { executable: 'true', args: [], unsatisfiedExitCodes: [1] } }] });
-        const { guestHome, binaryPath } = await installableGuestCliPayload();
+        const { guestHome, binaryPath, guestEnvironment } = await installableGuestCliPayload();
         const h = harness({ targetExec: async body => {
             const request = body as { argv: string[]; inputBase64?: string };
             if (request.argv[2]!.includes('uname -s')) return { ...guestExec(body), stdoutBase64: Buffer.from(`Linux\naarch64\n${guestHome}\n`).toString('base64') };
@@ -1536,7 +1537,7 @@ describe('Session placement on a managed target (driver)', () => {
                 return { ...guestExec(body), stdoutBase64: Buffer.from(text).toString('base64'),
                     termination: { observed: { kind: 'exit', exitCode: status }, requestedBy: { kind: 'none' } } };
             }
-            const child = promisify(execFile)('/bin/sh', ['-c', request.argv[2]!], { cwd: guestHome, env: { ...process.env, HOME: guestHome } });
+            const child = promisify(execFile)('/bin/sh', ['-c', request.argv[2]!], { cwd: guestHome, env: { ...process.env, ...guestEnvironment } });
             child.child.stdin?.on('error', () => {}); // Commands that never read stdin close it early; execFile still owns their exit result.
             child.child.stdin?.end(request.inputBase64 ? Buffer.from(request.inputBase64, 'base64') : '');
             try {

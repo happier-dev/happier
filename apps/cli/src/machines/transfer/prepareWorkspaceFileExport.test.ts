@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createTransferRecipientKeyPair } from '@happier-dev/transfers/node';
+import { createFiniteTransferRecipient } from '@happier-dev/transfers/node';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerMachineDirectTransferExportRpcHandlers } from '@/api/machine/rpcHandlers.directTransferExports';
@@ -12,6 +12,7 @@ import { DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER } from './directPeerTransport/p
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { prepareWorkspaceEntryExport, prepareWorkspaceFileExport } from './prepareWorkspaceFileExport';
 import { buildDirectPeerTransferEndpointPath, requestDirectPeerTransferToFile } from './directPeerTransport';
+import { startAdmittedTransferTcpProxy } from './admittedTransferTcpProxy.testkit';
 import { resolveOwnServerImageArchivePathForHost, verifyOwnServerImageArchiveForHost } from '@/deployments/targets/ownServer/releaseProvenance';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from '@/deployments/targets/ownServer/paths';
 
@@ -111,6 +112,7 @@ describe('workspace file export custody', () => {
   it.each(['present_user', 'account_automation'] as const)('retains %s owner admission across mounted open, cached chunks and completion', async callerAuthority => {
     const root = await mkdtemp(join(tmpdir(), 'happier-export-mounted-custody-'));
     const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    let proxy: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     let authorityReads = 0;
     const admission = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home' });
     const context = { signal: new AbortController().signal, callerAuthority,
@@ -127,23 +129,28 @@ describe('workspace file export custody', () => {
         request: { workingDirectory: root, path: 'file.bin', asZip: false }, filesystemScope: scope });
       const endpoint = prepared.endpointCandidates.find(candidate => candidate.kind === 'http');
       if (!endpoint?.authorizationToken) throw new Error('Missing mounted transfer endpoint');
-      const { recipientPublicKeyBase64 } = createTransferRecipientKeyPair();
+      const carrierAdmission = { homeId: 'home', accountId: scope.requesterAccountId, grantId: prepared.transferId };
+      proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+        carrierAdmission.grantId, context.signal, carrierAdmission));
+      const endpointUrl = new URL(endpoint.url);
+      endpointUrl.port = String(proxy.localPort);
+      const { recipientPublicKeyBase64 } = await createFiniteTransferRecipient();
       const headers = { authorization: `Bearer ${endpoint.authorizationToken}`,
         [DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER]: recipientPublicKeyBase64 };
-      const open = () => fetch(`${endpoint.url}/open`, { method: 'POST', headers });
-      const chunk = () => fetch(`${endpoint.url}/chunks/0`, { headers });
+      const open = () => fetch(`${endpointUrl}/open`, { method: 'POST', headers });
+      const chunk = () => fetch(`${endpointUrl}/chunks/0`, { headers });
       expect((await open()).status).toBe(200);
       expect((await chunk()).status).toBe(200);
       for (const response of [await open(), await chunk()]) {
         expect(response.status).toBe(200);
       }
-      const complete = () => fetch(`${endpoint.url}/complete`, { method: 'POST',
+      const complete = () => fetch(`${endpointUrl}/complete`, { method: 'POST',
         headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({
           destinationId: 'receiver', success: true, sizeBytes: prepared.sizeBytes, manifestHash: prepared.manifestHash,
         }) });
       expect((await complete()).status).toBe(200);
       expect(lifecycle.getState().publishedTransferCount).toBe(0);
       expect(authorityReads).toBe(0);
-    } finally { await lifecycle.stop(); await rm(root, { recursive: true, force: true }); }
+    } finally { await proxy?.close(); await lifecycle.stop(); await rm(root, { recursive: true, force: true }); }
   });
 });

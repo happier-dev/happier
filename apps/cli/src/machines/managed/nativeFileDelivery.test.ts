@@ -23,6 +23,21 @@ const localNative: ManagedNativeBootstrapIO = {
 };
 
 describe.skipIf(process.platform === 'win32')('atomic managed native file delivery', () => {
+  it('publishes a private single-fragment file with the guest native filesystem tools', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'managed-file-single-'));
+    try {
+      const localPath = join(root, 'source');
+      const guestPath = join(root, "--guest's raw file");
+      const bytes = Buffer.from([0, 255, 128, 13, 10]);
+      await writeFile(localPath, bytes);
+      await writeFile(guestPath, 'previous complete file');
+      await deliverManagedNativeFile({ localPath, guestPath, resource: {} }, localNative);
+      expect(await readFile(guestPath)).toEqual(bytes);
+      expect((await stat(guestPath)).mode & 0o777).toBe(0o600);
+      await expect(stat(`${guestPath}.partial`)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('delivers identical raw bytes across fragment boundaries before publishing the destination', async () => {
     const root = await mkdtemp(join(tmpdir(), 'managed-file-identical-'));
     try {
@@ -50,6 +65,7 @@ describe.skipIf(process.platform === 'win32')('atomic managed native file delive
           const metadata = Buffer.byteLength(JSON.stringify({ resource, guestPath: request.path, bytesBase64: '' }));
           expect(metadata + 4 * Math.ceil(request.bytes.byteLength / 3)).toBeLessThanOrEqual(MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1);
           expect(await readFile(guestPath, 'utf8')).toBe('previous complete file');
+          expect(progress).toEqual([{ transferredBytes: 0, totalBytes: size }]);
           await localNative.putFile(request);
         },
       });
@@ -62,11 +78,11 @@ describe.skipIf(process.platform === 'win32')('atomic managed native file delive
       expect((await stat(guestPath)).size).toBe(size);
       expect(deliveredBytes).toBe(size);
       expect(calls).toBe(2);
-      expect(progress[0]).toEqual({ transferredBytes: 0, totalBytes: size });
-      expect(progress.at(-1)).toEqual({ transferredBytes: size, totalBytes: size });
-      expect(progress).toHaveLength(calls + 1);
-      expect(progress[1]!.transferredBytes).toBeGreaterThan(0);
-      expect(progress[1]!.transferredBytes).toBeLessThan(size);
+      // Both fragments form one wave; progress advances after assembly/publication.
+      expect(progress).toEqual([
+        { transferredBytes: 0, totalBytes: size },
+        { transferredBytes: size, totalBytes: size },
+      ]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -96,8 +112,8 @@ describe.skipIf(process.platform === 'win32')('atomic managed native file delive
       else await expect(delivered).rejects.toBe(refusal);
       expect(calls).toBe(failure === 'cancel' ? 2 : 1);
       expect(await readFile(guestPath, 'utf8')).toBe('previous complete delivery');
-      if (failure === 'cancel') expect((await stat(`${guestPath}.partial`)).size).toBeGreaterThan(0);
-      else expect((await stat(`${guestPath}.partial`)).size).toBe(0);
+      // The first wave failed during upload, before an assembled partial exists.
+      await expect(stat(`${guestPath}.partial`)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

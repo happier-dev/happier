@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -17,7 +17,8 @@ const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
 async function fixture(daemonUsername = 'happier') {
-    const root = await mkdtemp(join(tmpdir(), 'happier-managed-sudoers-'));
+    // macOS exposes tmpdir through /var, a symlink the real safety backend rejects.
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-managed-sudoers-')));
     roots.push(root);
     let validations = 0;
     // Only native identity/process/validation are substituted. Root's identity

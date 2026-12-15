@@ -76,7 +76,7 @@ it.each([{ reopened: false, bound: false }, { reopened: true, bound: false },
         wakeOnAcceptedMessage: false } });
     await db.session.create({ data: { id: sourceId, accountId: creator.id, managedCreationId: row.id,
         tag: sourceId, metadata: '{}', encryptionMode: 'plain' } });
-    const token = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     let onPolicyAdmitted: (() => Promise<void>) | undefined;
     const mutationResponses: { status: number; body: unknown }[] = [];
@@ -130,7 +130,7 @@ it.each([{ reopened: false, bound: false }, { reopened: true, bound: false },
     });
     try {
         expect(projectManagedMachine(row).retention).toEqual({ kind: 'until-delete' });
-        const creatorToken = bound ? token : await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user' });
+        const creatorToken = bound ? token : await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         await runWithServerHttpBaseUrl(serverUrl, () => settleCommittedSessionLaunchFailure({ token: creatorToken, sessionId: sourceId,
             failure: { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Target preparation failed',
                 errorDetail: { kind: 'launch_error', code: 'managed_target_unavailable', message: 'Target preparation failed' } } }));
@@ -158,14 +158,15 @@ it.each([{ reopened: false, bound: false }, { reopened: true, bound: false },
             const findUnique = tx.managedMachine.findUnique.bind(tx.managedMachine);
             const findMany = tx.managedMachine.findMany.bind(tx.managedMachine);
             const exactRead = vi.spyOn(tx.managedMachine, 'findUnique').mockImplementation(findUnique);
-            const enrollmentReads = vi.spyOn(tx.managedMachine, 'findMany').mockImplementation(findMany);
-            restoreArchiveDatabaseSpies = () => { exactRead.mockRestore(); enrollmentReads.mockRestore(); };
+            const scopedReads = vi.spyOn(tx.managedMachine, 'findMany').mockImplementation(findMany);
+            restoreArchiveDatabaseSpies = () => { exactRead.mockRestore(); scopedReads.mockRestore(); };
             const transition = await transitionSessionArchiveStateInTx({ tx, sessionId: sourceId, wasArchived: false, archivedAt: new Date() });
             expect(transition.session).toMatchObject({ id: sourceId, accountId: creator.id, managedCreationId: row.id });
             // Lifecycle and publication reads stay bound to this resource or guest.
             for (const [query] of exactRead.mock.calls) expect(query.where).toEqual({ id: row.id });
-            for (const [query] of enrollmentReads.mock.calls) {
-                expect(query?.where).toEqual({ enrolledMachineId: { in: [guest.id] } });
+            for (const [query] of scopedReads.mock.calls) {
+                expect([{ id: { in: [row.id] } },
+                    ...(bound ? [] : [{ enrolledMachineId: { in: [guest.id] } }])]).toContainEqual(query?.where);
             }
         }); } finally {
             // inTx publishes after its callback; keep real delegate methods available through that flush.

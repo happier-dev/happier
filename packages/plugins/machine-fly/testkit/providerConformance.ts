@@ -29,6 +29,10 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
             if (path.endsWith('/volumes') && method === 'GET') return { value: [] };
             if (path.endsWith('/volumes') && method === 'POST') { s.owned.add('volume'); return { value: { id: 'vol-owned', state: 'created', region: 'ord', attached_machine_id: null } }; }
             if (path.endsWith('/machines') && method === 'POST') { s.allocations++; s.present = true; flyConfig = body(request).config; return { value: { id: 'machine-owned', state: 'started', region: 'ord', config: flyConfig } }; }
+            if (path.endsWith('/machines/machine-owned') && method === 'POST') {
+                flyConfig = body(request).config;
+                return { value: { id: 'machine-owned', state: 'started', region: 'ord', config: flyConfig } };
+            }
             if (path.endsWith('/exec')) {
                 const b = body(request); const completed = guest(b.command as string[], b.stdin === undefined ? undefined : text.encode(String(b.stdin)));
                 return { value: { exit_code: completed.termination.observed.kind === 'exit' ? completed.termination.observed.exitCode : 1, stdout: decode.decode(completed.stdout), stderr: decode.decode(completed.stderr) } };

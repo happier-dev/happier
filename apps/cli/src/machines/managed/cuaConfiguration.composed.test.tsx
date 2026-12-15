@@ -13,7 +13,6 @@ import { renderScreen, standardCleanup } from '../../../../ui/sources/dev/testki
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '../../../../ui/sources/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -124,10 +123,8 @@ describe('fresh Cua declarations through the mounted shared configurator', () =>
         const acquire = CUA_PLUGIN.manifest.contributes.actions?.find(value => value.id === descriptor.actions.acquire);
         const catalog = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{ contribution, occurrenceId: id,
             acquireExecutionTarget: acquire?.execution.target, descriptor, credentialPurposes: [] }] });
-        home.answer(serverId, '/v1/actions/machines.provisioners.list', { select(value) {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true, result: catalog } } };
-        } });
+        await answerExternalActionAccountForHome(home, serverId, { actionId: 'machines.provisioners.list',
+            ...controller, tokenEpoch: 0, requesterInvocation: 'optional', execute: () => catalog });
         await answerExternalActionAccountForHome(home, serverId, { actionId: 'machines.provisioners.check',
             ...controller, tokenEpoch: 0, execute: () => ({ available: true }) });
         if (savedCloud) {
@@ -161,6 +158,10 @@ describe('fresh Cua declarations through the mounted shared configurator', () =>
         phase = 'editing declared fields';
         for (const [path, value] of fields) {
             await act(async () => screen.changeTextByTestId(`managed-config.field:${path}`, value));
+            // A filled CPU field can fold into Advanced while Memory is still blank.
+            if (!screen.findByTestId(`managed-config.field:${path}`) && screen.findByTestId('managed-config.advanced.header')) {
+                await act(async () => screen.pressByTestId('managed-config.advanced.header'));
+            }
             await waitForHomeGovernance(() => expect(screen.findByTestId(`managed-config.field:${path}`)?.props.value).toBe(value));
         }
         editedFields = Object.fromEntries(fields.map(([path]) => [path, screen.findByTestId(`managed-config.field:${path}`)?.props.value]));

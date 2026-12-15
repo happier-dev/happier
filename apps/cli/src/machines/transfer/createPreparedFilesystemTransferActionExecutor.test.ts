@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { FilesystemUploadOutputSchema, FilesystemCopyOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
@@ -234,11 +234,11 @@ describe('prepared filesystem Actions', () => {
           observation: { kind: 'outcome_uncertain', code: 'indeterminate' } });
         return;
       }
-      const envelope = createEncryptedTransferChunkEnvelope({ transferId: receipt.prepared.uploadId,
-        sequence: 0, payload, recipientPublicKeyBase64: receipt.prepared.recipientPublicKeyBase64 });
+      const admission = { homeId: 'home-one', accountId: scope.accountId, grantId: receipt.prepared.uploadId };
+      const sender = createFiniteUploadSender(receipt.prepared, admission);
       await manager.writeImportTransferChunk({ uploadId: receipt.prepared.uploadId, index: 0,
-        payloadBase64: envelope.payloadBase64, encryptedDataKeyEnvelopeBase64: envelope.encryptedDataKeyEnvelopeBase64 });
-      await manager.finalizeImportTransferSession({ uploadId: receipt.prepared.uploadId });
+        admission, ...await sender.prepareChunk(0, payload) });
+      await manager.finalizeImportTransferSession({ uploadId: receipt.prepared.uploadId, admission });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(store.get(scope, 'upload-operation')).toMatchObject({ state: 'succeeded',
         result: { status: 'completed', sourceId: 'actual-reader', sizeBytes: payload.length, sha256 } });

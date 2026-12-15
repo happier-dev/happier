@@ -81,10 +81,10 @@ describe('credential-free image setup through the existing root effect entry', (
         } });
         try {
             await Promise.race([firstStarted.promise, observed.then(() => { throw new Error('No recipe probe started'); })]);
-            // Both native calls begin in this turn, with the first explicitly held.
+            // Independent probes start while the first is explicitly held.
             await new Promise<void>(resolve => setImmediate(resolve));
-            expect(started).toEqual(['first', 'second']);
-            expect(completed).toEqual(['second']);
+            expect(started).toEqual(tools);
+            expect(completed).toEqual(['second', 'third']);
             if (status === 'cancelled') controller.abort();
         } finally {
             releaseFirst.resolve();
@@ -92,7 +92,7 @@ describe('credential-free image setup through the existing root effect entry', (
         }
         const response = await observed;
         if (status === 'cancelled') {
-            expect(started).toEqual(['first', 'second']);
+            expect(started).toEqual(tools);
             expect(response).toMatchObject({ code: 1, result: { status, reason: 'cancelled', completedStepIds: [], daemonRestartRequired: false } });
         } else {
             expect(started).toEqual(tools);

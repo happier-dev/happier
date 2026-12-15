@@ -1,5 +1,6 @@
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { mkdtemp, access, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, access, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -12,6 +13,8 @@ import { getMachineAdminAccessV1, type MachineAdminAccessV1 } from '@happier-dev
 import { readMachineSetupInitialPresenceV1 } from '@happier-dev/cli-common/machineSetup';
 import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { googleChrome } from '../../../../../packages/plugins/machine-recipes/src/googleChrome';
+import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
+import { createScmBackendRegistry } from '@/scm/registry';
 
 async function authoredPlan(recipe: unknown, runNative: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>,
   readPolicy?: () => Promise<MachineAdminAccessV1>) {
@@ -39,7 +42,7 @@ async function authoredPlan(recipe: unknown, runNative: (command: MachineSetupNa
       ref: { pluginId, recipeId: 'configured', revision: '1' }, inputs,
     } }] } },
   ] }, { surface: 'cli', authority: 'present_user' });
-  return { execute, dispose: runtime.dispose, ref: { pluginId, recipeId: 'configured', revision: '1' } };
+  return { execute, runtime, dispose: runtime.dispose, ref: { pluginId, recipeId: 'configured', revision: '1' } };
 }
 
 describe('Machine recipe expansion through the receiving Plan Action', () => {
@@ -116,12 +119,34 @@ describe('Machine recipe expansion through the receiving Plan Action', () => {
           check: { executable: 'fixture-check', args: [], unsatisfiedExitCodes: [1] } },
       ],
     }, async () => { throw new Error('Unsupported declaration must not probe or run'); });
+    let release: Awaited<ReturnType<ReturnType<typeof createDeploymentSourceMaterializationPort>['materialize']>> | undefined;
     try {
+      if (typeof affects === 'object') {
+        const document = JSON.stringify({ services: { database: { image: 'example/database' } } });
+        const materializer = createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]), async admit() {
+          return { environmentId: 'environment', environmentInstanceId: 'environment', deploymentId: 'deployment', machineId: 'guest',
+            installationId: 'installation', deploymentRoot: join(fixture.runtime.happyHomeDir, 'deployments'),
+            artifactDirectory: join(fixture.runtime.happyHomeDir, 'artifacts'), definition: { kind: 'stored' as const,
+              contentRevision: 1, document, profiles: [], services: ['database'],
+              composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}` }, async assertCurrent() {} };
+        } });
+        release = await materializer.materialize({ environmentId: 'environment', deploymentId: 'deployment' });
+        await release.commit();
+        await fixture.runtime.registry.projectManagedServices.superviseProject({ kind: 'environment', serverId: 'home', machineId: 'guest',
+          environmentId: 'environment', environmentInstanceId: 'environment', deploymentId: 'deployment', composeService: 'database',
+          serviceId: 'environment/database', specIdentity: 'database', isCurrent: () => true, release,
+          nativeEffects: { keys: [{ kind: 'composeProject', dockerEndpoint: 'local', projectName: 'environment' }] },
+          async releaseObservation() {}, processSpec: { mode: { kind: 'native', builtinLifecycle: {
+            inspect: async () => ({ phase: 'running', readiness: 'ready', endpoint: null }),
+            stop: async () => ({ status: 'stopped' }),
+          } } },
+        });
+      }
       expect(await fixture.execute({}, 'effects')).toMatchObject({ ok: true, result: {
         support: [{ sourceIndex: 0, itemIndex: 0, status: 'unavailable' }],
         review: { target: { homeId: 'home', machineId: 'guest' }, administratorRequired: true, downtime },
       } });
-    } finally { await fixture.dispose(); }
+    } finally { await fixture.dispose(); await release?.abort(); }
   });
   it('discloses the actual administrator execution requirement even when native checks are already satisfied', async () => {
     const fixture = await authoredPlan({ id: 'configured', revision: '1', title: 'Checked native effect',
@@ -141,7 +166,7 @@ describe('Machine recipe expansion through the receiving Plan Action', () => {
     } finally { await fixture.dispose(); }
   });
   it('binds reviewed user, file and exact package inputs and renders templates once before native observation', async () => {
-    const scratch = await mkdtemp(join(tmpdir(), 'happier-recipe-binding-'));
+    const scratch = await mkdtemp(join(await realpath(tmpdir()), 'happier-recipe-binding-'));
     const path = join(scratch, 'authorized_keys');
     const input = (path: string) => ({ kind: 'input', path });
     const calls: MachineSetupNativeCommand[] = [];
@@ -339,7 +364,7 @@ describe('Machine recipe expansion through the receiving Plan Action', () => {
       contributes: { machineRecipes: [{ id: 'configured', revision: '1', title: 'Configure native fixture',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         steps: [{ id: 'configured', kind: 'command', executable: '/usr/bin/touch', args: [target],
-          check: { executable: '/usr/bin/test', args: ['-f', target], unsatisfiedExitCodes: [1] } }],
+          check: { executable: '/bin/test', args: ['-f', target], unsatisfiedExitCodes: [1] } }],
       }] },
     } }] });
     try {

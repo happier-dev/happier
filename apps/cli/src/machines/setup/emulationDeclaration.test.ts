@@ -1,7 +1,7 @@
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import * as fs from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, createEmptyMachineSetupDesiredV1, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -24,6 +24,10 @@ it('plans emulation package-first, leaves unresolved apt candidates for Apply an
     schemaVersion: 2, id: pluginId, version: '0.0.0', displayName: 'Machine recipes', runtime: { apiVersion: 1 },
     contributes: { machineRecipes: [{ id: 'binfmt-qemu', ...binfmtQemu }] },
   } }] });
+  // Admission above uses the real host; native observations below model Linux.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  onTestFinished(() => Object.defineProperty(process, 'platform', platform));
   let packageAvailable = true;
   const calls: string[] = [];
   vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {

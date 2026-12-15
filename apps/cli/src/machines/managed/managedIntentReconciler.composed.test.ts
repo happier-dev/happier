@@ -40,6 +40,7 @@ import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happ
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { deriveManagedStartApprovalRequestIdV1 } from '@happier-dev/protocol/approvals/creation';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -869,6 +870,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
                     if (ending === 'delayed-native-lapse') {
                         expect(finished).toBe(false);
                         await vi.advanceTimersByTimeAsync(5_000);
+                        await vi.advanceTimersToNextTimerAsync();
                         await flush();
                     }
                     expect(await execution).toHaveProperty('value');
@@ -1169,7 +1171,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
             await vi.advanceTimersByTimeAsync(0);
             expect(test.effects).toEqual(['destroy']);
             const initialReads = reads();
-            await vi.advanceTimersByTimeAsync(5_000);
+            await vi.advanceTimersToNextTimerAsync();
             console.log('CF_LIFE_DELETE_WAKE_READS', reads() - initialReads);
             expect(test.effects).toEqual(['destroy', 'destroy']);
             expect(reads() - initialReads).toBe(1);
@@ -1321,7 +1323,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
             expect(test.reports).toHaveLength(1);
             expect(requests.filter(request => request.method === 'DELETE')).toHaveLength(1);
             status = 'processing';
-            await vi.advanceTimersByTimeAsync(5_000);
+            await vi.advanceTimersToNextTimerAsync();
             expect(test.reports).toHaveLength(2);
             expect(finished).toBe(false);
             if (sequence === 'cancel-retry') {
@@ -1337,7 +1339,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
             }
             status = sequence === 'native-failure' ? 'blocked' : 'completed';
             const reads = requests.length;
-            await vi.advanceTimersByTimeAsync(sequence === 'cancel-retry' ? 5_000 : 10_000);
+            await vi.advanceTimersToNextTimerAsync();
             expect(requests).toHaveLength(reads + 1);
             if (sequence === 'native-failure') {
                 expect(await work).toMatchObject({ error: { code: 'native_delete_blocked' } });
@@ -1434,7 +1436,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
                     progress: { phase: 'managed.intent.waiting-delete' },
                 } });
                 const initialPolls = vi.mocked(sandbox.poll).mock.calls.length;
-                await vi.advanceTimersByTimeAsync(4_999);
+                await vi.advanceTimersByTimeAsync(249);
                 expect(sandbox.poll).toHaveBeenCalledTimes(initialPolls);
                 if (sequence === 'observation-failure') nativeState = 'failed';
                 await vi.advanceTimersByTimeAsync(1);
@@ -1628,7 +1630,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
                 serverPresent = false;
             } else if (sequence === 'automatic-explicit-attachments') {
                 const beforeContinuation = requests.length;
-                await vi.advanceTimersByTimeAsync(4_999);
+                await vi.advanceTimersByTimeAsync(249);
                 expect(requests).toHaveLength(beforeContinuation);
                 // The next native observation must advance admitted attachment
                 // cleanup once the exact primary is absent, without replaying its DELETE.
@@ -1643,7 +1645,7 @@ describe('unused Stop through guest drain and controller operation custody', () 
                 }
                 // One scheduled continuation advances the admitted owned-IP cleanup.
                 const beforeObservation = requests.length;
-                await vi.advanceTimersByTimeAsync(4_999);
+                await vi.advanceTimersByTimeAsync(249);
                 expect(requests).toHaveLength(beforeObservation);
                 await vi.advanceTimersByTimeAsync(1);
                 // Retained action completion (when present), server/IP read,
@@ -1829,16 +1831,16 @@ describe('unused Stop through guest drain and controller operation custody', () 
             expect(test.effects).toEqual(['destroy']);
             await expect(operations.observeExecution({ actionId: 'machines.managed.delete', input, actionRequestId: 'control',
                 execute: async () => { throw new Error('Duplicate Delete owner'); } })).resolves.toMatchObject({ ok: true });
-            await vi.advanceTimersByTimeAsync(4_999);
+            await vi.advanceTimersByTimeAsync(249);
             expect(test.reports).toHaveLength(1);
             await vi.advanceTimersByTimeAsync(1);
             while (test.reports.length < 2 && !finished) await new Promise<void>(resolve => setImmediate(resolve));
             expect(test.reports).toHaveLength(2);
             let reads = 2;
-            let nextInterval = 10_000;
+            let nextInterval = 500;
             if (path === 'resource') {
                 // CD33 reuses the entire CD32 cadence and has no 180-second boot/cleanup deadline.
-                for (const interval of [10_000, 20_000, 40_000, 60_000, 60_000]) {
+                for (const interval of [500, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]) {
                     await vi.advanceTimersByTimeAsync(interval - 1);
                     expect(test.reports).toHaveLength(reads);
                     await vi.advanceTimersByTimeAsync(1);
@@ -3218,7 +3220,9 @@ describe('managed native intent through the accepted Action', () => {
             expect(test.readMachine()).toMatchObject({ desired: 'stop', intentRevision: machine.intentRevision });
             expect(stored).toMatchObject({ status: 'open', actionId: 'machines.managed.power.set', approval: { flow: 'blocking' },
                 actionArgs: { intent: 'start', expectedRevision: machine.intentRevision },
-                executionOriginV1: { authority: 'account_automation', requestId: 'control', caller: { kind: 'host' } } });
+                executionOriginV1: { authority: 'account_automation', requestId: deriveManagedStartApprovalRequestIdV1({
+                    homeId: machine.homeId, managedId: machine.id, intent: 'start', when: 'now', expectedRevision: machine.intentRevision,
+                }), caller: { kind: 'host' } } });
             if (!stored) throw new Error('Missing canonical native Ask request');
             if (disposition === 'cancel') lifetime.abort(new Error('original finite caller ended'));
             else {
@@ -3724,8 +3728,12 @@ describe('managed native intent through the accepted Action', () => {
     });
     it.each(['stopped', 'running', 'unknown', 'stale'] as const)(
         'settles retained Start from %s native observation before proceeding with the newer Stop', async power => {
-        const test = setup(undefined, { kind: 'confirmed' }, 'stop', {
+        const observation: ProviderObservationV1 = {
             observedAt: power === 'stale' ? 9 : 20, availability: 'present', power: power === 'stale' ? 'stopped' : power,
+        };
+        const test = setup(undefined, { kind: 'confirmed' }, 'stop', observation, () => {
+            observation.power = 'stopped';
+            observation.observedAt += 1;
         });
         const original = test.readMachine();
         test.setMachine({ intentRevision: 2, observation: { observedAt: 10, availability: 'present', power: 'stopped' },

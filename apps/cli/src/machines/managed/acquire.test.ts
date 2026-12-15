@@ -83,6 +83,9 @@ import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/acco
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -91,10 +94,11 @@ import * as privateFiles from '@/daemon/privateBearerFile';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePresetSetupOverrideV1,
     createManagedMachinePresetResizeOverrideV1, ManagedMachinePresetContentV1Schema,
-    openManagedMachinePresetContentV1, projectManagedMachinePresetForRecipientV1,
-    replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+    openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1,
+    replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1,
+    type ManagedMachinePresetContentSealParamsV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -853,7 +857,7 @@ describe('creation environment stage', () => {
     });
     const runHomeRecoveryScenario = async (scenario: 'recover' | 'expire' | 'late-confirmation' | 'install-recover' | 'payload-memory' | 'cloud-ssh' | 'cloud-ssh-root' | 'opaque-enrollment-default' | 'opaque-enrollment-override' | 'plain-enrollment-context') => {
         const cloudSsh = scenario.startsWith('cloud-ssh');
-        const opaque = scenario.startsWith('opaque-enrollment') ? sealedOpaqueEnrollmentFixture(scenario.endsWith('override')) : undefined;
+        const opaque = scenario.startsWith('opaque-enrollment') ? await sealedOpaqueEnrollmentFixture(scenario.endsWith('override')) : undefined;
         const enrollmentContextOnly = Boolean(opaque) || scenario === 'plain-enrollment-context';
         const root = await filesystem.mkdtemp(join(tmpdir(), 'managed-controller-home-recovery-'));
         const guestHome = join(root, 'guest');
@@ -884,6 +888,7 @@ describe('creation environment stage', () => {
         let work: Promise<unknown> | undefined;
         const server = createServer(async (request, response) => {
             response.setHeader('Content-Type', 'application/json');
+            const pathname = new URL(request.url ?? '/', 'http://home.fixture').pathname;
             if (request.url?.endsWith('/enrollment-context')) {
                 const chunks = [];
                 for await (const chunk of request) chunks.push(chunk);
@@ -922,7 +927,7 @@ describe('creation environment stage', () => {
                     contentKeyFingerprint: opaque ? computeAccountEncryptionMigrateKeyFingerprintV1(opaque.publicKey) : null, updatedAt: 0 }));
             } else if (request.url === '/v1/account/profile') response.end(JSON.stringify({ id: 'owner' }));
             else if (request.url?.startsWith('/v2/account/settings')) response.end(JSON.stringify({ content: null, version: 1 }));
-            else if (request.url?.endsWith('/resources/materials')) response.end(JSON.stringify({ resources: [{ resourceId: reference.resourceId,
+            else if (pathname.endsWith('/resources/materials')) response.end(JSON.stringify({ resources: [{ resourceId: reference.resourceId,
                 encryptionMode: 'plain', storedContent, recipientEnvelope: null, entry: { ref: formatSharedSavedSecretRefV1(reference.resourceId),
                     source: 'shared_resource', relationship: 'owner', name: 'Cloud key', kind: 'other', ownerAccountId: 'owner', revision: 1,
                     materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] }));
@@ -1141,7 +1146,7 @@ esac
                 if (scenario === 'cloud-ssh-root') {
                     await work;
                     const terminal = await operations.handlers.getV2({ operationId: `controller-home-${scenario}`, waitForTerminal: true });
-                    expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'failed', progress: { phase: 'ssh.installCli' },
+                    expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'failed', progress: { phase: 'ssh.payload.prepare' },
                         error: { errorCode: 'ssh_password_expired' } } });
                     if (terminal.kind !== 'found') throw new Error('Missing SSH failure operation');
                     expect(readSshCommandFailure(terminal.operation.error?.errorCode, terminal.operation.error?.error)).toEqual({
@@ -1373,7 +1378,10 @@ it('exposes the remote workspace acquire receipt and SSH trust question before a
     const actionHandlers = new Map(activated.registrations.flatMap((registration): [string, TargetActionInvocationRegistration['handler']][] =>
         registration.family === 'actions' ? [[registration.localId,
             (value, context) => Reflect.apply(registration.value, undefined, [value, context])]] : []));
-    const native = nativeFixture({ fixtureManifest: manifest, actionHandlers, credentialPurposes: [], nativeCredentialService: true });
+    const native = nativeFixture({ fixtureManifest: manifest, actionHandlers, credentialPurposes: [], nativeCredentialService: true,
+        // The daemon supplies its declared exec service before SSH credential
+        // acquisition asks for trust; declining trust must never execute it.
+        hostServiceAdapters: { exec: { resolveExecutable: unavailableTransport, resolvePath: unavailableTransport } } });
     const root = await filesystem.mkdtemp(join(tmpdir(), 'managed-ssh-attachment-'));
     const { reloadConfiguration } = await import('@/configuration');
     vi.stubEnv('HAPPIER_HOME_DIR', root);
@@ -1573,7 +1581,52 @@ afterEach(async () => {
     resetActiveAccountSettingsSnapshotForTests();
 });
 
-function createTeamMemberE2eePresetCarrier(input: Readonly<{
+async function createAccountResourceRecipientFixture(homeId: string, accountId: string, secret: Uint8Array) {
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
+    const encryption = { type: 'dataKey' as const, machineKey: secret, publicKey, contentRoot: deriveAccountContentRootV2(secret) };
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId, accountId, recoverySecret: secret, randomBytes,
+    });
+    const census = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
+        readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
+            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+        envelopeStatus: 'missing', signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+    });
+    return { encryption, signedXWingRecipient, census };
+}
+
+// Existing snapshot readers still open stored classical recipient wraps. Keep that
+// historical carrier while the current writer owns the encrypted content format.
+async function sealHistoricalPresetFixture(params: Extract<ManagedMachinePresetContentSealParamsV1, { mode: 'e2ee' }>) {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const accountId = 'fixture-author';
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId, accountId, recoverySecret: new Uint8Array(32).fill(111), randomBytes: params.randomBytes,
+    });
+    const copyDataKey = params.randomBytes(32);
+    try {
+        const sealed = await sealManagedMachinePresetContentV1({ ...params, homeId, actor: null, copyDataKey,
+            recipientCensus: [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+                account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
+                readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+                signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, envelopeStatus: 'missing',
+            })] });
+        const recipients = params.recipientCensus.map(({ account, readiness }) => {
+            if (readiness.status !== 'available') throw new Error('Historical fixture needs its classical recipient');
+            return { accountId: account.accountId, envelope: {
+                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine-preset',
+                    dataKey: copyDataKey, recipientPublicKey: decodeBase64(readiness.contentPublicKey), randomBytes: params.randomBytes })),
+                recipientContentPublicKeyFingerprint: readiness.contentPublicKeyFingerprint,
+            } };
+        });
+        return { content: sealed.content, recipients };
+    } finally {
+        copyDataKey.fill(0);
+    }
+}
+
+async function createTeamMemberE2eePresetCarrier(input: Readonly<{
     homeId: string;
     machineId: string;
     launch: typeof machine.launch;
@@ -1596,7 +1649,7 @@ function createTeamMemberE2eePresetCarrier(input: Readonly<{
         envelopeStatus: 'missing',
     });
     const presetId = 'team-e2ee-preset';
-    const stored = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee',
+    const stored = await sealHistoricalPresetFixture({ presetId, mode: 'e2ee',
         content: { v: 1, name: 'Private Team E2EE preset', launch: input.launch },
         recipientCensus: [recipient('owner', ownerPublicKey), recipient('team-member', memberPublicKey)],
         randomBytes: length => new Uint8Array(length).fill(input.sealSeed ?? 9),
@@ -1631,7 +1684,7 @@ function createTeamMemberE2eePresetCarrier(input: Readonly<{
 }
 
 /** Open the real sealed retained snapshot with and without the sealed enrollment delta. */
-function sealedOpaqueEnrollmentFixture(withOverride: boolean) {
+async function sealedOpaqueEnrollmentFixture(withOverride: boolean) {
     const base = plainOpaqueSetupReplayFixture();
     if (!('presetContent' in base.admission)) throw new Error('Expected opaque source fixture admission');
     const plain = base.admission.presetContent.content;
@@ -1646,7 +1699,7 @@ function sealedOpaqueEnrollmentFixture(withOverride: boolean) {
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing',
     });
     const presetId = base.admission.machine.preset.id;
-    const authored = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee',
+    const authored = await sealHistoricalPresetFixture({ presetId, mode: 'e2ee',
         content: { v: plain.v.v, name: plain.v.name, launch: plain.v.launch }, recipientCensus: [recipient],
         randomBytes: length => new Uint8Array(length).fill(27) });
     const retainedContent = replaceManagedMachinePresetLaunchNameV1({ presetId, mode: 'e2ee', ...authored,
@@ -1669,7 +1722,7 @@ function sealedOpaqueEnrollmentFixture(withOverride: boolean) {
         ...(presetContentOverride ? { presetContentOverride } : {}) } };
 }
 
-function retainTeamMemberReviewedSnapshot(carrier: ReturnType<typeof createTeamMemberE2eePresetCarrier>,
+function retainTeamMemberReviewedSnapshot(carrier: Awaited<ReturnType<typeof createTeamMemberE2eePresetCarrier>>,
     launch: typeof machine.launch, nativeResult?: ReturnType<typeof AcquireResultV1Schema.parse>) {
     const reviewedFacts = ManagedConfigurationFactsV1Schema.parse({ launch, controller, optionStatus: 'current', prerequisites: [],
         billing: { location: 'cloud', stoppedBilling: 'unknown' }, retentionCapabilities: { supportedIntents: ['delete'] },
@@ -1696,7 +1749,7 @@ describe('opaque managed preset admission', () => {
         const homeId = 'srv_workflow_opaque_custody';
         const runId = '0f2cf13d-4ad7-4f4b-b5e0-cc3b7dce7f11';
         const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Workflow guest', choices: {} };
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: 'workflow-opaque', launch,
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'workflow-opaque', launch,
             allocation: 'unsubmitted', custodianAccountId: 'owner' });
         const project = { machineId: controller.machineId, directory: '/repo',
             sessionPlacement: { kind: 'preset' as const, homeId, presetId: carrier.acquisition.selection.id } };
@@ -1845,7 +1898,7 @@ describe('opaque managed preset admission', () => {
         } });
         const homeId = `srv_${'b'.repeat(32)}`;
         const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Prepared guest', choices: { image: 'authored-base' } };
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: `warm-${freshness}`, launch, allocation: 'unsubmitted', custodianAccountId: 'owner' });
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: `warm-${freshness}`, launch, allocation: 'unsubmitted', custodianAccountId: 'owner' });
         const setup = { items: [{ kind: 'setupRecipe' as const, selection: { ref: { pluginId: 'fixture.recipes', recipeId: 'runtime', revision: '1' }, inputs: {} } }], scripts: [{ body: 'echo deferred' }] };
         const authored = { v: 1 as const, name: 'Prepared preset', launch, setup, preparation: { enabled: true } };
         const revision = carrier.acquisition.selection.revision;
@@ -1968,7 +2021,7 @@ describe('opaque managed preset admission', () => {
     it.each(['undeclared', 'wrong-provider', 'local'] as const)('attests resource-bound placement only from the opened configured preset (%s)', async kind => {
         const homeId = 'local-policy-home';
         const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Local guest', choices: {} };
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: 'local-policy-guest', launch,
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'local-policy-guest', launch,
             allocation: 'unsubmitted', custodianAccountId: 'owner' });
         const native = nativeFixture({ credentialPurposes: [] });
         const runtimeRegistry = { ...native.runtimeRegistry, contributes: { ...native.runtimeRegistry.contributes,
@@ -2015,7 +2068,7 @@ describe('opaque managed preset admission', () => {
         const homeId = 'native-plain-no-enrollment';
         const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
             name: 'Plain preset guest', choices: {} };
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: 'plain-no-enrollment', launch,
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'plain-no-enrollment', launch,
             allocation: 'unsubmitted' });
         const acquisition = { selection: carrier.acquisition.selection, controller,
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
@@ -2046,7 +2099,7 @@ describe('opaque managed preset admission', () => {
         ['e2ee', 'both', true], ['plain', 'partial', true], ['plain', 'partial', false], ['plain', 'both', false]] as const)(
         'qualifies saved policy independently of delegated overrides (%s, %s, delegated=%s)', async (mode, fields, delegated) => {
         const homeId = 'native-policy-home';
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: 'native-policy-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'native-policy-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private qualified launch', choices: {} }, allocation: 'unsubmitted', custodianAccountId: 'owner' });
         const native = nativeFixture({ credentialPurposes: [] });
@@ -2106,7 +2159,7 @@ describe('opaque managed preset admission', () => {
         const homeId = 'admitted-session-preset-home';
         const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
             name: 'Admitted launch', choices: {} };
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: 'admitted-session-preset-guest',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'admitted-session-preset-guest',
             launch, allocation: 'unsubmitted', custodianAccountId: 'owner' });
         const native = nativeFixture({ credentialPurposes: [] });
         const runtimeRegistry = { ...native.runtimeRegistry, contributes: { ...native.runtimeRegistry.contributes,
@@ -2172,12 +2225,12 @@ describe('opaque managed preset admission', () => {
     });
     it.each(['unchanged', 'renamed', 'reconfigured'] as const)('hydrates the Home-retained replay snapshot only for the admitted configuration (%s)', async change => {
         const homeId = 'native-replay-home';
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: 'native-replay-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'native-replay-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private retained Machine', choices: {} }, allocation: 'bound', replayed: true });
         const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
             name: 'Private retained Machine', choices: {} };
-        const reported = createTeamMemberE2eePresetCarrier({ homeId, machineId: carrier.admission.machine.id,
+        const reported = await createTeamMemberE2eePresetCarrier({ homeId, machineId: carrier.admission.machine.id,
             launch, allocation: 'bound', replayed: true, sealSeed: 29 });
         const reportedContent = { ...reported, admission: { ...reported.admission,
             presetContent: { ...reported.admission.presetContent, content: reported.acquisition.presetContentOverride.content } } };
@@ -2222,7 +2275,7 @@ describe('opaque managed preset admission', () => {
         expect(native.effects()).toBe(0);
     });
     it('rejects a valid one-off admission for a preset request before opening or native work', async () => {
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId: 'preset-kind-home', machineId: 'preset-kind-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'preset-kind-home', machineId: 'preset-kind-machine',
             launch: input.selection.launch, allocation: 'unsubmitted' });
         const oneOffAdmission = ManagedAdmissionOutputV1Schema.parse({ machine: {
             ...machine, id: 'one-off-machine', homeId: carrier.acquisition.selection.homeId,
@@ -2237,17 +2290,13 @@ describe('opaque managed preset admission', () => {
         })).rejects.toMatchObject({ code: 'request_conflict' });
     });
     it('rewraps a retained Team snapshot for a late member on the existing controller report', async () => {
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId: 'team-recipient-repair', machineId: 'team-recipient-repair-machine',
+        const homeId = 'srv_12345678901234567890123456789012';
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'team-recipient-repair-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Retained private launch', choices: {} }, allocation: 'unsubmitted' });
         if (!('presetContent' in carrier.admission)) throw new Error('Expected opaque admission');
-        const lateKeys = tweetnacl.box.keyPair();
-        const nextKeys = tweetnacl.box.keyPair();
-        const lateRecipient = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
-            account: { kind: 'account', accountId: 'late-member', firstName: 'Late', lastName: null, username: null, avatarUrl: null },
-            readiness: { status: 'available', contentPublicKey: encodeBase64(lateKeys.publicKey, 'base64'),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(lateKeys.publicKey) }, envelopeStatus: 'missing',
-        });
+        const late = await createAccountResourceRecipientFixture(homeId, 'late-member', new Uint8Array(32).fill(21));
+        const nextMember = await createAccountResourceRecipientFixture(homeId, 'next-member', new Uint8Array(32).fill(22));
         let censusReads = 0;
         vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(carrier.memberPublicKey), updatedAt: 1 } });
@@ -2256,11 +2305,8 @@ describe('opaque managed preset admission', () => {
             if (!String(url).endsWith('/v1/machines/presets/recipient-census')) throw new Error('Unexpected HTTP request');
             censusReads += 1;
             return { status: 200, data: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
-                { ...lateRecipient, envelopeStatus: censusReads === 1 ? 'missing' : 'prepared' },
-                ...(censusReads < 3 ? [] : [{ ...lateRecipient,
-                    account: { ...lateRecipient.account, accountId: 'next-member' },
-                    readiness: { status: 'available', contentPublicKey: encodeBase64(nextKeys.publicKey, 'base64'),
-                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(nextKeys.publicKey) } }]),
+                { ...late.census, envelopeStatus: censusReads === 1 ? 'missing' : 'prepared' },
+                ...(censusReads < 3 ? [] : [nextMember.census]),
                 { account: { kind: 'account', accountId: 'team-member', firstName: 'Custodian', lastName: null, username: null, avatarUrl: null },
                     readiness: { status: 'available', contentPublicKey: encodeBase64(carrier.memberPublicKey, 'base64'),
                         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(carrier.memberPublicKey) }, envelopeStatus: 'prepared' }] } };
@@ -2280,16 +2326,20 @@ describe('opaque managed preset admission', () => {
         expect(report.result).not.toHaveProperty('resource');
         expect(censusHttp).toHaveBeenCalledTimes(1);
         expect(censusHttp.mock.calls[0]?.[1]).toEqual({ homeId: carrier.admission.machine.homeId, managedId: carrier.admission.machine.id });
-        expect(openManagedMachinePresetContentV1({ presetId: carrier.admission.machine.preset.id, mode: 'e2ee',
-            content: report.presetContent, recipients: report.presetRecipients ?? [],
-            accountId: 'late-member', accountKey: lateKeys.secretKey })).toMatchObject({ launch: { name: 'Retained private launch' } });
+        await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: carrier.admission.machine.preset.id,
+            projection: projectManagedMachinePresetForRecipientV1({ content: report.presetContent,
+                recipients: report.presetRecipients ?? [], recipientAccountId: 'late-member' }),
+            openDataKey: dataEncryptionKey => openResourceDataKeyEnvelope({ credentials: { encryption: late.encryption },
+                dataEncryptionKey, purpose: 'machine-preset' }) })).resolves.toMatchObject({ launch: { name: 'Retained private launch' } });
         const unchanged = ManagedControllerReportV1Schema.parse(await hydrator.prepareControllerReport('report', nativeReport));
         expect(unchanged).not.toHaveProperty('presetRecipients');
         const next = ManagedControllerReportV1Schema.parse(await hydrator.prepareControllerReport('report', nativeReport));
         if (!('presetContent' in next)) throw new Error('Expected opaque report');
-        expect(openManagedMachinePresetContentV1({ presetId: carrier.admission.machine.preset.id, mode: 'e2ee',
-            content: next.presetContent, recipients: next.presetRecipients ?? [],
-            accountId: 'next-member', accountKey: nextKeys.secretKey })).toMatchObject({ launch: { name: 'Retained private launch' } });
+        await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: carrier.admission.machine.preset.id,
+            projection: projectManagedMachinePresetForRecipientV1({ content: next.presetContent,
+                recipients: next.presetRecipients ?? [], recipientAccountId: 'next-member' }),
+            openDataKey: dataEncryptionKey => openResourceDataKeyEnvelope({ credentials: { encryption: nextMember.encryption },
+                dataEncryptionKey, purpose: 'machine-preset' }) })).resolves.toMatchObject({ launch: { name: 'Retained private launch' } });
         expect(censusHttp).toHaveBeenCalledTimes(3);
     });
     it('adds no recipient census request to a Plain controller report', async () => {
@@ -2320,7 +2370,7 @@ describe('opaque managed preset admission', () => {
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
             envelopeStatus: 'missing',
         });
-        const stored = sealManagedMachinePresetContentV1({ presetId: 'team-preset', mode: 'e2ee',
+        const stored = await sealHistoricalPresetFixture({ presetId: 'team-preset', mode: 'e2ee',
             content: { v: 1, name: 'Private Team preset', launch: {
                 provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private provider launch name', choices: {},
@@ -2360,7 +2410,7 @@ describe('opaque managed preset admission', () => {
         })).rejects.toMatchObject({ code: 'credential_unavailable' });
     });
     it('uses an admitted sealed own-Machine name only in the local opened snapshot', async () => {
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-name', machineId: 'team-e2ee-name-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-name', machineId: 'team-e2ee-name-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Preset private launch name', choices: {} }, allocation: 'unsubmitted' });
         const override = createManagedMachinePresetAcquireOverrideV1({ presetId: 'team-e2ee-preset', mode: 'e2ee',
@@ -2388,7 +2438,7 @@ describe('opaque managed preset admission', () => {
         expect(admission.machine).not.toHaveProperty('reviewedFacts');
     });
     it('refuses a Team member E2EE acquire override with setup drift before any native action', async () => {
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-drift', machineId: 'team-e2ee-drift-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-drift', machineId: 'team-e2ee-drift-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private Team launch', choices: {} }, allocation: 'unsubmitted' });
         const override = createManagedMachinePresetSetupOverrideV1({ presetId: 'team-e2ee-preset', mode: 'e2ee',
@@ -2418,7 +2468,7 @@ describe('opaque managed preset admission', () => {
         expect(native.effects()).toBe(0);
     });
     it('seals bound Setup Retry facts before reporting and restores them after reopening the admitted snapshot', async () => {
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-bound-setup', machineId: 'team-e2ee-bound-setup-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-bound-setup', machineId: 'team-e2ee-bound-setup-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private Setup target', choices: {} }, allocation: 'bound' });
         const snapshot = retainTeamMemberReviewedSnapshot(carrier, {
@@ -2451,7 +2501,7 @@ describe('opaque managed preset admission', () => {
         const privateLaunchName = 'Private Team resize launch name';
         const privateNativeResult = 'Private resize native stderr';
         const privateInitialResource = 'Private retained resize resource';
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-resize', machineId: 'team-e2ee-resize-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-resize', machineId: 'team-e2ee-resize-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: privateLaunchName, choices: {} }, allocation: 'bound' });
         const snapshot = retainTeamMemberReviewedSnapshot(carrier, {
@@ -2497,7 +2547,7 @@ describe('opaque managed preset admission', () => {
                 value: { resource: privateInitialResource } } } });
     });
     it('unwraps an opaque GET before fetching private controller context for credential delivery', async () => {
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-get-credential', machineId: 'team-e2ee-get-credential-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-get-credential', machineId: 'team-e2ee-get-credential-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private credential-read launch', choices: {} }, allocation: 'bound' });
         const retained = ManagedMachineV1Schema.parse({ ...carrier.admission.machine, allocation: 'confirmed-absent' });
@@ -2533,7 +2583,7 @@ describe('opaque managed preset admission', () => {
         expect(native.effects()).toBe(0);
     });
     it('unwraps an opaque GET before private context during inspection', async () => {
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-get-inspect', machineId: 'team-e2ee-get-inspect-machine',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-get-inspect', machineId: 'team-e2ee-get-inspect-machine',
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
                 name: 'Private inspect-read launch', choices: {} }, allocation: 'bound' });
         const retained = ManagedMachineV1Schema.parse({ ...carrier.admission.machine, allocation: 'confirmed-absent' });
@@ -2568,7 +2618,7 @@ describe('opaque managed preset admission', () => {
         expect(native.effects()).toBe(0);
     });
     it('opens a Team member E2EE snapshot at admission, validates it locally, and keeps native reports structural', async () => {
-        const homeId = 'srv_team_e2ee_daemon_acquire';
+        const homeId = 'srv_12345678901234567890123456789012';
         const privateLaunchName = 'Private Team member launch name';
         const privateCrabboxLaunch = { backendId: 'local-container', transport: 'direct', namespace: 'private-team-namespace',
             target: 'linux', nativeImageId: 'private-team-image', ttlSeconds: 5400, idleTimeoutSeconds: 1800 } as const;
@@ -2602,18 +2652,23 @@ describe('opaque managed preset admission', () => {
             onNativeRole(role) { nativeEffectRoles.push(role); },
             onInspect() { nativeEffectRoles.push('inspect'); },
         });
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: 'team-e2ee-managed-acquire',
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'team-e2ee-managed-acquire',
             launch: { provider: crabboxProvider, schemaVersion: 1,
                 name: privateLaunchName, choices: privateCrabboxLaunch }, allocation: 'unsubmitted', custodianAccountId: 'owner' });
+        const ownerRecipient = await createAccountResourceRecipientFixture(homeId, 'owner', carrier.custodianKey);
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: { teams: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
         let retained = carrier.admission.machine;
         const bootstrapCredentials: Array<ReturnType<typeof ManagedBootstrapCredentialCreateV1Schema.parse>> = [];
         const homeBodies: unknown[] = [];
         const reportBodies: unknown[] = [];
         vi.spyOn(axios, 'get').mockImplementation(async url => {
-            const path = String(url);
+            const path = new URL(String(url)).pathname;
             if (path.endsWith('/account/profile')) return { status: 200, data: { id: 'owner' } };
             if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 1,
                 signingKeyFingerprint: null,
+                signedXWingRecipient: ownerRecipient.signedXWingRecipient,
+                recipientEd25519Pk: ownerRecipient.census.recipientEd25519Pk,
                 contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(carrier.custodianPublicKey), updatedAt: 1 } };
             if (path.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 1 } };
             if (path.endsWith('/resources/materials')) {
@@ -2629,11 +2684,14 @@ describe('opaque managed preset admission', () => {
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                 }] } };
             }
-            throw new Error(`Unexpected composed Team GET ${new URL(path).pathname}`);
+            throw new Error(`Unexpected composed Team GET ${path}`);
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body, request) => {
             const path = String(url);
             homeBodies.push({ path, body });
+            if (new URL(path).pathname === '/v1/account/private-labels/recipient-census') {
+                return { status: 200, data: { contentEncryptionMode: 'e2ee', recipients: [ownerRecipient.census] } };
+            }
             if (path.endsWith('/presets/recipient-census')) {
                 return { status: 200, data: { kind: 'refused', code: 'credential_unavailable' } };
             }
@@ -2685,19 +2743,20 @@ describe('opaque managed preset admission', () => {
                 expect(String(url)).toBe('https://home.example/v1/features');
                 return Response.json({ capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } });
             },
-            credentials: { token: carrier.token, encryption: { type: 'dataKey', machineKey: carrier.custodianKey,
-                publicKey: carrier.custodianPublicKey } },
+            credentials: { token: carrier.token, encryption: ownerRecipient.encryption },
             externalActionMachineRequestPrivateKey: signing.secretKey,
             homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
                 canonicalServerUrl: 'https://home.example', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] }, authority: 'current_connection' }) });
 
-        await expect(acquisition.execute('machines.managed.acquire', carrier.acquisition, { requestId: 'team-e2ee-request',
+        const failure = await acquisition.execute('machines.managed.acquire', carrier.acquisition, { requestId: 'team-e2ee-request',
             context: { runtimeAccountId: 'team-member', defaultSessionMachineId: controller.machineId, actionRequestId: 'team-e2ee-request', surface: 'cli',
                 actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }), externalActionExecutionAuthorization: authorization,
                 externalActionTarget: root.binding.target,
                 operationAcceptance: { operationId: 'team-e2ee-operation', accept(value) { accepted.push(value); } },
                 operationOwnerUpdate: { update() {} } },
-        })).rejects.toMatchObject({ code: 'managed_controller_request_failed' });
+        }).catch((error: unknown) => error);
+        expect(failure, failure instanceof Error ? failure.stack + ' ' + JSON.stringify(failure) : String(failure))
+            .toMatchObject({ code: 'managed_controller_request_failed' });
 
         expect(accepted).toEqual([{ managedId: 'team-e2ee-managed-acquire', operation: { operationId: 'team-e2ee-operation' } }]);
         // The opened declaration dispatches exactly one reviewed acquire
@@ -2805,7 +2864,7 @@ describe('opaque managed preset admission', () => {
         });
         const native = nativeFixture({ privateNative: true, nativeActionSurfaces: ['cli'], credentialOwner,
             credentialPurposes: [{ purpose: 'upstream', service }], referenceManifests: [nativeAccountReferenceManifest(['cloud'])] });
-        const carrier = createTeamMemberE2eePresetCarrier({ homeId, machineId: 'team-e2ee-brokered-machine', launch,
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'team-e2ee-brokered-machine', launch,
             allocation: 'unsubmitted', custodianAccountId: 'owner' });
         const signing = tweetnacl.sign.keyPair();
         const driverInput = { token: carrier.token, serverUrl: 'https://home.example', homeId, controller,
@@ -3048,6 +3107,17 @@ describe('opaque managed preset admission', () => {
     });
 });
 describe('managed acquisition durable custody', () => {
+    async function durableCredentialCryptoFixture(homeId: string, mode: 'plain' | 'e2ee') {
+        const machineKey = new Uint8Array(32).fill(7);
+        const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        const recipient = mode === 'e2ee' ? await createAccountResourceRecipientFixture(homeId, 'owner', machineKey) : null;
+        const encryption = recipient?.encryption ?? null;
+        const census = { contentEncryptionMode: mode, recipients: recipient ? [recipient.census] : [] };
+        const openKey = (encryptedDataKey: string) => openResourceDataKeyEnvelope({
+            credentials: { encryption }, dataEncryptionKey: encryptedDataKey, purpose: 'saved-secret',
+        });
+        return { machineKey, publicKey, encryption, census, openKey };
+    }
     it.each(['qualified Home', 'legacy Home', 'lost claim response', 'refused census'] as const)(
         'waits for exact Home delivery admission and spends it once (%s)', async mode => {
             const { createNativeCredentialComposerFixture } = await import('./nativeCredentialComposer.testkit');
@@ -3320,7 +3390,7 @@ describe('managed acquisition durable custody', () => {
             // Only the native executable is replaced; real dependency discovery
             // and version probing qualify its declared system source.
             const deleteRecord = join(root, 'native-delete.json');
-            const deleteArgv = ['delete', '--force', '--storage', launch.storage, '--', vmName];
+            const deleteArgv = ['delete', '--storage', launch.storage, '--', vmName];
             await writeFile(join(root, 'lume'), `#!${process.execPath}
 const args = process.argv.slice(2);
 if (args[0] === '--version') { process.stdout.write('lume version 0.6.1'); process.exit(0); }
@@ -3491,10 +3561,11 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 expect(JSON.parse(await readFile(deleteRecord, 'utf8'))).toEqual(deleteArgv);
                 expect(requests.filter(request => request.path === '/lume/pull')).toHaveLength(1);
                 expect(requests.filter(request => request.method === 'DELETE')).toEqual([]);
-                expect(requests.slice(-3).map(({ method, path, storage }) => ({ method, path, storage }))).toEqual([
+                expect(requests.slice(-4).map(({ method, path, storage }) => ({ method, path, storage }))).toEqual([
                     { method: 'GET', path: `/lume/vms/${vmName}`, storage: 'home' },
                     { method: 'POST', path: `/lume/vms/${vmName}/stop`, storage: null },
                     { method: 'GET', path: `/lume/vms/${vmName}`, storage: 'home' },
+                    { method: 'GET', path: '/lume/vms', storage: null },
                 ]);
                 expect(requests.filter(request => request.path.startsWith('/lume/vms/'))
                     .every(request => request.path.startsWith(`/lume/vms/${vmName}`))).toBe(true);
@@ -3966,6 +4037,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
 
     it.each(['native-new', 'native-cancel', 'native-nonssh-cancel', 'native-hetzner', 'native-hetzner-off', 'native-hetzner-unknown', 'native-hetzner-poweroff', 'native-off', 'native-refused', 'delayed', 'opens', 'off', 'errored', 'absent', 'cancel', 'cancel-scan', 'missing'] as const)('publishes cloud SSH trust or a typed settlement through real reconciliation (%s host key)', async delivery => {
+        const realSpawnSync = (await vi.importActual<typeof import('node:child_process')>('node:child_process')).spawnSync;
         const nativePending = delivery.startsWith('native-');
         const hetzner = delivery.startsWith('native-hetzner');
         const terminalNative = delivery === 'native-off' || delivery === 'native-refused'
@@ -4064,7 +4136,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                         keyScans++;
                         scanTimes.push(Date.now());
                         await keyDelivery;
-                        const available = delivery === 'delayed' || delivery === 'opens' && keyScans >= 15;
+                        const available = delivery === 'delayed' || delivery === 'opens' && keyScans >= 19;
                         return { termination: { observed: { kind: 'exit', exitCode: available ? 0 : 1 }, requestedBy: { kind: 'none' } },
                             stdout: new TextEncoder().encode(available ? `${hostKeyLine}\n` : ''), stderr: new Uint8Array(),
                             stdoutTruncated: false, stderrTruncated: false };
@@ -4092,7 +4164,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 guestKnownHostsText = knownHosts ? readFileSync(knownHosts.slice('UserKnownHostsFile='.length), 'utf8') : undefined;
                 throw new Error('Fake guest transport stops after approved trust');
             };
-            const spawn = childProcesses.spawnSync;
+            const spawn = realSpawnSync;
             vi.spyOn(childProcesses, 'spawnSync').mockImplementation((...args: Parameters<typeof childProcesses.spawnSync>) => {
                 if (args[0] === 'ssh') {
                     return stopGuestTransport(Array.isArray(args[1]) ? args[1] : []);
@@ -4185,10 +4257,10 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             }
             releaseKey();
             if (delivery !== 'delayed' && delivery !== 'missing') {
-                await expect.poll(async () => {
-                    const found = await operations.handlers.getV2({ operationId: `cloud-trust-${delivery}` });
-                    return found.kind === 'found' ? found.operation.state === 'failed' ? found.operation.error : found.operation.progress : undefined;
-                }).toMatchObject(nativePending ? { kind: 'phase', phase: 'native.readiness.wait', label: 'Waiting for machine' }
+                await vi.advanceTimersByTimeAsync(0);
+                const waiting = await operations.handlers.getV2({ operationId: `cloud-trust-${delivery}` });
+                expect(waiting.kind === 'found' ? waiting.operation.progress : undefined)
+                    .toMatchObject(nativePending ? { kind: 'phase', phase: 'native.readiness.wait', label: 'Waiting for machine' }
                     : { kind: 'phase', phase: 'ssh.readiness.wait', label: 'Waiting for SSH' });
                 if (delivery === 'cancel' || nativeCancellation) {
                     expect(await operations.handlers.cancel({ operationId: `cloud-trust-${delivery}` }))
@@ -4201,10 +4273,11 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     await vi.advanceTimersByTimeAsync(180_000);
                     expect({ nativeBootstraps, nativeReads, keyScans, http: nativeHttp.length }).toEqual(cancelledReads);
                 } else {
-                    // Continue beyond the host enrollment recipe's ten-minute
-                    // budget: SSH readiness precedes that recipe, with no deadline.
-                    const cadence = delivery === 'native-new' || delivery === 'native-hetzner' ? [5_000, 10_000, 20_000]
-                        : delivery === 'opens' ? [5_000, 10_000, 20_000, 40_000, ...Array.from({ length: 10 }, () => 60_000)] : [5_000];
+                    // Outlast the host enrollment recipe's ten-minute budget:
+                    // native observation follows its own backoff without a deadline.
+                    const cadence = delivery === 'native-new' || delivery === 'native-hetzner' ? [250, 500, 1_000]
+                        : delivery === 'opens' ? [250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000,
+                            ...Array.from({ length: 10 }, () => 60_000)] : [250];
                     for (const [index, waitMs] of cadence.entries()) {
                         await vi.advanceTimersByTimeAsync(waitMs - 1);
                         expect(nativePending ? nativeBootstraps : keyScans).toBe(index + 1);
@@ -4216,8 +4289,8 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                             await expect.poll(() => nativeBootstraps).toBe(index + 2);
                         }
                     }
-                    if (delivery === 'opens') expect(scanTimes).toEqual([0, 5_000, 15_000, 35_000, 75_000,
-                        ...Array.from({ length: 10 }, (_, index) => 135_000 + index * 60_000)]);
+                    if (delivery === 'opens') expect(scanTimes).toEqual([0, 250, 750, 1_750, 3_750, 7_750, 15_750, 31_750, 63_750,
+                        ...Array.from({ length: 10 }, (_, index) => 123_750 + index * 60_000)]);
                 }
                 vi.useRealTimers();
             }
@@ -4281,12 +4354,12 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 }
             }
             if (nativeCancellation) expect(keyScans + hostTaskKeyScans).toBe(0);
-            else if (!nativePending) expect(keyScans).toBe(delivery === 'opens' ? 15 : 1);
+            else if (!nativePending) expect(keyScans).toBe(delivery === 'opens' ? 19 : 1);
             if (nativePending) {
                 expect(nativeBootstraps).toBe(nativeCancellation ? 1 : 4);
                 expect(nativeHttp.filter(path => path.endsWith('/actions'))).toHaveLength(delivery === 'native-hetzner' ? 0 : nativeBootstraps);
                 expect(nativeReads).toBe(0); // Native bootstrap already reads exact creation/connection facts.
-            } else expect(nativeReads).toBe(delivery === 'delayed' ? 0 : delivery === 'opens' ? 15 : delivery === 'missing' || delivery === 'cancel' ? 1 : 2);
+            } else expect(nativeReads).toBe(delivery === 'delayed' ? 0 : delivery === 'opens' ? 19 : delivery === 'missing' || delivery === 'cancel' ? 1 : 2);
             if (nativePending || delivery === 'opens' || delivery === 'delayed' || delivery === 'cancel') expect(nativeReports.filter(report => !report.observation?.reason?.startsWith('bootstrap.'))).toEqual([]);
             expect(retained).toMatchObject({ allocation: 'bound', resource: { value: {} } });
             expect(retained.enrolledMachineId).toBeUndefined();
@@ -4297,6 +4370,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             if (work) await Promise.allSettled([work]);
             await native.runtimeRegistry.targetActionInvocations?.dispose();
             vi.restoreAllMocks();
+            vi.mocked(childProcesses.spawnSync).mockImplementation(realSpawnSync);
             vi.unstubAllEnvs();
             if (oldHome === undefined) delete process.env.HAPPIER_HOME_DIR;
             else process.env.HAPPIER_HOME_DIR = oldHome;
@@ -6234,11 +6308,9 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         ['plain', 'restart'], ['e2ee', 'restart'],
         ['plain', 'unawaited-completion'], ['plain', 'unawaited-abort'], ['plain', 'cleanup-failure'],
     ] as const)('persists one %s native token before acquisition and reopens it through private invocation leases after controller restart (%s)', async (mode, scenario) => {
-        const homeId = `srv_native_token_${mode}`;
+        const homeId = 'srv_12345678901234567890123456789012';
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', testMode: mode })).toString('base64url')}.signature`;
-        const machineKey = new Uint8Array(32).fill(7);
-        const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
-        const encryption = mode === 'e2ee' ? { type: 'dataKey' as const, machineKey, publicKey } : null;
+        const { machineKey, publicKey, encryption, census, openKey } = await durableCredentialCryptoFixture(homeId, mode);
         let retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
         const created: SharedSavedSecretCreateInputV1[] = [];
         const events: string[] = [];
@@ -6281,14 +6353,12 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             });
         }
         let materialReads = 0;
-        function storedToken() {
+        async function storedToken() {
             const credential = created[0];
             if (!credential) throw new Error('Native token was not persisted before vendor entry');
             const envelope = credential.keyEnvelopes?.[0];
             if (mode === 'e2ee' && !envelope) throw new Error('Native token recipient envelope was not retained');
-            const dataKey = mode === 'plain' || !envelope ? null : openEncryptedDataKeyEnvelopeV1({
-                envelope: Buffer.from(envelope.encryptedDataKey, 'base64'), recipientSecretKeyOrSeed: machineKey,
-            });
+            const dataKey = mode === 'plain' || !envelope ? null : await openKey(envelope.encryptedDataKey);
             if (mode === 'e2ee' && !dataKey) throw new Error('Native token envelope could not be opened');
             try {
                 const content = mode === 'plain'
@@ -6306,7 +6376,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 if (!['acquire', 'bootstrap', 'exec'].includes(role)) return;
                 expect(created).toHaveLength(1);
                 expect(retained.bootstrapCredentialRef?.resourceId).toBe(created[0]!.resourceId);
-                const expected = storedToken().value;
+                const expected = (await storedToken()).value;
                 expect(expected.length).toBeGreaterThan(0);
                 expect(expected).not.toContain('PRIVATE KEY');
                 expect(JSON.stringify(body)).not.toContain(expected);
@@ -6360,7 +6430,8 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     expect(materialReads).toBe(readsBeforeWithdrawal);
                 }
             } });
-        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: { teams: { enabled: true } }, capabilities: {} }), { status: 200 })));
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: { teams: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: homeId } } }), { status: 200 })));
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = String(url);
             if (path.endsWith('/account/profile')) return { status: 200, data: { id: 'owner' } };
@@ -6371,7 +6442,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             if (path.endsWith('/resources/materials')) {
                 materialReads += 1;
                 const credential = created[0]!;
-                const content = storedToken();
+                const content = await storedToken();
                 const envelope = credential.keyEnvelopes?.[0];
                 return { status: 200, data: { resources: [{ resourceId: credential.resourceId, encryptionMode: mode,
                     storedContent: credential.storedContent, recipientEnvelope: envelope ? {
@@ -6386,6 +6457,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = String(url);
+            if (new URL(path).pathname === '/v1/account/private-labels/recipient-census') return { status: 200, data: census };
             if (path.endsWith('/create-bootstrap-credential')) {
                 const request = ManagedBootstrapCredentialCreateV1Schema.parse(body);
                 created.push(request.credential);
@@ -6438,7 +6510,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     expect(retained).toMatchObject({ allocation: 'bound', resource: { value: {} } });
                     expect(cleanupWarnings.some(args => args.some(value => value && typeof value === 'object'
                         && 'code' in value && value.code === 'plugin_invocation_private_cleanup_failed'))).toBe(true);
-                    expect(JSON.stringify(cleanupWarnings)).not.toContain(storedToken().value);
+                    expect(JSON.stringify(cleanupWarnings)).not.toContain((await storedToken()).value);
                 }
             } finally {
                 if (pausedPath) await realRemove(dirname(pausedPath), { recursive: true, force: true });
@@ -6487,7 +6559,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
 
     it.each(['plain', 'e2ee'] as const)('retains one canonical %s SavedSecret before spend and reopens its same reference after its own Settings import advances the Account sequence on retry', async (mode) => {
-        const nativeHomeId = `srv_managed_key_${mode}`;
+        const nativeHomeId = 'srv_12345678901234567890123456789012';
         const nativeInput = { ...input, selection: { ...input.selection, homeId: nativeHomeId } };
         const nativeCalls: string[] = [];
         let catalogReady = false;
@@ -6548,9 +6620,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 expect(await readFile(claimPath, 'utf8')).toBe(mode);
                 nativeCalls.push(role);
             } });
-        const machineKey = new Uint8Array(32).fill(7);
-        const encryption = mode === 'e2ee' ? { type: 'dataKey' as const, machineKey,
-            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey } : null;
+        const { machineKey, encryption, census, openKey } = await durableCredentialCryptoFixture(nativeHomeId, mode);
         const snapshot = encryption ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
             material: encryption, dataKeyPublicKey: encryption.publicKey }) : null;
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', testMode: mode })).toString('base64url')}.signature`;
@@ -6560,9 +6630,14 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         let accountSequence = 1;
         let encryptionIdentityTimestamp = 0;
         let changeIdentityOnMaterialRead = false;
+        let publishIdentityChange: (() => void) | undefined;
         let settingsRaw: Readonly<Record<string, unknown>> | null = null;
         const imported: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
         let currentMode: 'plain' | 'e2ee' = mode;
+        const currentnessFixture = () => ({ mode: currentMode, version: accountSequence, settingsVersion,
+            signingKeyFingerprint: null, contentKeyFingerprint: currentMode === 'plain' ? null
+                : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey),
+            updatedAt: encryptionIdentityTimestamp });
         let retained = ManagedMachineV1Schema.parse({ ...machine, homeId: nativeHomeId, allocation: 'unsubmitted' });
         vi.spyOn(axios, 'get').mockImplementation(async (url) => {
             const path = String(url);
@@ -6570,9 +6645,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 bootstrapProfileReads += 1;
                 return { status: 200, data: { id: 'owner' } };
             }
-            if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode: currentMode, version: accountSequence, settingsVersion,
-                signingKeyFingerprint: null, contentKeyFingerprint: currentMode === 'plain' ? null
-                    : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey), updatedAt: encryptionIdentityTimestamp } };
+            if (path.endsWith('/encryption/currentness')) return { status: 200, data: currentnessFixture() };
             if (path.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: currentMode, updatedAt: 0 } };
             if (path.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsRaw === null ? null : mode === 'plain'
                 ? { t: 'plain', v: settingsRaw } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
@@ -6602,6 +6675,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 if (changeIdentityOnMaterialRead) {
                     encryptionIdentityTimestamp += 1;
                     changeIdentityOnMaterialRead = false;
+                    publishIdentityChange?.();
                 }
                 const credential = created[0];
                 const envelope = credential?.keyEnvelopes?.[0];
@@ -6621,10 +6695,12 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             }
             throw new Error(`Unexpected managed credential GET ${new URL(path).pathname}`);
         });
-        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: { teams: { enabled: true } }, capabilities: {} }), { status: 200 })));
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: { teams: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: nativeHomeId } } }), { status: 200 })));
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = String(url);
             paths.push(path);
+            if (new URL(path).pathname === '/v1/account/private-labels/recipient-census') return { status: 200, data: census };
             if (path.endsWith('/v1/account/saved-secrets/resources/promote')) {
                 const mutation = SharedSavedSecretPromoteInputV1Schema.parse(body);
                 expect(mutation.expectedSettingsVersion).toBe(settingsVersion);
@@ -6687,7 +6763,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             const envelope = credential.keyEnvelopes?.[0];
             if (!envelope) throw new Error('Bootstrap SavedSecret recipient envelope was not retained');
             expect(envelope.recipientAccountId).toBe(retained.custodianAccountId);
-            const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(envelope.encryptedDataKey, 'base64'), recipientSecretKeyOrSeed: machineKey });
+            const dataKey = await openKey(envelope.encryptedDataKey);
             if (!dataKey) throw new Error('Bootstrap SavedSecret envelope could not be opened');
             content = openSavedSecretResourceStoredContentV1({ resourceId: credential.resourceId, mode, storedContent: credential.storedContent, resourceDataKey: dataKey });
             dataKey.fill(0);
@@ -6712,12 +6788,23 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         } });
         await expect(retryWork).rejects.toMatchObject({ reason: 'reference_forbidden' });
         console.info('MANAGED_BOOTSTRAP_PROFILE_READS', JSON.stringify({ mode, requests: bootstrapProfileReads, material: 'absent' }));
-        expect.soft(bootstrapProfileReads).toBe(1);
+        expect.soft(bootstrapProfileReads).toBe(0);
         expect(paths.some(path => path.endsWith('/submit'))).toBe(false);
         expect(nativeCalls).toEqual([]);
         disclosedContent = content;
         catalogReady = true;
         settingsRaw = { inferenceOpenAIKey: 'legacy-bootstrap-adjacent', preferredLanguage: 'fr' };
+        // Settings import is a separate owner operation. Bootstrap reads only
+        // its exact retained Resource, so exercise the import before reopening it.
+        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse(settingsRaw),
+            rawSettings: settingsRaw, settingsVersion, loadedAtMs: Date.now(), scopeKey });
+        const { importLegacySavedSecretsForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+        const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+        const importContext = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption },
+            serverHttpBaseUrl: 'https://home.example', snapshot: getActiveAccountSettingsSnapshot(), isCurrent: async () => true });
+        await importLegacySavedSecretsForOperation({ credentials: { token, encryption }, expectedScopeKey: scopeKey,
+            refreshCatalog: true, operationContext: importContext });
         bootstrapProfileReads = 0;
         let privateLeaseWork: Promise<JsonValue | null> | undefined;
         await operations.observeExecution({ actionId: 'machines.managed.bootstrap.retry', input: retry, actionRequestId: 'private-lease', execute: async context => {
@@ -6729,7 +6816,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         // bootstrap handler then stops before executing any guest command.
         await expect(privateLeaseWork).rejects.toMatchObject({ code: 'plugin_action_execution_failed' });
         console.info('MANAGED_BOOTSTRAP_PROFILE_READS', JSON.stringify({ mode, requests: bootstrapProfileReads, material: 'imported' }));
-        expect(bootstrapProfileReads).toBe(1);
+        expect(bootstrapProfileReads).toBe(0);
         expect(imported).toHaveLength(1);
         expect(settingsVersion).toBe(2);
         expect(settingsRaw).toEqual({ preferredLanguage: 'fr' });
@@ -6744,10 +6831,23 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         // identity. Unlike an unrelated Account sequence advance, it retires
         // the in-flight reader before another native invocation.
         catalogReady = true;
+        const { createAccountEncryptionCurrentnessObservation } = await import('@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation');
+        const { registerConnectedAccountEncryptionCurrentness } = await import('@/api/client/accountEncryptionCurrentnessObservation');
+        const heldCurrentness = createAccountEncryptionCurrentnessObservation({ accountId: 'owner',
+            accountE2eeCustody: () => mode === 'e2ee' ? 'active' : 'absent',
+            readFresh: async () => currentnessFixture(), unavailable: () => new Error('Currentness unavailable') });
+        heldCurrentness.connected({ refresh: false });
+        heldCurrentness.receiveWitness(currentnessFixture());
+        const unregisterCurrentness = registerConnectedAccountEncryptionCurrentness({ accountId: 'owner', token,
+            serverBaseUrl: 'https://home.example' }, heldCurrentness);
+        onTestFinished(() => { unregisterCurrentness(); heldCurrentness.dispose(); });
+        publishIdentityChange = () => { heldCurrentness.receiveWitness(currentnessFixture()); };
         changeIdentityOnMaterialRead = true;
         await expect(keyDriver.execute('machines.managed.bootstrap.retry', retry, { requestId: 'identity-changed',
             context: { operationAcceptance: { operationId: 'identity-changed', accept() {} }, operationOwnerUpdate: { update() {} } },
         })).rejects.toThrow('saved_secret_account_lifetime_changed');
+        unregisterCurrentness();
+        heldCurrentness.dispose();
         expect(nativeCalls).toEqual(['acquire']);
         const wrongToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'different-account', testMode: mode })).toString('base64url')}.signature`;
         retained = ManagedMachineV1Schema.parse({ ...machine, id: 'managed-other', homeId: nativeHomeId, allocation: 'unsubmitted' });

@@ -285,7 +285,12 @@ describe('headless prepared filesystem client', () => {
     const source = { kind: 'file' as const, sourceId: 'captured-source', sizeBytes: payload.length,
       sha256: createHash('sha256').update(payload).digest('hex'), serverId: 'home', machineId: 'source', rootPath, path: 'actual-source' };
     const executeAction = vi.fn(async () => { throw new Error('Copy admission was repeated'); });
-    const openMachineTunnel = vi.fn(async () => ({ localPort: await lifecycle.ensureListening(), observedPath: 'direct' as const, close: async () => {} }));
+    const admission = { homeId: 'home', accountId: scope.accountId, grantId: 'admitted-copy-grant' };
+    const openMachineTunnel = vi.fn(async () => {
+      const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(
+        admission.grantId, new AbortController().signal, admission));
+      return { ...proxy, finiteAdmission: admission };
+    });
     const client = createPreparedFilesystemTransferClient({ executeAction, openMachineTunnel });
     const cancellation = new AbortController();
     const nativeFetch = globalThis.fetch;
@@ -319,7 +324,7 @@ describe('headless prepared filesystem client', () => {
         await expect(readFile(join(rootPath, 'copied'))).rejects.toMatchObject({ code: 'ENOENT' });
       } else {
         expect(transferred).toMatchObject({ success: false, status: 'unknown', errorCode: 'indeterminate' });
-        expect(openMachineTunnel).not.toHaveBeenCalled();
+        expect(fetchBoundary).not.toHaveBeenCalled();
         await expect(readFile(join(rootPath, 'copied'))).rejects.toMatchObject({ code: 'ENOENT' });
       }
     } finally { fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
@@ -414,10 +419,13 @@ describe('headless prepared filesystem client', () => {
         state: 'succeeded', actionId: 'daemon.filesystem.copy' });
     } finally { fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(directory, { recursive: true, force: true }); }
   });
-  it('preserves deferred approval without opening a byte carrier', async () => {
+  it('preserves deferred approval after carrier admission without requesting bytes', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-file-approval-'));
     const approval = { kind: 'approval_request_created' as const, artifactId: 'approval-one', actionId: 'daemon.filesystem.upload' };
-    const openMachineTunnel = vi.fn(async () => { throw new Error('Byte carrier opened before approval'); });
+    const close = vi.fn(async () => {});
+    const openMachineTunnel = vi.fn(async () => ({ localPort: 48123, observedPath: 'direct' as const,
+      finiteAdmission: { homeId: 'home', accountId: 'account-one', grantId: 'approval-grant' }, close }));
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('Bytes requested before approval'); });
     const client = createPreparedFilesystemTransferClient({ openMachineTunnel,
       // The signed Action transport is the network boundary.
       executeAction: async () => ({ ok: true, result: approval }),
@@ -427,8 +435,9 @@ describe('headless prepared filesystem client', () => {
       await writeFile(join(rootPath, sourceName), Buffer.from([0, 255]));
       await expect(client.upload({ targetMachineId: 'machine-one', rootPath, path: ' remote\n.dat ',
         sourcePath: join(rootPath, sourceName), overwrite: false })).resolves.toEqual(approval);
-      expect(openMachineTunnel).not.toHaveBeenCalled();
-    } finally { await rm(rootPath, { recursive: true, force: true }); }
+      expect(fetchBoundary).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+    } finally { fetchBoundary.mockRestore(); await rm(rootPath, { recursive: true, force: true }); }
   });
   it.each([false, true])('moves binary files through finite prepared imports and exports (lost finalize: %s)', async lostFinalizeResponse => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-headless-files-'));

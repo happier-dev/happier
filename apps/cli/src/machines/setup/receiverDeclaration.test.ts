@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getMachineSetupDesiredV1, type MachineSetupPlanInputV1 } from '@happier-dev/protocol';
 import { resolveMachineRecipeStepInputsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { BACKUP_RECEIVER_RECIPE } from '../../../../../packages/plugins/machine-recipes/src/backupReceiver';
@@ -10,6 +10,13 @@ import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
+
+// Native file observations model a Linux /etc directory, including on macOS.
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, lstat: async (...args: Parameters<typeof actual.lstat>) =>
+    actual.lstat(args[0] === '/etc' ? await actual.realpath('/etc') : args[0], args[1]) };
+});
 
 describe('restricted receiver declaration through receiving Plan', () => {
   it('projects the actual public-only declaration and binds exact reviewed effects without claiming native SSH readiness', async () => {

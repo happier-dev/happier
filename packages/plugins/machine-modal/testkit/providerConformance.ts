@@ -12,7 +12,7 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
     // Compile the current private worker; its real roles/native client are bundled unchanged.
     buildSync({ entryPoints: [new URL('../src/machine/sdkWorker.ts', import.meta.url).pathname], outfile: entry, bundle: true, platform: 'node', format: 'esm', external: ['modal'],
         banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
-    writeFileSync(preload, `import { register } from 'node:module'; register(new URL('./loader.mjs', import.meta.url));`);
+    writeFileSync(preload, `import { register } from 'node:module'; Object.assign(process.env, ${JSON.stringify(world.guestEnvironment)}); register(new URL('./loader.mjs', import.meta.url));`);
     const read = () => JSON.parse(readFileSync(state, 'utf8')) as { present: boolean; foreignPresent: boolean; allocations: number };
     return {
         foreignId: 'happier-foreign', launch: { appReference: 'conformance', imageReference: 'ubuntu:24.04', resources: { cpu: 0.125, memoryMb: 512 }, timeoutMs: 300000 },

@@ -6,7 +6,7 @@ import {
   encodeBase64,
   type ActionExecutorContext,
 } from '@happier-dev/protocol';
-import { enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import type { AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -18,6 +18,7 @@ import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { openCliMachinePresetsForRequester } from './presetRequesterOpening';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -40,10 +41,19 @@ describe('openCliMachinePresetsForRequester', () => {
     await app.close();
   });
 
-  function ownSealedPreset(key: Uint8Array) {
+  async function ownSealedPreset(key: Uint8Array) {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const contentRoot = deriveAccountContentRootV2(key);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(key).publicKey;
-    const sealed = sealManagedMachinePresetContentV1({
+    const encryption = { type: 'dataKey' as const, machineKey: key, publicKey, contentRoot };
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId: 'owner', recoverySecret: key,
+      randomBytes: (length) => new Uint8Array(length).fill(61),
+    });
+    const sealed = await sealManagedMachinePresetContentV1({
       presetId: 'own-preset',
+      homeId,
+      actor: { accountId: 'owner', readXWingPublicKey: () => readOwnAccountXWingPublicKey({ encryption }) },
       mode: 'e2ee',
       content: {
         v: 1,
@@ -72,6 +82,8 @@ describe('openCliMachinePresetsForRequester', () => {
               computeContentPublicKeyFingerprint(publicKey),
           },
           envelopeStatus: 'missing',
+          signedXWingRecipient,
+          recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
         }),
       ],
       randomBytes: (length) => new Uint8Array(length).fill(61),
@@ -89,9 +101,10 @@ describe('openCliMachinePresetsForRequester', () => {
     );
     return {
       publicKey,
+      contentRoot,
       preset: ManagedMachinePresetV1Schema.parse({
         id: 'own-preset',
-        homeId: 'srv_preset',
+        homeId,
         revision: 1,
         owner: { kind: 'account', accountId: 'owner' },
         contentEncryptionMode: 'e2ee',
@@ -114,7 +127,7 @@ describe('openCliMachinePresetsForRequester', () => {
 
   it("opens for the key holder's own Session request carried by an external execution authorization", async () => {
     const key = new Uint8Array(32).fill(62);
-    const { publicKey, preset } = ownSealedPreset(key);
+    const { publicKey, contentRoot, preset } = await ownSealedPreset(key);
     const token = tokenFor('owner');
     const opened = await openCliMachinePresetsForRequester({
       presets: [preset],
@@ -122,7 +135,7 @@ describe('openCliMachinePresetsForRequester', () => {
       token,
       credentials: {
         token,
-        encryption: { type: 'dataKey', machineKey: key, publicKey },
+        encryption: { type: 'dataKey', machineKey: key, publicKey, contentRoot },
       },
       serverUrl: 'http://account.test',
     });
@@ -162,6 +175,7 @@ describe('openCliMachinePresetsForRequester', () => {
     const presetId = 'rotated-preset';
     const sealed = await sealManagedMachinePresetContentV1({
       presetId, homeId, mode: 'e2ee', randomBytes,
+      actor: { accountId, readXWingPublicKey: async () => publicKey },
       content: { v: 1, name: 'Current private preset', launch: {
         provider: { pluginId: 'happier.machine.lima', localId: 'lima' },
         schemaVersion: 1, name: 'gpu', choices: {},
@@ -186,7 +200,7 @@ describe('openCliMachinePresetsForRequester', () => {
 
   it('keeps the preset sealed when the external execution runs for another person', async () => {
     const key = new Uint8Array(32).fill(63);
-    const { publicKey, preset } = ownSealedPreset(key);
+    const { publicKey, contentRoot, preset } = await ownSealedPreset(key);
     const token = tokenFor('owner');
     const opened = await openCliMachinePresetsForRequester({
       presets: [preset],
@@ -194,7 +208,7 @@ describe('openCliMachinePresetsForRequester', () => {
       token,
       credentials: {
         token,
-        encryption: { type: 'dataKey', machineKey: key, publicKey },
+        encryption: { type: 'dataKey', machineKey: key, publicKey, contentRoot },
       },
       serverUrl: 'http://account.test',
     });
@@ -209,7 +223,7 @@ describe('openCliMachinePresetsForRequester', () => {
 
   it('opens a Team preset for its recipient and reports the pending Team key for an undelivered envelope', async () => {
     const key = new Uint8Array(32).fill(64);
-    const { publicKey, preset } = ownSealedPreset(key);
+    const { publicKey, contentRoot, preset } = await ownSealedPreset(key);
     const teamPreset = { ...preset, owner: { kind: 'team' as const, teamId: 'team-a' } };
     const token = tokenFor('owner');
     const request = {
@@ -217,7 +231,7 @@ describe('openCliMachinePresetsForRequester', () => {
       token,
       credentials: {
         token,
-        encryption: { type: 'dataKey' as const, machineKey: key, publicKey },
+        encryption: { type: 'dataKey' as const, machineKey: key, publicKey, contentRoot },
       },
       serverUrl: 'http://account.test',
     };
@@ -237,10 +251,19 @@ describe('W42-F read-only preset opening currentness cost contract', () => {
     const localApp = fastify();
     const restoreLocal = installAxiosFastifyAdapter({ app: localApp, origin: 'http://preset-open-w42f.test' });
     const key = new Uint8Array(32).fill(71);
+    const homeId = 'srv_12345678901234567890123456789012';
+    const contentRoot = deriveAccountContentRootV2(key);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(key).publicKey;
     const token = tokenFor('owner-w42f');
-    const sealed = sealManagedMachinePresetContentV1({
+    const encryption = { type: 'dataKey' as const, machineKey: key, publicKey, contentRoot };
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId: 'owner-w42f', recoverySecret: key,
+      randomBytes: (length) => new Uint8Array(length).fill(65),
+    });
+    const sealed = await sealManagedMachinePresetContentV1({
       presetId: 'own-preset',
+      homeId,
+      actor: { accountId: 'owner-w42f', readXWingPublicKey: () => readOwnAccountXWingPublicKey({ encryption }) },
       mode: 'e2ee',
       content: {
         v: 1,
@@ -261,13 +284,15 @@ describe('W42-F read-only preset opening currentness cost contract', () => {
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
           },
           envelopeStatus: 'missing',
+          signedXWingRecipient,
+          recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
         }),
       ],
       randomBytes: (len) => new Uint8Array(len).fill(65),
     });
     const preset = ManagedMachinePresetV1Schema.parse({
       id: 'own-preset',
-      homeId: 'srv_preset',
+      homeId,
       revision: 1,
       owner: { kind: 'account', accountId: 'owner-w42f' },
       contentEncryptionMode: 'e2ee',
@@ -305,7 +330,7 @@ describe('W42-F read-only preset opening currentness cost contract', () => {
         surface: 'mcp',
         externalActionExecutionAuthorization: { v: 1, token },
       } as unknown as ActionExecutorContext;
-      const credentials = { token, encryption: { type: 'dataKey' as const, machineKey: key, publicKey } };
+      const credentials = { token, encryption };
 
       const opened1 = await openCliMachinePresetsForRequester({
         presets: [preset],

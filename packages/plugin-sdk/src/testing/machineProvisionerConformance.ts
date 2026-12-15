@@ -1,6 +1,6 @@
 /** @moduleRealm daemon */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PluginExecSpawnRequest, PluginProcessResult } from '../services/io.js';
@@ -8,6 +8,7 @@ import type { HttpRequest, HttpResponse } from '../http.js';
 import type { PluginTestServicesFixture } from './types.js';
 import type { PluginContributionRef } from '../identity.js';
 import { createMachineProvisionerFetch } from '../machine-provisioners/http.js';
+import { createLinuxGuestEnvironment } from './linuxGuestEnvironment.js';
 
 export const PRIVATE_BINDING = 'conformance-private-credential-binding';
 export const PUBLIC_KEY = 'ssh-ed25519 AQIDBA==';
@@ -34,12 +35,14 @@ export type ProviderConformanceWorld = Readonly<{
     /** The provider-visible name the core derives from the managed id. */
     name: string; managedId: string; publicKey: string; privateBinding: string; nativeExpiry: number;
     state: ProviderConformanceVendorState;
+    /** The fake Linux guest's HOME and command search path, including its host tool adapters. */
+    guestEnvironment: Readonly<{ HOME: string; PATH: string }>;
     /** The fixture's declared foreign resource, owned by another Happier Machine. */
     readonly foreignId: string;
     /** Settle a vendor delete: the foreign resource or the expected owned one, never anything else. */
     remove(target: string | undefined, expected: string, effect: () => void): void;
     /** Run argv as a local guest process (the fake guest OS). */
-    guest(argv: readonly string[], stdin?: Uint8Array): PluginProcessResult;
+    guest(argv: readonly string[], stdin?: Uint8Array, environment?: Readonly<Record<string, string>>): PluginProcessResult;
     result(value?: unknown, exitCode?: number): PluginProcessResult;
     body(request: HttpRequest): Record<string, unknown>;
     object(value: unknown): Record<string, unknown>;
@@ -94,7 +97,10 @@ export function createMachineProvisionerConformanceFixture(input: Readonly<{
     fixture: ProviderConformanceFixture;
 }>) {
     const { pluginId, contribution, fixture: createVendor } = input;
-    const directory = mkdtempSync(join(tmpdir(), 'happier-provider-conformance-'));
+    // macOS's per-user tmpdir exceeds Lima's Unix-socket path allowance. Resolve
+    // /tmp as well so native path identity checks see the same physical path.
+    const directory = realpathSync(mkdtempSync(process.platform === 'darwin' ? '/tmp/' : join(tmpdir(), 'hp-conformance-')));
+    const guestEnvironment = createLinuxGuestEnvironment(directory);
     const calls: HttpRequest[] = [];
     const processes: PluginExecSpawnRequest[] = [];
     const logs: unknown[] = [];
@@ -114,17 +120,17 @@ export function createMachineProvisionerConformanceFixture(input: Readonly<{
     let vendor: ProviderConformanceVendor | undefined;
     const world: ProviderConformanceWorld = {
         pluginId, contribution, directory, name: `happier-${MANAGED_ID}`, managedId: MANAGED_ID, publicKey: PUBLIC_KEY,
-        privateBinding: PRIVATE_BINDING, nativeExpiry: NATIVE_EXPIRY, state,
+        privateBinding: PRIVATE_BINDING, nativeExpiry: NATIVE_EXPIRY, state, guestEnvironment,
         get foreignId() { return vendor?.foreignId ?? 'happier-foreign'; },
         remove(target, expected, effect) {
             if (target === world.foreignId) { state.foreignPresent = false; return; }
             if (target !== expected) throw new Error(`Unexpected ${pluginId}/${contribution} deletion target: ${target}`);
             effect();
         },
-        guest(argv, stdin) {
+        guest(argv, stdin, environment) {
             // The core already probes the guest platform; fixtures answer with this directory as $HOME.
             if (argv.some(arg => arg === 'uname -s; uname -m; printf "%s\\n" "$HOME"')) return result(`Linux\nx86_64\n${directory}\n`);
-            const completed = spawnSync(argv[0]!, argv.slice(1), { input: stdin, env: { ...process.env, HOME: directory } });
+            const completed = spawnSync(argv[0]!, argv.slice(1), { input: stdin, env: { ...process.env, ...guestEnvironment, ...environment } });
             if (completed.error) throw completed.error;
             return { ...result('', completed.status ?? 1), stdout: completed.stdout, stderr: completed.stderr };
         },

@@ -2,7 +2,6 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatSavedSecretCatalogReferenceV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineConnectorSecretGrantInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -58,7 +57,7 @@ describe('connector credential cleanup', () => {
     expect(grantOperations).toEqual(['set', 'remove']);
     const cleanupWarnings = warn.mock.calls.filter(([message]) => message === '[Machine credential] Home grant cleanup failed');
     expect(cleanupWarnings).toEqual([['[Machine credential] Home grant cleanup failed',
-      projectActionFailureCauseV1(Object.assign(new Error(), { code: 'home_unreachable' }), 'machines.credential_cleanup')]]);
+      { phase: 'deployment.secrets.admission.request', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null }]]);
     expect(JSON.stringify(cleanupWarnings)).not.toContain(secret);
     expect(cleanupWarnings[0]?.[1]).not.toHaveProperty('stack');
   });
