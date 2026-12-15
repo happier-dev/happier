@@ -4,6 +4,7 @@ import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { createDeepSecExecutionRunFactory } from './agent/reviews/execution.js';
+import { DEEPSEC_RUNNER_AGENTS } from './agent/reviews/modelAccess.js';
 import { createDeepSecReviewExecutionProfile } from './agent/reviews/profile.js';
 import { DEEPSEC_SYSTEM_TOOL_ID } from './agent/reviews/systemTool.js';
 import { DEEPSEC_PROVIDER_ENV_KEYS } from './agent/providerBinding.js';
@@ -47,10 +48,7 @@ export const DEEPSEC_PLUGIN = definePlugin({
     deepsec: {
       declaration: {
         title: 'DeepSec',
-        runnerAgents: [
-          { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, providerProtocols: ['openai-responses'] },
-          { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, providerProtocols: ['anthropic'] },
-        ],
+        runnerAgents: DEEPSEC_RUNNER_AGENTS,
         runnerSelection: 'single',
         runtime: { kind: 'custom' },
         cli: {

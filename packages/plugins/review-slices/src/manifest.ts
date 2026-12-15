@@ -2,7 +2,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AGENT_DEFINITION } from './agent/definition.js';
-import { createClawpatchExecutionRunFactory } from './agent/reviews/execution.js';
+import { CLAWPATCH_RUNNER_AGENTS, createClawpatchExecutionRunFactory } from './agent/reviews/execution.js';
 import { reviewPresentationResource } from './ui/reviewPresentation.js';
 
 const createRuntime: AgentRuntimeFactory = () => Object.freeze({ executionRuns: createClawpatchExecutionRunFactory() });
@@ -18,10 +18,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
       scope: { executables: [{ kind: 'managedDependency', id: 'review-executable' }] } },
   ], optional: [] },
   agents: { clawpatch: { declaration: { title: 'clawpatch', primary: 'executionRuns', runtime: { kind: 'custom' },
-    runnerAgents: [
-      { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, providerProtocols: ['openai-responses'] },
-      { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, providerProtocols: ['anthropic'] },
-    ],
+    runnerAgents: CLAWPATCH_RUNNER_AGENTS,
     runnerSelection: 'single',
     sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
     catalog: { vendorResume: { support: 'unsupported' } },

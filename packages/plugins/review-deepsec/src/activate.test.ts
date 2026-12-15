@@ -351,8 +351,12 @@ describe('activate', () => {
   ])('preserves selected $runner $purpose instead of an ambient Machine login', async ({ runner, purpose, values, baseUrl }) => {
     const fixture = createRuntimeContext({ checkReadiness: async request => ({ launchable: request.candidates.map(agentId => ({ agentId })) }) });
     const { runtime } = await createNativeDeepSecRuntime();
+    const declaration = PLUGIN_MANIFEST.contributes.agents[0];
+    const selectedRunner = declaration?.runnerAgents?.find(candidate =>
+      candidate.providerProtocols.some(protocol => protocol === (runner === 'claude' ? 'anthropic' : 'openai-responses')));
+    if (!selectedRunner) throw new Error('Review manifest does not declare the selected runner');
     const opened = await runtime.executionRuns?.open({ ...createOpenRequest(),
-      runnerAgentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${runner}`, localId: runner } },
+      runnerAgentTarget: selectedRunner.agentTarget,
       runnerConnectedAccountPurposes: [purpose],
       runnerConnectedAccountMaterialization: runner === 'claude' ? { v: 1, kind: 'spawnEnv' } : {
         v: 1, kind: 'engineConfig', engineConfig: { modelProvider: 'selected', config: {

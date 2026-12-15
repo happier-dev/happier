@@ -1,9 +1,22 @@
 import type { AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
+import { buildAgentTargetKeyV2, type PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
 import { DEEPSEC_AGENT_CLIS } from './profile.js';
 import { buildDeepSecLaunchEnvironment, omitDeepSecProviderEnvironment, readDeepSecLaunchEnvironment,
   readDeepSecProviderLaunch, readDeepSecConnectedAccountLaunch, type DeepSecProviderRoute } from '../providerBinding.js';
+
+const DEEPSEC_RUNNERS = [
+  { declaration: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    providerProtocols: ['openai-responses'] }, nativeName: 'codex' },
+  { declaration: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    providerProtocols: ['anthropic'] }, nativeName: 'claude' },
+] satisfies readonly {
+  declaration: NonNullable<PluginCustomAgentDeclaration['runnerAgents']>[number];
+  nativeName: 'codex' | 'claude';
+}[];
+
+export const DEEPSEC_RUNNER_AGENTS = DEEPSEC_RUNNERS.map(runner => runner.declaration);
+const runnerNames = new Map(DEEPSEC_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
 type DeepSecAgentCli = typeof DEEPSEC_AGENT_CLIS[number];
 export class DeepSecProviderHarnessMismatchError extends Error {}
@@ -23,10 +36,7 @@ export function prepareDeepSecModelAccess(
 ): DeepSecModelAccess {
   if (request.runnerAgentTarget) {
     const runnerKey = buildAgentTargetKeyV2(request.runnerAgentTarget);
-    const runner = new Map([
-      [buildAgentTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }), 'codex' as const],
-      [buildAgentTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }), 'claude' as const],
-    ]).get(runnerKey);
+    const runner = runnerNames.get(runnerKey);
     if (!runner) throw new PluginError({ code: 'deepsec_runner_unsupported', message: 'The selected runner is not supported by DeepSec.' });
     agentCli = runner;
   }

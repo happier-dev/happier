@@ -2,7 +2,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AGENT_DEFINITION } from './agent/definition.js';
-import { createRoborevExecutionRunFactory } from './agent/reviews/execution.js';
+import { ROBOREV_RUNNER_AGENTS, createRoborevExecutionRunFactory } from './agent/reviews/execution.js';
 import { createRoborevReviewExecutionProfile } from './agent/reviews/profile.js';
 
 const createRoborevRuntime: AgentRuntimeFactory = () => Object.freeze({ executionRuns: createRoborevExecutionRunFactory() });
@@ -18,10 +18,7 @@ export const ROBOREV_PLUGIN = definePlugin({
   { id: 'roborev-process', capability: 'process', reason: 'Run and stop the native reviewer for one admitted review.',
     scope: { executables: [{ kind: 'managedDependency', id: 'review-executable' }], envKeys: ['ROBOREV_DATA_DIR', 'ROBOREV_TELEMETRY_ENABLED', 'ROBOREV_CLAUDE_PROXY_TOKEN', 'NO_COLOR'] } }], optional: [] },
   agents: { roborev: { declaration: { title: 'roborev', runtime: { kind: 'custom' }, primary: 'executionRuns',
-    runnerAgents: [
-      { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, providerProtocols: ['openai-responses'] },
-      { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, providerProtocols: ['anthropic'], connectedAccountPurposes: ['model_upstream'] },
-    ],
+    runnerAgents: ROBOREV_RUNNER_AGENTS,
     runnerSelection: 'perMember',
     connectedAccounts: [], sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
     capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {

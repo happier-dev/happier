@@ -131,8 +131,11 @@ describe('activated roborev reviewer', () => {
     expect(result.run.mock.calls[0]?.[0].env).toMatchObject({ SELECTED_KEY: 'selected-key', OPENAI_API_KEY: '' });
   });
   it('uses the admitted Claude runner instead of a stale engine agent and preserves its host login', async () => {
+    const selectedRunner = PLUGIN_MANIFEST.contributes.agents[0]?.runnerAgents?.find(candidate =>
+      candidate.providerProtocols.some(protocol => protocol === 'anthropic'));
+    if (!selectedRunner) throw new Error('Review manifest does not declare the Claude runner');
     const result = await runFixture({ panel: 'none', nativeAgent: 'codex', model: 'selected-claude',
-      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      runnerAgentTarget: selectedRunner.agentTarget,
       launchEnvironment: { values: { CLAUDE_CODE_OAUTH_TOKEN: 'selected-subscription' }, unset: [] },
       runnerConnectedAccountPurposes: ['model_upstream'], runnerConnectedAccountMaterialization: { v: 1, kind: 'spawnEnv' },
     });

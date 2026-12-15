@@ -5,8 +5,21 @@ import { normalizeRoborevReview, RoborevReviewError, type RoborevReviewResult } 
 import { runRoborevReview } from './run.js';
 import type { RoborevReviewOptions } from './profile.js';
 import { roborevRunnerAccess } from './access.js';
-import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
+import { buildAgentTargetKeyV2, type PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
 import { readProviderReasoningEffortSelection } from '@happier-dev/plugin-sdk/providers';
+
+const ROBOREV_RUNNERS = [
+  { declaration: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    providerProtocols: ['openai-responses'] }, nativeName: 'codex' },
+  { declaration: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    providerProtocols: ['anthropic'], connectedAccountPurposes: ['model_upstream'] }, nativeName: 'claude-code' },
+] satisfies readonly {
+  declaration: NonNullable<PluginCustomAgentDeclaration['runnerAgents']>[number];
+  nativeName: 'codex' | 'claude-code';
+}[];
+
+export const ROBOREV_RUNNER_AGENTS = ROBOREV_RUNNERS.map(runner => runner.declaration);
+const runnerNames = new Map(ROBOREV_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
 function reviewFindings(result: RoborevReviewResult): ReviewFindingsV2['findings'] {
   return result.findings.map((finding, index) => {
@@ -75,10 +88,7 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           else if (input.changeType === 'committed' && scope?.baseRef.ref) scopeArgs = ['--sha', `${scope.baseRef.ref}..HEAD`];
           else return { status: 'failed', diagnostic: { code: 'roborev_scope_unsupported', severity: 'error', message: 'Select uncommitted changes or an admitted committed comparison.' } };
           const runnerKey = request.runnerAgentTarget ? buildAgentTargetKeyV2(request.runnerAgentTarget) : null;
-          const agent = runnerKey === null ? options?.agent : new Map([
-            [buildAgentTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }), 'codex'],
-            [buildAgentTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }), 'claude-code'],
-          ]).get(runnerKey);
+          const agent = runnerKey === null ? options?.agent : runnerNames.get(runnerKey);
           if (runnerKey !== null && !agent) return { status: 'failed', diagnostic: {
             code: 'roborev_runner_unsupported', severity: 'error', message: 'The selected runner is not supported by roborev.',
           } };

@@ -2,9 +2,22 @@ import { computeCanonicalDomainSeparatedDigest, type JsonValue } from '@happier-
 import { createFiniteExecutionRunHostRuntime, type AgentExecutionRunRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ReviewFindingsV2, ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { readReviewEngineOptionsV1 } from '@happier-dev/plugin-sdk/reviews';
-import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
+import { buildAgentTargetKeyV2, type PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
 import { readProviderReasoningEffortSelection } from '@happier-dev/plugin-sdk/providers';
 import { runClawpatchReview, type RunClawpatchReviewInput } from './run.js';
+
+const CLAWPATCH_RUNNERS = [
+  { declaration: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    providerProtocols: ['openai-responses'] }, nativeName: 'codex' },
+  { declaration: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    providerProtocols: ['anthropic'] }, nativeName: 'claude' },
+] satisfies readonly {
+  declaration: NonNullable<PluginCustomAgentDeclaration['runnerAgents']>[number];
+  nativeName: 'codex' | 'claude';
+}[];
+
+export const CLAWPATCH_RUNNER_AGENTS = CLAWPATCH_RUNNERS.map(runner => runner.declaration);
+const runnerNames = new Map(CLAWPATCH_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
 export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds'>;
 
@@ -41,10 +54,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
           // Options have already crossed the host profile-schema boundary.
           const options = (readReviewEngineOptionsV1(review, context.agent.id) ?? {}) as ClawpatchReviewOptions;
           const runnerKey = request.runnerAgentTarget ? buildAgentTargetKeyV2(request.runnerAgentTarget) : null;
-          const provider = runnerKey === null ? options.provider : new Map([
-            [buildAgentTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }), 'codex'],
-            [buildAgentTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }), 'claude'],
-          ]).get(runnerKey);
+          const provider = runnerKey === null ? options.provider : runnerNames.get(runnerKey);
           if (runnerKey !== null && !provider) return { status: 'failed', diagnostic: {
             code: 'clawpatch_runner_unsupported', severity: 'error', message: 'The selected runner is not supported by clawpatch.',
           } };

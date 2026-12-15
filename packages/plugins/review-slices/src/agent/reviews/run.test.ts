@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runClawpatchReview } from './run.js';
@@ -126,9 +126,19 @@ describe('native clawpatch review', () => {
         ANTHROPIC_BASE_URL: route === 'claude-kimi-account' ? 'https://api.kimi.com/coding' : route === 'claude-provider' ? 'https://example.com' : '', OPENAI_API_KEY: 'must-be-unset' };
       const context = { agent: { id: 'clawpatch' }, signal: f.controller.signal,
         services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1;
-      const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: route, cwd: f.directory,
+      const declaration = PLUGIN_MANIFEST.contributes.agents[0];
+      const selectedRunner = declaration?.runnerAgents?.find(candidate =>
+        candidate.providerProtocols.some(protocol => protocol === (provider === 'claude' ? 'anthropic' : 'openai-responses')));
+      if (!selectedRunner) throw new Error('Review manifest does not declare the selected runner');
+      const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+      onTestFinished(() => activation.dispose());
+      const factory = activation.registration('agents', 'clawpatch')?.factory;
+      if (!factory) throw new Error('Review manifest did not register the Clawpatch Agent');
+      const agent = await factory({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+        agent: { id: 'clawpatch' }, signal: f.controller.signal });
+      const runtime = await agent.executionRuns?.open({ kind: 'create', runId: route, cwd: f.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
-        runnerAgentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${provider}`, localId: provider } },
+        runnerAgentTarget: selectedRunner.agentTarget,
         // Team-bound launches carry the selected model in the materialized binding,
         // without the legacy Provider-connection selection field.
         ...(!binding ? { modelSelection: { modelId: 'selected-model' } } : {}),
@@ -139,6 +149,7 @@ describe('native clawpatch review', () => {
         input: { text: 'Review', structuredInput: { scope: 'repository', engines: { clawpatch: { provider: provider === 'claude' ? 'codex' : 'claude', model: 'stale-model' } },
           scmReviewScope: { scope: 'repository', status: 'supported', worktreeRoot: f.directory } } },
       }, context);
+      if (!runtime) throw new Error('Expected the registered Clawpatch Review runtime');
       try {
         const terminal = await new Promise<AgentExecutionRunEvent>(resolve => { runtime.watch(event => {
           if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve(event);
