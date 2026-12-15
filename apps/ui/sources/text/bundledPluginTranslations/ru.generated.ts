@@ -4266,6 +4266,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.remove": "Удалить",
   "plugins.social.edit.reviewWithAgent": "Проверить с агентом",
   "plugins.social.edit.save": "Сохранить изменения",
+  "plugins.social.edit.sharedSchedule": "Изменяет запланированное время публикации для {accounts}.",
   "plugins.social.edit.text": "Текст части {part}",
   "plugins.social.edit.time": "Расписание",
   "plugins.social.edit.undoAgentEdit": "Отменить правку агента",

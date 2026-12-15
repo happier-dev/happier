@@ -1,3 +1,4 @@
+import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
@@ -6019,7 +6020,11 @@ export async function verifyExternalActionDomainExecutionRequest(
         // owns current submission and settlement; preset access is not re-run.
     } else if (verified.binding.actionId === 'workflow.trigger.run_now') {
         const match = /^\/v3\/automations\/([^/]+)\/run-now$/u.exec(proof.path);
-        if (proof.method.toUpperCase() !== 'POST' || proof.body !== undefined || !match
+        const selected = AutomationRunNowSocialTargetSchema.safeParse(proof.body);
+        const approved = verified.binding.scheduledSocialPostId;
+        const matchesSelection = approved === undefined ? proof.body === undefined
+            : selected.success && selected.data.scheduledSocialPostId === approved;
+        if (proof.method.toUpperCase() !== 'POST' || !matchesSelection || !match
             || verified.effectActionId !== verified.binding.actionId
             || proof.idempotencyKey !== verified.binding.idempotencyKey) return refuse('automation_run_now_request');
         let automationId: string;

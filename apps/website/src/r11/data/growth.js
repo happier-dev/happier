@@ -867,7 +867,7 @@ export default {
         title: 'Schedule posts across your connected accounts',
         text: 'Connect Bluesky with an app password, or X and LinkedIn with your own developer app. Review, edit or cancel queued posts and triage replies under the same approvals. Posts go out from your chosen machine or, if you opt in for a Cloud-placed site, from Home while every machine is offline, once you allow it to read the approved post and media and use a consented publishing credential.',
         points: [
-          'Approving a scheduled post approves that text, account and time once',
+          'Review each account’s copy together and approve one scheduled time for the group',
           'Machine schedules show a missed post when their machine sleeps; Cloud schedules run on Home',
           'Open Side Chat on any scheduled post to revise its copy in place; the updated post still waits for your confirmation before it goes out.',
         ],

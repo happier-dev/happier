@@ -1038,6 +1038,39 @@ describe('Growth → Social → New post', () => {
     expect(await page.findByRole('button', { name: 'Edit post…' })).toBeDefined();
   });
 
+  it('names the two queued accounts that will move when their shared scheduled time changes', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const initial = queuedFrom(lumenProject)().items[0]!;
+    const scheduledList = vi.fn(() => ({
+      items: [
+        { ...initial, account: accountFor('x') },
+        { ...initial, id: 'queued-bsky', account: accountFor('bluesky'), parts: [{ text: 'Queued for Bluesky' }] },
+        { ...initial, id: 'cancelled-mastodon', account: accountFor('mastodon'), outcome: { status: 'cancelled' } },
+        { ...initial, id: 'separate-linkedin', account: accountFor('linkedin'),
+          automation: { ...initial.automation, automationId: 'unrelated' } },
+      ],
+      nextCursor: null,
+    }));
+    const accounts = [['x', 'Alice X'], ['bluesky', 'Betty Bluesky'], ['mastodon', 'Carol Mastodon'],
+      ['linkedin', 'Daniel LinkedIn']] as const;
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'scheduled-list') return scheduledList();
+        if (id === 'connectedServices.accounts.list') return { accounts: accounts.map(([network, displayName]) => ({
+          account: { ref: accountFor(network), displayName, status: 'connected' },
+        })) };
+        return null;
+      },
+    });
+    await page.press(await buttonNamed(page, 'Queued post'));
+    await page.press(await page.findByRole('button', { name: 'Reschedule…' }));
+    expect(byTestId('social.edit.sharedSchedule')?.textContent).toContain('Alice X');
+    expect(byTestId('social.edit.sharedSchedule')?.textContent).toContain('Betty Bluesky');
+    expect(byTestId('social.edit.sharedSchedule')?.textContent).not.toMatch(/Carol Mastodon|Daniel LinkedIn/);
+    expect(scheduledList).toHaveBeenCalledTimes(1);
+  });
+
   /**
    * The real `media/prepare` Action from the plugin manifest, invoked as an app page invokes it: there is no plugin
    * workspace root (the CLI filesystem service refuses `plugin_fs_root_unavailable`), and the host's Artifact Actions

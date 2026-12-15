@@ -15,6 +15,7 @@
   "plugins.social.recovery.url": "URL de la publicació per a la part {part}",
   "plugins.social.recovery.published": "Marca com a publicada",
   "plugins.social.recovery.failed": "Marca com a fallida",
+  "plugins.social.edit.sharedSchedule": "Canvia l’hora programada per a {accounts}.",
   "plugins.social.edit.time": "Programació",
   "plugins.social.edit.parts": "Edita la publicació",
   "plugins.social.edit.date": "Data",

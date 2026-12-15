@@ -4266,6 +4266,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.remove": "移除",
   "plugins.social.edit.reviewWithAgent": "让代理审核",
   "plugins.social.edit.save": "保存更改",
+  "plugins.social.edit.sharedSchedule": "更改 {accounts} 的计划发布时间。",
   "plugins.social.edit.text": "第 {part} 部分的文本",
   "plugins.social.edit.time": "定时",
   "plugins.social.edit.undoAgentEdit": "撤销代理的编辑",

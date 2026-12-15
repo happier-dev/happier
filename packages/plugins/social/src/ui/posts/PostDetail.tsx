@@ -59,6 +59,7 @@ export type SocialPostIntents = Readonly<{
   openLink: (url: string) => void;
   replyWithAgent: (reply: SocialReply, post: SocialPublishedPost) => void;
   renderPublishedReplies?: (post: SocialPublishedPost) => ReactNode;
+  rescheduleAccounts?: (post: SocialQueuedPost) => readonly string[];
   saveScheduled?: (post: SocialQueuedPost, patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
   reconcile?: (post: SocialQueuedPost, resolution: { status: 'failed' } | { status: 'published'; posts: readonly SocialPublishedPostRef[] }) => Promise<boolean>;
   openSettings: () => void;
@@ -120,8 +121,9 @@ function relinked(media: SocialMediaFacts, path: string): SocialMediaFacts {
   return { ...rest, path };
 }
 
-function ScheduledEditForm({ post, mode, onSave }: {
+function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave }: {
   post: SocialQueuedPost; mode: 'parts' | 'time';
+  rescheduleAccounts?: readonly string[];
   onSave: (patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
 }) {
   const t = usePluginTranslation();
@@ -131,6 +133,9 @@ function ScheduledEditForm({ post, mode, onSave }: {
   const date = mode === 'time' ? resolveHappierFutureLocalDateTime(when, Date.now()) : null;
   const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
   return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
+    {mode === 'time' && rescheduleAccounts && rescheduleAccounts.length > 1
+      ? <Text tone="secondary" testID="social.edit.sharedSchedule" value={t('plugins.social.edit.sharedSchedule',
+        'Changes the scheduled time for {accounts}.', { accounts: rescheduleAccounts.join(', ') })} /> : null}
     {mode === 'time' ? <LocalDateTimeField value={when} onChange={setWhen} nowMs={Date.now()} testIDPrefix="social.edit.scheduledAt"
       labels={{ date: t('plugins.social.edit.date', 'Date'), time: t('plugins.social.edit.clockTime', 'Time'),
         pastInstant: t('plugins.social.edit.future', 'Choose a future time.') }} /> :
@@ -342,6 +347,7 @@ export function QueuedPostDetail(
           return saved;
         }} /> : null}
       {(editor === 'parts' || editor === 'time') && editable && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
+        {...(editor === 'time' && intents.rescheduleAccounts ? { rescheduleAccounts: intents.rescheduleAccounts(post) } : {})}
         onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved) setEditor(null); return saved; }} /> : null}
       {props.agentEdit}
       {unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (

@@ -15,6 +15,7 @@
   "plugins.social.recovery.url": "Post URL for part {part}",
   "plugins.social.recovery.published": "Mark as published",
   "plugins.social.recovery.failed": "Mark as failed",
+  "plugins.social.edit.sharedSchedule": "Changes the scheduled time for {accounts}.",
   "plugins.social.edit.time": "Schedule",
   "plugins.social.edit.parts": "Edit post",
   "plugins.social.edit.date": "Date",

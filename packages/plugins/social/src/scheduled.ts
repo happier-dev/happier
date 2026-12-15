@@ -4,7 +4,7 @@ import { isPluginActionApprovalRequestCreated, SOCIAL_SCHEDULED_POST_ACTION_V1, 
 import { input } from '@happier-dev/plugin-sdk/automations';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { hashContent } from './postHash.js';
@@ -15,7 +15,7 @@ import {
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
 import { provider, publish as publishImmediate, publishCompose, selectedAccount } from './posting.js';
-import { publishComposeInput } from './composePublication.js';
+import { composeTarget, exactComposeAccount, publishComposeInput } from './composePublication.js';
 import { hashParts, localParts, requireMediaDigest, snapshotParts } from './media.js';
 import { publishThread, resumeRetainedPublication, validateParts, type PublishOutcome } from './providers.js';
 import { asObject, refusal, type Adapter, type Part, type Post } from './providers/contract.js';
@@ -23,12 +23,25 @@ import type { StoredPart } from './postRecords.js';
 import { nativeProvider } from './providerRegistry.js';
 type ScheduledMediaHandoff = Parameters<NonNullable<NonNullable<NonNullable<ActionExecutionOptions['artifactBinaryTransfer']>['scheduledMediaHandoff']>['prepared']>>[0];
 
-export const scheduleInput = defineProtocolObject({
-    ...providerOperand, parts, ...draftOverrideFields, scheduledAt: timestamp, ...campaignFields, contentHash: sha256.optional(),
+const scheduleFields = {
+    scheduledAt: timestamp, ...campaignFields,
     project: scheduledProject, siteId: text.optional(), cloudDisclosureAccepted: defineProtocolLiteral(true).optional(),
+};
+const singleScheduleInput = defineProtocolObject({
+    ...scheduleFields, ...providerOperand, parts, ...draftOverrideFields, contentHash: sha256.optional(),
     cloudCredential: cloudCredential.optional(),
 }, closed);
-export const fireInput = defineProtocolObject({ scheduledPostId: text, ...providerOperand }, closed);
+const composeScheduleInput = defineProtocolObject({
+    ...scheduleFields, teamId: text.optional(),
+    targets: defineProtocolArray(composeTarget({ parts, contentHash: sha256.optional(), cloudCredential: cloudCredential.optional() }), { minItems: 1 }),
+}, closed);
+export const scheduleInput = defineProtocolUnion([singleScheduleInput, composeScheduleInput]);
+
+const singleFireInput = defineProtocolObject({ scheduledPostId: text, ...providerOperand }, closed);
+const scheduledTargetsSchema = defineProtocolArray(composeTarget({ scheduledPostId: text }), { minItems: 1 });
+type ScheduledTargets = ReturnType<typeof scheduledTargetsSchema.parse>;
+const composeFireInput = defineProtocolObject({ targets: scheduledTargetsSchema }, closed);
+export const fireInput = defineProtocolUnion([singleFireInput, composeFireInput]);
 export const updateInput = defineProtocolObject({
     scheduledPostId: text, ...providerOperand, parts: parts.optional(), ...draftOverrideFields,
     expectedRevision: timestamp.optional(),
@@ -63,6 +76,16 @@ export function scheduledWorkflow(accountInput: 'account' | 'contributedAccount'
     };
 }
 export const publishScheduled = { title: 'Publish scheduled social post', definition: scheduledWorkflow('account') };
+function scheduledComposeWorkflow(): PluginWorkflowContributionV1['definition'] {
+    return {
+        version: 1, defaults: {},
+        inputs: [{ name: 'targets', valueType: 'json', required: true }],
+        blocks: [{
+            kind: 'action', id: 'publish', name: 'Publish scheduled social posts',
+            actionId: socialActionId(SOCIAL_ACTIONS.scheduledPublish), input: { targets: input('targets') },
+        }],
+    };
+}
 
 export async function savedPost(id: string, context: PluginInvocationContext) {
     const row = await collection(context).get(id, { signal: context.signal });
@@ -74,6 +97,14 @@ export async function savedPost(id: string, context: PluginInvocationContext) {
 
 type SavedPostValue = ReturnType<typeof scheduledPosts.schema.parse>;
 type SavedPost = { rowId: string; revision: number; value: SavedPostValue };
+type SingleScheduleInput = ReturnType<typeof singleScheduleInput.parse>;
+type ComposeScheduleInput = ReturnType<typeof composeScheduleInput.parse>;
+type ScheduleResult = { scheduledPostId: string; automationId: string };
+type ScheduleTargetOutcome = { status: 'scheduled' } & ScheduleResult;
+type TargetFailure =
+    | { status: 'failed'; cause: { code: string; details?: JsonValue } }
+    | { status: 'outcome_unknown' };
+type ComposeScheduleResult = { targets: { account: QualifiedConnectedAccountRef; outcome: ScheduleTargetOutcome }[] };
 
 async function cloudPost(id: string, context: PluginInvocationContext): Promise<SavedPost | null> {
     const openedRows: { value: JsonValue; revision: number }[] = [];
@@ -131,15 +162,20 @@ function withSecondaryFailure(error: unknown, code: string, details: { code: str
     }, { cause: error });
 }
 
-export async function schedule(request: ReturnType<typeof scheduleInput.parse>, context: PluginInvocationContext) {
-    const { scheduledAt, project, siteId, cloudDisclosureAccepted, cloudCredential: selectedCredential, campaign, keywordListIds, publicToken } = request;
-    const teamId = selectedTeamId(request);
-    const { signal, invokedAtMs, services } = context;
+function assertScheduleRequest(request: Pick<SingleScheduleInput, 'scheduledAt' | 'project' | 'siteId' | 'cloudDisclosureAccepted'>,
+    context: PluginInvocationContext) {
+    const { scheduledAt, project, siteId, cloudDisclosureAccepted } = request;
+    const { invokedAtMs } = context;
     if (scheduledAt <= invokedAtMs) throw refusal('invalid_input');
     if (siteId !== undefined && cloudDisclosureAccepted !== true) throw refusal('invalid_input');
-    if (siteId !== undefined && selectedCredential === undefined) throw refusal('cloud_credential_missing');
     assertScheduledProject(project, context);
-    const account = await selectedAccount(context, request);
+}
+
+async function prepareScheduleTarget(request: Pick<SingleScheduleInput, 'project' | 'siteId' | 'scheduledAt' | 'cloudCredential'
+    | 'campaign' | 'keywordListIds' | 'publicToken' | 'contentHash' | 'parts' | 'overridesByAccount' | 'overridesByNetwork'>,
+    account: QualifiedConnectedAccountRef, teamId: string | null, context: PluginInvocationContext) {
+    const { project, siteId, scheduledAt, cloudCredential: selectedCredential, campaign, keywordListIds, publicToken } = request;
+    if (siteId !== undefined && selectedCredential === undefined) throw refusal('cloud_credential_missing');
     if (siteId !== undefined && (account.service.pluginId !== SOCIAL_PLUGIN_ID || !nativeProvider(account.service.localId)?.cloudEligible)) {
         throw refusal('unsupported_by_provider');
     }
@@ -159,23 +195,50 @@ export async function schedule(request: ReturnType<typeof scheduleInput.parse>, 
     const mediaHandoffs = siteId === undefined ? [] : await prepareCloudMediaHandoffs(
         frozen, { scheduledPostId, scheduledAt, teamId: teamId ?? null, providerId: account.service.localId }, context,
     );
-    const value = {
+    const value: SavedPostValue = {
         id: scheduledPostId, account, parts: frozen, contentHash, scheduledAt, automationId: null, outcome: null,
         ...(siteId === undefined ? {} : { siteId }), ...(teamId === null ? {} : { teamId }),
         ...(selectedCredential === undefined ? {} : { cloudCredential: selectedCredential }),
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
         ...(publicToken === undefined ? {} : { publicToken }),
-    } satisfies SavedPostValue;
-    const saved = siteId === undefined
-        ? await collection(context).put(value, { expectedRevision: 'absent', signal })
-        : await cloudStore(context).create(value, teamId);
+    };
+    return { value, mediaHandoffs };
+}
+
+async function savePreparedSchedule({ value }: Awaited<ReturnType<typeof prepareScheduleTarget>>,
+    teamId: string | null, context: PluginInvocationContext) {
+    return value.siteId === undefined
+        ? collection(context).put(value, { expectedRevision: 'absent', signal: context.signal })
+        : cloudStore(context).create(value, teamId);
+}
+
+function scheduledTarget({ value }: SavedPost): ScheduledTargets[number] {
+    return value.account.service.pluginId === SOCIAL_PLUGIN_ID
+        ? { scheduledPostId: value.id, account: value.account }
+        : { scheduledPostId: value.id, contributedAccount: value.account };
+}
+
+async function activateSchedule({ saved, mediaHandoffs, scheduledAt, project, siteId, teamId, grouped }: Readonly<{
+    saved: readonly [SavedPost, ...SavedPost[]];
+    mediaHandoffs: ScheduledMediaHandoff[];
+    scheduledAt: number;
+    project: SingleScheduleInput['project'];
+    siteId?: string;
+    teamId: string | null;
+    grouped: boolean;
+}>, context: PluginInvocationContext) {
+    const { signal, services } = context;
+    const { id: scheduledPostId, account } = saved[0].value;
     const inputName = account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
+    const scheduledTargets = saved.map(scheduledTarget);
+    const additionalScheduledPostIds = scheduledTargets.slice(1).map(target => target.scheduledPostId);
     const result = await services.actions.execute('workflow.trigger.add', {
         // A catalog target shares its input across triggers. Each post freezes its own copy of this definition.
-        target: { kind: 'inline', definition: scheduledWorkflow(inputName) },
+        target: { kind: 'inline', definition: grouped ? scheduledComposeWorkflow() : scheduledWorkflow(inputName) },
         display: { name: publishScheduled.title, description: 'Publish an approved post from the Social queue.' },
-        project, inputs: { scheduledPostId, [inputName]: account },
-        ...(siteId === undefined ? {} : { cloudGrowth: { siteId, teamId: teamId ?? null, jobKind: 'social_publish' as const, scheduledPostId, mediaHandoffs } }),
+        project, inputs: grouped ? { targets: scheduledTargets } : { scheduledPostId, [inputName]: account },
+        ...(siteId === undefined ? {} : { cloudGrowth: { siteId, teamId, jobKind: 'social_publish' as const, scheduledPostId, mediaHandoffs,
+            ...(additionalScheduledPostIds.length ? { additionalScheduledPostIds } : {}) } }),
         trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } },
     }, { signal }).then(result => {
         if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
@@ -183,18 +246,15 @@ export async function schedule(request: ReturnType<typeof scheduleInput.parse>, 
     }).catch(async error => {
         // An indeterminate trigger creation may still own this row.
         if (!isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code) || signal.aborted) throw error;
-        try {
-            if (siteId === undefined) await collection(context).delete(saved.rowId, { expectedRevision: saved.revision, signal });
-            else await cloudStore(context).delete(saved.rowId, saved.revision);
-        } catch (cleanupError) {
-            throw withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(cleanupError));
-        }
-        throw error;
+        const cleaned = await Promise.allSettled(saved.map(row => postStore(context, row.value).delete(row.rowId, row.revision)));
+        const failed = cleaned.find(row => row.status === 'rejected');
+        throw failed ? withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(failed.reason)) : error;
     });
     const { automationId, revision } = result.set;
     try {
-        if (siteId === undefined) await collection(context).put({ ...saved.value, automationId }, { expectedRevision: saved.revision, signal });
-        else await cloudStore(context).put({ ...saved.value, automationId }, saved.revision);
+        for (const row of saved) {
+            await postStore(context, row.value).put({ ...row.value, automationId }, row.revision);
+        }
     } catch (error) {
         try {
             const disabled = await services.actions.execute('workflow.trigger.update', {
@@ -208,7 +268,61 @@ export async function schedule(request: ReturnType<typeof scheduleInput.parse>, 
         }
         throw error;
     }
-    return { scheduledPostId, automationId };
+    return automationId;
+}
+
+function scheduleTargetFailure(error: unknown): TargetFailure {
+    if (isPluginError(error)) {
+        if (isActionOutcomeUnknownErrorCodeV1(error.code)) return { status: 'outcome_unknown' };
+        return { status: 'failed', cause: {
+            code: error.code,
+            ...(error.details === undefined ? {} : { details: error.details }),
+        } };
+    }
+    return { status: 'failed', cause: { code: 'action_failed' } };
+}
+
+export function schedule(request: SingleScheduleInput, context: PluginInvocationContext): Promise<ScheduleResult>;
+export function schedule(request: SingleScheduleInput | ComposeScheduleInput, context: PluginInvocationContext): Promise<ScheduleResult | ComposeScheduleResult>;
+export async function schedule(request: SingleScheduleInput | ComposeScheduleInput, context: PluginInvocationContext) {
+    assertScheduleRequest(request, context);
+    const { project, scheduledAt, siteId } = request;
+    if (!('targets' in request)) {
+        const teamId = selectedTeamId(request);
+        const account = await selectedAccount(context, request);
+        const prepared = await prepareScheduleTarget(request, account, teamId, context);
+        const saved = await savePreparedSchedule(prepared, teamId, context);
+        const automationId = await activateSchedule({ saved: [saved], mediaHandoffs: prepared.mediaHandoffs,
+            project, scheduledAt, siteId, teamId, grouped: false }, context);
+        return { scheduledPostId: saved.rowId, automationId };
+    }
+    const { targets: requested, teamId: team, ...shared } = request;
+    const teamId = team ?? null;
+    const accounts = requested.map(exactComposeAccount);
+    if (accounts.some((account, index) => accounts.slice(0, index).some(previous => sameQualifiedConnectedAccountRef(previous, account)))) {
+        throw refusal('invalid_input');
+    }
+    const preparedRows = [];
+    for (const [index, target] of requested.entries()) {
+        context.signal.throwIfAborted();
+        preparedRows.push(await prepareScheduleTarget({ ...shared, ...target }, accounts[index]!, teamId, context));
+    }
+    const saved: SavedPost[] = [];
+    try {
+        for (const target of preparedRows) saved.push(await savePreparedSchedule(target, teamId, context));
+    } catch (error) {
+        if (context.signal.aborted || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
+        const cleaned = await Promise.allSettled(saved.map(row => postStore(context, row.value).delete(row.rowId, row.revision)));
+        const failed = cleaned.find(row => row.status === 'rejected');
+        throw failed ? withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(failed.reason)) : error;
+    }
+    const [first, ...others] = saved;
+    if (!first) throw refusal('invalid_input');
+    const automationId = await activateSchedule({ saved: [first, ...others],
+        mediaHandoffs: preparedRows.flatMap(row => row.mediaHandoffs), project, scheduledAt, siteId, teamId, grouped: true }, context);
+    return { targets: saved.map(({ value, rowId }) => ({
+        account: value.account, outcome: { status: 'scheduled', scheduledPostId: rowId, automationId },
+    })) } satisfies ComposeScheduleResult;
 }
 
 const MAX_CLOUD_MEDIA_HANDOFF_CONCURRENCY = 6;
@@ -290,7 +404,7 @@ export type ScheduledPostStore = {
     put(value: SavedPostValue, expectedRevision: SavedPostRevision, signal: AbortSignal): Promise<{ revision: SavedPostRevision }>;
 };
 
-export type ScheduledOccurrence = { scheduledPostId: string; automationId: string; siteId: string; scheduledFor: number; occurrenceKey: string; teamId: string | null; triggerRevision?: number; recoveryOnly?: true; manual?: true };
+export type ScheduledOccurrence = { scheduledPostId: string; automationId: string; siteId: string; scheduledFor: number; occurrenceKey: string; teamId: string | null; triggerRevision?: number; recoveryOnly?: true; manual?: true; readSettledOutcome?: true };
 
 export type ScheduledPublishExecution = {
     store: ScheduledPostStore;
@@ -421,6 +535,9 @@ export async function executeHostedScheduledPost(
     if (row.automationId !== due.automationId) throw refusal('scheduled_automation_required');
     if (row.siteId !== due.siteId) throw refusal('scheduled_occurrence_mismatch');
     if ((row.teamId ?? null) !== due.teamId) throw refusal('connected_account_not_authorized');
+    if (due.readSettledOutcome && !due.manual && asObject(row.outcome).status === 'cancelled') {
+        return { status: 'cancelled' as const };
+    }
     const approvedDraft = due.triggerRevision === undefined ? null : selectedScheduledDraft(row, due.triggerRevision);
     if (due.triggerRevision !== undefined && !approvedDraft) throw refusal('scheduled_occurrence_mismatch');
     const selected = approvedDraft ?? row;
@@ -428,15 +545,22 @@ export async function executeHostedScheduledPost(
     const selectedOutcome = selectedScheduledOutcome(row, due.triggerRevision);
     const resume = retainedScheduledPublication(selectedOutcome);
     const outcome = asObject(selectedOutcome);
+    if (due.scheduledFor !== selected.scheduledAt) throw refusal('scheduled_occurrence_mismatch');
+    if (due.readSettledOutcome) {
+        if (outcome.status === 'published') return { status: 'published' as const, posts: recordedPosts(outcome) };
+        if (outcome.status === 'failed') throw refusal(typeof outcome.code === 'string' ? outcome.code : 'action_failed');
+        if (outcome.status === 'partial') throw refusal('social_partial');
+        if (outcome.status === 'outcome_unknown' && !resume) throw refusal('cloud_effect_outcome_unknown');
+    }
     const canPublishRest = due.manual && (outcome.status === 'partial' || outcome.status === 'failed')
         && !isReconciledFailure(outcome);
     if ((selectedOutcome != null || due.recoveryOnly) && !resume && !canPublishRest) throw refusal('already_settled');
-    if (due.scheduledFor !== selected.scheduledAt) throw refusal('scheduled_occurrence_mismatch');
     return sendSaved(saved, execution, recordedPosts(outcome), undefined, due.manual === true, due,
         approvedDraft ?? undefined, due.triggerRevision);
 }
 
-export async function fire(request: ReturnType<typeof fireInput.parse>, context: PluginInvocationContext) {
+async function fireTarget(request: ReturnType<typeof singleFireInput.parse>, context: PluginInvocationContext,
+    admittedAccount?: QualifiedConnectedAccountRef) {
     const { scheduledPostId } = request;
     const { caller, invokedAtMs } = context;
     if (caller?.kind !== 'automationRun' || caller.cause.kind !== 'trigger' || caller.cause.triggerKind !== 'schedule') {
@@ -446,6 +570,10 @@ export async function fire(request: ReturnType<typeof fireInput.parse>, context:
     const row = saved.value;
     if (row.siteId !== undefined) throw refusal('scheduled_automation_required');
     if (caller.automationId !== row.automationId) throw refusal('scheduled_automation_required');
+    if (admittedAccount) {
+        if (!sameQualifiedConnectedAccountRef(admittedAccount, row.account)) throw refusal('connected_account_not_authorized');
+        if (asObject(row.outcome).status === 'cancelled') return { status: 'cancelled' as const };
+    }
     const approvedDraft = selectedScheduledDraft(row, caller.cause.triggerRevision);
     if (!approvedDraft) throw refusal('scheduled_occurrence_mismatch');
     if (invokedAtMs < approvedDraft.scheduledAt) throw refusal('not_due');
@@ -454,9 +582,26 @@ export async function fire(request: ReturnType<typeof fireInput.parse>, context:
         throw refusal('already_settled');
     }
     if (caller.cause.evidence.scheduledFor !== approvedDraft.scheduledAt) throw refusal('scheduled_occurrence_mismatch');
-    await selectedRowAccount(row, context, request);
+    if (!admittedAccount) await selectedRowAccount(row, context, request);
     return sendSaved(saved, localExecution(context, row), recordedPosts(asObject(selectedOutcome)), undefined, false,
         undefined, approvedDraft, caller.cause.triggerRevision);
+}
+
+export async function fire(request: ReturnType<typeof fireInput.parse>, context: PluginInvocationContext) {
+    if (!('targets' in request)) return fireTarget(request, context);
+    const targets = [];
+    for (const target of request.targets) {
+        context.signal.throwIfAborted();
+        const account = exactComposeAccount(target);
+        try {
+            const outcome = await fireTarget(target, context, account);
+            targets.push({ account, scheduledPostId: target.scheduledPostId, outcome });
+        } catch (error) {
+            context.signal.throwIfAborted();
+            targets.push({ account, scheduledPostId: target.scheduledPostId, outcome: scheduleTargetFailure(error) });
+        }
+    }
+    return { targets };
 }
 
 export async function publish(request: ReturnType<typeof publishInput.parse>, context: PluginInvocationContext) {
@@ -486,7 +631,7 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
     if (row.siteId !== undefined) {
         if (row.automationId === null) throw refusal('scheduled_automation_required');
         const receipt = await context.services.actions.execute('workflow.trigger.run_now', {
-            automationId: row.automationId, idempotencyKey: randomUUID(),
+            automationId: row.automationId, idempotencyKey: randomUUID(), scheduledSocialPostId: scheduledPostId,
         }, { signal: context.signal });
         if (isPluginActionApprovalRequestCreated(receipt)) return receipt;
         return jsonValue.parse({ scheduledPostId, runId: receipt.run.id });
@@ -593,16 +738,41 @@ export async function listScheduled({ cursor, campaign, summary }: {
     return jsonValue.parse({ items, nextCursor });
 }
 
-async function disableAutomation(automationId: string, context: PluginInvocationContext) {
-    const { signal, services } = context;
-    const result = await services.actions.execute('workflow.trigger.list', { automationId }, { signal });
+async function readSchedule(automationId: string, context: PluginInvocationContext) {
+    const result = await context.services.actions.execute('workflow.trigger.list', { automationId }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) return result;
-    const current = result.sets.find(set => set.automationId === automationId);
-    if (!current?.enabled) return;
-    const updated = await services.actions.execute('workflow.trigger.update', {
-        automationId, expectedRevision: current.revision, patch: { enabled: false },
-    }, { signal });
+    return result.sets.find(set => set.automationId === automationId);
+}
+
+async function scheduleRows(targets: unknown, selected: SavedPost, context: PluginInvocationContext) {
+    if (targets === undefined) return [selected];
+    const rows = [];
+    for (const target of scheduledTargetsSchema.parse(targets)) {
+        const row = target.scheduledPostId === selected.rowId ? selected : await savedPost(target.scheduledPostId, context);
+        if (row.value.automationId !== selected.value.automationId || row.value.siteId !== selected.value.siteId
+            || row.value.teamId !== selected.value.teamId || !sameQualifiedConnectedAccountRef(row.value.account, exactComposeAccount(target))) {
+            throw refusal('scheduled_occurrence_mismatch');
+        }
+        rows.push(row);
+    }
+    if (!rows.some(row => row.rowId === selected.rowId)) throw refusal('scheduled_occurrence_mismatch');
+    return rows;
+}
+
+async function disableSchedule(automationId: string, revision: number, context: PluginInvocationContext) {
+    const updated = await context.services.actions.execute('workflow.trigger.update', {
+        automationId, expectedRevision: revision, patch: { enabled: false },
+    }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(updated)) return updated;
+}
+
+async function disableAutomation(automationId: string, context: PluginInvocationContext) {
+    const current = await readSchedule(automationId, context);
+    if (isPluginActionApprovalRequestCreated(current)) return current;
+    if (!current?.enabled) return;
+    const targets = current.context?.inputs?.targets;
+    if (targets !== undefined && scheduledTargetsSchema.parse(targets).length > 1) return;
+    return disableSchedule(automationId, current.revision, context);
 }
 
 export async function updateScheduled(request: ReturnType<typeof updateInput.parse>, context: PluginInvocationContext) {
@@ -622,10 +792,10 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     if (row.outcome !== null && !(editsCopy && canEditFailedScheduledPost(row.outcome))) throw refusal('already_settled');
     const account = await selectedRowAccount(row, context, request);
     if (!row.automationId) throw refusal('scheduled_automation_required');
-    const listed = await services.actions.execute('workflow.trigger.list', { automationId: row.automationId }, { signal });
-    if (isPluginActionApprovalRequestCreated(listed)) return listed;
-    const automation = listed.sets.find(set => set.automationId === row.automationId);
-    const trigger = automation?.triggers.find(trigger => trigger.kind === 'schedule' && trigger.schedule.kind === 'once');
+    const automation = await readSchedule(row.automationId, context);
+    if (isPluginActionApprovalRequestCreated(automation)) return automation;
+    const trigger = automation?.triggers.filter(trigger => trigger.kind === 'schedule')
+        .find(trigger => trigger.schedule.kind === 'once');
     if (!automation?.enabled || (!row.siteId && !automation.project) || !trigger) throw refusal('scheduled_automation_required');
 
     let updatedParts = row.parts;
@@ -655,7 +825,7 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     } else if (contentHash !== undefined && contentHash !== updatedHash) throw refusal('content_hash_mismatch');
     const store = postStore(context, row);
     const next = { ...row, parts: updatedParts, contentHash: updatedHash,
-        scheduledAt: scheduledAt ?? row.scheduledAt, outcome: null,
+        scheduledAt: scheduledAt ?? (trigger.schedule.kind === 'once' ? trigger.schedule.scheduledAt : row.scheduledAt), outcome: null,
         ...(selectedCredential === undefined ? {} : { cloudCredential: selectedCredential }),
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
         ...(publicToken === undefined ? {} : { publicToken }),
@@ -663,44 +833,74 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     const activatesDraft = scheduledAt !== undefined || editsCopy || selectedCredential !== undefined;
     let updated: SavedPost = saved;
     if (activatesDraft) {
-        const currentDraft = selectedScheduledDraft(row, trigger.revision);
-        if (!currentDraft) throw refusal('scheduled_post_revision_conflict');
         const nextTriggerRevision = trigger.revision + 1;
-        const approvedDrafts = [...(row.approvedDrafts ?? [{ triggerRevision: trigger.revision, ...currentDraft }])
-            .filter(draft => draft.triggerRevision !== nextTriggerRevision),
-        { triggerRevision: nextTriggerRevision, parts: next.parts, scheduledAt: next.scheduledAt,
-            ...(next.contentHash ? { contentHash: next.contentHash } : {}),
-            ...(next.cloudCredential ? { cloudCredential: next.cloudCredential } : {}) }];
-        updated = await store.put({ ...row, outcome: null, approvedDrafts }, saved.revision);
+        const boundTargets = automation.context?.inputs?.targets;
+        const rows = await scheduleRows(boundTargets, saved, context);
+        const drafts = rows.filter(({ value }) => asObject(value.outcome).status !== 'cancelled').map(previous => {
+            const value = previous.value;
+            const currentDraft = selectedScheduledDraft(value, trigger.revision);
+            if (!currentDraft) throw refusal('scheduled_post_revision_conflict');
+            const currentOutcome = selectedScheduledOutcome(value, trigger.revision);
+            if (asObject(currentOutcome).code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
+            if (boundTargets !== undefined && value.approvedDrafts?.some(draft => draft.triggerRevision === nextTriggerRevision)) {
+                throw refusal('scheduled_post_revision_conflict');
+            }
+            const isEdited = previous.rowId === saved.rowId;
+            const nextDraft = isEdited ? next : {
+                ...value, parts: currentDraft.parts, contentHash: currentDraft.contentHash,
+                cloudCredential: currentDraft.cloudCredential, scheduledAt: next.scheduledAt, outcome: currentOutcome,
+            };
+            const approvedDrafts = [...(value.approvedDrafts?.map(draft =>
+                draft.triggerRevision === trigger.revision ? { ...draft, outcome: currentOutcome } : draft) ?? [{
+                triggerRevision: trigger.revision, ...currentDraft, outcome: currentOutcome,
+            }]).filter(draft => draft.triggerRevision !== nextTriggerRevision), {
+                triggerRevision: nextTriggerRevision, parts: nextDraft.parts, scheduledAt: nextDraft.scheduledAt,
+                ...(nextDraft.contentHash ? { contentHash: nextDraft.contentHash } : {}),
+                ...(nextDraft.cloudCredential ? { cloudCredential: nextDraft.cloudCredential } : {}),
+                ...(nextDraft.outcome === null ? {} : { outcome: nextDraft.outcome }),
+            }];
+            return { previous, nextDraft, approvedDrafts };
+        });
+        const staged: Array<{ previous: SavedPost; updated: SavedPost }> = [];
         let activatedTriggerRevision: number | undefined;
         try {
             const nextScheduledAt = next.scheduledAt;
-            const mediaHandoffs = row.siteId === undefined ? undefined : await prepareCloudMediaHandoffs(
-                updatedParts, { scheduledPostId, scheduledAt: nextScheduledAt, teamId: row.teamId ?? null,
-                    providerId: account.service.localId }, context,
-            );
+            const mediaHandoffs = [];
+            for (const draft of drafts) {
+                const { previous, nextDraft, approvedDrafts } = draft;
+                if (row.siteId !== undefined) mediaHandoffs.push(...await prepareCloudMediaHandoffs(nextDraft.parts, {
+                    scheduledPostId: previous.rowId, scheduledAt: nextScheduledAt, teamId: row.teamId ?? null,
+                    providerId: nextDraft.account.service.localId,
+                }, context));
+                const updated = await store.put({ ...previous.value, outcome: nextDraft.outcome, approvedDrafts }, previous.revision);
+                staged.push({ previous, updated });
+            }
+            const [anchor, ...additional] = rows.map(({ rowId }) => rowId);
             const result = await services.actions.execute('workflow.trigger.update', {
                 automationId: automation.automationId, triggerId: trigger.id, expectedRevision: automation.revision,
                 patch: { enabled: true,
                     trigger: { kind: 'schedule' as const, schedule: { kind: 'once' as const, scheduledAt: nextScheduledAt }, advanceRevision: true as const },
                     ...(row.siteId === undefined ? {} : { cloudGrowth: { siteId: row.siteId, teamId: row.teamId ?? null,
-                        jobKind: 'social_publish' as const, scheduledPostId, mediaHandoffs } }),
+                        jobKind: 'social_publish' as const, scheduledPostId: anchor!, mediaHandoffs,
+                        ...(additional.length ? { additionalScheduledPostIds: additional } : {}) } }),
                 },
             }, { signal });
             if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
             activatedTriggerRevision = result.triggerRevision;
         } catch (error) {
             if (signal.aborted || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
-            try {
-                await store.put(row, updated.revision);
-            } catch (rollbackError) {
-                throw withSecondaryFailure(error, 'social_schedule_rollback_failed', historyError(rollbackError));
-            }
-            throw error;
+            const results = await Promise.allSettled(staged.map(({ previous, updated }) => store.put(previous.value, updated.revision)));
+            const failed = results.find(result => result.status === 'rejected');
+            throw failed ? withSecondaryFailure(error, 'social_schedule_rollback_failed', historyError(failed.reason)) : error;
         }
         if (activatedTriggerRevision !== nextTriggerRevision) throw refusal('scheduled_post_revision_conflict');
-        // The trigger is already active. Keep the staged draft if this projection write fails.
-        updated = await store.put({ ...next, approvedDrafts, activeDraftRevision: activatedTriggerRevision }, updated.revision);
+        // The trigger is already active. The staged drafts survive a failed projection write.
+        const projected = await Promise.allSettled(drafts.map(({ nextDraft, approvedDrafts }, index) =>
+            store.put({ ...nextDraft, approvedDrafts, activeDraftRevision: activatedTriggerRevision }, staged[index]!.updated.revision)));
+        const failed = projected.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+        const selected = projected[drafts.findIndex(candidate => candidate.previous.rowId === saved.rowId)];
+        if (selected?.status === 'fulfilled') updated = selected.value;
     } else {
         updated = await store.put(next, saved.revision);
     }
@@ -721,8 +921,13 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
     if (row.automationId === null) {
         await store.delete(saved.rowId, saved.revision);
     } else {
-        if (await disableAutomation(row.automationId, context)) throw refusal('approval_required');
-        const current = await savedPost(scheduledPostId, context);
+        const schedule = await readSchedule(row.automationId, context);
+        if (isPluginActionApprovalRequestCreated(schedule)) throw refusal('approval_required');
+        const rows = await scheduleRows(schedule?.context?.inputs?.targets, saved, context);
+        const hasQueuedSibling = rows.some(({ rowId, value }) => rowId !== saved.rowId && value.outcome === null);
+        const disabling = schedule?.enabled && !hasQueuedSibling;
+        if (disabling && await disableSchedule(schedule.automationId, schedule.revision, context)) throw refusal('approval_required');
+        const current = disabling ? await savedPost(saved.rowId, context) : saved;
         if (current.value.outcome === null) await store.put({ ...current.value, outcome: { status: 'cancelled' } }, current.revision);
     }
     return { scheduledPostId, cancelled: true };

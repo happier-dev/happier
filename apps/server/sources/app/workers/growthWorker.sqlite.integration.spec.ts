@@ -825,6 +825,143 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_social_jobs')).toBeNull();
     });
 
+    it.each([
+        { mode: 'due', behavior: 'repairs its first provider receipt' },
+        { mode: 'manual', behavior: 'publishes only the chosen target early' },
+        { mode: 'cancel-one', behavior: 'cancels only the selected destination' },
+        { mode: 'cancel-last', behavior: 'cancels its last destination with no send' },
+    ] as const)('settles an entitled two-target Cloud Social occurrence once and $behavior', async ({ mode }) => {
+        const owner = await account('pro');
+        const { store, siteId } = await cloudSite(owner.id);
+        const due = new Date(Date.now() + (mode === 'manual' ? 60_000 : -1_000));
+        const firstId = randomUUID();
+        const secondId = randomUUID();
+        const rule = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Cloud Social cross-post', templateCiphertext: 'opaque-social-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: firstId,
+            cloudGrowthTarget: { additionalScheduledPostIds: [secondId] },
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once', scheduledAt: due, nextRunAt: due } },
+        }, include: { triggers: true } });
+        for (const [id, identity, text] of [[firstId, 'alice', 'Approved Alice'], [secondId, 'bob', 'Approved Bob']] as const) {
+            const resourceId = randomUUID();
+            await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+                displayName: identity, kind: 'token', encryptionMode: 'plain', revision: 1,
+                storedContent: encodeSensitiveContentForAtRestStorage({
+                    contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                    content: { t: 'plain', v: { v: 1, name: identity, kind: 'token', value: JSON.stringify({
+                        token: 'test-token', identity: { id: identity, handle: identity, displayName: identity,
+                            profileUrl: `https://social.example/${identity}` }, scopes: ['tweet.write'],
+                    }), hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }] } },
+                    contentSchema: SavedSecretResourceStoredContentV1Schema,
+                }),
+            } });
+            expect(await store.createScheduledSocialPost({ id, siteId, automationId: rule.id,
+                account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: identity },
+                parts: [{ text }], scheduledAt: due.getTime(), outcome: null,
+                cloudCredential: { resourceId, revision: 1 },
+            })).toMatchObject({ ok: true });
+        }
+        const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_request, init) => {
+            const { text } = JSON.parse(String(init?.body));
+            const ok = mode !== 'due' || text === 'Approved Alice';
+            return new Response(JSON.stringify(ok ? { data: { id: 'provider-id' } } : { title: 'Bad Request' }),
+                { status: ok ? 201 : 400 });
+        });
+        if (mode === 'manual') {
+            await withAuthenticatedTestApp(automationRoutes, async app => {
+                const key = randomUUID();
+                const start = (scheduledSocialPostId: string) => app.inject({
+                    method: 'POST', url: `/v3/automations/${rule.id}/run-now`,
+                    headers: { 'x-test-user-id': owner.id, 'idempotency-key': key },
+                    payload: { scheduledSocialPostId },
+                });
+                const outside = await start(randomUUID());
+                expect(outside.statusCode).toBe(409);
+                expect(outside.json()).toMatchObject({ error: 'target_unavailable' });
+                const result = await start(secondId);
+                expect(result.statusCode, result.body).toBe(200);
+                const runId = result.json().run.id;
+                expect((await start(secondId)).json().run.id).toBe(runId);
+                expect((await start(firstId)).statusCode).toBe(409);
+                expect(await waitSeoRun(runId)).toMatchObject({ state: 'succeeded' });
+            });
+            expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body))))
+                .toEqual([{ text: 'Approved Bob' }]);
+            expect((await store.readScheduledSocialPost(firstId))?.value.outcome).toBeNull();
+            expect(await db.automation.findUniqueOrThrow({ where: { id: rule.id }, select: { enabled: true } }))
+                .toEqual({ enabled: true });
+            return;
+        }
+        if (mode === 'cancel-one' || mode === 'cancel-last') {
+            const cancel = async (id: string) => {
+                const saved = await store.readScheduledSocialPost(id);
+                expect(saved).not.toBeNull();
+                expect(await store.putAuthoringScheduledSocialPost({ ...saved!.value, outcome: { status: 'cancelled' } },
+                    saved!.revision)).toMatchObject({ ok: true });
+            };
+            const postOutcomes = async () => (await Promise.all([firstId, secondId].map(id =>
+                store.readScheduledSocialPost(id)))).map(row => row?.value.outcome);
+            await cancel(firstId);
+            expect(await postOutcomes()).toEqual([{ status: 'cancelled' }, null]);
+            expect(await db.automation.count({ where: { id: rule.id, enabled: true } })).toBe(1);
+            await runAutomationScheduleWorkerPass({ now: new Date(due.getTime() - 1) });
+            expect(await db.automationRun.count({ where: { automationId: rule.id } })).toBe(0);
+            expect(provider).toHaveBeenCalledTimes(0);
+
+            if (mode === 'cancel-last') {
+                const trigger = rule.triggers[0]!;
+                await reconcileAutomationDefinition({ accountId: owner.id, automationId: rule.id, input: {
+                    expectedTemplateVersion: 1, name: rule.name, description: null, enabled: false,
+                    assignments: [], cloudGrowth: { siteId, teamId: null, jobKind: 'social_publish',
+                        scheduledPostId: firstId, additionalScheduledPostIds: [secondId], mediaHandoffs: [] },
+                    triggers: [{ kind: 'existing', triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                        expectedRevision: trigger.revision,
+                        trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: due.getTime() } } }],
+                    removedTriggers: [],
+                } });
+                await cancel(secondId);
+                expect(await postOutcomes()).toEqual([{ status: 'cancelled' }, { status: 'cancelled' }]);
+                expect(await db.automation.count({ where: { id: rule.id, enabled: true } })).toBe(0);
+                await runAutomationScheduleWorkerPass({ now: new Date(due.getTime() + 1) });
+                expect(await db.automationRun.count({ where: { automationId: rule.id } })).toBe(0);
+                expect(provider).toHaveBeenCalledTimes(0);
+                return;
+            }
+
+            await runAutomationScheduleWorkerPass({ now: new Date(due.getTime() + 1) });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id }, select: { id: true } });
+            expect(await waitSeoRun(run.id)).toMatchObject({ state: 'succeeded' });
+            await runAutomationScheduleWorkerPass({ now: new Date(due.getTime() + 1) });
+            expect(await db.automationRun.count({ where: { automationId: rule.id } })).toBe(1);
+            expect(await postOutcomes()).toMatchObject([{ status: 'cancelled' }, { status: 'published' }]);
+            expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body))))
+                .toEqual([{ text: 'Approved Bob' }]);
+            return;
+        }
+
+        await runAutomationScheduleWorkerPass({ now: new Date(due.getTime() - 1) });
+        expect(await db.automationRun.count({ where: { automationId: rule.id } })).toBe(0);
+        expect(provider).not.toHaveBeenCalled();
+        failSocialHistoryWrite = true;
+        await runAutomationScheduleWorkerPass({ now: new Date() });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id },
+            select: { id: true, assignments: { select: { machineId: true } } } });
+        expect(run.assignments).toEqual([]);
+        const settled = await waitSeoRun(run.id);
+        expect(settled).toMatchObject({ state: 'outcome_uncertain', errorCode: 'social_partial' });
+        expect((await store.readScheduledSocialPost(firstId))?.value.outcome)
+            .toMatchObject({ status: 'published', posts: [{ id: 'provider-id' }] });
+        expect((await store.readScheduledSocialPost(secondId))?.value.outcome)
+            .toMatchObject({ status: 'failed', code: 'provider_rejected' });
+        expect(await db.automationRunEvent.findFirst({ where: { runId: run.id, type: `social_publication_receipt:${firstId}` } }))
+            .toMatchObject({ payload: { sealed: expect.any(String) } });
+        await runAutomationScheduleWorkerPass({ now: new Date() });
+        expect(await db.automationRun.count({ where: { automationId: rule.id } })).toBe(1);
+        expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body))))
+            .toEqual([{ text: 'Approved Alice' }, { text: 'Approved Bob' }]);
+        expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
     it('aborts an in-flight Cloud provider request when its Run is cancelled through Automation', async () => {
         const owner = await account('pro');
         const { store, siteId } = await cloudSite(owner.id);

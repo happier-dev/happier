@@ -37,15 +37,15 @@ export type WorkflowDiagnosticsActionInputById = {
     };
     readonly "workflow.trigger.test": {
         trigger: null | {
-            sourceInstanceId: string;
             eventRef: ActionDtoShape_ced0351403049665;
+            sourceInstanceId: string;
             sourceContractVersion: number;
             filter: ActionDtoShape_5e22a1995f03822f;
             maximumObservationAgeMs: null | number;
         };
         observation: {
-            sourceInstanceId: string;
             eventRef: ActionDtoShape_ced0351403049665;
+            sourceInstanceId: string;
             sourceContractVersion: number;
             occurredAt: number;
             observationReceivedAt: number;

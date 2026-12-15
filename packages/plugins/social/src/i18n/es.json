@@ -15,6 +15,7 @@
   "plugins.social.recovery.url": "URL de la publicación para la parte {part}",
   "plugins.social.recovery.published": "Marcar como publicada",
   "plugins.social.recovery.failed": "Marcar como fallida",
+  "plugins.social.edit.sharedSchedule": "Cambia la hora programada para {accounts}.",
   "plugins.social.edit.time": "Programación",
   "plugins.social.edit.parts": "Editar publicación",
   "plugins.social.edit.date": "Fecha",

@@ -325,12 +325,14 @@ export async function runAutomationDefinitionNow(
     credentials: AuthCredentials,
     automationId: string,
     context?: AutomationRequestContext,
-    options?: Readonly<{ idempotencyKey?: string }>,
+    options?: Readonly<{ idempotencyKey?: string; scheduledSocialPostId?: string }>,
 ): Promise<AutomationV3RunMutationResponse> {
     return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/run-now`, {
         method: 'POST',
         headers: { ...getAutomationAuthHeaders(credentials), ...(options?.idempotencyKey === undefined
-            ? {} : { 'Idempotency-Key': options.idempotencyKey }) },
+            ? {} : { 'Idempotency-Key': options.idempotencyKey }),
+            ...(options?.scheduledSocialPostId ? { 'Content-Type': 'application/json' } : {}) },
+        ...(options?.scheduledSocialPostId ? { body: JSON.stringify({ scheduledSocialPostId: options.scheduledSocialPostId }) } : {}),
     }), raw => AutomationV3RunMutationResponseSchema.parse(raw)).catch((cause: unknown) => {
         if (cause instanceof AutomationApiError && (cause.status === 401 || cause.status === 403)) {
             throw Object.assign(cause, { code: 'not_authenticated' });

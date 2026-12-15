@@ -5523,7 +5523,8 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         for (const handoff of social?.mediaHandoffs ?? []) {
             if (handoff.binding.requesterAccountId !== params.accountId
                 || handoff.binding.teamId !== (social?.teamId ?? null)
-                || handoff.binding.scheduledPostId !== social?.scheduledPostId
+                || (handoff.binding.scheduledPostId !== social?.scheduledPostId
+                    && !social?.additionalScheduledPostIds?.includes(handoff.binding.scheduledPostId))
                 || handoff.binding.scheduledAt !== scheduledAt) {
                 throw new AutomationValidationError('Cloud media handoff does not match the scheduled occurrence');
             }
@@ -5583,7 +5584,9 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             cloudScheduledPostId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
             cloudTeamId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
             cloudMediaHandoffs: cloudGrowth ? storedCloudMediaHandoffs : undefined,
-            cloudGrowthTarget: cloudGrowth && cloudGrowth.jobKind !== 'social_publish' ? cloudGrowth : undefined,
+            cloudGrowthTarget: cloudGrowth?.jobKind === 'social_publish'
+                ? cloudGrowth.additionalScheduledPostIds && { additionalScheduledPostIds: cloudGrowth.additionalScheduledPostIds }
+                : cloudGrowth,
             ...automationDispatchChanges(params.input),
             targetType: definition.targetType,
             workflowDefinitionId: params.input.workflowDefinitionId ?? null,
@@ -6454,7 +6457,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             for (const handoff of social?.mediaHandoffs ?? []) {
                 if (handoff.binding.requesterAccountId !== params.accountId
                     || handoff.binding.teamId !== social?.teamId
-                    || handoff.binding.scheduledPostId !== social?.scheduledPostId
+                    || (handoff.binding.scheduledPostId !== social?.scheduledPostId
+                        && !social?.additionalScheduledPostIds?.includes(handoff.binding.scheduledPostId))
                     || handoff.binding.scheduledAt !== scheduledAt) {
                     throw new AutomationValidationError('Cloud media handoff does not match the scheduled occurrence');
                 }
@@ -6469,7 +6473,9 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 cloudScheduledPostId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
                 cloudTeamId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
                 cloudMediaHandoffs: storedCloudMediaHandoffs,
-                cloudGrowthTarget: cloudGrowth.jobKind !== 'social_publish' ? cloudGrowth : null,
+                cloudGrowthTarget: cloudGrowth.jobKind === 'social_publish'
+                    ? cloudGrowth.additionalScheduledPostIds ? { additionalScheduledPostIds: cloudGrowth.additionalScheduledPostIds } : null
+                    : cloudGrowth,
                 cloudDataViewId: null, cloudDataViewRevision: null }
             : cloudDataView
                 ? { cloudSiteId: null, cloudJobKind: 'data_view_run',
@@ -7562,6 +7568,7 @@ export async function runAutomationNow(params: {
     authentication?: DeploymentAuthentication;
     automationId: string;
     idempotencyKey?: string;
+    scheduledSocialPostId?: string;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     io?: MachineDaemonPresenceSocketServer;
 
@@ -7599,6 +7606,7 @@ export async function runAutomationNow(params: {
             cause: { kind: "manual", invokedAt: now.getTime() },
             accountFence,
             expectedCloudSeoTarget: params.expectedCloudSeoTarget,
+            scheduledSocialPostId: params.scheduledSocialPostId,
             ...(idempotencyKey ? { manualIdempotencyKey: idempotencyKey } : {}),
             ...(presetPoolSelections ? { presetPoolSelections } : {}),
         });

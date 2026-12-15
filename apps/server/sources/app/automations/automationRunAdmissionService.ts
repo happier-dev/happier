@@ -3,6 +3,7 @@ import { prismaRuntime } from "@/storage/prisma";
 import { randomUUID } from "node:crypto";
 import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
+import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -142,6 +143,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     predecessorOccurrenceEvidenceEqualityTag?: string;
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
+    scheduledSocialPostId?: string;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     /** Set only by the Home deployment receipt publisher, never by an Event observer. */
     homeDeploymentEnvironmentId?: string;
@@ -229,8 +231,15 @@ const {
     resultEnvelope: _resultEnvelope,
     replyContextEnvelope: _replyContextEnvelope,
     summaryCiphertext: _summaryCiphertext,
-    ...automationRunRejoinProbeSelect
+    ...automationRunRejoinProjection
 } = automationRunItemSelect;
+
+const automationRunRejoinProbeSelect = {
+    ...automationRunRejoinProjection,
+    cloudJobKind: true,
+    cloudScheduledPostId: true,
+    cloudGrowthTarget: true,
+} as const;
 
 type AutomationRunRejoinProbeRow = Prisma.AutomationRunGetPayload<{
     select: typeof automationRunRejoinProbeSelect;
@@ -522,6 +531,13 @@ function prepareAutomationRunAdmission(params: Readonly<{
     if (!automation) return { kind: "ineligible", reason: "automationNotFound" };
     if (!automation.enabled) return { kind: "ineligible", reason: "automationDisabled" };
     const cloud = automation.cloudJobKind !== null;
+    const requestedSocialPost = params.request.scheduledSocialPostId;
+    if (requestedSocialPost !== undefined && (cause.kind !== 'manual' || automation.cloudJobKind !== 'social_publish')) {
+        return { kind: 'ineligible', reason: 'definitionInvalid' };
+    }
+    let socialPost = automation.cloudScheduledPostId;
+    let socialTargets = automation.cloudGrowthTarget;
+    let cloudMedia = automation.cloudMediaHandoffs;
     const cloudPlacementRefusal = params.cloudPlacementRefusal;
     if (cloud) {
         if (cloudPlacementRefusal && cloudPlacementRefusal !== 'data_view_revision_invalidated') {
@@ -557,8 +573,9 @@ function prepareAutomationRunAdmission(params: Readonly<{
             const handoffs = StoredCloudMediaHandoffsSchema.safeParse(automation.cloudMediaHandoffs ?? []);
             if (!handoffs.success || handoffs.data.length !== 0) return { kind: 'ineligible', reason: 'definitionInvalid' };
         } else if (automation.cloudJobKind === 'social_publish') {
+            const postIds = readCloudSocialScheduledPostIds(automation);
             if (!isVerifiedCloudGrowthJobKind(automation.cloudJobKind)
-                || !automation.cloudSiteId || !automation.cloudScheduledPostId
+                || !automation.cloudSiteId || !postIds
                 || automation.cloudDataViewId !== null || automation.cloudDataViewRevision !== null) {
                 return { kind: 'ineligible', reason: 'definitionInvalid' };
             }
@@ -566,9 +583,20 @@ function prepareAutomationRunAdmission(params: Readonly<{
             if (!handoffs.success || handoffs.data.some(({ handoff }) => (
                 handoff.binding.requesterAccountId !== automation.accountId
                 || handoff.binding.teamId !== automation.cloudTeamId
-                || handoff.binding.scheduledPostId !== automation.cloudScheduledPostId
+                || !postIds.includes(handoff.binding.scheduledPostId)
                 || (cause.kind === 'trigger' && handoff.binding.scheduledAt !== cause.evidence.scheduledFor)
             ))) return { kind: 'ineligible', reason: 'definitionInvalid' };
+            if (cause.kind === 'manual') {
+                if (requestedSocialPost === undefined && postIds.length > 1
+                    || requestedSocialPost !== undefined && !postIds.includes(requestedSocialPost)) {
+                    return { kind: 'ineligible', reason: 'target_unavailable' };
+                }
+                if (requestedSocialPost !== undefined && postIds.length > 1) {
+                    socialPost = requestedSocialPost;
+                    socialTargets = { additionalScheduledPostIds: postIds.filter(id => id !== requestedSocialPost) };
+                    cloudMedia = handoffs.data.filter(({ handoff }) => handoff.binding.scheduledPostId === requestedSocialPost);
+                }
+            }
         } else if (automation.cloudJobKind === 'data_view_run') {
             if (!automation.cloudDataViewId || automation.cloudDataViewRevision === null
                 || automation.cloudSiteId !== null || automation.cloudScheduledPostId !== null) {
@@ -695,7 +723,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 : null,
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
             frozenTemplateCiphertext: frozen.frozenTemplateCiphertext,
-            automation: admissionAutomation,
+            automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
+                cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
             ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset } : {}),
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
                 : terminalSkippedReason ? { state: "skipped", errorCode: terminalSkippedReason }
@@ -1095,6 +1124,12 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const newAdmissions = parsedAdmissions.flatMap(({ request, cause }, position) => {
         const existing = findExistingRun({ rows: existingRuns, ...request, cause });
         if (!existing) return [{ request, cause, position }];
+        if (cause.kind === 'manual' && (request.scheduledSocialPostId !== undefined
+            ? existing.cloudScheduledPostId !== request.scheduledSocialPostId
+            : existing.cloudJobKind === 'social_publish' && existing.cloudGrowthTarget !== null)) {
+            results[position] = { kind: 'ineligible', reason: 'target_unavailable' };
+            return [];
+        }
         rejoinedMatches.push({ position, runId: existing.id });
         return [];
     });

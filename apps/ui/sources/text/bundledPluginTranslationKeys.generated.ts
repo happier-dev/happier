@@ -4264,6 +4264,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.edit.remove'
     | 'plugins.social.edit.reviewWithAgent'
     | 'plugins.social.edit.save'
+    | 'plugins.social.edit.sharedSchedule'
     | 'plugins.social.edit.text'
     | 'plugins.social.edit.time'
     | 'plugins.social.edit.undoAgentEdit'
@@ -10179,6 +10180,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.edit.remove",
   "plugins.social.edit.reviewWithAgent",
   "plugins.social.edit.save",
+  "plugins.social.edit.sharedSchedule",
   "plugins.social.edit.text",
   "plugins.social.edit.time",
   "plugins.social.edit.undoAgentEdit",

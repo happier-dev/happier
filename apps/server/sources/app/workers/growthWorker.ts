@@ -38,6 +38,7 @@ type SocialPublishJob = Readonly<{
     occurrenceSignal: AbortSignal;
 }>;
 type SocialPublishResult = GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof executeClaimedScheduledSocial>> }>;
+type SocialOccurrenceOutcome = { kind: 'succeeded' } | { kind: 'failed' | 'outcome_uncertain'; errorCode: string };
 let active: ReturnType<typeof createGrowthWorker> | undefined;
 
 function growthFailure(error: unknown, signal: AbortSignal) {
@@ -45,6 +46,20 @@ function growthFailure(error: unknown, signal: AbortSignal) {
         ok: false,
         error: isPluginError(error) ? error.code : signal.aborted ? 'growth_job_cancelled' : 'growth_execution_failed',
     } as const;
+}
+
+function socialOccurrenceOutcome(result: SocialPublishResult, recovering: boolean): SocialOccurrenceOutcome {
+    if (result.ok) {
+        return result.value.status === 'published' ? { kind: 'succeeded' }
+            : { kind: 'outcome_uncertain', errorCode: result.value.status === 'partial' ? 'social_partial' : 'social_outcome_unknown' };
+    }
+    return {
+        kind: (recovering && result.error !== 'verified_unsent')
+            || result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
+            || result.error === 'social_partial' || result.error === 'cloud_effect_outcome_unknown'
+            ? 'outcome_uncertain' : 'failed',
+        errorCode: result.error,
+    };
 }
 
 async function growthPurpose(value: string): Promise<GrowthWorkerSecretPurpose | null> {
@@ -343,19 +358,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 return;
             }
             const result = await worker.publish({ claim, workerId, signal, occurrenceSignal: occurrence.signal });
-            if (signal.aborted) return;
-            const outcome = result.ok
-                ? result.value.status === 'published'
-                    ? { kind: 'succeeded' as const }
-                    : { kind: 'outcome_uncertain' as const, errorCode: result.value.status === 'partial'
-                        ? 'social_partial' : 'social_outcome_unknown' }
-                : { kind: (claim.recoveryOnly && result.error !== 'verified_unsent')
-                    || result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
-                    ? 'outcome_uncertain' as const : 'failed' as const, errorCode: result.error };
-            if (result.ok && 'historyError' in result.value && !await retainCloudSocialPublicationReceipt({
-                requesterAccountId: claim.requesterAccountId, runId: claim.runId, workerId, attempt: claim.attempt, publication: result.value,
-            })) return;
-            await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
+            if (signal.aborted || !result) return;
+            await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                outcome: 'ok' in result ? socialOccurrenceOutcome(result, claim.recoveryOnly === true) : result });
         } finally {
             cancelHeartbeat?.();
             if (activeOccurrences.get(claim.runId) === occurrence) activeOccurrences.delete(claim.runId);
@@ -416,7 +421,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
         syncGsc: (job: GscSyncJob, attempt: CloudGrowthAttempt) =>
             run(job.signal, signal => executeGscSync(job, env, signal, attempt)),
         publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
-            run<SocialPublishResult>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
+            run<SocialOccurrenceOutcome | GrowthFailure | undefined>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
                 if (!claim.recoveryOnly) {
                     const { reserveCloudGrowthOccurrenceUsage } = await import('@/app/automations/automationCloudGrowthUsage');
                     const reservation = await reserveCloudGrowthOccurrenceUsage({
@@ -434,31 +439,49 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         import('@/app/growth/hostedSocialCredential'),
                         getGrowthMediaDelivery(),
                     ]);
-                    const value = await executeClaimedScheduledSocial({
-                        claim, env,
-                        signal: attemptSignal,
-                        occurrenceSignal,
-                        issueGrowthMediaDeliveryGrant,
-                        acquireMediaBody,
-                        async acquireGrant(row, purpose, acquisitionSignal) {
-                            const selectedPurpose = await growthPurpose(purpose);
-                            if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });
-                            const credential = await acquireHostedSocialCredential({
-                                requesterAccountId: claim.requesterAccountId,
-                                expectedTeamId: row.teamId ?? null,
-                                expectedAccountRef: row.account,
-                                resourceId: row.cloudCredential.resourceId,
-                                expectedRevision: row.cloudCredential.revision,
-                                purpose: selectedPurpose,
-                                jobId: claim.runId,
-                                expiresAt: new Date(Date.now() + CLOUD_AUTOMATION_LEASE_MS),
-                                signal: acquisitionSignal,
-                            });
-                            if (!credential.ok) throw new PluginError({ code: credential.error });
-                            return credential.value.grant;
-                        },
-                    });
-                    return { ok: true, value };
+                    const postIds = [claim.scheduledPostId, ...(claim.additionalScheduledPostIds ?? [])];
+                    let outcome: SocialOccurrenceOutcome = { kind: 'succeeded' };
+                    let published = false;
+                    for (const scheduledPostId of postIds) {
+                        attemptSignal.throwIfAborted();
+                        const result = await executeClaimedScheduledSocial({
+                            claim: { ...claim, scheduledPostId }, env,
+                            signal: attemptSignal,
+                            occurrenceSignal,
+                            issueGrowthMediaDeliveryGrant,
+                            acquireMediaBody,
+                            async acquireGrant(row, purpose, acquisitionSignal) {
+                                const selectedPurpose = await growthPurpose(purpose);
+                                if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });
+                                const credential = await acquireHostedSocialCredential({
+                                    requesterAccountId: claim.requesterAccountId,
+                                    expectedTeamId: row.teamId ?? null,
+                                    expectedAccountRef: row.account,
+                                    resourceId: row.cloudCredential.resourceId,
+                                    expectedRevision: row.cloudCredential.revision,
+                                    purpose: selectedPurpose,
+                                    jobId: claim.runId,
+                                    expiresAt: new Date(Date.now() + CLOUD_AUTOMATION_LEASE_MS),
+                                    signal: acquisitionSignal,
+                                });
+                                if (!credential.ok) throw new PluginError({ code: credential.error });
+                                return credential.value.grant;
+                            },
+                        }).then(value => ({ ok: true as const, value }), error => growthFailure(error, attemptSignal));
+                        if (result.ok && result.value.status === 'cancelled') continue;
+                        if (result.ok && 'historyError' in result.value && !await retainCloudSocialPublicationReceipt({
+                            requesterAccountId: claim.requesterAccountId, runId: claim.runId, workerId, attempt: claim.attempt,
+                            publication: result.value,
+                            ...(claim.additionalScheduledPostIds && scheduledPostId ? { postId: scheduledPostId } : {}),
+                        })) return;
+                        const settled = socialOccurrenceOutcome(result, claim.recoveryOnly === true);
+                        if (settled.kind === 'succeeded') published = true;
+                        if (outcome.kind === 'succeeded' || settled.kind === 'outcome_uncertain' && outcome.kind !== 'outcome_uncertain') {
+                            outcome = settled;
+                        }
+                    }
+                    return published && outcome.kind === 'failed'
+                        ? { kind: 'outcome_uncertain', errorCode: 'social_partial' } : outcome;
                 } catch (error) {
                     return growthFailure(error, attemptSignal);
                 }

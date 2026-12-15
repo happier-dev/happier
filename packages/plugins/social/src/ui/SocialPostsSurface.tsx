@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
-import { publishComposeResult } from '../composePublication.js';
+import { publishComposeResult, scheduleComposeResult } from '../composePublication.js';
 import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
@@ -263,39 +263,33 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     if (!project) {
       // post-schedule needs a project on the chosen Machine, and no Automation here names one yet. The Session
       // schedules it; until then nothing is queued, so the composer stays open and says so.
-      await openAgent(`Schedule this post with post-schedule for each account, from this project: ${draftFacts(draft)}`);
+      await openAgent(`Schedule these posts with one post-schedule call using its targets list, from this project: ${draftFacts(draft)}`);
       return { complete: false, settled, handoff: 'session' };
     }
-    let complete = true;
-    for (const account of draft.accounts) {
-      const key = keyOf(account);
-      if (settled.has(key)) continue;
-      const network = account.service.localId;
-      const override = draft.overridesByNetwork?.[network];
-      const common = {
-        ...providerOperand(account),
-        parts,
-        // Each account's request carries only its own network's copy, so its approval shows what it sends.
-        ...(override ? { overridesByNetwork: { [network]: override } } : {}),
-        ...metadata,
-      };
-      const result = await composerSchedule.execute({ ...common, scheduledAt, project,
-            ...(draft.siteId === undefined ? {} : { siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted,
-              ...(draft.cloudCredentials?.[key] === undefined ? {} : { cloudCredential: draft.cloudCredentials[key] }) }) });
-      if (result.status === 'outcomeUnknown') {
-        settled.set(key, 'unconfirmed');
-      } else if (result.status !== 'success') {
-        complete = false;
-        break;
-      } else if (isPluginActionApprovalRequestCreated(result.result)) {
-        settled.set(key, 'approvalRequested');
-      } else {
-        // post-schedule returns only after the row and its Automation are saved.
-        settled.set(key, 'scheduled');
+    const result = await composerSchedule.execute({ ...metadata, scheduledAt, project,
+      ...(draft.siteId === undefined ? {} : { siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted }),
+      targets: draft.accounts.map(account => {
+        const cloudCredential = draft.cloudCredentials?.[keyOf(account)];
+        return { ...providerOperand(account), parts: resolveDraft(parts, draft, account),
+          ...(cloudCredential === undefined ? {} : { cloudCredential }) };
+      }),
+    });
+    if (result.status === 'success' || result.status === 'outcomeUnknown') {
+      const approvalRequested = result.status === 'success' && isPluginActionApprovalRequestCreated(result.result);
+      for (const account of draft.accounts) settled.set(keyOf(account), approvalRequested ? 'approvalRequested' : 'unconfirmed');
+      if (result.status === 'success' && !approvalRequested) {
+        const receipt = scheduleComposeResult.safeParse(result.result);
+        if (receipt.success) for (const { account, outcome } of receipt.data.targets) {
+          const key = keyOf(account);
+          if (!settled.has(key)) continue;
+          settled.set(key, outcome.status === 'failed' ? { status: 'failed', code: outcome.cause.code }
+            : outcome.status === 'outcome_unknown' ? 'unconfirmed' : 'scheduled');
+        }
       }
     }
     reloadHistory();
-    return { complete, settled };
+    return { complete: (result.status === 'success' || result.status === 'outcomeUnknown')
+      && [...settled.values()].every(value => typeof value === 'string'), settled };
   };
 
   const prepareMedia = async (source: SocialMediaSource): Promise<StoredAttachment | null> => {
@@ -380,6 +374,16 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       draftWithAgent: () => openAgent('Draft a social post for my review.'),
       editWithAgent: post => openAgent('Review and edit this scheduled post.', post),
       reschedule: post => openAgent('Help me reschedule this missed post.', post),
+      rescheduleAccounts: post => {
+        const automationId = rowsById.get(post.id)?.automation?.automationId;
+        if (!automationId) return [];
+        return rows.filter(row => row.automation?.automationId === automationId && (row.id === post.id || row.outcome === null))
+          .map(({ account: { service, accountId } }) => {
+            const key = accountKey(accountId, service.localId, service.pluginId);
+            const account = accounts.find(candidate => accountKey(candidate.id, candidate.network, candidate.service?.pluginId) === key);
+            return account?.displayName ?? accountId;
+          });
+      },
       relinkFile: post => openAgent('Help me relink the missing attachment for this post.', post),
       saveScheduled: async (post, patch) => {
         const row = rowsById.get(post.id);

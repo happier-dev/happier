@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+
+import { readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
 import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
@@ -200,10 +202,16 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return post.siteId === siteId ? [{ key, post }] : [];
         });
     };
-    const activeScheduledSocialRunInTx = (tx: Tx, id: string) => tx.automationRun.findFirst({
-        where: { accountId, cloudJobKind: 'social_publish', cloudScheduledPostId: id,
-            state: { in: ['queued', 'claimed', 'running'] } }, select: { id: true },
-    });
+    const activeScheduledSocialRunInTx = async (tx: Tx, id: string, automationId: string | null) => {
+        const active = await tx.automationRun.findMany({
+            where: { accountId, cloudJobKind: 'social_publish',
+                ...(automationId ? { OR: [{ cloudScheduledPostId: id }, { automationId }] } : { cloudScheduledPostId: id }),
+                state: { in: ['queued', 'claimed', 'running'] } },
+            select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true },
+        });
+        return active.some(run => run.causeKind === 'manual' ? run.cloudScheduledPostId === id
+            : readCloudSocialScheduledPostIds(run)?.includes(id));
+    };
     const samePostExceptOutcome = (a: CloudScheduledSocialPost, b: CloudScheduledSocialPost) => {
         const { outcome: _aOutcome, ...aRest } = a;
         const { outcome: _bOutcome, ...bRest } = b;
@@ -227,19 +235,23 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const prior = current.value.outcome;
                 const sameContent = samePostExceptOutcome(parsed, current.value);
                 const nextStatus = next && typeof next === 'object' && !Array.isArray(next) ? next.status : null;
-                const disabledAutomation = nextStatus === 'cancelled' && parsed.automationId
+                const cancellation = prior === null && sameContent && nextStatus === 'cancelled'
+                    && next !== null && typeof next === 'object' && !Array.isArray(next) && Object.keys(next).length === 1;
+                const automation = cancellation && parsed.automationId
                     ? await tx.automation.findFirst({ where: { id: parsed.automationId, accountId,
-                        enabled: false }, select: { id: true } }) : null;
+                        cloudJobKind: 'social_publish', cloudSiteId: parsed.siteId, cloudTeamId: parsed.teamId ?? null },
+                        select: { enabled: true, cloudScheduledPostId: true, cloudGrowthTarget: true } }) : null;
+                const postIds = automation ? readCloudSocialScheduledPostIds(automation) : null;
+                // Disabling a legacy single-post schedule lets its admitted occurrence finish.
+                const legacyCancellation = !!postIds && !automation?.enabled && postIds.length === 1 && postIds[0] === parsed.id;
+                const groupCancellation = !!postIds && postIds.length > 1 && postIds.includes(parsed.id);
                 const reconciliation = sameContent && (canReconcileScheduledPostOutcome(prior)
                     || prior === null && current.value.automationId === null)
                     && (nextStatus === 'published' || nextStatus === 'failed' || nextStatus === 'outcome_unknown');
-                const cancelOnly = prior === null && sameContent && nextStatus === 'cancelled'
-                    && next !== null && typeof next === 'object' && !Array.isArray(next)
-                    && Object.keys(next).length === 1 && !!disabledAutomation;
                 const valid = prior === null
-                    ? next === null || cancelOnly || reconciliation
+                    ? next === null || legacyCancellation || groupCancellation || reconciliation
                     : canEditFailedScheduledPost(prior) && next === null || reconciliation;
-                if (!cancelOnly && await activeScheduledSocialRunInTx(tx, parsed.id)) {
+                if (!legacyCancellation && await activeScheduledSocialRunInTx(tx, parsed.id, current.value.automationId)) {
                     return { ok: false, error: 'scheduled_post_active' } as const;
                 }
                 if (!valid) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
@@ -488,7 +500,10 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         putScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, false),
         putAuthoringScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, true),
         deleteScheduledSocialPost: (id, expectedRevision) => inTx(async tx => {
-            if (await activeScheduledSocialRunInTx(tx, id)) return { ok: false, error: 'scheduled_post_active' } as const;
+            const current = await readScheduledSocialInTx(tx, id);
+            if (current && await activeScheduledSocialRunInTx(tx, id, current.value.automationId)) {
+                return { ok: false, error: 'scheduled_post_active' } as const;
+            }
             const deleted = await tx.userKVStore.deleteMany({ where: { accountId, key: scheduledSocialKey(id),
                 version: expectedRevision } });
             return deleted.count ? { ok: true } : { ok: false, error: 'plugin_collection_conflict' };

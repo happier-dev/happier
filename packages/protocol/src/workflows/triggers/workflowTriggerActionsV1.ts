@@ -19,7 +19,7 @@ import { HostedDataViewDeliverySelectionV1Schema } from '../../dataViews/hostedD
 import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
 import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
-import { AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
+import { AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduledSocialPostIdSchema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
 import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
 import { AutomationOnceScheduleSchema } from '../../automations/automationSchedule.js';
 import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
@@ -466,6 +466,7 @@ export const WorkflowTriggerRemoveRequestV1Schema = lazyZodSchema(() => z.strict
 export const WorkflowTriggerRunNowRequestV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
   idempotencyKey: zMini.optional(AutomationManualIdempotencyKeyV1Schema),
+  scheduledSocialPostId: z.optional(AutomationScheduledSocialPostIdSchema),
 }));
 const OpenedPullRequestTriggerDetailSchema = lazyZodSchema(() => z.strictObject({
   id: AutomationTriggerIdSchema, revision: Revision, enabled: z.boolean(),

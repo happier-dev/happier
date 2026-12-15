@@ -15,6 +15,7 @@
   "plugins.social.recovery.url": "第 {part} 則的貼文網址",
   "plugins.social.recovery.published": "標示為已發佈",
   "plugins.social.recovery.failed": "標示為失敗",
+  "plugins.social.edit.sharedSchedule": "變更 {accounts} 的排程發佈時間。",
   "plugins.social.edit.time": "排程",
   "plugins.social.edit.parts": "編輯貼文",
   "plugins.social.edit.date": "日期",

@@ -15,6 +15,7 @@
   "plugins.social.recovery.url": "第 {part} 部分的帖子 URL",
   "plugins.social.recovery.published": "标记为已发布",
   "plugins.social.recovery.failed": "标记为失败",
+  "plugins.social.edit.sharedSchedule": "更改 {accounts} 的计划发布时间。",
   "plugins.social.edit.time": "定时",
   "plugins.social.edit.parts": "编辑帖子",
   "plugins.social.edit.date": "日期",

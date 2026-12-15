@@ -16,12 +16,14 @@ export function exactComposeAccount(target: ReturnType<typeof composeAccount.par
     return account;
 }
 
-const target = defineProtocolUnion([
-    defineProtocolObject({ account: QualifiedConnectedAccountRefSchema, parts, contentHash: sha256.optional() }, closed),
-    defineProtocolObject({ contributedAccount: QualifiedConnectedAccountRefSchema, parts, contentHash: sha256.optional() }, closed),
-]);
+export function composeTarget<Fields extends Parameters<typeof defineProtocolObject>[0]>(fields: Fields) {
+    return defineProtocolUnion([
+        defineProtocolObject({ account, ...fields }, closed),
+        defineProtocolObject({ contributedAccount: account, ...fields }, closed),
+    ]);
+}
 
-export const composeTargets = defineProtocolArray(target, { minItems: 1 });
+export const composeTargets = defineProtocolArray(composeTarget({ parts, contentHash: sha256.optional() }), { minItems: 1 });
 export const publishComposeInput = defineProtocolObject({
     targets: composeTargets, ...campaignFields,
 }, closed);
@@ -29,6 +31,16 @@ export type PublishComposeInput = ReturnType<typeof publishComposeInput.parse>;
 
 const retainReceipt = { policy: 'additive-open/preserve' } as const;
 const cause = defineProtocolObject({ code: text, details: jsonValue.optional() }, closed);
+export const scheduleComposeResult = defineProtocolObject({
+    targets: defineProtocolArray(defineProtocolObject({
+        account,
+        outcome: defineProtocolUnion([
+            defineProtocolObject({ status: defineProtocolLiteral('scheduled'), scheduledPostId: text, automationId: text }, closed),
+            defineProtocolObject({ status: defineProtocolLiteral('outcome_unknown') }, closed),
+            defineProtocolObject({ status: defineProtocolLiteral('failed'), cause }, closed),
+        ]),
+    }, closed)),
+}, closed);
 export const publishComposeResult = defineProtocolObject({
     targets: defineProtocolArray(defineProtocolObject({
         account: QualifiedConnectedAccountRefSchema,

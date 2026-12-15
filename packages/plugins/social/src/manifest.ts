@@ -40,7 +40,9 @@ const overrideFields = [
     { path: 'overridesByAccount', title: 'Account overrides' },
 ];
 // The SDK requires a confirmationWhen predicate to waive confirmation on valid input.
-const needsScheduledPost = { op: 'not', predicate: { op: 'truthy', path: 'scheduledPostId' } } as const;
+const needsScheduledPost = { op: 'not', predicate: { op: 'or', any: [
+    { op: 'truthy', path: 'scheduledPostId' }, { op: 'truthy', path: 'targets' },
+] } } as const;
 const importsProjectFile = { op: 'and', all: [
     { op: 'truthy', path: 'project' },
     { op: 'not', predicate: { op: 'truthy', path: 'artifactId' } },
@@ -124,12 +126,20 @@ export const actions = {
     },
     [ids.schedule]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Schedule a social post',
+        connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         inputSchema: scheduleInput, run: schedule,
         confirmation: { title: 'Schedule these posts?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
-            { path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project', title: 'Project' }] },
+            { path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project', title: 'Project' }],
+            variant: {
+                when: { op: 'truthy' as const, path: 'targets' }, title: 'Schedule posts for these accounts?',
+                inputFields: [{ path: 'targets.[].parts', title: 'Posts', preview: { kind: 'postThread' as const,
+                    accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
+                } }, { path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project', title: 'Project' }],
+            } },
     },
     [ids.scheduledPublish]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], surfaces: ['agent', 'plugin'] as const,
+        connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         title: 'Publish a scheduled social post', confirmationWhen: needsScheduledPost,
         confirmation: { title: 'Publish the scheduled post?' }, inputSchema: fireInput, run: fire,
     },

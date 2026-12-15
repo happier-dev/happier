@@ -15,6 +15,7 @@
   "plugins.social.recovery.url": "URL публикации для части {part}",
   "plugins.social.recovery.published": "Отметить как опубликованную",
   "plugins.social.recovery.failed": "Отметить как неудавшуюся",
+  "plugins.social.edit.sharedSchedule": "Изменяет запланированное время публикации для {accounts}.",
   "plugins.social.edit.time": "Расписание",
   "plugins.social.edit.parts": "Изменить публикацию",
   "plugins.social.edit.date": "Дата",

@@ -235,13 +235,24 @@ export const AutomationCloudGrowthMediaHandoffSchema = lazyZodSchema(() => z.uni
     binding: z.strictObject({ ...cloudGrowthMediaBindingFields(), recipientKeyId: z.null() }) }),
 ]));
 export type AutomationCloudGrowthMediaHandoff = z.infer<typeof AutomationCloudGrowthMediaHandoffSchema>;
+export const AutomationScheduledSocialPostIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+export const AutomationRunNowSocialTargetSchema = lazyZodSchema(() => z.strictObject({
+  scheduledSocialPostId: AutomationScheduledSocialPostIdSchema,
+}));
+export type AutomationRunNowSocialTarget = z.infer<typeof AutomationRunNowSocialTargetSchema>;
+export const AutomationCloudSocialAdditionalPostsSchema = lazyZodSchema(() => z.strictObject({
+  additionalScheduledPostIds: z.array(AutomationScheduledSocialPostIdSchema).check(z.minLength(1)),
+}));
 const AutomationCloudSocialTargetSchema = z.strictObject({
   siteId: z.string().check(z.minLength(1)),
   jobKind: z.literal('social_publish'),
-  scheduledPostId: z.string().check(z.minLength(1)),
+  scheduledPostId: AutomationScheduledSocialPostIdSchema,
   teamId: z.nullable(z.string().check(z.minLength(1))),
   mediaHandoffs: z.optional(z.array(AutomationCloudGrowthMediaHandoffSchema)),
-});
+  additionalScheduledPostIds: z.optional(AutomationCloudSocialAdditionalPostsSchema.shape.additionalScheduledPostIds),
+}).check(z.refine(({ scheduledPostId, additionalScheduledPostIds }) => !additionalScheduledPostIds
+  || new Set([scheduledPostId, ...additionalScheduledPostIds]).size === additionalScheduledPostIds.length + 1,
+'A scheduled post can appear only once in the admitted occurrence'));
 export const AutomationCloudGscTargetSchema = z.strictObject({
   siteId: z.string().check(z.minLength(1)),
   jobKind: z.literal('gsc_sync'),

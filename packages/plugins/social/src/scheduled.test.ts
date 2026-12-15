@@ -45,6 +45,7 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
     const calls: HttpRequest[] = [];
     const cloudPosts = new Map<string, { value: ReturnType<typeof scheduledPosts.schema.parse>; revision: number }>();
     const automations = new Map<string, { automationId: string; revision: number; enabled: boolean; inputs: unknown;
+        context: { inputs: unknown };
         triggers: { id: string; revision: number; [key: string]: unknown }[] }>();
     const workflows = new Map<string, string>();
     let bytes = Uint8Array.of(1, 2, 3);
@@ -137,7 +138,8 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
         const workflow = input.workflow ?? (input.target?.kind === 'workflow' ? input.target.ref : undefined);
         const automationId = (workflow && workflows.get(workflow)) || 'automation-' + (automations.size + 1);
         if (workflow) workflows.set(workflow, automationId);
-        const set = { automationId, revision: 1, enabled: true, inputs: 'inputs' in input ? input.inputs : undefined,
+        const inputs = 'inputs' in input ? input.inputs : undefined;
+        const set = { automationId, revision: 1, enabled: true, inputs, context: { inputs },
             ...('cloudGrowth' in input ? {} : { project: input.project }), triggers: [{ ...input.trigger, id: 'schedule-trigger', revision: 0 }] };
         automations.set(automationId, set);
         return { set };
@@ -188,6 +190,128 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
 async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text: 'Ready to ship' }]) {
     return social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
 }
+
+it('admits two qualified targets into one scheduled occurrence and settles both targets when it fires', async () => {
+    let requests = 0;
+    const fixture = harness(
+        () => ++requests === 1 ? { data: { id: 'published-1' } } : { title: 'Bad Request' },
+        () => requests === 1 ? 201 : 400,
+    );
+    const host = await fixture.actionHost();
+    const other = { service: { ...account.service }, accountId: 'bob' };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+        const result = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+            project,
+            scheduledAt: 2000,
+            targets: [
+                { account, parts: [{ text: 'Copy for Alice' }] },
+                { account: other, parts: [{ text: 'Copy for Bob' }] },
+            ],
+        }, fixture.context(1000));
+        expect(result).toMatchObject({ targets: [
+            { account, outcome: { status: 'scheduled', scheduledPostId: expect.any(String) } },
+            { account: other, outcome: { status: 'scheduled' } },
+        ] });
+        const [automation] = [...fixture.automations.values()];
+        expect([...fixture.automations.values()]).toMatchObject([
+            { triggers: [{ schedule: { kind: 'once', scheduledAt: 2000 } }] },
+        ]);
+        expect(fixture.calls).toEqual([]);
+        const fire = (at: number, revision = 0, scheduledFor = 2000) => {
+            clock.mockReturnValue(at);
+            return host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, automation?.inputs, fixture.context(at, true, revision, scheduledFor));
+        };
+        await expect(fire(1900)).resolves.toMatchObject({ targets: [
+            { account, outcome: { status: 'failed', cause: { code: 'not_due' } } },
+            { account: other, outcome: { status: 'failed', cause: { code: 'not_due' } } },
+        ] });
+        expect(fixture.calls).toEqual([]);
+        const input = automation?.inputs as { targets: { scheduledPostId: string }[] };
+        await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, {
+            scheduledPostId: input.targets[0]!.scheduledPostId, account, scheduledAt: 3000,
+            parts: [{ text: 'Updated copy for Alice' }],
+        }, fixture.context(1900))).resolves.toMatchObject({ scheduledAt: 3000 });
+        expect([...fixture.automations.values()]).toMatchObject([
+            { triggers: [{ revision: 1, schedule: { kind: 'once', scheduledAt: 3000 } }] },
+        ]);
+        await expect(fire(2000, 1, 3000)).resolves.toMatchObject({ targets: [
+            { account, outcome: { status: 'failed', cause: { code: 'not_due' } } },
+            { account: other, outcome: { status: 'failed', cause: { code: 'not_due' } } },
+        ] });
+        expect(fixture.calls).toEqual([]);
+        await expect(fire(3000, 1, 3000)).resolves.toMatchObject({ targets: [
+            { account, outcome: { status: 'published', posts: [{ id: 'published-1' }] } },
+            { account: other, outcome: { status: 'failed', cause: { code: 'provider_rejected' } } },
+        ] });
+        await fire(3000, 1, 3000);
+        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()))).toEqual([
+            { text: 'Updated copy for Alice' }, { text: 'Copy for Bob' },
+        ]);
+    } finally {
+        clock.mockRestore();
+        await host.dispose();
+    }
+});
+
+it.each(['surviving target', 'last target'] as const)('cancels the selected destination of a grouped Machine occurrence: %s', async mode => {
+    const fixture = harness();
+    const host = await fixture.actionHost();
+    const other = { ...account, accountId: 'bob' };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+        await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+            project,
+            scheduledAt: 2000,
+            targets: [
+                { account: other, parts: [{ text: 'Cancelled Bob' }] },
+                { account, parts: [{ text: 'Queued Alice' }] },
+            ],
+        }, fixture.context(1000));
+        const [automation] = [...fixture.automations.values()];
+        const { targets: [first, second] } = automation!.inputs as { targets: { scheduledPostId: string }[] };
+        const cancel = (scheduledPostId: string) => host.invokeAction(
+            SOCIAL_ACTIONS.scheduledCancel, { scheduledPostId }, fixture.context(1000),
+        );
+        await expect(cancel(first!.scheduledPostId)).resolves.toMatchObject({ cancelled: true });
+        expect((await fixture.store.get(first!.scheduledPostId))?.value.outcome).toEqual({ status: 'cancelled' });
+        expect((await fixture.store.get(second!.scheduledPostId))?.value.outcome).toBeNull();
+        expect(fixture.automations.get(automation!.automationId)?.enabled).toBe(true);
+        expect(fixture.calls).toHaveLength(0);
+
+        const disableCount = () => fixture.trigger.mock.calls.filter(([action, input]) =>
+            action === 'workflow.trigger.update' && getActionSpec(action).inputSchema.parse(input).patch.enabled === false,
+        ).length;
+        if (mode === 'last target') {
+            await expect(cancel(second!.scheduledPostId)).resolves.toMatchObject({ cancelled: true });
+            expect((await fixture.store.get(second!.scheduledPostId))?.value.outcome).toEqual({ status: 'cancelled' });
+            expect(fixture.automations.get(automation!.automationId)?.enabled).toBe(false);
+            expect(disableCount()).toBe(1);
+            expect(fixture.calls).toHaveLength(0);
+            return;
+        }
+
+        await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, {
+            scheduledPostId: second!.scheduledPostId, account, scheduledAt: 3000,
+        }, fixture.context(1000))).resolves.toMatchObject({ scheduledAt: 3000 });
+        const fire = (at: number) => {
+            clock.mockReturnValue(at);
+            return host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, automation!.inputs, fixture.context(at, true, 1, 3000));
+        };
+        await fire(2000);
+        expect(fixture.calls).toHaveLength(0);
+        await fire(3000);
+        await fire(3000);
+        expect((await fixture.store.get(first!.scheduledPostId))?.value.outcome).toEqual({ status: 'cancelled' });
+        expect((await fixture.store.get(second!.scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()))).toEqual([{ text: 'Queued Alice' }]);
+        expect(disableCount()).toBe(0);
+    } finally {
+        clock.mockRestore();
+        await host.dispose();
+    }
+});
+
 
 it('keeps an admitted posting profile when a different account is refused', async () => {
     const refused = { ...account, accountId: 'refused' };

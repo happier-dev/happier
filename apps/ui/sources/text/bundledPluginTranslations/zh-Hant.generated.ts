@@ -4266,6 +4266,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.remove": "移除",
   "plugins.social.edit.reviewWithAgent": "與代理程式一起審閱",
   "plugins.social.edit.save": "儲存變更",
+  "plugins.social.edit.sharedSchedule": "變更 {accounts} 的排程發佈時間。",
   "plugins.social.edit.text": "第 {part} 則的文字",
   "plugins.social.edit.time": "排程",
   "plugins.social.edit.undoAgentEdit": "復原代理程式的編輯",

@@ -46,6 +46,7 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
         occurrenceKey: claim.occurrenceKey, teamId: claim.teamId,
         ...(claim.triggerRevision !== undefined ? { triggerRevision: claim.triggerRevision } : {}),
         ...(claim.manual ? { manual: true as const } : {}),
+        ...(claim.additionalScheduledPostIds ? { readSettledOutcome: true as const } : {}),
         ...(claim.recoveryOnly ? { recoveryOnly: true as const } : {}) };
     const execution: ScheduledPublishExecution = {
         signal, invokedAtMs: Date.now(),
@@ -67,12 +68,12 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
                 const media: HostedSocialMedia[] = [];
                 for (const attachment of part.media ?? []) {
                     signal.throwIfAborted();
-                    const admitted = claim.mediaHandoffs.find(row => row.handoff.binding.artifactId === attachment.artifactId
+                    const admitted = claim.mediaHandoffs.find(row => row.handoff.binding.scheduledPostId === claim.scheduledPostId
+                        && row.handoff.binding.artifactId === attachment.artifactId
                         && row.handoff.binding.revision === attachment.artifactRevision?.bodyVersion);
                     if (!admitted || !attachment.sha256 || !attachment.size || !attachment.mimeType
                         || admitted.handoff.binding.requesterAccountId !== claim.requesterAccountId
                         || admitted.handoff.binding.teamId !== claim.teamId
-                        || admitted.handoff.binding.scheduledPostId !== claim.scheduledPostId
                         || admitted.handoff.binding.scheduledAt !== claim.causeScheduledFor
                         || admitted.handoff.binding.provider !== providerId) {
                         throw refusal('artifact_content_unavailable');

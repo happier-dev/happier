@@ -4266,6 +4266,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.remove": "削除",
   "plugins.social.edit.reviewWithAgent": "エージェントとレビュー",
   "plugins.social.edit.save": "変更を保存",
+  "plugins.social.edit.sharedSchedule": "{accounts} の予約投稿時刻を変更します。",
   "plugins.social.edit.text": "パート {part} のテキスト",
   "plugins.social.edit.time": "スケジュール",
   "plugins.social.edit.undoAgentEdit": "エージェントの編集を元に戻す",

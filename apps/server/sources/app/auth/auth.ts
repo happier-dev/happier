@@ -1010,6 +1010,8 @@ class AuthModule {
         }
         const automationId = input.actionId === 'workflow.trigger.run_now' && typeof inputRecord?.automationId === 'string'
             ? inputRecord.automationId : undefined;
+        const scheduledSocialPostId = input.actionId === 'workflow.trigger.run_now' && typeof inputRecord?.scheduledSocialPostId === 'string'
+            ? inputRecord.scheduledSocialPostId : undefined;
         const nativeAdmission = context.deploymentNativeAdmission ?? projectDeploymentNativeAdmissionV1(input.actionId, context.input);
         if (input.deploymentCandidatePublication !== undefined) throw refuse('deployment_candidate_publication_supplied');
         const domainRoot = isDeploymentDomainChildActionIdV1(input.actionId);
@@ -1254,6 +1256,7 @@ class AuthModule {
             ...(managedAcquireDelegation ? { managedAcquireDelegation } : {}),
             ...(managedAccountExecutor ? { managedAccountExecutor } : {}),
             ...(automationId ? { automationId } : {}),
+            ...(scheduledSocialPostId ? { scheduledSocialPostId } : {}),
             ...(environmentId ? { environmentId } : {}),
             ...(deploymentObservationReceiptId ? { deploymentObservationReceiptId } : {}),
             ...(deploymentStopReceipt ? { deploymentStopReceipt } : {}),

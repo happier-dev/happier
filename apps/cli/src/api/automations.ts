@@ -2,6 +2,7 @@
 import axios from '@/api/client/credentialAxios';
 import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
   type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationRunNowSocialTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { WorkflowHttpErrorDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -144,30 +145,33 @@ export async function runAutomationNowReceipt(params: Readonly<{
   token: string;
   automationId: string;
   idempotencyKey?: string | null;
+  scheduledSocialPostId?: AutomationRunNowSocialTarget['scheduledSocialPostId'];
   authorization?: ExternalActionExecutionAuthorizationV1;
   requiresRequesterCustody?: boolean;
   signal?: AbortSignal;
 }>): Promise<AutomationV3RunMutationResponse> {
   const path = `/v3/automations/${encodeURIComponent(params.automationId)}/run-now`;
+  const body = params.scheduledSocialPostId === undefined ? undefined : { scheduledSocialPostId: params.scheduledSocialPostId };
   const root = params.authorization?.binding;
   const requester = params.authorization?.requesterHttpProjection;
   if ((params.requiresRequesterCustody && !root) || root && (root.actionId !== 'workflow.trigger.run_now'
     || (root.automationId !== undefined && root.automationId !== params.automationId)
     || root.idempotencyKey !== (params.idempotencyKey ?? undefined)
+    || root.scheduledSocialPostId !== params.scheduledSocialPostId
     || !requester || requester.accountId !== root.accountId)) {
     throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
   }
   const headers = root && requester ? await requester.createRequestHeaders({
-    effectActionId: root.actionId, method: 'POST', path, ...(params.signal ? { signal: params.signal } : {}),
+    effectActionId: root.actionId, method: 'POST', path, ...(body ? { body } : {}), ...(params.signal ? { signal: params.signal } : {}),
   }) : { Authorization: `Bearer ${params.token}`,
     ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}) };
   if (!headers) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
   const response = await axios.post(
     `${requester?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()}${path}`,
-    undefined,
+    body,
     {
-      // Axios POST otherwise invents a form content type for this bodyless route.
-      headers: { ...headers, 'Content-Type': false },
+      // Axios POST otherwise invents a form content type for a bodyless request.
+      headers: { ...headers, 'Content-Type': body ? 'application/json' : false },
       ...(params.signal ? { signal: params.signal } : {}),
       timeout: AUTOMATION_HTTP_TIMEOUT_MS,
       validateStatus: () => true,

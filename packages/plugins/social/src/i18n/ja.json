@@ -15,6 +15,7 @@
   "plugins.social.recovery.url": "パート {part} の投稿 URL",
   "plugins.social.recovery.published": "公開済みにする",
   "plugins.social.recovery.failed": "失敗にする",
+  "plugins.social.edit.sharedSchedule": "{accounts} の予約投稿時刻を変更します。",
   "plugins.social.edit.time": "スケジュール",
   "plugins.social.edit.parts": "投稿を編集",
   "plugins.social.edit.date": "日付",

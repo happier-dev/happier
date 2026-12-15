@@ -15,6 +15,7 @@
   "plugins.social.recovery.url": "URL posta dla części {part}",
   "plugins.social.recovery.published": "Oznacz jako opublikowany",
   "plugins.social.recovery.failed": "Oznacz jako nieudany",
+  "plugins.social.edit.sharedSchedule": "Zmienia zaplanowaną godzinę publikacji dla {accounts}.",
   "plugins.social.edit.time": "Harmonogram",
   "plugins.social.edit.parts": "Edytuj post",
   "plugins.social.edit.date": "Data",

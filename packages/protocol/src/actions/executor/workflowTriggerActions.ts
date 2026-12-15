@@ -143,7 +143,7 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
     current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal) => Promise<AutomationDefinitionDetail>;
   delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse>;
-  runNow?: (automationId: string, options?: Readonly<{ idempotencyKey?: string }>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
+  runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId'>>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
 /** Associated trigger content borrows the admitted Workflow Artifact's existing mode and key. */
 type WorkflowArtifactAssociatedContentV1 = Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>;
@@ -1298,7 +1298,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
       }
       caller?.signal?.throwIfAborted();
-      const options = input.idempotencyKey === undefined ? undefined : { idempotencyKey: input.idempotencyKey };
+      const { automationId: _automationId, ...operands } = input;
+      const options = Object.keys(operands).length ? operands : undefined;
       const admitted = await runNow(input.automationId, options, caller);
       try {
         const receipt = AutomationV3RunMutationResponseSchema.parse(admitted);
