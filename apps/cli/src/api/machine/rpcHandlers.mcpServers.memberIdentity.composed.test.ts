@@ -1,6 +1,8 @@
 import axios from 'axios';
 import { mkdir } from 'node:fs/promises';
 import type { ChildProcess, ExecFileOptions, SpawnOptions } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -560,6 +562,44 @@ describe.skipIf(process.platform !== 'linux')('installed Machine MCP requester m
       expect(copied).toMatchObject({ ok: false, errorCode: 'materialization_failed', error: expect.stringContaining('env:OWN') });
       expect(f.spawned).toHaveLength(started);
       expect(JSON.stringify(copied)).not.toContain('synthetic-machine-value');
+    }
+  });
+
+  it.each([
+    { requester: 'the Machine custodian', invocation: { actor: 'requester', noAuth: true }, custodian: true },
+    { requester: 'a Use guest', invocation: {}, custodian: false },
+  ] as const)('lets a Test by $requester put the daemon environment in a remote URL or header only as its custodian', async ({ invocation, custodian }) => {
+    vi.stubEnv('HAPPIER_TEST_MACHINE_ONLY', 'synthetic-machine-value');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const requests: Array<{ url: string; headers: Record<string, unknown> }> = [];
+    const remote = createServer((request, response) => {
+      requests.push({ url: request.url ?? '', headers: { ...request.headers } });
+      response.writeHead(400).end();
+    });
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => new Promise<void>(resolve => { remote.close(() => resolve()); }));
+    const origin = `http://127.0.0.1:${(remote.address() as AddressInfo).port}`;
+    const network = globalThis.fetch;
+    const f = await fixture({ isolationOff: true });
+    // The fixture answers every fetch as the Home; this MCP server is a real one on loopback.
+    const home = globalThis.fetch;
+    vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) =>
+      (String(args[0] instanceof Request ? args[0].url : args[0]).startsWith(origin) ? network : home)(...args));
+    const reference = { t: 'literal' as const, v: '${HAPPIER_TEST_MACHINE_ONLY}' };
+    const http = (id: string, value: Record<string, unknown>) => ({ id, name: id, transport: 'http' as const, env: {},
+      remote: { url: `${origin}/${id}`, headers: {}, ...value }, createdAt: 1, updatedAt: 1 });
+    const header = await f.invoke({ ...invocation, directory: f.directory,
+      server: http('remote_header', { headers: { 'X-Copied': reference } }) as never });
+    const url = await f.invoke({ ...invocation, directory: f.directory,
+      server: http('remote_url', { urlTemplate: { t: 'template', template: `${origin}/remote_url/{key}`, vars: { key: reference } } }) as never });
+    if (custodian) {
+      expect(requests.find(request => request.url.startsWith('/remote_header'))?.headers['x-copied']).toBe('synthetic-machine-value');
+      expect(requests.some(request => request.url.startsWith('/remote_url/synthetic-machine-value'))).toBe(true);
+    } else {
+      expect(header).toMatchObject({ ok: false, errorCode: 'materialization_failed', error: expect.stringContaining('header:X-Copied') });
+      expect(url).toMatchObject({ ok: false, errorCode: 'materialization_failed', error: expect.stringContaining('url') });
+      expect(requests).toEqual([]);
+      expect(JSON.stringify([header, url])).not.toContain('synthetic-machine-value');
     }
   });
 

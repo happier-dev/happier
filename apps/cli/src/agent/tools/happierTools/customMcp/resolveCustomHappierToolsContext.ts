@@ -13,6 +13,7 @@ import { readSavedSecretMaterializerForOperation } from "@/settings/secrets/save
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { assertMcpStdioExecutionSupported, readMcpExecutionSource, type McpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { isMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { CustomMcpDiscoverySettings } from './listResolvedCustomHappierTools';
 
 export async function resolveCustomHappierToolsContext(params: Readonly<{
@@ -23,6 +24,8 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
   machineId: string;
   directory: string;
   processEnv?: NodeJS.ProcessEnv;
+  /** What a definition's `${NAME}` may read when it isn't `processEnv`. */
+  expansionEnv?: ProcessEnvInput;
   isolationEnabled?: boolean;
   localWorkflow?: boolean;
   readExecutionSource?: (signal?: AbortSignal) => Promise<McpExecutionSource>;
@@ -76,6 +79,7 @@ export async function resolveCustomHappierToolsContext(params: Readonly<{
     resolved,
     savedSecretMaterializer,
     processEnv: params.admittedStdio?.environment ?? params.processEnv ?? sessionProcessEnvironment(),
+    ...(params.expansionEnv ? { expansionEnv: params.expansionEnv } : {}),
     tmpDir: null,
     signal: params.signal,
     agentLaunchTarget: params.admittedStdio?.target,

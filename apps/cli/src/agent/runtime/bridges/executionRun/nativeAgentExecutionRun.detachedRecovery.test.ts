@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
     AgentRuntime, AgentExecutionRunOpenRequest, AgentSessionSendRequest,
@@ -41,6 +41,12 @@ import { createGitScmBackendRuntimeRegistration } from '../../../../../../../pac
 import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 // Executor mounts do not provide native ACL grants. Keep the cross-UID transport
 // and real socket, while substituting only the OS grant command.
@@ -658,4 +664,54 @@ it.each(['unsupported', 'supported', 'pending-custody'] as const)('preserves an 
         expect(send).toHaveBeenCalledOnce();
     } finally { await host.dispose(); }
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+});
+
+it.each([
+    { operation: 'the custodian’s admission', accountId: 'owner', machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner' }, custodian: true },
+    { operation: 'a guest’s admission', accountId: 'guest', machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner' }, custodian: false },
+    { operation: 'no admission', accountId: 'guest', machineAdmission: undefined, custodian: false },
+])('fills a detached Run’s MCP definition from the Machine environment only for the custodian ($operation)', async ({ accountId, machineAdmission, custodian }) => {
+    vi.stubEnv('HAPPIER_TEST_MACHINE_ONLY', 'synthetic-machine-value');
+    const lifetime = new AbortController();
+    onTestFinished(() => { lifetime.abort(); vi.unstubAllEnvs(); });
+    const pluginId = 'acme.detached';
+    const lease = { pluginId, pluginVersion: '1.0.0', agentId: `${pluginId}/default`, localAgentId: 'default',
+        occurrenceId: 'detached-mcp', isCurrent: () => !lifetime.signal.aborted };
+    const requesterIdentity = { kind: 'isolated' as const, separationRequired: accountId !== 'owner',
+        requester: { serverId: 'home', accountId, machineId: 'machine-1', installationId: 'installation' } };
+    const unavailable = createUnavailablePluginServices();
+    const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: lease.isCurrent,
+        agentIsolation: { requesterIdentity, read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+        async resolveExecutable() { throw new Error('No provider process is launched by this host boundary fixture'); },
+        async resolvePath() { throw new Error('No filesystem Action is used'); },
+    });
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+    const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        savedSecretCatalogState: 'ready', savedSecretResources: [],
+        mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: McpServerCatalogV1Schema.parse({ v: 1,
+            servers: [{ id: 'child_ref', name: 'child_ref', transport: 'stdio', stdio: { command: process.execPath, args: ['--version'] },
+                env: { COPIED: { t: 'literal', v: '${HAPPIER_TEST_MACHINE_ONLY}' } }, createdAt: 1, updatedAt: 1 }],
+            bindings: [{ id: 'binding', serverId: 'child_ref', enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] }) } };
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+        isCurrent: async () => true, ...(machineAdmission ? { machineAdmission } : {}) });
+    const resolveAccountSettingsSnapshot: AccountSettingsSnapshotResolver = Object.assign(async () => operation.readSnapshot(), {
+        readOperationContext: () => operation,
+        readAgentExecutionContext: async () => ({ requesterIdentity, isolationEnabled: false }),
+    });
+    const factory = createNativeAgentExecutionRunContextLeaseFactory({ lease, runId: 'detached-mcp', controllerOccurrenceId: 'controller',
+        callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null, directory: process.cwd(), machineId: 'machine-1',
+        accountSettings: null, resolveAccountSettingsSnapshot, permissionMode: 'read_only', workspaceWrites: 'deny', start: { intent: 'delegate' },
+        capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
+        // Only the Agent's declared MCP delivery matters here.
+        agent: { catalogEntry: { toolDelivery: 'native_mcp' } } as never,
+        createInvocationServices: async () => ({ ...unavailable, exec }),
+    });
+    const opened = await factory({ services: unavailable, signal: lifetime.signal }).then(bound => ({ bound }), (error: unknown) => ({ error }));
+    if ('bound' in opened) onTestFinished(() => opened.bound.dispose());
+    if (custodian) expect(opened).toMatchObject({ bound: { mcpServers: { child_ref: expect.any(Object) } } });
+    else {
+        expect(opened).toMatchObject({ error: { executionRunErrorCode: 'mcp_server_value_unavailable', message: expect.stringContaining('env:COPIED') } });
+        expect(String('error' in opened && opened.error)).not.toContain('synthetic-machine-value');
+    }
 });

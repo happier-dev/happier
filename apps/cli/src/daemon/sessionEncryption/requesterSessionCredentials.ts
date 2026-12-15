@@ -33,7 +33,7 @@ import type { SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1 } from '@ha
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readPrivateOwnerFile, writePrivateOwnerFile, replacePrivateBearerFile, removePrivateBearerFile } from '../privateBearerFile';
-import { RequesterWorkAttributionV1Schema, isCustodianMachineAdmission, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
+import { RequesterWorkAttributionV1Schema, isCustodianMachineAdmission, isCustodianRequesterAdmission, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { ApiClient } from '@/api/api';
@@ -699,8 +699,7 @@ async function prepareRequesterSessionBootstrapForAccount(
       });
     admitted = true;
     return { admitted: Object.freeze({ credentials, ...(preparedSessionId ? { preparedSessionId } : {}),
-      allowNativeAccountCredentials: machineAdmission?.actorAccountId === attribution.accountId
-        && isCustodianMachineAdmission(machineAdmission),
+      allowNativeAccountCredentials: isCustodianRequesterAdmission({ accountId: attribution.accountId, machineAdmission }),
       attribution, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
       serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountEncryptionMode: currentness.mode, accountSettingsContext,
       ...(settingsWithheld ? { settingsWithheld: true as const } : {}),

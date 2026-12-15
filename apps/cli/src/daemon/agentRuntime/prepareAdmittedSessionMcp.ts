@@ -61,6 +61,8 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     const witness = AgentRuntimeDaemonServiceTurnWitnessV1Schema.safeParse(rawWitness);
     return witness.success && await input.authorizeTurn(witness.data, signal);
   };
+  const environment = await selectRequesterMcpEnvironment({ machineEnvironment: sessionProcessEnvironment(),
+    requester: { accountId: bootstrap.attribution.accountId, machineAdmission: operationContext.machineAdmission } });
   const result = await resolveRunnerMcpServers({
     session: {
       sessionId, getServerBinding: () => serverBinding, getRuntimeLifetimeSignal: () => lifetime,
@@ -75,8 +77,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     agentAcceptsUserMcp: true, persistCapabilityNoticeInOwnerMetadata: false,
     publishAdmittedCapabilityNotice: input.publishNotice,
     ...(!bootstrap.allowNativeAccountCredentials ? { detectedMcpServers: [] } : {}),
-    ...await selectRequesterMcpEnvironment({ isMachineCustodian: bootstrap.allowNativeAccountCredentials,
-      machineEnvironment: sessionProcessEnvironment() }),
+    env: environment.env, expansionEnv: environment.expansionEnv,
     admittedStdio: input.nativeStdio, isolationEnabled: input.isPlacementIsolated,
     readExecutionSource: async signal => {
       const homeServerIdentityId = bootstrap.homeServerIdentityId;

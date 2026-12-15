@@ -286,6 +286,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
   credentials: StoredCredentials;
   accountId: string;
   serverId?: string;
+  /** Built from this Machine's own sign-in, not a claimed requester's. Absent counts as a requester's runtime. */
+  machineOwnRuntime?: boolean;
 }>) {
   const serverId = params.serverId ?? configuration.activeServerId;
   const readBaseUrl = captureServerHttpBaseUrl();
@@ -527,6 +529,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 signal,
                 ...(requestApproval ? { requestApproval } : {}),
                 installedAccountId: params.accountId,
+                ...(params.machineOwnRuntime ? { machineOwnRuntime: true } : {}),
                 installedCredentials: params.credentials,
                 ...(savedSecretOperationContext ? { installedSavedSecretOperationContext: savedSecretOperationContext } : {}),
                 machineId: input.machineId,
@@ -854,6 +857,8 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   installedAccountId: string;
   installedCredentials: StoredCredentials;
   installedSavedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+  /** The runtime runs on this Machine's own sign-in; otherwise "installed" is a claimed requester. */
+  machineOwnRuntime?: boolean;
   machineId: string;
   serverId: string;
   isAcceptedAuthorizationCurrent: (params: Readonly<{
@@ -869,6 +874,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     { createInvocationSavedSecretOperationContextV1 },
     { readMcpServersSettingsFromAccountSettings },
     { isMcpPluginItemIdV1 },
+    { selectRequesterMcpEnvironment },
   ] = await Promise.all([
     import('@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext'),
     import('@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool'),
@@ -877,6 +883,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     import('@/settings/secrets/savedSecretOperationContext'),
     import('@/mcp/servers/readMcpServersSettingsFromAccountSettings'),
     import('@happier-dev/protocol/mcp/servers/settingsV1'),
+    import('@/mcp/runtime/requesterMcpEnvironment'),
   ]);
   const requester = readRequesterAccountActionContext(params.context.externalActionExecutionAuthorization);
   const externalRequesterAccountId = params.context.externalActionExecutionAuthorization?.binding.accountId
@@ -913,6 +920,12 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       isCurrent: async () => configuration.activeServerId === params.serverId,
     });
+  // A claimed Run's runtime holds its requester's credentials, so "installed" can be another person here.
+  // Only the Machine's own runtime, for work stamped with no requester, is the installed Account's own.
+  const machineOwnWork = params.machineOwnRuntime === true && !requester && params.context.requesterWorkAttributionV1 === undefined;
+  const environment = await selectRequesterMcpEnvironment({ machineEnvironment: process.env,
+    requester: machineOwnWork ? null : { accountId: requester?.authorization.binding.accountId ?? params.installedAccountId,
+      machineAdmission: operationContext.machineAdmission } });
   const customContext = await resolveCustomHappierToolsContext({
     credentials: brokerCredentials,
     accountSettingsSnapshot,
@@ -920,6 +933,8 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     machineId: params.machineId,
     directory: params.directory,
     localWorkflow: !requiresRequesterContext,
+    processEnv: environment.env,
+    expansionEnv: environment.expansionEnv,
     signal: params.signal,
   });
   const isBrokerCurrent = async (): Promise<boolean> => {
@@ -927,7 +942,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     return await operationContext.isCurrent();
   };
   const pool = createSessionCustomMcpClientPool({
-    processEnv: process.env,
+    processEnv: environment.env,
     ...(customContext.prepareTransport ? { prepareTransport: customContext.prepareTransport } : {}),
     isCurrent: isBrokerCurrent,
     signal: params.signal,

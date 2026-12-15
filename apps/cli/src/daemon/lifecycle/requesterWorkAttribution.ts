@@ -63,6 +63,21 @@ export function isCustodianMachineAdmission(admission: Pick<NonNullable<RpcHandl
   return admission.actorAccountId === admission.custodianAccountId;
 }
 
+export type CustodianRequesterAdmissionFacts = Readonly<{
+  /** The Account the admitted work is attributed to, when it can differ from the admission's actor. */
+  accountId?: string;
+  /** The Home-signed Machine grant the requester's work was admitted with. */
+  machineAdmission: Pick<NonNullable<RpcHandlerContext['machineAdmission']>, 'actorAccountId' | 'custodianAccountId'>
+    | null | undefined;
+}>;
+
+/** The admitted requester is this Machine's custodian acting as themself. No admission is no custody. */
+export function isCustodianRequesterAdmission(facts: CustodianRequesterAdmissionFacts): boolean {
+  const admission = facts.machineAdmission;
+  return !!admission && isCustodianMachineAdmission(admission)
+    && (facts.accountId === undefined || facts.accountId === admission.actorAccountId);
+}
+
 /** Read the installed Account custody recorded on admitted Machine and Action work. */
 export function hasInstalledRuntimeAccountCustody(
   admission: ActionExecutorContext['machineAdmission'],

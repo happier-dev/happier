@@ -821,6 +821,7 @@ export async function startDaemon(
             accountId: externalActionAccountId,
             serverId: configuration.activeServerId,
             admissionDrain,
+            machineOwnRuntime: true,
           });
         }
       : null;

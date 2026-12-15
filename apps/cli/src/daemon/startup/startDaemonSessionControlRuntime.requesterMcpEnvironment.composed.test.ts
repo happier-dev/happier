@@ -32,7 +32,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 
 it.each([
   { requester: 'the Machine custodian', requesterAccountId: 'account', custodian: true },
-  // The guest case needs a requester Home identity in the shared testkit's custody (follow-up packet).
+  { requester: 'a Use guest', requesterAccountId: 'guest', custodian: false },
 ])('gives an MCP definition of $requester only the Machine environment that person may read', async ({ requesterAccountId, custodian }) => {
   vi.stubEnv(MACHINE_ONLY, MACHINE_VALUE);
   vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
@@ -90,6 +90,17 @@ it.each([
     expect(await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_home' } }))
       .toMatchObject({ ok: true, result: { kind: 'admitted_facts' } });
     const prepared = await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'selected_mcp' } });
+    if (!custodian) {
+      // A guest's Session reaches no definition today: its stdio admission refuses at the custody
+      // qualification (mcpExecutionSource.ts qualifyMcpExecutionSourceForHost), because the
+      // daemon-held credential scope names no requester Home. Nothing is expanded, started or connected.
+      expect(prepared).toMatchObject({ ok: false, error: { code: 'agent_isolation_unavailable' } });
+      expect(requests).toEqual([]);
+      await expect(readFile(join(directory, 'child_own.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(directory, 'child_ref.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(JSON.stringify([prepared, notices])).not.toContain(MACHINE_VALUE);
+      return;
+    }
     if (!prepared.ok || prepared.result.kind !== 'admitted_facts' || prepared.result.facts.kind !== 'selected_mcp') {
       throw new Error(JSON.stringify(prepared));
     }
@@ -110,27 +121,16 @@ it.each([
     expect(await open('child_own')).toBe(true);
     const started = await childEnvironment('child_own');
     expect(started).toMatchObject({ OWN: own.v, PATH: expect.any(String) });
-    expect(started[MACHINE_ONLY]).toBe(custodian ? MACHINE_VALUE : undefined);
+    expect(started[MACHINE_ONLY]).toBe(MACHINE_VALUE);
     expect(await open('remote_own')).toBe(true);
     expect(requests.find(request => request.url.startsWith('/remote_own'))?.headers['x-own']).toBe(own.v);
 
     const opened = await Promise.all(['child_ref', 'remote_header', 'remote_url'].map(open));
-    if (custodian) {
-      expect(opened).toEqual([true, true, true]);
-      expect((await childEnvironment('child_ref')).COPIED).toBe(MACHINE_VALUE);
-      expect(requests.find(request => request.url.startsWith('/remote_header'))?.headers['x-copied']).toBe(MACHINE_VALUE);
-      expect(requests.some(request => request.url.startsWith(`/remote_url/${MACHINE_VALUE}`))).toBe(true);
-      expect(notices).toEqual([]);
-    } else {
-      // Left out with a notice that names the server and the field, never started with an empty value.
-      expect(opened).toEqual([false, false, false]);
-      expect(notices).toEqual([expect.objectContaining({ items: expect.arrayContaining([
-        expect.objectContaining({ itemId: 'child_ref', code: 'missing_value_ref', detail: 'env:COPIED' }),
-        expect.objectContaining({ itemId: 'remote_header', code: 'missing_value_ref', detail: 'header:X-Copied' }),
-        expect.objectContaining({ itemId: 'remote_url', code: 'missing_value_ref', detail: 'url' }),
-      ]) })]);
-      expect(JSON.stringify([prepared, requests, notices, started])).not.toContain(MACHINE_VALUE);
-    }
+    expect(opened).toEqual([true, true, true]);
+    expect((await childEnvironment('child_ref')).COPIED).toBe(MACHINE_VALUE);
+    expect(requests.find(request => request.url.startsWith('/remote_header'))?.headers['x-copied']).toBe(MACHINE_VALUE);
+    expect(requests.some(request => request.url.startsWith(`/remote_url/${MACHINE_VALUE}`))).toBe(true);
+    expect(notices).toEqual([]);
   } finally {
     try { await fixture.spawnResourceCleanupByKey.get(fixture.tracked.trackingKey)?.(); }
     finally {

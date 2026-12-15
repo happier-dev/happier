@@ -25,7 +25,6 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnvironment';
-import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { McpServerProbeError, probeMcpStdioServerTools, type McpServerProbeResult, type McpServerProbeTool } from '@/mcp/servers/probeMcpStdioServerTools';
 import { readMcpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
@@ -406,9 +405,8 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         });
 
         // A requester's Test keeps its admission on the operation context; the daemon's own Test has none.
-        const requesterAdmission = requesterOperation?.operationContext.machineAdmission;
         const requesterEnvironment = await selectRequesterMcpEnvironment({ machineEnvironment: depsEnv,
-          isMachineCustodian: !requesterOperation || requesterAdmission !== undefined && isCustodianMachineAdmission(requesterAdmission) });
+          requester: requesterOperation ? { machineAdmission: requesterOperation.operationContext.machineAdmission } : null });
         let requestAuth: McpTestRequestAuthAttachment | undefined;
         let mcpConfig: { serverName: string; config?: McpServerConfig; remoteConfig?: RemoteBridgeConfig; cleanup: () => Promise<void>;
           selectedMaterials?: readonly AgentLaunchSelectedMaterial[];
