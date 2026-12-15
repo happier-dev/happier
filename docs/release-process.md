@@ -795,7 +795,10 @@ the npm caller identity. Historical combined run
 status remains resumable after the old wrapper is retired. Registry-side trusted
 publisher configuration must be verified by the release owner before publishing;
 local workflow tests do not verify npm's configuration. Register the workflow filename
-without `.github/workflows/`; do not add a long-lived `NPM_TOKEN` fallback.
+without `.github/workflows/`. Publishing uses only trusted publishing: the publish
+jobs inject no npm token and set no `registry-url` (setup-node would export a
+placeholder token). The packages' npm setting "Require two-factor authentication
+and disallow tokens" keeps it that way; do not add a long-lived `NPM_TOKEN` fallback.
 `ENEEDAUTH` in all npm publisher jobs while the release actor and OIDC steps are
 otherwise healthy usually means the top-level caller is absent or mismatched in
 npm's trusted-publisher configuration. Verify the package/version in the npm

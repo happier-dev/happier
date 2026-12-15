@@ -569,10 +569,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-          registry-url: https://registry.npmjs.org
       - name: npm publish (cli tarball) (pipeline)
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           EXPECTED_VERSION: ${{ needs.release.outputs.cli_version }}
         run: |
@@ -613,10 +611,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-          registry-url: https://registry.npmjs.org
       - name: npm publish (stack tarball) (pipeline)
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           EXPECTED_VERSION: ${{ needs.release.outputs.stack_version }}
         run: |
@@ -657,10 +653,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-          registry-url: https://registry.npmjs.org
       - name: npm publish (server runner tarball) (pipeline)
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           EXPECTED_VERSION: ${{ needs.release.outputs.server_version }}
         run: |

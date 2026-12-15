@@ -91,7 +91,7 @@ test('every npm credential-bearing job executes workflow-SHA control and only pu
     assert.equal(job.permissions?.['id-token'], 'write', `${jobName} provenance permission`);
     assertTrustedControlCheckout(job, jobName);
     const setupNode = job.steps.find((step) => step.name === 'Setup Node (npm publish)');
-    assert.equal(setupNode?.with?.['registry-url'], 'https://registry.npmjs.org', `${jobName} registry configuration`);
+    assert.ok(setupNode, `${jobName} sets up Node`);
 
     const source = JSON.stringify(job);
     assert.match(source, /scripts\/pipeline\/npm\/publish-tarball\.mjs/);
@@ -257,5 +257,22 @@ test('node-mode npm packs the admitted candidate after its promotion branch has 
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).sha, sha);
+  }
+});
+
+test('npm publication authenticates only through trusted publishing, never a long-lived token', async () => {
+  const { readdir } = await import('node:fs/promises');
+  const dir = new URL('../../.github/workflows/', import.meta.url);
+  for (const name of await readdir(dir)) {
+    if (!/\.ya?ml$/.test(name)) continue;
+    const workflow = YAML.parse(await readFile(new URL(name, dir), 'utf8'));
+    assert.doesNotMatch(JSON.stringify(workflow), /secrets\.NPM_TOKEN|NODE_AUTH_TOKEN/, `${name} injects an npm token`);
+  }
+  const publishJobs = Object.entries((await loadWorkflow()).jobs ?? {}).filter(([id]) => id.startsWith('publish'));
+  assert.ok(publishJobs.length > 0);
+  for (const [id, job] of publishJobs) {
+    assert.equal(job.permissions?.['id-token'], 'write', `${id} needs OIDC`);
+    // setup-node's registry-url exports a placeholder NODE_AUTH_TOKEN that the publisher would treat as a token.
+    for (const step of job.steps ?? []) assert.equal(step.with?.['registry-url'], undefined, `${id}: ${step.name ?? step.uses}`);
   }
 });
