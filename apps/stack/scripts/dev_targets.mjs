@@ -9,6 +9,7 @@ import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import {
   loadDevTargetsConfig,
   loadDevTargetExecutionConfig,
+  normalizeTargetAutoResourceClasses,
   parseDevTargetsConfig,
   resolveDevTargetsConfigPath,
   upgradeDevTargetsConfigToVersion3,
@@ -391,6 +392,7 @@ async function main() {
         '  hstack dev-targets disk-floor NAME BYTES [--stack=NAME]',
         '    Sets the free-space floor below which the target admits no command work; every AUTO command pool member needs one.',
         '    add accepts --host-disk-floor-bytes=BYTES; re-adding a target keeps its floor.',
+        '    add accepts --auto-resource-classes=CLASS,... to limit AUTO routing. Re-adding keeps the configured classes.',
         '',
         '  hstack dev-targets power no-sleep NAME|auto [--stack=NAME]',
         '',
@@ -939,6 +941,11 @@ async function main() {
   if (command === 'add') {
     const name = String(positionals[1] ?? '').trim();
     if (!name) throw new Error('[dev-targets] add requires a target name');
+    if (flags.has('--auto-resource-classes')) {
+      throw new Error('[dev-targets] --auto-resource-classes requires a comma-separated class list');
+    }
+    const requestedClasses = kv.get('--auto-resource-classes')?.split(',').map(resourceClass => resourceClass.trim());
+    const explicitClasses = normalizeTargetAutoResourceClasses(requestedClasses, name.toLowerCase());
     const host = kv.get('--host');
     const outerTargetName = String(kv.get('--outer-target') ?? '').trim().toLowerCase();
     let candidate;
@@ -1067,11 +1074,14 @@ async function main() {
     const remaining = loaded.config.targets.filter(
       (target) => target.name.toLowerCase() !== name.toLowerCase(),
     );
+    const previousTarget = loaded.config.targets.find((target) => target.name === name.toLowerCase());
     const floorOption = kv.get('--host-disk-floor-bytes');
     const hostDiskFloorBytes = floorOption != null
       ? (floorOption ? Number(floorOption) : Number.NaN)
-      : loaded.config.targets.find((target) => target.name === name.toLowerCase())?.hostDiskFloorBytes;
+      : previousTarget?.hostDiskFloorBytes;
+    const autoResourceClasses = explicitClasses ?? previousTarget?.autoResourceClasses;
     if (hostDiskFloorBytes !== undefined) candidate = { ...candidate, hostDiskFloorBytes };
+    if (autoResourceClasses !== undefined) candidate = { ...candidate, autoResourceClasses };
     const config = withTargets(loaded.config, [...remaining, candidate]);
     await writeConfig(path, config);
     const target = config.targets.find((entry) => entry.name === name.toLowerCase());

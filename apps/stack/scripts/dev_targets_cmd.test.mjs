@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -102,6 +102,39 @@ test('an AUTO command pool member needs a host disk floor, set through add or di
   assert.deepEqual([...persisted.commandExecution.targets].sort(), ['bare', 'floored']);
   assert.deepEqual(Object.fromEntries(persisted.targets.map(target => [target.name, target.hostDiskFloorBytes])),
     { floored: 20000000000, bare: 10000000000 }, 're-adding a target keeps its floor');
+});
+
+test('dev-targets add preserves an explicit AUTO resource class restriction', async t => {
+  const { root, overridePath, env } = await createConfigPathFixture(t);
+  const classes = ['focused-validation', 'focused-validation-cli'];
+  const add = ['add', 'small-worker', '--platform=posix', '--ssh=small-worker', '--repo-dir=/repo/small-worker',
+    '--cli-home-dir=/state/small-worker', '--host-disk-floor-bytes=20000000000'];
+
+  const added = await run([...add, `--auto-resource-classes=${classes.join(',')}`], root, env);
+  assert.deepEqual(added.target.autoResourceClasses, classes);
+  await run(['placement', 'set', 'commands', 'auto', '--targets=nl1,small-worker'], root, env);
+  await run(add, root, env);
+
+  const saved = JSON.parse(await readFile(overridePath, 'utf8'));
+  assert.deepEqual(saved.commandExecution.targets, ['nl1', 'small-worker']);
+  assert.deepEqual(saved.targets.find(target => target.name === 'small-worker').autoResourceClasses, classes);
+});
+
+test('dev-targets add rejects an invalid AUTO resource class list before provisioning', async t => {
+  const { root, overridePath, env } = await createConfigPathFixture(t);
+  const before = await readFile(overridePath);
+  const binDir = writeFakeBin({ root, name: 'ssh-keygen', content: '#!/bin/sh\nexit 97\n' }).binDir;
+  const add = ['add', 'invalid-worker', '--host=invalid.example', '--user=fixture'];
+  const provisioningDir = join(root, 'scratch', 'dev-target-ssh', 'invalid-worker');
+
+  const invalid = await runRaw([...add, '--auto-resource-classes=not-a-resource-class'], root, { ...env, PATH: `${binDir}:${env.PATH}` });
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.stderr, /autoResourceClasses must list known admission resource classes/);
+  const missing = await runRaw([...add, '--auto-resource-classes'], root, { ...env, PATH: `${binDir}:${env.PATH}` });
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /--auto-resource-classes requires a comma-separated class list/);
+  await assert.rejects(stat(provisioningDir), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(overridePath), before);
 });
 
 test('config path override isolates command placement writes from the default stack', async t => {

@@ -132,6 +132,15 @@ function normalizeManagedRuntime(raw, { name, platform }) {
   };
 }
 
+export function normalizeTargetAutoResourceClasses(autoResourceClasses, name) {
+  if (autoResourceClasses !== undefined && (!Array.isArray(autoResourceClasses)
+    || autoResourceClasses.some(resourceClass => typeof resourceClass !== 'string'
+      || !Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass)))) {
+    throw new Error(`[dev-targets] target ${name}: autoResourceClasses must list known admission resource classes`);
+  }
+  return autoResourceClasses;
+}
+
 function normalizeTarget(raw, index, version) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(`[dev-targets] target ${index + 1} must be an object`);
@@ -191,12 +200,7 @@ function normalizeTarget(raw, index, version) {
   }
   const cliHomeDir = requireNonEmptyString(raw.cliHomeDir, `target ${name} cliHomeDir`);
   const remotePath = normalizeRemotePath(raw.remotePath, platform, name);
-  const autoResourceClasses = raw.autoResourceClasses;
-  if (autoResourceClasses !== undefined && (!Array.isArray(autoResourceClasses)
-    || autoResourceClasses.some(resourceClass => typeof resourceClass !== 'string'
-      || !Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass)))) {
-    throw new Error(`[dev-targets] target ${name}: autoResourceClasses must list known admission resource classes`);
-  }
+  const autoResourceClasses = normalizeTargetAutoResourceClasses(raw.autoResourceClasses, name);
   const autoHostMemoryFloorKiB = raw.autoHostMemoryFloorKiB;
   if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
     throw new Error(`[dev-targets] target ${name}: autoHostMemoryFloorKiB must be a non-negative integer`);
