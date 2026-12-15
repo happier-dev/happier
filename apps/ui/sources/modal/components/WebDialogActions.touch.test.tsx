@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { HappyError } from '@/utils/errors/errors';
-import { Modal } from '@/modal';
+import { Modal, type ModalShowConfig } from '@/modal';
 import { installModalComponentCommonModuleMocks } from './modalComponentTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,7 +13,7 @@ vi.mock('./BaseModal', () => ({
     React.createElement('BaseModal', props, props.children),
 }));
 
-installModalComponentCommonModuleMocks();
+installModalComponentCommonModuleMocks({ text: () => import('@/text/i18n') });
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -100,19 +100,41 @@ describe('web alert and prompt actions under a finger', () => {
 
 
 describe('submitting a dialog', () => {
-  it('names the Sessions that move up in the delete confirmation open over a nested folder', async () => {
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+  it('renders the Session count and child folders in a delete confirmation', async () => {
+    const id = 'delete-folder';
+    const showModal = vi.fn<(config: ModalShowConfig) => string>(() => id);
+    const unregister = Modal.registerProvider({
+      showModal,
+      hideModal: () => {},
+      hideAllModals: () => {},
+      updateCustomModalProps: () => {},
+    });
     try {
       const { confirmSessionSectionRemoval } = await import('@/components/sessions/organization/sessionSectionEditing');
       const parent = { address: { serverId: 'home', sectionId: 'release' }, sortKey: null,
         display: { status: 'available' as const, value: { name: 'Release', icon: null } } };
       const folder = { address: { serverId: 'home', sectionId: 'hotfixes' }, parentId: 'release', sortKey: null,
         display: { status: 'available' as const, value: { name: 'Hotfixes', icon: null } } };
-      await confirmSessionSectionRemoval('Hotfixes', folder, [parent, folder], ['Legacy reporter', 'Banking fix'], async () => {});
-      expect(confirm.mock.calls[0]?.[1]).toContain('Legacy reporter');
-      expect(confirm.mock.calls[0]?.[1]).toContain('Banking fix');
+      const child = { address: { serverId: 'home', sectionId: 'follow-ups' }, parentId: 'hotfixes', sortKey: null,
+        display: { status: 'available' as const, value: { name: 'Follow-ups', icon: null } } };
+      const remove = vi.fn(async () => {});
+      const decision = confirmSessionSectionRemoval('Hotfixes', folder, [parent, folder, child], 2, remove);
+      const config = showModal.mock.lastCall?.[0];
+      if (config?.type !== 'confirm') throw new Error('Expected the folder confirmation');
+      const { screen } = await renderOnPhoneBrowser(async () => {
+        const { WebAlertModal } = await import('./WebAlertModal');
+        return <WebAlertModal config={{ ...config, id }} onConfirm={confirmed => Modal.resolveConfirm(id, confirmed)} onClose={() => Modal.resolveConfirm(id, false)} />;
+      });
+      const rendered = JSON.stringify(screen.tree.toJSON());
+      expect(rendered).toContain('2 Sessions');
+      expect(rendered).toContain('Follow-ups');
+      await screen.pressByTestIdAsync('web-modal-cancel');
+      expect(await decision).toBe(false);
+      expect(remove).not.toHaveBeenCalled();
+      await screen.unmount();
     } finally {
-      confirm.mockRestore();
+      Modal.resolveConfirm(id, false);
+      unregister();
     }
   });
 

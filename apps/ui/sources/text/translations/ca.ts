@@ -10629,6 +10629,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         renameSection: 'Canvia el nom de la secció',
         sectionArchiveAllInSection: 'Arxiva-ho tot a la secció',
         folderArchiveAll: 'Arxiva-ho tot a la carpeta',
+        folderRemoveCountUnavailable: "El recompte de sessions no està disponible. Torna-ho a provar quan s’hagin carregat les sessions.",
         deleteFolderConfirmTitle: ({ name }: { name: string }) => `Vols eliminar «${name}»?`,
         deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
             const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'sessió', plural: 'sessions' })}`] : [])].join(', ');

@@ -12297,6 +12297,7 @@ const enSessionsList = {
   renameSection: 'Rename section',
   sectionArchiveAllInSection: 'Archive all in section',
   folderArchiveAll: 'Archive all in folder',
+  folderRemoveCountUnavailable: "The Session count is unavailable. Try again once Sessions have loaded.",
   deleteFolderConfirmTitle: ({ name }: { name: string }) => `Delete “${name}”?`,
   deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
       const sessions = sessionCount > 0 ? `${sessionCount} ${plural({ count: sessionCount, singular: 'Session', plural: 'Sessions' })}` : '';

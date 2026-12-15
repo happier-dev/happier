@@ -11511,6 +11511,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     renameSection: 'Rinomina sezione',
     sectionArchiveAllInSection: 'Archivia tutto nella sezione',
     folderArchiveAll: 'Archivia tutto nella cartella',
+    folderRemoveCountUnavailable: "Il numero di sessioni non è disponibile. Riprova dopo il caricamento delle sessioni.",
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Eliminare «${name}»?`,
     deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'sessione', plural: 'sessioni' })}`] : [])].join(', ');

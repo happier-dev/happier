@@ -11121,6 +11121,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     renameSection: 'Zmień nazwę sekcji',
     sectionArchiveAllInSection: 'Archiwizuj wszystko w sekcji',
     folderArchiveAll: 'Archiwizuj wszystko w folderze',
+    folderRemoveCountUnavailable: "Liczba sesji jest niedostępna. Spróbuj ponownie po wczytaniu sesji.",
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Usunąć „${name}”?`,
     deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, one: 'sesja', few: 'sesje', many: 'sesji' })}`] : [])].join(', ');

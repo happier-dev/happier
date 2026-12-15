@@ -11301,6 +11301,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         renameSection: 'Abschnitt umbenennen',
         sectionArchiveAllInSection: 'Alles im Abschnitt archivieren',
         folderArchiveAll: 'Alles im Ordner archivieren',
+        folderRemoveCountUnavailable: "Die Anzahl der Sitzungen ist nicht verfügbar. Versuche es erneut, sobald die Sitzungen geladen sind.",
         deleteFolderConfirmTitle: ({ name }: { name: string }) => `„${name}“ löschen?`,
         deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
             const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'Sitzung', plural: 'Sitzungen' })}`] : [])].join(', ');

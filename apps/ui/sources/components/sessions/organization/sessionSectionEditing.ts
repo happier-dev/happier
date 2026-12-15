@@ -73,7 +73,10 @@ export async function confirmSessionSectionRemoval(
   remove: () => Promise<void>,
   projectTitle?: string,
 ): Promise<boolean> {
-  const sessionCount = directMemberCount ?? 0;
+  if (directMemberCount === undefined) {
+    Modal.alert(t('common.unavailable'), t('sessionsList.folderRemoveCountUnavailable'));
+    return false;
+  }
   const name = title || t('common.unavailable');
   const parent = folders.find(folder => folder.address.serverId === section?.address.serverId
     && folder.address.sectionId === section?.parentId);
@@ -86,13 +89,13 @@ export async function confirmSessionSectionRemoval(
       t('sessionsList.deleteFolderConfirmTitle', { name }),
       // The sentence names the subfolders and counts the sessions; listing them again under it reads as stray text.
       t('sessionsList.deleteFolderConfirmDescription', {
-        folders: childNames, sessionCount, parent: parentName,
+        folders: childNames, sessionCount: directMemberCount, parent: parentName,
       }),
       { confirmText: t('sessionsList.deleteFolder'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove,
         describeFailure: error => describeSessionFolderWriteFailure(error, 'folder', t('sessionsList.folderDeleteFailed', { name })) },
     );
   }
-  const description = t('sessionsList.removeSectionConfirmDescription', { count: sessionCount });
+  const description = t('sessionsList.removeSectionConfirmDescription', { count: directMemberCount });
   return await Modal.confirm(
     t('sessionsList.removeSectionConfirmTitle', { name }),
     childNames.length ? [description, ...childNames].join('\n') : description,

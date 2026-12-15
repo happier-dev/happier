@@ -10948,6 +10948,7 @@ export const zhHans: TranslationStructure = {
     renameSection: '重命名分区',
     sectionArchiveAllInSection: '归档分区中的全部',
     folderArchiveAll: '归档文件夹中的全部',
+    folderRemoveCountUnavailable: "暂时无法获取会话数量。请在会话加载后重试。",
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `删除“${name}”？`,
     deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} 个会话`] : [])].join(', ');

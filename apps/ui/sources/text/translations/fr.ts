@@ -11123,6 +11123,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     renameSection: 'Renommer la section',
     sectionArchiveAllInSection: 'Tout archiver dans la section',
     folderArchiveAll: 'Tout archiver dans le dossier',
+    folderRemoveCountUnavailable: "Le nombre de sessions est indisponible. Réessayez une fois les sessions chargées.",
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Supprimer « ${name} » ?`,
     deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'session', plural: 'sessions' })}`] : [])].join(', ');

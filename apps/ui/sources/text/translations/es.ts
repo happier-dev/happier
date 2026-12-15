@@ -11283,6 +11283,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     renameSection: 'Renombrar sección',
     sectionArchiveAllInSection: 'Archivar todo en la sección',
     folderArchiveAll: 'Archivar todo en la carpeta',
+    folderRemoveCountUnavailable: "El recuento de sesiones no está disponible. Inténtalo de nuevo cuando se hayan cargado las sesiones.",
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `¿Eliminar «${name}»?`,
     deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'sesión', plural: 'sesiones' })}`] : [])].join(', ');

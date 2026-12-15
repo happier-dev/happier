@@ -9449,6 +9449,7 @@ export const ru: TranslationStructure = {
     renameSection: 'Переименовать раздел',
     sectionArchiveAllInSection: 'Архивировать всё в разделе',
     folderArchiveAll: 'Архивировать всё в папке',
+    folderRemoveCountUnavailable: "Количество сессий недоступно. Повторите попытку после загрузки сессий.",
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Удалить «${name}»?`,
     deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, one: 'сессия', few: 'сессии', many: 'сессий' })}`] : [])].join(', ');

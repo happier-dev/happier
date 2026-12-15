@@ -11388,6 +11388,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     renameSection: 'Mudar o nome da secção',
     sectionArchiveAllInSection: 'Arquivar tudo na secção',
     folderArchiveAll: 'Arquivar tudo na pasta',
+    folderRemoveCountUnavailable: "A contagem de sessões está indisponível. Tente novamente depois de carregar as sessões.",
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Eliminar «${name}»?`,
     deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'sessão', plural: 'sessões' })}`] : [])].join(', ');

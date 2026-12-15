@@ -4,12 +4,16 @@ import type { IModal } from '@/modal/types';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
 import { preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, type SupportedLanguage } from '@/text';
 
-const confirm = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => false));
+const { alert, confirm } = vi.hoisted(() => ({
+    alert: vi.fn<IModal['alert']>(),
+    confirm: vi.fn<IModal['confirm']>(async () => false),
+}));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { confirm } }).module;
+    return createModalModuleMock({ spies: { alert, confirm } }).module;
 });
 
+import { buildSessionOrganizationListViewState, readSessionFolderDirectMemberCount } from '@/sync/domains/session/organization/viewState';
 import { confirmSessionSectionRemoval } from './sessionSectionEditing';
 
 const release: SessionSection = {
@@ -55,7 +59,23 @@ const countPhrases = {
 describe('Folder removal confirmation', () => {
     afterEach(() => {
         setPreferredLanguageFromSettings('en');
+        alert.mockClear();
         confirm.mockClear();
+    });
+
+    it('can confirm a known empty folder but asks to retry when the roster is incomplete', async () => {
+        const remove = vi.fn(async () => {});
+        await confirmSessionSectionRemoval('Hotfixes', hotfixes, folders, 0, remove);
+        expect(confirm.mock.lastCall?.[2]?.destructive).toBe(true);
+        expect(confirm.mock.lastCall?.[1]).toContain('Follow-ups');
+        confirm.mockClear();
+
+        const state = buildSessionOrganizationListViewState({ serverId: 'home', projection: null });
+        const count = readSessionFolderDirectMemberCount(state, hotfixes.address);
+        expect(await confirmSessionSectionRemoval('Hotfixes', hotfixes, folders, count, remove)).toBe(false);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(alert.mock.lastCall?.[1]).toMatch(/session count.+try again/i);
+        expect(remove).not.toHaveBeenCalled();
     });
 
     it.each(SUPPORTED_LANGUAGE_CODES)('counts Sessions and names direct child folders in %s', async (language) => {

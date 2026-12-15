@@ -11584,6 +11584,7 @@ localTailscale: {
     renameSection: 'セクション名を変更',
     sectionArchiveAllInSection: 'セクション内をすべてアーカイブ',
     folderArchiveAll: 'フォルダ内をすべてアーカイブ',
+    folderRemoveCountUnavailable: "セッション数を取得できません。セッションが読み込まれたら、もう一度お試しください。",
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `「${name}」を削除しますか？`,
     deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} 件のセッション`] : [])].join(', ');

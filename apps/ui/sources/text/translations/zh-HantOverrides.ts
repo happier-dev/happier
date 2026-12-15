@@ -9225,6 +9225,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         renameSection: '重新命名分區',
         sectionArchiveAllInSection: '封存分區中的全部',
         folderArchiveAll: '封存資料夾中的全部',
+        folderRemoveCountUnavailable: "暫時無法取得工作階段數量。請在工作階段載入後再試。",
         deleteFolderConfirmTitle: ({ name }: { name: string }) => `刪除「${name}」？`,
         deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
             const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} 個工作階段`] : [])].join(', ');
