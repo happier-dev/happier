@@ -969,7 +969,10 @@ routing returns its typed unavailable result; it does not create another writer.
 
 An accepted PATCH remains accepted if post-accept notification fails; the result
 reports failed settlement while the edited Pending row remains authoritative.
-Action Off/Ask/Allowed policy applies before preparation and writing. These
+Action Off/Ask/Allowed policy applies before preparation and writing. Agents and
+MCP ask by default, because the edited message keeps its original sender. The
+request carries the full replacement text. A person's own edit in the app applies
+directly, and they can set Agents or MCP to Allowed. These
 changes add no Pending persistence format, queue lifecycle or delivery policy.
 
 `submitSessionUserMessage` checks confirmed Pending cancellation before reporting

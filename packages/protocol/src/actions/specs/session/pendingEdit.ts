@@ -40,7 +40,8 @@ function createSessionPendingEditActionSpecs() {
   title: 'Edit queued message',
   description: 'Replace an exact queued message through the answering client’s existing Composer admission and Pending writer. Requires a connected client with the pending input loaded.',
   safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client',
-  approvalPolicy: { uiConfirmation: 'direct' }, placements: ['pending_messages'],
+  // The edited message keeps its original sender, so automation asks before rewriting it.
+  approvalPolicy: { agentDefault: 'authority', uiConfirmation: 'direct' }, placements: ['pending_messages'],
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   bindings: { mcpToolName: 'session_pending_edit' },
   cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'edit'], visibility: 'canonical' }] },

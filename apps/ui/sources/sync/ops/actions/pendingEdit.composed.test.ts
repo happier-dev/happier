@@ -5,12 +5,13 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -63,6 +64,7 @@ installDisconnectedServerSocketBoundary(socket => {
 });
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
+const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { Modal } = await import('@/modal');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { executePendingMessageEditWithActionApproval } = await import('@/components/sessions/composer/pendingMessageEditAction');
@@ -75,7 +77,9 @@ const path = '/v2/sessions/pending-edit-session/pending/queued-input';
 beforeEach(async () => {
     await homes.reset();
     await loadSyncSingletonForTests();
-    serverId = await homes.addHome({ name: 'Pending Home', serverUrl: 'https://pending-edit.test', accountId: 'pending-owner' });
+    // The Home's identity is its canonical scope: Sessions and Accounts carry that id, as for an adopted Home.
+    serverId = resolveServerProfileScopeIdForIdentifier(await homes.addHome({ name: 'Pending Home', serverUrl: 'https://pending-edit.test',
+        serverIdentityId: 'srv_pending_edit', accountId: 'pending-owner' }));
     const scope = { serverId, accountId: 'pending-owner' };
     storage.getState().activateProfileScope(scope);
     await storage.getState().activateSettingsScope(scope);
@@ -197,7 +201,10 @@ describe('Pending content edit Action composition', () => {
         const result = surface === 'ui' ? { ok: true as const, result: await executePendingMessageEditWithActionApproval({
             input, context, scope: { serverId, accountId: 'pending-owner' }, isCurrent: () => true,
             registerApproval: () => { throw new Error('Direct editing unexpectedly requested approval'); }, signal: new AbortController().signal,
-        }) } : await createActionExecutor({ clientActionExecute: reverse, }).execute(actionId, input, context);
+        }) } : await createActionExecutor({ clientActionExecute: reverse,
+            // The person allowed this for MCP; the default asks first.
+            readActionsSettings: () => setActionApprovalOverride({ settings: ActionsSettingsV1Schema.parse({ v: 1 }),
+                actionId, surface, approvalRequired: false }) }).execute(actionId, input, context);
         if (!result.ok) throw new Error(result.errorCode);
         expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'replacement-input',
             structuredInput: { v: 1, composerAttachments: [attachment] }, settlement: 'complete' } });
@@ -209,7 +216,7 @@ describe('Pending content edit Action composition', () => {
         })]);
         const writes = homes.requestsFor(path);
         expect(writes).toHaveLength(1);
-        expect(writes[0]).toMatchObject({ serverId });
+        expect(resolveServerProfileScopeIdForIdentifier(writes[0]!.serverId)).toBe(serverId);
         expect(patchBodies[0]).toMatchObject({ content: { t: 'plain', v: {
             role: 'user', content: { type: 'text', text: 'After' },
             meta: { happierStructuredInputV1: { v: 1, composerAttachments: [attachment] },
@@ -218,6 +225,39 @@ describe('Pending content edit Action composition', () => {
         expect(storage.getState().sessionPending[input.sessionId]?.messages).toMatchObject([
             { localId: 'replacement-input', text: 'After' },
         ]);
+    });
+
+    it.each(['default', 'allowed'] as const)('asks the person before an Agent rewrites their queued message, unless they allowed it (%s)', async policy => {
+        const actionId = ActionIdSchema.parse('session.pending.edit');
+        const caller = createSessionFixture({ id: 'agent-caller', serverId, encryptionMode: 'plain' });
+        homes.answer(serverId, `GET /v2/sessions/${caller.id}`, { body: createPlainSessionByIdResponseFixture(caller) });
+        if (policy === 'allowed') await homes.setActionPolicy(serverId, actionId, 'agent', 'allowed');
+        const text = `${'Words the person did not write. '.repeat(200)}END`;
+        const agent = new AbortController();
+        let outcome: unknown;
+        const pending = createDefaultActionExecutor().execute(actionId, {
+            sessionId: 'pending-edit-session', localId: 'queued-input', text, structuredInput: { v: 1 },
+        }, { surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: caller.id,
+            actionRequestId: 'agent-rewrites-queued-message', signal: agent.signal,
+            actionCaller: { kind: 'session', sessionId: caller.id, starterDepth: 0, turnDepth: 0 },
+        }).then(result => { outcome = result; });
+        try {
+            await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list().length > 0 || outcome !== undefined).toBe(true));
+            const queued = () => storage.getState().sessionPending['pending-edit-session']?.messages[0]?.text;
+            if (policy === 'allowed') {
+                expect(outcome).toMatchObject({ ok: true, result: { status: 'accepted' } });
+                expect(queued()).toBe(text);
+                expect(homes.artifacts(serverId).list()).toEqual([]);
+                return;
+            }
+            expect(queued(), JSON.stringify(outcome)).toBe('Before');
+            expect(homes.requestsFor(path)).toEqual([]);
+            const [row] = homes.artifacts(serverId).list();
+            expect(row, JSON.stringify(outcome)).toBeDefined();
+            // The person decides on the whole replacement, not a shortened one.
+            expect(ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(row!.id)!)))
+                .toMatchObject({ status: 'open', actionId, requestedSurface: 'agent', actionArgs: { localId: 'queued-input', text } });
+        } finally { agent.abort(); await pending; }
     });
 
     it('edits an exact loaded second-Home Pending row without borrowing the focused Account', async () => {
