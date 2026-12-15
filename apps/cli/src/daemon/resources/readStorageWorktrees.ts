@@ -3,10 +3,12 @@ import { lstat } from 'node:fs/promises';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { SCM_WORKTREES_ENRICHMENT_MAX_PATHS, type ScmStatusSnapshotRequest, type ScmStatusSnapshotResponse, type ScmWorkingSnapshot,
     type ScmWorktreesEnrichmentResponse } from '@happier-dev/protocol/scm';
+import { createScmProjectKey } from '@/scm/resolveScmSelection';
 import { runScmRoute } from '@/scm/rpc/dispatch';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import type { StorageWorktree } from '@/storage/categories/types';
 import { dirname, join } from 'node:path';
 import { WORKTREE_RELATIVE_PARENT_DIR } from '@happier-dev/protocol/scm/worktreeName';
@@ -30,7 +32,7 @@ async function runBounded<T>(
     }));
 }
 
-export function readStorageWorktreePullRequestState(pr: ScmWorkingSnapshot['pullRequestStatus']): StorageWorktree['pullRequestState'] {
+export function readStorageWorktreePullRequestState(pr: Pick<NonNullable<ScmWorkingSnapshot['pullRequestStatus']>, 'openPullRequest' | 'authState'> | null | undefined): StorageWorktree['pullRequestState'] {
     const state = pr?.openPullRequest?.state;
     if (state === 'draft' || state === 'open') return 'open';
     if (state === 'closed' || state === 'merged') return state;
@@ -83,6 +85,7 @@ export async function readStorageWorktrees(input: Readonly<{
         // One inspection's consumers share the same worktree evidence. A later
         // review/effect calls this owner again and receives entirely fresh facts.
         const snapshots = new Map<string, Promise<ScmStatusSnapshotResponse>>();
+        const coveredRoots = new Set<string>();
         const fingerprints = new Map<string, ReturnType<typeof readWorktreeChangeFingerprint>>();
         const readSnapshot = (cwd: string) => runScmRoute<ScmStatusSnapshotRequest, ScmStatusSnapshotResponse>({
             request: { cwd }, workingDirectory: cwd, registry, onNonRepository: () => ({ success: false }),
@@ -91,6 +94,8 @@ export async function readStorageWorktrees(input: Readonly<{
                 const key = root ? resolveCanonicalAbsolutePath(root)?.comparisonKey : undefined;
                 const captured = key ? snapshots.get(key) : undefined;
                 if (captured) return captured;
+                // Another checkout of a repository this inspection already covers adds no facts.
+                if (key && coveredRoots.has(key)) return Promise.resolve({ success: false });
                 const current = selection.backend.statusSnapshot
                     ? Promise.resolve(selection.backend.statusSnapshot({ context, request: { cwd } })) : Promise.resolve({ success: false });
                 if (key) snapshots.set(key, current);
@@ -100,7 +105,7 @@ export async function readStorageWorktrees(input: Readonly<{
         const readFingerprint = (path: string) => {
             const key = resolveCanonicalAbsolutePath(path)?.comparisonKey ?? path;
             let current = fingerprints.get(key);
-            if (!current) { current = readWorktreeChangeFingerprint(path); fingerprints.set(key, current); }
+            if (!current) { current = readWorktreeChangeFingerprint(path, { isCheckoutRoot: true }); fingerprints.set(key, current); }
             return current;
         };
         const worktrees = new Map<string, StorageWorktree>(unavailable.map(item => [item.path, item]));
@@ -125,6 +130,10 @@ export async function readStorageWorktrees(input: Readonly<{
             const repositoryRoot = result.snapshot.repo.worktrees.find(worktree => worktree.isMain)?.path ?? result.snapshot.repo.rootPath;
             if (visited.has(repositoryRoot)) return;
             visited.add(repositoryRoot);
+            for (const worktree of result.snapshot.repo.worktrees) {
+                const key = resolveCanonicalAbsolutePath(worktree.path)?.comparisonKey;
+                if (key !== undefined) coveredRoots.add(key);
+            }
             const managedParent = join(repositoryRoot, WORKTREE_RELATIVE_PARENT_DIR);
             const registered = result.snapshot.repo.worktrees.filter(worktree => {
                 if (input.trashRoots?.some(root => isCanonicalAbsolutePathInsideRoot(root, worktree.path))) return false;
@@ -132,6 +141,8 @@ export async function readStorageWorktrees(input: Readonly<{
                 const worktreeKey = resolveCanonicalAbsolutePath(worktree.path)?.comparisonKey;
                 return worktreeKey !== undefined && candidateKeys.has(worktreeKey);
             });
+            const snapshot = result.snapshot;
+            const pullRequestStates = new Map<string, StorageWorktree['pullRequestState']>();
             const enriched = await runScmRoute<{ cwd: string }, ScmWorktreesEnrichmentResponse>({
                 request: { cwd: repositoryRoot }, workingDirectory: repositoryRoot, registry,
                 onNonRepository: () => ({ success: false, worktrees: [] }),
@@ -144,6 +155,18 @@ export async function readStorageWorktrees(input: Readonly<{
                         } });
                         if (response?.success && response.worktrees) facts.push(...response.worktrees);
                     }
+                    const upstreams = new Map(facts.map(entry => [entry.path, entry.upstream]));
+                    const statuses = await selection.backend.workspaceIntegration?.readWorktreePullRequestStatuses?.({ context, snapshot,
+                        worktrees: registered.flatMap(({ path, branch }) => {
+                            const upstream = upstreams.get(path);
+                            return upstream === undefined ? [] : [{ path, branch, upstream,
+                                projectKey: createScmProjectKey({ workingDirectory: path, cwd: path }) }];
+                        }),
+                    // Missing hosting evidence stays unknown; it never discards the Git facts read above.
+                    }).catch(() => undefined);
+                    for (const { path, pullRequestStatus } of statuses ?? []) {
+                        pullRequestStates.set(path, readStorageWorktreePullRequestState(pullRequestStatus));
+                    }
                     return { success: true, worktrees: facts };
                 },
             });
@@ -155,26 +178,22 @@ export async function readStorageWorktrees(input: Readonly<{
                     retentionSupported: result.snapshot.capabilities.worktreeRetention === true });
             }
             let main: StorageWorktree | undefined;
-            await Promise.all(registered.map(async worktree => {
-                const [snapshot, fingerprint] = await Promise.all([
-                    readSnapshot(worktree.path), readFingerprint(worktree.path),
-                ]);
-                const pr = snapshot.success ? snapshot.snapshot?.pullRequestStatus : undefined;
-                const pullRequestState = readStorageWorktreePullRequestState(pr);
+            await runBounded(registered, STORAGE_WORKTREE_SCAN_CONCURRENCY, async worktree => {
+                const fingerprint = await readFingerprint(worktree.path);
                 const entry: StorageWorktree = { path: worktree.path, repositoryRoot, isMain: worktree.isMain,
-                    facts: factsByPath.get(worktree.path), pullRequestState,
-                    retentionSupported: result.snapshot?.capabilities.worktreeRetention === true,
+                    facts: factsByPath.get(worktree.path), pullRequestState: pullRequestStates.get(worktree.path),
+                    retentionSupported: snapshot.capabilities.worktreeRetention === true,
                     ...(fingerprint.kind === 'available' ? { fingerprint: fingerprint.fingerprint } : {}),
                 };
                 worktrees.set(worktree.path, entry);
                 if (worktree.isMain && main === undefined) main = entry;
-            }));
+            });
             // Repository-wide loss facts include external dependents. Their contents use the
             // existing canonical change fingerprint, alongside SCM's refs/stashes/topology proof.
             const retention = main?.facts?.retention;
             if (main && retention?.kind === 'main') {
-                const dependentFingerprints = await Promise.all((retention.losses?.dependentWorktrees ?? [])
-                    .map(async path => [path, await readFingerprint(path)] as const));
+                const dependentFingerprints = await mapWithConcurrency(retention.losses?.dependentWorktrees ?? [],
+                    STORAGE_WORKTREE_SCAN_CONCURRENCY, async path => [path, await readFingerprint(path)] as const);
                 const fingerprint = main.fingerprint && dependentFingerprints.every(([, value]) => value.kind === 'available')
                     ? `sha256:${createHash('sha256').update(JSON.stringify([main.fingerprint, retention.fingerprint, dependentFingerprints])).digest('hex')}` : undefined;
                 worktrees.set(main.path, { ...main, fingerprint });

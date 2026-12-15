@@ -34,6 +34,10 @@ export type ResolveScmSelectionInput = Readonly<{
     registry: ScmBackendRegistry;
 }>;
 
+export function createScmProjectKey(input: Readonly<{ workingDirectory: string; cwd: string }>): string {
+    return `${resolve(input.workingDirectory)}:${input.cwd}`;
+}
+
 export async function resolveScmSelectionOutcome(
     input: ResolveScmSelectionInput,
 ): Promise<ResolvedScmSelectionOutcome> {
@@ -56,7 +60,7 @@ export async function resolveScmSelectionOutcome(
         selection,
         context: {
             cwd: input.cwd,
-            projectKey: `${resolve(input.workingDirectory)}:${input.cwd}`,
+            projectKey: createScmProjectKey(input),
             detection: selection.detection,
         } satisfies ScmBackendContext,
     };

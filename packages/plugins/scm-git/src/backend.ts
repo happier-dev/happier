@@ -56,6 +56,7 @@ import { gitWorktreeCreate, gitWorktreePrune, gitWorktreeRemove } from './operat
 import { gitWorktreeRetire, gitWorktreeReinstate } from './operations/worktreeRetention.js';
 import { gitWorktreeRemoveArchivedClean } from './operations/archivedCleanWorktree.js';
 import { gitIgnoredPaths } from './operations/ignoredPaths.js';
+import { readGitWorktreePullRequestStatuses } from './operations/pullRequestStatusProjection.js';
 import { GIT_INSTALLABLE_DEP_ID } from './installables/gitInstallable.js';
 
 export function createGitBackend(): ScmBackend {
@@ -77,6 +78,7 @@ export function createGitBackend(): ScmBackend {
             exportCommit: exportGitCommit,
             classifyDirectoryIgnores: classifyGitDirectoryIgnores,
             watchInputs: readGitWorkspaceWatchInputs,
+            readWorktreePullRequestStatuses: readGitWorktreePullRequestStatuses,
             inspectWorkspaceLocation: inspectGitWorkspaceLocation,
             reconcilePostMaterialization: reconcileGitWorkspacePostMaterialization,
             prepareReviewWorkspace: prepareGitReviewWorkspaceAtSelectedRoot,

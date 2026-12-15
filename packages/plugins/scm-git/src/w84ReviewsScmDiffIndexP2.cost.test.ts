@@ -75,13 +75,13 @@ describe('W84-REVIEWS-SCM-DIFF-INDEX-P2 scm-git cost contracts', { timeout: 60_0
         const real = createRealGitScmBackendRuntimeServices();
         let remoteHeadSpawns = 0;
         let revListCountSpawns = 0;
-        let basePatchLogSpawns = 0;
+        let baseLogSpawns = 0;
 
         const entries = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async (input) => {
             if (input.args[0] === 'for-each-ref' && input.args.includes('refs/remotes/*/HEAD')) remoteHeadSpawns += 1;
             if (input.args[0] === 'rev-list' && input.args.includes('--count')) revListCountSpawns += 1;
-            if (input.args[0] === 'log' && input.args.includes('-p')) basePatchLogSpawns += 1;
-            return real.runCommand(input);
+            if (input.args[0] === 'log') baseLogSpawns += 1;
+            return 'stdoutConsumer' in input ? real.runCommandStreaming!(input) : real.runCommand(input);
         }, () => readWorktreeStatusEnrichmentForPaths({ worktreePaths: worktrees })));
 
         expect(entries).toHaveLength(6);
@@ -94,8 +94,8 @@ describe('W84-REVIEWS-SCM-DIFF-INDEX-P2 scm-git cost contracts', { timeout: 60_0
         expect(remoteHeadSpawns).toBe(1);
         // Tracked non-gone upstream ahead counts come from %(upstream:track), zero rev-list --count spawns.
         expect(revListCountSpawns).toBe(0);
-        // Base branch patch-id log runs ONCE per shared (mergeBase, baseRef), not 6x.
-        expect(basePatchLogSpawns).toBe(1);
+        // The base branch's history is read ONCE for all six branches, not 6x.
+        expect(baseLogSpawns).toBe(1);
     });
 
     it('C2 worktreeRetentionFacts: uses single refs pass and %(upstream:track) to eliminate N rev-list --count spawns across 16 tracked branches', async () => {

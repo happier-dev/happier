@@ -12,6 +12,7 @@ import {
     runWithGitScmCommandRunner,
     runWithRealGitScmRuntime,
 } from './testkit/scmRuntime.test-support.js';
+import { getGitSnapshot } from './repository.js';
 import {
     enrichGitWorktreesWithStatus,
     readWorktreeStatusEnrichmentForPaths,
@@ -146,6 +147,41 @@ describe('W94-G1 worktreeStatusEnricher cost and streaming contracts', { timeout
         expect(logPatchCount).toBe(0);
         // Per worktree in summary mode: 1 status + 5 checkoutIdentity + 1 reflog = 7 spawns (56 for 8 worktrees).
         expect(invokedCommands.length).toBeLessThanOrEqual(worktrees.length * 7);
+    });
+
+    it('a snapshot with worktree status starts one process per further worktree', async () => {
+        const repo = await initRepo('w94g1-snapshot-');
+        await writeFile(join(repo, 'a.txt'), 'a\n');
+        await runGit(repo, ['add', '.']);
+        await runGit(repo, ['commit', '-m', 'init']);
+        const linkedRoot = await mkdtemp(join(tmpdir(), 'w94g1-snapshot-linked-'));
+        cleanups.push(() => rm(linkedRoot, { recursive: true, force: true }));
+        const measure = async () => {
+            const real = createRealGitScmBackendRuntimeServices();
+            let launches = 0;
+            const response = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async (input) => {
+                launches += 1;
+                return 'stdoutConsumer' in input ? real.runCommandStreaming!(input) : real.runCommand(input);
+            }, () => getGitSnapshot({
+                context: { cwd: repo, projectKey: repo, detection: { isRepo: true, rootPath: repo, mode: '.git' } },
+                request: { includeWorktreeStatus: true },
+            })));
+            return { launches, worktrees: response.snapshot?.repo.worktrees ?? [] };
+        };
+        const add = async (name: string) => {
+            await runGit(repo, ['worktree', 'add', '-b', name, join(linkedRoot, name)]);
+            await writeFile(join(linkedRoot, name, 'new.txt'), name);
+        };
+        await add('one');
+        const before = await measure();
+        for (const name of ['two', 'three', 'four']) await add(name);
+        const after = await measure();
+        expect(after.launches - before.launches).toBe(3);
+        expect(after.worktrees).toHaveLength(5);
+        for (const worktree of after.worktrees) {
+            expect(worktree.changeCount).toBe(worktree.isMain ? 0 : 1);
+            expect(worktree.lastActivityAt).toBeGreaterThan(0);
+        }
     });
 
     it('readWorktreeStatusEnrichmentForPaths (full) streams ls-files --stage -z via stdoutConsumer and stops immediately on first 160000 entry across chunk boundaries', async () => {

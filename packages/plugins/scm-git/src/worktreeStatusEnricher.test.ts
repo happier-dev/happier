@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from './testkit/scmRuntime.test-support.js';
+import { getGitWorktreesEnrichment } from './repository.js';
 import { enrichGitWorktreesWithStatus, readWorktreeStatusEnrichmentForPaths } from './worktreeStatusEnricher.js';
 
 const execFile = promisify(execFileCallback);
@@ -133,6 +134,53 @@ describe('readWorktreeStatusEnrichmentForPaths', () => {
         // A real remote default remains authoritative over a different local default.
         await runGit(repoRoot, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/feature']);
         expect(await read()).toMatchObject({ mergedIntoDefault: true });
+    });
+
+    async function initPublishedRepo(prefix: string) {
+        const repoRoot = await initRepoWithCommit(prefix);
+        const linked = await mkdtemp(join(tmpdir(), `${prefix}linked-`));
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }), () => rm(linked, { recursive: true, force: true }));
+        await runGit(repoRoot, ['remote', 'add', 'origin', 'https://example.invalid/fixture.git']);
+        await runGit(repoRoot, ['update-ref', 'refs/remotes/origin/main', 'main']);
+        await runGit(repoRoot, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+        const enrich = async (worktreePaths: string[]) => (await getGitWorktreesEnrichment({
+            context: { cwd: repoRoot, projectKey: repoRoot, detection: { isRepo: true, rootPath: repoRoot, mode: '.git' } },
+            request: { worktreePaths },
+        })).worktrees;
+        return { repoRoot, worktree: join(linked, 'feature'), enrich };
+    }
+
+    it.each(['branch', 'detached'] as const)('counts a commit made right after the status read of a %s checkout as unpushed', async (kind) => {
+        const { repoRoot, worktree, enrich } = await initPublishedRepo('git-plugin-enrich-race-');
+        await runGit(repoRoot, ['worktree', 'add', ...(kind === 'branch' ? ['-b', 'feature'] : ['--detach']), worktree]);
+        const real = createRealGitScmBackendRuntimeServices();
+        let committed = false;
+        const entries = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async (input) => {
+            const result = await ('stdoutConsumer' in input ? real.runCommandStreaming!(input) : real.runCommand(input));
+            if (!committed && input.args[0] === 'status') {
+                committed = true;
+                await writeTrackedFile(worktree, 'late.txt', 'late\n');
+                await runGit(worktree, ['commit', '-m', 'late']);
+            }
+            return result;
+        }, () => enrich([worktree])));
+        expect(committed).toBe(true);
+        expect(entries).toMatchObject([{ changeCount: 0, ahead: 1, mergedIntoDefault: false, headOid: await runGit(worktree, ['rev-parse', 'HEAD']) }]);
+    });
+
+    it('never gives a detached checkout the upstream of a branch named null', async () => {
+        const { repoRoot, worktree, enrich } = await initPublishedRepo('git-plugin-enrich-null-');
+        const published = `${worktree}-null`;
+        await runGit(repoRoot, ['worktree', 'add', '-b', 'null', published]);
+        await runGit(repoRoot, ['update-ref', 'refs/remotes/origin/null', 'null']);
+        await runGit(repoRoot, ['branch', '--set-upstream-to=origin/null', 'null']);
+        await runGit(repoRoot, ['worktree', 'add', '--detach', worktree]);
+        for (const name of ['one', 'two']) {
+            await writeTrackedFile(worktree, name, name);
+            await runGit(worktree, ['commit', '-m', name]);
+        }
+        const entries = await runWithRealGitScmRuntime(() => enrich([published, worktree]));
+        expect(entries).toMatchObject([{ path: published, upstream: 'origin/null', ahead: 0 }, { path: worktree, upstream: null, ahead: 2 }]);
     });
 
     it('keeps the merge fact unknown without a verified configured local default', async () => {

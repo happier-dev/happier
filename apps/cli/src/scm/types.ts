@@ -215,6 +215,7 @@ export type ScmWorkspaceIntegration = Readonly<{
     exportCommit?: WorkspaceIntegrationHandlers['exportCommit'];
     classifyDirectoryIgnores?: WorkspaceIntegrationHandlers['classifyDirectoryIgnores'];
     watchInputs?: WorkspaceIntegrationHandlers['watchInputs'];
+    readWorktreePullRequestStatuses?: WorkspaceIntegrationHandlers['readWorktreePullRequestStatuses'];
     inspectWorkspaceLocation?: (input: Readonly<{
         context: ScmBackendContext;
     }>) => Promise<ScmWorkspaceIntegrationWorkspaceLocationInspection | null>;

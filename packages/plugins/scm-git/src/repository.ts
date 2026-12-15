@@ -10,7 +10,9 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
 import { getScmCommandIndeterminateErrorCode, runScmCommand, type ScmExecResult } from './runtime.js';
 import { buildGitSnapshot } from './statusSnapshot.js';
-import { inspectGitCheckoutIdentity, resolveGitMainWorktreePath } from './checkoutIdentity.js';
+import { inspectGitCheckoutIdentity, isGitLinkedWorktreeIdentity, readRegisteredGitCheckoutIdentity, resolveGitMainWorktreePath,
+  type GitCheckoutIdentity } from './checkoutIdentity.js';
+import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { enrichGitWorktreesWithStatus, readWorktreeStatusEnrichmentForPaths } from './worktreeStatusEnricher.js';
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
 import {
@@ -18,8 +20,9 @@ import {
   resolveGitBranchOperationStatePaths,
 } from './operations/branchOperationState.js';
 import { parseGitStatusPorcelainV2Z } from './statusParser.js';
-import { parseGitWorktreeListPorcelain } from './worktreeListParser.js';
+import { parseGitWorktreeListPorcelain, parseGitWorktreeListRecords } from './worktreeListParser.js';
 import { readGitPathOutput } from './readGitPathOutput.js';
+import type { GitBranchIntegrationObservations } from './operations/branchIntegration.js';
 import { inspectGitOrphanWorktree, readGitRetentionFacts, resolveGitRetainedWorktreeRepository } from './operations/worktreeRetentionFacts.js';
 import { projectPullRequestStatus, resolveDefaultPullRequestStatusProjectionRegistry, type PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
 
@@ -329,6 +332,9 @@ export async function getGitSnapshot(input: {
         const worktrees = await enrichGitWorktreesWithStatus({
             worktrees: snapshot.repo.worktrees,
             includeWorktreeStatus: true,
+            // These facts use only each checkout's directories, which the snapshot's own list already names.
+            readIdentities: async () => readListedCheckoutIdentities({ cwd: repoRoot, identity: await inspectGitCheckoutIdentity({ cwd: repoRoot }),
+                worktreesOutput: worktreesResult.stdout, paths: snapshot.repo.worktrees.map(({ path }) => path) }),
         });
         return {
             success: true,
@@ -394,6 +400,23 @@ async function canonicalizeWorktreePathForCompare(path: string): Promise<string>
     } catch {
         return trimmed;
     }
+}
+
+/** Identities one worktree list answers, so no listed checkout starts its own Git processes. */
+async function readListedCheckoutIdentities(input: Readonly<{
+    cwd: string;
+    identity: GitCheckoutIdentity | null;
+    worktreesOutput: string;
+    paths: readonly string[];
+}>): Promise<ReadonlyMap<string, GitCheckoutIdentity>> {
+    const { cwd, identity: repository, paths } = input;
+    if (!repository) return new Map();
+    const registrations = parseGitWorktreeListRecords(input.worktreesOutput);
+    const listed = registrations.find(({ path }) => canonicalAbsolutePathsEqual(path, repository.worktreePath));
+    const identities = await Promise.all(paths.map(async path => [path, path !== cwd
+        ? await readRegisteredGitCheckoutIdentity({ cwd: path, commonDirPath: repository.commonDirPath, registrations })
+        : listed ? { ...repository, branchName: listed.branch, headRevision: listed.headRevision } : null] as const));
+    return new Map(identities.flatMap(([path, identity]) => identity ? [[path, identity] as const] : []));
 }
 
 export async function getGitWorktreesEnrichment(input: {
@@ -463,11 +486,24 @@ export async function getGitWorktreesEnrichment(input: {
         return { success: true, worktrees: [] };
     }
 
-    const entries = await readWorktreeStatusEnrichmentForPaths({ worktreePaths: allowedPaths });
+    const readIdentities = async () => {
+        // The first list chose the paths; commits need the state after their status reads.
+        const current = await runScmCommand({ bin: 'git', cwd: repoRoot, args: ['worktree', 'list', '--porcelain', '-z'], timeoutMs: 10_000 });
+        return readListedCheckoutIdentities({ cwd: repoRoot, identity: repositoryIdentity,
+            worktreesOutput: current.success ? current.stdout : '', paths: allowedPaths });
+    };
+    // Only the main checkout's loss facts read every worktree's untracked files.
+    const readsMainCheckout = repositoryIdentity !== null && allowedPaths.some(path => canonicalAbsolutePathsEqual(path, repositoryIdentity.worktreePath))
+        && !isGitLinkedWorktreeIdentity(repositoryIdentity);
+    const completeStatuses = readsMainCheckout ? new Map<string, string>() : undefined;
+    const integrations: GitBranchIntegrationObservations = new Map();
+    const entries = await readWorktreeStatusEnrichmentForPaths({ worktreePaths: allowedPaths, readIdentities, completeStatuses, integrations });
     await Promise.all(entries.map(async entry => {
         const retention = await readGitRetentionFacts(entry.path, repoRoot, {
             repository: repositoryIdentity,
             orphanBackReference: orphanBackRefByPath.get(entry.path) ?? null,
+            integrations,
+            completeStatuses,
         });
         if (retention) entry.retention = retention;
     }));

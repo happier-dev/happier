@@ -9,6 +9,10 @@ function normalizeBranchRef(rawBranch: string | null): string | null {
     return trimmed.startsWith('refs/heads/') ? trimmed.slice('refs/heads/'.length) : trimmed;
 }
 
+function normalizeHeadRevision(value: string): string | null {
+    return /^0*$/u.test(value) ? null : value;
+}
+
 function normalizeGitPathToken(rawPath: string | null | undefined): string | null {
     if (rawPath === null || rawPath === undefined || rawPath.length === 0) {
         return null;
@@ -16,7 +20,11 @@ function normalizeGitPathToken(rawPath: string | null | undefined): string | nul
     return rawPath;
 }
 
-export type GitWorktreeRecord = ScmWorktree & Readonly<{ bare: boolean }>;
+export type GitWorktreeRecord = ScmWorktree & Readonly<{
+    bare: boolean;
+    /** Null for a bare repository and for a branch without commits. */
+    headRevision: string | null;
+}>;
 
 /** Git's first registration is the main checkout or bare repository. */
 export function parseGitWorktreeListRecords(worktreesOutput: string): readonly GitWorktreeRecord[] {
@@ -29,7 +37,7 @@ export function parseGitWorktreeListPorcelain(input: {
     mainWorktreePath?: string | null;
     fromCommandPath?: (path: string) => string;
 }): ReadonlyArray<ScmWorktree> {
-    return parseGitWorktreeRecords(input).flatMap(({ bare: _bare, ...worktree }) => {
+    return parseGitWorktreeRecords(input).flatMap(({ bare: _bare, headRevision: _headRevision, ...worktree }) => {
         if (!input.fromCommandPath) return [worktree];
         let path: string;
         try { path = input.fromCommandPath(worktree.path); }
@@ -61,12 +69,14 @@ function parseGitWorktreeRecords(input: {
     let activeBranch: string | null = null;
     let activeIsPrunable = false;
     let activeBare = false;
+    let activeHead: string | null = null;
 
     const flush = () => {
         const path = activePath?.trim() || null;
         if (!path) return;
         worktrees.push({
             bare: activeBare,
+            headRevision: activeHead,
             id: deriveGitWorktreeId(path),
             path,
             branch: normalizeBranchRef(activeBranch),
@@ -78,6 +88,7 @@ function parseGitWorktreeRecords(input: {
         activeBranch = null;
         activeIsPrunable = false;
         activeBare = false;
+        activeHead = null;
     };
 
     for (const rawLine of lines) {
@@ -99,6 +110,7 @@ function parseGitWorktreeRecords(input: {
             activeIsPrunable = true;
         }
         if (line === 'bare') activeBare = true;
+        if (line.startsWith('HEAD ')) activeHead = normalizeHeadRevision(line.slice('HEAD '.length));
     }
 
     flush();
@@ -120,12 +132,14 @@ function parseGitWorktreeListPorcelainZ(input: {
     let activeBranch: string | null = null;
     let activeIsPrunable = false;
     let activeBare = false;
+    let activeHead: string | null = null;
 
     const flush = () => {
         const path = normalizeGitPathToken(activePath);
         if (!path) return;
         worktrees.push({
             bare: activeBare,
+            headRevision: activeHead,
             id: deriveGitWorktreeId(path),
             path,
             branch: normalizeBranchRef(activeBranch),
@@ -137,6 +151,7 @@ function parseGitWorktreeListPorcelainZ(input: {
         activeBranch = null;
         activeIsPrunable = false;
         activeBare = false;
+        activeHead = null;
     };
 
     for (let index = 0; index < tokens.length; index += 1) {
@@ -167,6 +182,7 @@ function parseGitWorktreeListPorcelainZ(input: {
             activeIsPrunable = true;
         }
         if (token === 'bare') activeBare = true;
+        if (token.startsWith('HEAD ')) activeHead = normalizeHeadRevision(token.slice('HEAD '.length));
     }
 
     flush();

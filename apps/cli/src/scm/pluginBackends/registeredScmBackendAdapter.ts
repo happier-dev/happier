@@ -223,6 +223,15 @@ function createWorkspaceIntegrationAdapter(
                 services, async () => await handlers.watchInputs!(input),
             ),
         } : {}),
+        ...(handlers.readWorktreePullRequestStatuses ? {
+            readWorktreePullRequestStatuses: async (input) => await runWithScmBackendRuntimeServices(
+                services,
+                async () => await runWithScmHostingProviderRuntimeServices(
+                    hostingServices,
+                    async () => await handlers.readWorktreePullRequestStatuses!(input),
+                ),
+            ),
+        } : {}),
         ...(handlers.inspectWorkspaceLocation ? { inspectWorkspaceLocation: async (input) => await runWithScmBackendRuntimeServices(
             services,
             async () => await runWithScmHostingProviderRuntimeServices(

@@ -9,7 +9,7 @@ import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv
 import { parseGitStatusPorcelainShortZ } from '../statusParser.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { resolveGitDefaultRef } from '../statusSnapshot.js';
-import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
+import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './branchIntegration.js';
 
 type Retention = NonNullable<ScmWorktreeEnrichmentEntry['retention']>;
 
@@ -126,6 +126,9 @@ async function mapBounded<T, R>(
 export type ReadGitRetentionFactsPreResolved = Readonly<{
     repository?: GitCheckoutIdentity | null;
     orphanBackReference?: string | null;
+    integrations?: GitBranchIntegrationObservations;
+    /** `git status --untracked-files=all` output the same read already has, by worktree path. */
+    completeStatuses?: ReadonlyMap<string, string>;
 }>;
 
 export async function readGitRetentionFacts(
@@ -197,6 +200,7 @@ export async function readGitRetentionFacts(
     const losses: NonNullable<Retention['losses']> = { unpushedBranches: [], stashes: [], changes: [], dependentWorktrees: [] };
     const resolvedAhead = new Array<number | null>(parsedBranches.length).fill(null);
     const pendingRevListIndices: number[] = [];
+    const withoutUpstreamIndices: number[] = [];
     for (let index = 0; index < parsedBranches.length; index += 1) {
         const branch = parsedBranches[index]!;
         const upstreamExists = branch.upstream.length > 0 && knownRefs.has(branch.upstream);
@@ -214,19 +218,21 @@ export async function readGitRetentionFacts(
             resolvedAhead[index] = 0;
             continue;
         }
-        pendingRevListIndices.push(index);
+        (upstreamExists ? pendingRevListIndices : withoutUpstreamIndices).push(index);
     }
     const aheadResults = await mapBounded(pendingRevListIndices, RETENTION_INSPECT_CONCURRENCY, (branchIndex) => {
         const { oid, upstream } = parsedBranches[branchIndex]!;
-        const upstreamExists = upstream.length > 0 && knownRefs.has(upstream);
-        return command(path, upstreamExists
-            ? ['rev-list', '--count', `${upstream}..${oid}`] : ['rev-list', '--count', oid, '--not', '--remotes']);
+        return command(path, ['rev-list', '--count', `${upstream}..${oid}`]);
     });
     for (let i = 0; i < pendingRevListIndices.length; i += 1) {
         const ahead = aheadResults[i]!;
         if (!ahead.success || !/^\d+$/u.test(ahead.stdout.trim())) return undefined;
         resolvedAhead[pendingRevListIndices[i]!] = Number(ahead.stdout.trim());
     }
+    const unpushed = await readGitCommitReach({ cwd: path, notReachableFrom: ['--remotes'],
+        heads: withoutUpstreamIndices.map(index => parsedBranches[index]!.oid) });
+    if (!unpushed) return undefined;
+    for (const index of withoutUpstreamIndices) resolvedAhead[index] = unpushed.get(parsedBranches[index]!.oid)!.commits;
     const unpushedCandidates: { name: string; oid: string; ahead: number }[] = [];
     for (let index = 0; index < parsedBranches.length; index += 1) {
         const count = resolvedAhead[index]!;
@@ -235,27 +241,11 @@ export async function readGitRetentionFacts(
             unpushedCandidates.push({ name: branch.ref.slice('refs/heads/'.length), oid: branch.oid, ahead: count });
         }
     }
-    if (defaultRemoteRef && unpushedCandidates.length > 0) {
-        const patchIdResults = await mapBounded(unpushedCandidates, RETENTION_INSPECT_CONCURRENCY, (candidate) => (
-            detectPatchIdMergedInBase({
-                cwd: path,
-                baseRef: defaultRemoteRef,
-                headRef: candidate.oid,
-            })
-        ));
-        for (let index = 0; index < unpushedCandidates.length; index += 1) {
-            const candidate = unpushedCandidates[index]!;
-            const mergedByPatchId = patchIdResults[index]!.mergedByPatchId;
-            losses.unpushedBranches.push(
-                mergedByPatchId
-                    ? { name: candidate.name, ahead: candidate.ahead, mergedByPatchId: true }
-                    : { name: candidate.name, ahead: candidate.ahead },
-            );
-        }
-    } else {
-        for (const candidate of unpushedCandidates) {
-            losses.unpushedBranches.push({ name: candidate.name, ahead: candidate.ahead });
-        }
+    const integrations = defaultRemoteRef ? await observeGitBranchIntegrations({ cwd: path, baseRef: defaultRemoteRef,
+        heads: unpushedCandidates.map(({ oid }) => oid), observations: preResolved?.integrations }) : null;
+    for (const { name, oid, ahead } of unpushedCandidates) {
+        losses.unpushedBranches.push(integrations?.get(oid)?.mergeStatus === 'merged_patch_id'
+            ? { name, ahead, mergedByPatchId: true } : { name, ahead });
     }
     for (const line of stashes.stdout.split('\n').filter(Boolean)) {
         const [name, oid] = line.split('\0');
@@ -274,6 +264,8 @@ export async function readGitRetentionFacts(
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' as const };
             return { kind: 'failed' as const };
         }
+        const known = preResolved?.completeStatuses?.get(worktree.path);
+        if (known !== undefined) return { kind: 'ready' as const, stdout: known };
         const status = await command(worktree.path, ['status', '--porcelain', '-z', '--untracked-files=all']);
         if (!status.success) return { kind: 'failed' as const };
         return { kind: 'ready' as const, stdout: status.stdout };

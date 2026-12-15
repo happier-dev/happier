@@ -1,3 +1,4 @@
+import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
 import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute,
@@ -5,7 +6,7 @@ import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute,
 
 import { getScmCommandIndeterminateErrorCode, runScmCommand } from './runtime.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';
-import { parseGitWorktreeListRecords } from './worktreeListParser.js';
+import { parseGitWorktreeListRecords, type GitWorktreeRecord } from './worktreeListParser.js';
 import { readGitPathOutput } from './readGitPathOutput.js';
 
 /** Git lists the main checkout (or bare repository) first, independently of path sorting. */
@@ -282,6 +283,24 @@ async function inspectGitCheckoutIdentityFromAdminFiles(cwd: string): Promise<Gi
     } catch {
         return null;
     }
+}
+
+/**
+ * Identity of a linked worktree whose branch and commit its repository just listed, without
+ * another Git process. Null unless the checkout's own files name that registration.
+ */
+export async function readRegisteredGitCheckoutIdentity(input: Readonly<{
+    cwd: string;
+    commonDirPath: string;
+    registrations: readonly GitWorktreeRecord[];
+}>): Promise<GitCheckoutIdentity | null> {
+    const commandPath = toGitCommandPath(input.cwd);
+    const registration = input.registrations.find(({ path }) => path === commandPath);
+    if (!registration) return null;
+    const paths = await inspectGitCheckoutPathsFromAdminFiles(input.cwd);
+    if (!paths || !canonicalAbsolutePathsEqual(paths.commonDirPath, input.commonDirPath)
+        || !canonicalAbsolutePathsEqual(paths.registeredWorktreePath, registration.path)) return null;
+    return { ...paths, branchName: registration.branch, headRevision: registration.headRevision };
 }
 
 export async function inspectGitCheckoutPaths(params: Readonly<{

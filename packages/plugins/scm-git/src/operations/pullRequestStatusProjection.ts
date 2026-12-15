@@ -7,8 +7,12 @@ import type {
 } from '@happier-dev/plugin-sdk/scm';
 import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 
+import type { WorkspaceIntegrationHandlers } from '@happier-dev/plugin-sdk/scm/backend';
+
 import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache } from '../hostingProviders/prStatusCache.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
+
+type ReadWorktreePullRequestStatuses = NonNullable<WorkspaceIntegrationHandlers['readWorktreePullRequestStatuses']>;
 
 export type PullRequestStatusProjectionRegistry = Pick<ResolvedScmHostingProviderRegistry, 'detectRemote' | 'buildCompareUrl'>;
 
@@ -135,3 +139,21 @@ export function projectPullRequestStatus(input: Readonly<{
         pullRequestStatus,
     };
 }
+
+/** Every worktree shares the repository's remotes; only its branch, upstream and observation key differ. */
+export const readGitWorktreePullRequestStatuses: ReadWorktreePullRequestStatuses = async ({ snapshot, worktrees }) => {
+    const registry = snapshot.repo.remotes.length > 0 ? await resolveDefaultPullRequestStatusProjectionRegistry() : undefined;
+    return worktrees.flatMap(worktree => {
+        const status = projectPullRequestStatus({
+            ...(registry ? { registry } : {}),
+            snapshot: {
+                ...snapshot,
+                projectKey: worktree.projectKey,
+                repo: { ...snapshot.repo, rootPath: worktree.path },
+                branch: { ...snapshot.branch, head: worktree.branch, upstream: worktree.upstream },
+            },
+        }).pullRequestStatus;
+        return status ? [{ path: worktree.path,
+            pullRequestStatus: { openPullRequest: status.openPullRequest, authState: status.authState } }] : [];
+    });
+};

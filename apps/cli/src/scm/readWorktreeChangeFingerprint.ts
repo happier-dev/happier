@@ -71,7 +71,11 @@ function extractPendingPathsFromPorcelainV2(stdout: string): string[] {
     return [...paths].sort();
 }
 
-export async function readWorktreeChangeFingerprint(cwd: string): Promise<WorktreeChangeFingerprintResult> {
+export async function readWorktreeChangeFingerprint(
+    cwd: string,
+    /** Set when the caller knows `cwd` is the checkout's own root. */
+    options?: Readonly<{ isCheckoutRoot?: boolean }>,
+): Promise<WorktreeChangeFingerprintResult> {
     try {
         // Porcelain v2 always emits repo-root-relative paths regardless of cwd, and already
         // covers worktree edits, unmerged files, dirty submodules, and all untracked entries.
@@ -90,10 +94,13 @@ export async function readWorktreeChangeFingerprint(cwd: string): Promise<Worktr
 
         // Relative to the request's cwd: a placed Session's Git reports the target's own absolute paths,
         // which this Machine's path space (the workspace source's addressing) does not contain.
-        const root = await runScmCommand({ bin: 'git', cwd, args: ['rev-parse', '--show-cdup'] });
-        if (!root.success) return { kind: 'unavailable' };
-        // Remove Git's line terminator only: spaces/newlines can belong to the directory name.
-        const repoRoot = resolve(cwd, root.stdout.replace(/\n$/, ''));
+        let repoRoot = cwd;
+        if (!options?.isCheckoutRoot) {
+            const root = await runScmCommand({ bin: 'git', cwd, args: ['rev-parse', '--show-cdup'] });
+            if (!root.success) return { kind: 'unavailable' };
+            // Remove Git's line terminator only: spaces/newlines can belong to the directory name.
+            repoRoot = resolve(cwd, root.stdout.replace(/\n$/, ''));
+        }
 
         const entries = await mapWithConcurrency(paths, 16, async relativePath => {
             const filePath = join(repoRoot, relativePath);

@@ -7,12 +7,16 @@ import { runGitPatchId, runScmCommand, type ScmExecResult } from '../runtime.js'
 export type PatchIdMergedDetectionResult = Readonly<{
     mergedByPatchId: boolean;
     mergeStatus: Exclude<ScmWorktreeEnrichmentEntry['mergeStatus'], 'merged_ancestry' | undefined>;
+    /** A Git read failed or was cut short, so "unmerged" is only the safe default. */
+    incomplete?: true;
 }>;
 
 const UNMERGED: PatchIdMergedDetectionResult = Object.freeze({
     mergedByPatchId: false,
     mergeStatus: 'unmerged',
 });
+
+const UNMERGED_INCOMPLETE: PatchIdMergedDetectionResult = Object.freeze({ ...UNMERGED, incomplete: true });
 
 const MERGED_BY_PATCH_ID: PatchIdMergedDetectionResult = Object.freeze({
     mergedByPatchId: true,
@@ -57,6 +61,8 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     cwd: string;
     baseRef: string;
     headRef?: string;
+    /** Already read by the caller's ancestry check. */
+    mergeBase?: string;
     timeoutMs?: number;
     signal?: AbortSignal;
 }>): Promise<PatchIdMergedDetectionResult> {
@@ -73,20 +79,20 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
 
     // Run merge-base and cherry (rebase-merge / cherry-pick equivalence) in parallel.
     const [mergeBaseResult, cherryResult] = await Promise.all([
-        command(['merge-base', input.baseRef, headRef]),
+        input.mergeBase === undefined ? command(['merge-base', input.baseRef, headRef]) : null,
         command(['cherry', input.baseRef, headRef]),
     ]);
-    if (!mergeBaseResult.success || mergeBaseResult.timedOut || mergeBaseResult.outputLimitExceeded) {
-        return UNMERGED;
-    }
-    const mergeBase = mergeBaseResult.stdout.trim();
-    if (!mergeBase) return UNMERGED;
+    if (mergeBaseResult && !commandSucceeded(mergeBaseResult)) return UNMERGED_INCOMPLETE;
+    const mergeBase = input.mergeBase ?? mergeBaseResult!.stdout.trim();
+    if (!mergeBase) return UNMERGED_INCOMPLETE;
+    // Without a complete cherry answer, only a later positive match is proof.
+    const unmerged = commandSucceeded(cherryResult) ? UNMERGED : UNMERGED_INCOMPLETE;
 
     // 1. Rebase-merge / cherry-pick equivalence: every commit on headRef since
     // merge-base has an equivalent patch-id on baseRef when every line starts with `- `.
     // `git cherry` omits merge commits, so only accept this shortcut when `baseRef..headRef`
     // contains no merge commits (otherwise fall through to the full branch-diff check).
-    if (cherryResult.success && !cherryResult.timedOut && !cherryResult.outputLimitExceeded) {
+    if (commandSucceeded(cherryResult)) {
         const cherryLines = cherryResult.stdout
             .split(/\r?\n/u)
             .map((line) => line.trim())
@@ -109,7 +115,8 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     const branchRange = `${mergeBase}..${headRef}`;
     const branchFiles = new Set<string>();
     const names = await readNames(['diff', '--no-renames', '--name-only', '-z', branchRange, '--'], path => branchFiles.add(path));
-    if (!commandSucceeded(names) || branchFiles.size === 0) return UNMERGED;
+    if (!commandSucceeded(names)) return UNMERGED_INCOMPLETE;
+    if (branchFiles.size === 0) return unmerged;
 
     let anchor: string | undefined;
     for (const path of branchFiles) {
@@ -147,9 +154,9 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
             matches = matches && branchFiles.has(path);
         }
     });
-    if (!commandSucceeded(metadata)) return UNMERGED;
+    if (!commandSucceeded(metadata)) return UNMERGED_INCOMPLETE;
     keepCandidate();
-    if (candidates.length === 0) return UNMERGED;
+    if (candidates.length === 0) return unmerged;
 
     const patchFlags = ['--no-color', '--no-ext-diff'];
     const [branchPatch, basePatches] = await Promise.all([
@@ -158,8 +165,8 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
             'log', '--no-walk=unsorted', '--no-merges', '-p', ...patchFlags, '--format=commit %H', '--stdin',
         ], stdin: `${candidates.join('\n')}\n` }),
     ]);
-    if (!commandSucceeded(branchPatch) || !commandSucceeded(basePatches)) return UNMERGED;
+    if (!commandSucceeded(branchPatch) || !commandSucceeded(basePatches)) return UNMERGED_INCOMPLETE;
     const branchPatchId = parseSinglePatchId(branchPatch.stdout);
     return branchPatchId && basePatches.stdout.split(/\r?\n/u).some(line => parseSinglePatchId(line) === branchPatchId)
-        ? MERGED_BY_PATCH_ID : UNMERGED;
+        ? MERGED_BY_PATCH_ID : unmerged;
 }

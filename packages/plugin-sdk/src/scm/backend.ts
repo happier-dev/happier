@@ -101,6 +101,8 @@ import type {
     ScmRefreshPolicy,
     ScmStatusSnapshotRequest,
     ScmStatusSnapshotResponse,
+    ScmPullRequestStatusProjection,
+    ScmWorkingSnapshot,
 } from './projections.js';
 import type { PluginJsonValueV2 } from '../identity.js';
 import type { PluginLocalizedStringV2 } from '../manifest.js';
@@ -520,6 +522,18 @@ export type WorkspaceIntegrationHandlers = Readonly<{
         statusPaths?: readonly string[];
         workspaceFileNames: readonly string[];
     }>>;
+    /**
+     * Last observed pull request of each listed worktree, projected from this snapshot's
+     * repository facts and the backend's retained observations. Starts no SCM or network read.
+     */
+    readWorktreePullRequestStatuses?: (input: Readonly<{
+        context: BackendRuntimeContext;
+        snapshot: ScmWorkingSnapshot;
+        worktrees: readonly Readonly<{ projectKey: string; path: string; branch: string | null; upstream: string | null }>[];
+    }>) => Promise<readonly Readonly<{
+        path: string;
+        pullRequestStatus: Pick<ScmPullRequestStatusProjection, 'openPullRequest' | 'authState'>;
+    }>[]>;
     inspectWorkspaceLocation?: (
         input: Readonly<{ context: BackendRuntimeContext }>
     ) => Promise<WorkspaceLocationInspection | null> | WorkspaceLocationInspection | null;

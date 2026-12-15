@@ -103,10 +103,10 @@ describe("W68-PLUGINS-CHAN-P7 scm-git performance cost contracts", () => {
         if (input.args[0] === "rev-parse" && input.args.includes("--git-common-dir")) {
           if (input.cwd === repoRoot) {
             repoRootRevParseCount += 1;
-            return ok(`${repoRoot}/.git\x00${repoRoot}/.git\x00${repoRoot}\x00`);
+            return ok(`${repoRoot}/.git\n${repoRoot}/.git\n${repoRoot}\n`);
           }
           const idx = linked.indexOf(input.cwd);
-          return ok(`${repoRoot}/.git/worktrees/wt-${idx}\x00${repoRoot}/.git\x00${input.cwd}\x00`);
+          return ok(`${repoRoot}/.git/worktrees/wt-${idx}\n${repoRoot}/.git\n${input.cwd}\n`);
         }
         return ok("");
       },
@@ -124,9 +124,9 @@ describe("W68-PLUGINS-CHAN-P7 scm-git performance cost contracts", () => {
     );
 
     expect(response.success).toBe(true);
-    // On HEAD: inspectGitCheckoutIdentity({ cwd: repoRoot }) runs 1 + 7 = 8 times!
-    expect(repoRootRevParseCount).toBeLessThanOrEqual(2);
-    expect(worktreeListCount).toBeLessThanOrEqual(2);
+    expect(repoRootRevParseCount).toBe(1);
+    // One chooses the paths, one reads their commits after the status reads, one proves the loss facts.
+    expect(worktreeListCount).toBeLessThanOrEqual(3);
   });
 
   it("gitBlameFile reuses module-level TextDecoder across calls", async () => {

@@ -1,12 +1,13 @@
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
 import { join } from 'node:path';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { ScmWorktree, ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
 import { runScmCommand, type ScmExecResult } from './runtime.js';
-import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
+import { inspectGitCheckoutIdentity, type GitCheckoutIdentity } from './checkoutIdentity.js';
 import { parseGitStatusPorcelainShortZ } from './statusParser.js';
 import { resolveGitDefaultRef } from './statusSnapshot.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';
-import { detectPatchIdMergedInBase } from './operations/worktreePatchIdMerged.js';
+import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './operations/branchIntegration.js';
 
 export const DEFAULT_WORKTREE_STATUS_CONCURRENCY = 8;
 export const DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS = 1500;
@@ -14,11 +15,16 @@ export type WorktreeStatusEnrichmentDetail = 'summary' | 'full';
 type EnrichmentOptions = Readonly<{
     concurrency?: number;
     perCallTimeoutMs?: number;
-    onPerWorktreeStart?: (path: string) => void;
-    onPerWorktreeFinish?: (path: string) => void;
 }>;
+/**
+ * Identifies many checkouts at once, by requested path; a missing one is inspected on its own.
+ * It runs after the status reads, so work committed during them shows up as a newer commit
+ * instead of disappearing between a clean status and an old commit.
+ */
+export type ReadCheckoutIdentities = () => Promise<ReadonlyMap<string, GitCheckoutIdentity>>;
 export type EnrichGitWorktreesWithStatusInput = EnrichmentOptions & Readonly<{
     worktrees: ReadonlyArray<ScmWorktree>; includeWorktreeStatus: boolean | undefined;
+    readIdentities?: ReadCheckoutIdentities;
 }>;
 export async function enrichGitWorktreesWithStatus(input: EnrichGitWorktreesWithStatusInput): Promise<ScmWorktree[]> {
     if (input.includeWorktreeStatus !== true || !input.worktrees.length) return [...input.worktrees];
@@ -37,12 +43,12 @@ export async function enrichGitWorktreesWithStatus(input: EnrichGitWorktreesWith
 export type ReadWorktreeStatusEnrichmentForPathsInput = EnrichmentOptions & Readonly<{
     worktreePaths: ReadonlyArray<string>;
     detail?: WorktreeStatusEnrichmentDetail;
+    readIdentities?: ReadCheckoutIdentities;
+    /** Receives each worktree's complete status, for a reader that needs every untracked file. */
+    completeStatuses?: Map<string, string>;
+    /** Receives each completed merge check for the repository's other readers. */
+    integrations?: GitBranchIntegrationObservations;
 }>;
-
-type SharedRepoEnrichmentCache = {
-    remoteHeads?: Promise<ScmExecResult>;
-    localDefaultRef?: Promise<string | null>;
-};
 
 // ASCII bytes for `160000 ` (Git gitlink / submodule mode prefix in `git ls-files --stage -z`).
 const SUBMODULE_STAGE_PREFIX = new Uint8Array([0x31, 0x36, 0x30, 0x30, 0x30, 0x30, 0x20]);
@@ -88,16 +94,16 @@ async function readHasSubmodules(path: string, timeoutMs: number): Promise<boole
     return foundSubmodule;
 }
 
-function resolveLastActivityAt(
-    times: ReadonlyArray<number | undefined>,
-    reflog: ScmExecResult,
-): number | undefined {
-    const knownTimes = times.filter((value): value is number => value !== undefined && Number.isFinite(value));
-    if (reflog.success) {
-        const value = /@\{(\d+)\}/u.exec(reflog.stdout);
-        if (value) knownTimes.push(Number(value[1]) * 1000);
-    }
-    return knownTimes.length ? Math.max(...knownTimes) : undefined;
+async function readLastReflogTime(gitDirPath: string, command: (args: string[]) => Promise<ScmExecResult>): Promise<number | undefined> {
+    const files = readRepositoryFileSystem();
+    try {
+        const log = Buffer.from(await files.readFile(join(gitDirPath, 'logs', 'HEAD'))).toString('latin1').trimEnd();
+        const entry = /> (\d+) [+-]\d{4}(?:\t|$)/u.exec(log.slice(log.lastIndexOf('\n') + 1));
+        if (entry) return Number(entry[1]) * 1000;
+    } catch { /* Git keeps this log elsewhere, or keeps none. */ }
+    const reflog = await command(['reflog', '-1', '--date=unix', '--format=%gD']);
+    const entry = reflog.success ? /@\{(\d+)\}/u.exec(reflog.stdout) : null;
+    return entry ? Number(entry[1]) * 1000 : undefined;
 }
 
 function parseAheadFromUpstreamTrack(track: string): number | null {
@@ -107,147 +113,177 @@ function parseAheadFromUpstreamTrack(track: string): number | null {
     return null;
 }
 
+type WorktreeRead = Readonly<{ facts: ScmWorktreeEnrichmentEntry; identity: GitCheckoutIdentity | null }>;
+
 export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeStatusEnrichmentForPathsInput): Promise<ScmWorktreeEnrichmentEntry[]> {
-    const result: ScmWorktreeEnrichmentEntry[] = new Array(input.worktreePaths.length);
-    let next = 0;
     const timeoutMs = Math.max(1, Math.floor(input.perCallTimeoutMs ?? DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS));
-    const count = Math.min(input.worktreePaths.length, Math.max(1, Math.floor(input.concurrency ?? DEFAULT_WORKTREE_STATUS_CONCURRENCY)));
+    const concurrency = input.concurrency ?? DEFAULT_WORKTREE_STATUS_CONCURRENCY;
     const detail: WorktreeStatusEnrichmentDetail = input.detail ?? 'full';
-    const repoCacheByCommonDir = new Map<string, SharedRepoEnrichmentCache>();
-    const getRepoCache = (commonDirPath: string): SharedRepoEnrichmentCache => {
-        let entry = repoCacheByCommonDir.get(commonDirPath);
-        if (!entry) {
-            entry = {};
-            repoCacheByCommonDir.set(commonDirPath, entry);
+    const statuses = await mapWithConcurrency(input.worktreePaths, concurrency, path =>
+        readWorktreeStatus(path, timeoutMs, detail, input.completeStatuses));
+    const identities = await input.readIdentities?.();
+    const reads = await mapWithConcurrency(statuses, concurrency, async (facts): Promise<WorktreeRead> => {
+        const identity = identities?.get(facts.path) ?? await inspectGitCheckoutIdentity({ cwd: facts.path });
+        if (identity) await readCheckoutActivity(facts, identity, timeoutMs, detail);
+        return { facts, identity };
+    });
+    if (detail === 'full') {
+        const readsByRepository = new Map<string, IdentifiedWorktreeRead[]>();
+        for (const { facts, identity } of reads) {
+            if (!identity) continue;
+            const repository = readsByRepository.get(identity.commonDirPath) ?? [];
+            repository.push({ facts, identity });
+            readsByRepository.set(identity.commonDirPath, repository);
         }
-        return entry;
-    };
-    await Promise.all(Array.from({ length: count }, async () => {
-        while (next < input.worktreePaths.length) {
-            const index = next++;
-            const path = input.worktreePaths[index]!;
-            input.onPerWorktreeStart?.(path);
-            try { result[index] = await readFacts(path, timeoutMs, getRepoCache, detail); }
-            finally { input.onPerWorktreeFinish?.(path); }
-        }
-    }));
-    return result;
+        await Promise.all([...readsByRepository.values()].map(repository => readBranchFacts(repository, timeoutMs, input.integrations)));
+    }
+    return reads.map(({ facts }) => facts);
 }
-async function readFacts(
+
+/** Facts only the worktree's own files and index can answer. */
+async function readWorktreeStatus(
     path: string,
     timeoutMs: number,
-    getRepoCache: (commonDirPath: string) => SharedRepoEnrichmentCache,
     detail: WorktreeStatusEnrichmentDetail,
+    completeStatuses: Map<string, string> | undefined,
 ): Promise<ScmWorktreeEnrichmentEntry> {
     const facts: ScmWorktreeEnrichmentEntry = { path };
     const command = (args: string[]) => runScmCommand({ bin: 'git', cwd: path, args, timeoutMs, env: buildScmNonInteractiveEnv() });
-    const full = detail === 'full';
-    const [status, identity, hasSubmodules] = await Promise.all([
-        command(['status', '--porcelain', '-z']),
-        inspectGitCheckoutIdentity({ cwd: path }),
-        full ? readHasSubmodules(path, timeoutMs) : Promise.resolve(undefined),
+    const readChangeCount = async (): Promise<number | undefined> => {
+        if (completeStatuses) {
+            const complete = await command(['status', '--porcelain', '-z', '--untracked-files=all']);
+            if (complete.success) {
+                completeStatuses.set(path, complete.stdout);
+                const changes = parseGitStatusPorcelainShortZ(complete.stdout);
+                // The two reads only differ in how they list untracked files.
+                if (!changes.some(change => change.isUntracked)) return changes.length;
+            }
+        }
+        const status = await command(['status', '--porcelain', '-z']);
+        return status.success ? parseGitStatusPorcelainShortZ(status.stdout).length : undefined;
+    };
+    const [changeCount, hasSubmodules] = await Promise.all([
+        readChangeCount(),
+        detail === 'full' ? readHasSubmodules(path, timeoutMs) : undefined,
     ]);
-    if (status.success) facts.changeCount = parseGitStatusPorcelainShortZ(status.stdout).length;
+    if (changeCount !== undefined) facts.changeCount = changeCount;
     if (hasSubmodules !== undefined) facts.hasSubmodules = hasSubmodules;
-    if (!identity) return facts;
+    return facts;
+}
 
+/** Adds the lock and last activity Git keeps in the checkout's own administration files. */
+async function readCheckoutActivity(
+    facts: ScmWorktreeEnrichmentEntry,
+    identity: GitCheckoutIdentity,
+    timeoutMs: number,
+    detail: WorktreeStatusEnrichmentDetail,
+): Promise<void> {
+    const command = (args: string[]) => runScmCommand({ bin: 'git', cwd: facts.path, args, timeoutMs, env: buildScmNonInteractiveEnv() });
+    const full = detail === 'full';
     const files = readRepositoryFileSystem();
     const addressedGitDirPath = files.commandPaths?.fromCommandPath(identity.gitDirPath) ?? identity.gitDirPath;
-    const readActivityTimes = () => Promise.all(['HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD'].map(async name => {
-        try {
-            const info = await files.stat(join(addressedGitDirPath, name));
-            return typeof info.mtimeMs === 'number' ? Math.floor(info.mtimeMs) : undefined;
-        } catch { return undefined; }
-    }));
-
-    if (!full) {
-        const [times, reflog] = await Promise.all([
-            readActivityTimes(),
-            command(['reflog', '-1', '--date=unix', '--format=%gD']),
-        ]);
-        const lastActivityAt = resolveLastActivityAt(times, reflog);
-        if (lastActivityAt !== undefined) facts.lastActivityAt = lastActivityAt;
-        return facts;
-    }
-
-    if (identity.headRevision) facts.headOid = identity.headRevision;
-    const repoCache = getRepoCache(identity.commonDirPath);
-    const remoteHeadsPromise = repoCache.remoteHeads ??= command(['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']);
-    const [lockState, times, reflog, upstream, remoteHeads] = await Promise.all([
-        files.readFile(join(addressedGitDirPath, 'locked')).then(
+    const [lockState, times] = await Promise.all([
+        full ? files.readFile(join(addressedGitDirPath, 'locked')).then(
             (raw) => ({ isLocked: true as const, lockReason: Buffer.from(raw).toString('utf8').trim() }),
             (error: unknown) => (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
                 ? { isLocked: false as const }
                 : null),
-        ),
-        readActivityTimes(),
-        command(['reflog', '-1', '--date=unix', '--format=%gD']),
-        identity.branchName ? command(['for-each-ref', '--format=%(upstream:short)%00%(upstream:track)', `refs/heads/${identity.branchName}`]) : Promise.resolve(null),
-        remoteHeadsPromise,
+        ) : null,
+        Promise.all([
+            ...['HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD'].map(async name => {
+                try {
+                    const info = await files.stat(join(addressedGitDirPath, name));
+                    return typeof info.mtimeMs === 'number' ? Math.floor(info.mtimeMs) : undefined;
+                } catch { return undefined; }
+            }),
+            readLastReflogTime(addressedGitDirPath, command),
+        ]),
     ]);
     if (lockState) {
         facts.isLocked = lockState.isLocked;
         if (lockState.isLocked) facts.lockReason = lockState.lockReason;
     }
-    const lastActivityAt = resolveLastActivityAt(times, reflog);
-    if (lastActivityAt !== undefined) facts.lastActivityAt = lastActivityAt;
+    const knownTimes = times.filter((value): value is number => value !== undefined && Number.isFinite(value));
+    if (knownTimes.length) facts.lastActivityAt = Math.max(...knownTimes);
+    if (full && identity.headRevision) facts.headOid = identity.headRevision;
+}
 
-    let aheadPromise: Promise<void> = Promise.resolve();
-    if (upstream?.success || identity.branchName === null) {
-        const [ref, track] = upstream?.stdout.trim().split('\0') ?? ['', ''];
-        facts.upstream = ref || null;
-        facts.upstreamGone = track?.includes('[gone]') ?? false;
-        const trackedAhead = facts.upstream && !facts.upstreamGone && track !== undefined
-            ? parseAheadFromUpstreamTrack(track)
-            : null;
-        if (trackedAhead !== null) {
-            facts.ahead = trackedAhead;
-        } else {
-            aheadPromise = command(facts.upstream && !facts.upstreamGone
-                ? ['rev-list', '--count', '@{upstream}..HEAD'] : ['rev-list', '--count', 'HEAD', '--not', '--remotes'])
-                .then((ahead) => {
-                    if (ahead.success && /^\d+$/u.test(ahead.stdout.trim())) facts.ahead = Number(ahead.stdout.trim());
-                });
-        }
+type IdentifiedWorktreeRead = Readonly<{ facts: ScmWorktreeEnrichmentEntry; identity: GitCheckoutIdentity }>;
+
+/** Upstream, ahead and merge facts of one repository's worktrees, answered together. */
+async function readBranchFacts(
+    reads: readonly IdentifiedWorktreeRead[],
+    timeoutMs: number,
+    integrations: GitBranchIntegrationObservations | undefined,
+): Promise<void> {
+    const cwd = reads[0]!.facts.path;
+    const run = (path: string, args: string[], limit?: number) => runScmCommand({ bin: 'git', cwd: path, args,
+        timeoutMs: limit, env: buildScmNonInteractiveEnv() });
+    const branchRefs = [...new Set(reads.flatMap(({ identity }) => identity.branchName ? [`refs/heads/${identity.branchName}`] : []))];
+    const [upstreams, remoteHeads] = await Promise.all([
+        branchRefs.length > 0 ? run(cwd, ['for-each-ref', '--format=%(refname)%00%(upstream:short)%00%(upstream:track)', ...branchRefs]) : null,
+        run(cwd, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD'], timeoutMs),
+    ]);
+    const upstreamByRef = new Map((upstreams?.success ? upstreams.stdout.split('\n') : []).filter(Boolean).map(line => {
+        const [ref = '', upstream = '', track = ''] = line.split('\0');
+        return [ref, { upstream, track }] as const;
+    }));
+    const withoutUpstream: IdentifiedWorktreeRead[] = [];
+    const unknownTrack: IdentifiedWorktreeRead[] = [];
+    for (const read of reads) {
+        const { facts, identity } = read;
+        if (identity.branchName && !upstreams?.success) continue;
+        const { upstream = '', track = '' } = (identity.branchName && upstreamByRef.get(`refs/heads/${identity.branchName}`)) || {};
+        facts.upstream = upstream || null;
+        facts.upstreamGone = track.includes('[gone]');
+        const ahead = upstream ? parseAheadFromUpstreamTrack(track) : null;
+        if (!upstream || facts.upstreamGone) withoutUpstream.push(read);
+        else if (ahead === null) unknownTrack.push(read);
+        else facts.ahead = ahead;
     }
 
-    const resolveMergeStatus = async (): Promise<void> => {
-        const defaultInput = { remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: facts.upstream };
-        let defaultRef = remoteHeads.success ? resolveGitDefaultRef(defaultInput) : null;
-        if (remoteHeads.success && !defaultRef) {
-            // A repository-local choice is evidence; ambient init defaults or the main
-            // checkout's current branch do not establish this repository's default.
-            const localDefaultRef = await (repoCache.localDefaultRef ??= (async () => {
-                const configured = await command(['config', '--local', '--get', 'init.defaultBranch']);
-                const branch = configured.success ? configured.stdout.trim() : '';
-                if (!branch) return null;
-                const candidateRef = `refs/heads/${branch}`;
-                const verified = await command(['show-ref', '--verify', '--quiet', candidateRef]);
-                return verified.success ? candidateRef : null;
-            })());
-            if (localDefaultRef) defaultRef = resolveGitDefaultRef({ ...defaultInput, localDefaultRef });
-        }
-        if (defaultRef) {
-            const merged = await command(['merge-base', '--is-ancestor', 'HEAD', defaultRef]);
-            if (!merged.timedOut && !merged.outputLimitExceeded && (merged.exitCode === 0 || merged.exitCode === 1)) {
-                if (merged.exitCode === 0) {
-                    facts.mergedIntoDefault = true;
-                    facts.mergedByPatchId = false;
-                    facts.mergeStatus = 'merged_ancestry';
-                } else {
-                    const patchIdMerged = await detectPatchIdMergedInBase({
-                        cwd: path,
-                        baseRef: defaultRef,
-                        timeoutMs,
-                    });
-                    facts.mergedIntoDefault = patchIdMerged.mergedByPatchId;
-                    facts.mergedByPatchId = patchIdMerged.mergedByPatchId;
-                    facts.mergeStatus = patchIdMerged.mergeStatus;
-                }
-            }
+    const readUnpushed = async (): Promise<void> => {
+        const reach = await readGitCommitReach({ cwd, notReachableFrom: ['--remotes'],
+            heads: withoutUpstream.flatMap(({ identity }) => identity.headRevision ? [identity.headRevision] : []) });
+        for (const { facts, identity } of withoutUpstream) {
+            const commits = identity.headRevision ? reach?.get(identity.headRevision)?.commits : undefined;
+            if (commits !== undefined) facts.ahead = commits;
         }
     };
-
-    await Promise.all([aheadPromise, resolveMergeStatus()]);
-    return facts;
+    const readUnknownTrack = () => Promise.all(unknownTrack.map(async ({ facts }) => {
+        const ahead = await run(facts.path, ['rev-list', '--count', '@{upstream}..HEAD'], timeoutMs);
+        if (ahead.success && /^\d+$/u.test(ahead.stdout.trim())) facts.ahead = Number(ahead.stdout.trim());
+    }));
+    const readIntegration = async (): Promise<void> => {
+        if (!remoteHeads.success) return;
+        const defaultInput = (read: IdentifiedWorktreeRead) => ({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: read.facts.upstream });
+        let localDefaultRef: string | null = null;
+        if (!resolveGitDefaultRef(defaultInput(reads[0]!))) {
+            // A repository-local choice is evidence; ambient init defaults or the main
+            // checkout's current branch do not establish this repository's default.
+            const configured = await run(cwd, ['config', '--local', '--get', 'init.defaultBranch'], timeoutMs);
+            const branch = configured.success ? configured.stdout.trim() : '';
+            const candidateRef = `refs/heads/${branch}`;
+            if (branch && (await run(cwd, ['show-ref', '--verify', '--quiet', candidateRef], timeoutMs)).success) localDefaultRef = candidateRef;
+        }
+        const readsByDefaultRef = new Map<string, IdentifiedWorktreeRead[]>();
+        for (const read of reads) {
+            const defaultRef = resolveGitDefaultRef({ ...defaultInput(read), localDefaultRef });
+            if (defaultRef && read.identity.headRevision) {
+                readsByDefaultRef.set(defaultRef, [...readsByDefaultRef.get(defaultRef) ?? [], read]);
+            }
+        }
+        await Promise.all([...readsByDefaultRef].map(async ([baseRef, group]) => {
+            const observed = await observeGitBranchIntegrations({ cwd, baseRef, observations: integrations,
+                heads: group.map(({ identity }) => identity.headRevision!) });
+            for (const { facts, identity } of group) {
+                const mergeStatus = observed.get(identity.headRevision!)?.mergeStatus;
+                if (!mergeStatus) continue;
+                facts.mergedIntoDefault = mergeStatus !== 'unmerged';
+                facts.mergedByPatchId = mergeStatus === 'merged_patch_id';
+                facts.mergeStatus = mergeStatus;
+            }
+        }));
+    };
+    await Promise.all([readUnpushed(), readUnknownTrack(), readIntegration()]);
 }

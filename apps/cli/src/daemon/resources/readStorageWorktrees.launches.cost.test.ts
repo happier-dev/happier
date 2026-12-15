@@ -1,0 +1,162 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import type { ScmPullRequestListResponse } from '@happier-dev/protocol';
+import type { ScmPullRequestSummary } from '@happier-dev/protocol/scm';
+import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
+import { createGithubScmHostingProviderAdapter } from '../../../../../packages/plugins/scm-github/src/adapter';
+import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { runScmRoute } from '@/scm/rpc/dispatch';
+import { createHostScmCommandRunner, runWithScmCommandRunner, type ScmCommandInput, type ScmCommandRunner } from '@/scm/runtime';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import { readStorageWorktrees } from './readStorageWorktrees';
+
+const WORKTREES = 16;
+const roots: string[] = [];
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+
+async function fixture() {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-storage-launches-')));
+    roots.push(root);
+    git(root, 'init', '-b', 'main');
+    git(root, 'config', 'user.name', 'Storage launches fixture');
+    git(root, 'config', 'user.email', 'storage@example.invalid');
+    await writeFile(join(root, '.gitignore'), '.dev/\n');
+    await writeFile(join(root, 'file'), 'original');
+    git(root, 'add', '.');
+    git(root, 'commit', '-m', 'initial');
+    const paths: string[] = [];
+    for (let index = 0; index < WORKTREES; index++) {
+        const path = join(root, '.dev', 'worktree', `w${index}`);
+        git(root, 'worktree', 'add', '-b', `b${index}`, path);
+        await writeFile(join(path, `own-${index}`), String(index));
+        git(path, 'add', '.');
+        git(path, 'commit', '-m', `own ${index}`);
+        paths.push(path);
+    }
+    // b0 landed on main with a different commit, so only its patch proves the merge.
+    git(root, 'cherry-pick', 'b0');
+    git(root, 'commit', '--amend', '-m', 'landed own 0');
+    git(root, 'remote', 'add', 'origin', 'https://github.com/example/fixture.git');
+    git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+
+    const registration = createGitScmBackendRuntimeRegistration();
+    const hosting = createScmHostingProviderRegistry({
+        providers: [{ id: 'github', pluginId: 'happier.scm.forge.github', kind: 'github', displayName: 'GitHub', capabilities: ['detect', 'pullRequest'] }],
+        runtimeRegistrations: [{ pluginId: 'happier.scm.forge.github', occurrenceId: 'storage-launches', registration: { id: 'github', adapter: {
+            routing: createGithubScmHostingProviderAdapter(),
+            // The forge's network answer is the external boundary; registry, cache and projection stay real.
+            pullRequests: {
+                getPullRequestAuthProfileKey: () => 'fixture-profile',
+                listPullRequests: async ({ provider, head }): Promise<readonly ScmPullRequestSummary[]> => head === 'b1' ? [{ provider, number: 7,
+                    title: 'Open change', url: 'https://github.com/example/fixture/pull/7', baseBranch: 'main', headBranch: 'b1', state: 'open' }] : [],
+                getPullRequest: async () => null,
+                createPullRequest: async () => { throw new Error('not used'); },
+            },
+        } } }],
+    });
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+        definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+        executableDefinition: registration.runtime!, registration,
+        hostingProviderRuntimeServices: { resolveScmHostingProviderRegistry: async () => hosting },
+    })]);
+    const listPullRequests = (cwd: string) => runScmRoute({ request: { cwd }, workingDirectory: cwd, registry,
+        onNonRepository: (): ScmPullRequestListResponse => ({ success: false }),
+        runWithBackend: ({ context, selection }) => selection.backend.pullRequestList!({ context, request: { cwd, state: 'open' } }) });
+    const find = <T extends { path: string }>(items: readonly T[], path: string) => items.find(item => canonicalAbsolutePathsEqual(item.path, path));
+    return { root, paths, registry, listPullRequests, find };
+}
+
+const host = createHostScmCommandRunner({
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) },
+    isCurrent: () => true,
+});
+const isFingerprint = ({ args }: ScmCommandInput) => args[0] === 'status' && args.includes('--no-renames');
+
+describe('Storage worktree read launches', () => {
+    it('reads repository facts and each branch patch once, however many worktrees the repository has', async () => {
+        const f = await fixture();
+        // Sessions in two worktrees looked up their pull requests; nobody asked for the others.
+        for (const path of [f.paths[1]!, f.paths[2]!]) expect(await f.listPullRequests(path)).toMatchObject({ success: true });
+
+        const launches: ScmCommandInput[] = [];
+        let fingerprints = 0; let fingerprintPeak = 0;
+        const runner: ScmCommandRunner = async command => {
+            launches.push(command);
+            if (!isFingerprint(command)) return host(command);
+            fingerprintPeak = Math.max(fingerprintPeak, ++fingerprints);
+            try { return await host(command); } finally { fingerprints--; }
+        };
+        const worktrees = await runWithScmCommandRunner(runner, () => readStorageWorktrees({ cwds: [f.root], registry: f.registry }));
+        const count = (matches: (args: readonly string[]) => boolean) => launches.filter(({ args }) => matches(args)).length;
+
+        expect(worktrees.length).toBeGreaterThan(WORKTREES);
+        // One repository: one full snapshot, one remote list.
+        expect(count(args => args[0] === 'status' && args.includes('--show-stash'))).toBe(1);
+        expect(count(args => args[0] === 'remote')).toBe(1);
+        // Only a worktree's own index and files need a process of their own.
+        const perWorktree = launches.filter(({ cwd }) => !canonicalAbsolutePathsEqual(cwd, f.root)).map(({ args }) => args[0]);
+        expect(new Set(perWorktree)).toEqual(new Set(['status', 'ls-files']));
+        expect(perWorktree).toHaveLength(3 * WORKTREES);
+        // Branches are compared together; only the one that landed is compared on its own.
+        expect(count(args => args[0] === 'cherry')).toBe(1);
+        expect(count(args => ['rev-list', 'merge-base', 'log', 'diff', 'diff-tree', 'for-each-ref'].includes(args[0]!))).toBeLessThan(WORKTREES);
+        expect(fingerprintPeak).toBeLessThanOrEqual(4);
+
+        // The narrower reads still carry each worktree's own facts to Storage.
+        expect(f.find(worktrees, f.paths[1]!)).toMatchObject({ pullRequestState: 'open', facts: { mergeStatus: 'unmerged' } });
+        expect(f.find(worktrees, f.paths[2]!)?.pullRequestState).toBeNull();
+        expect(f.find(worktrees, f.paths[3]!)?.pullRequestState).toBeUndefined();
+        expect(f.find(worktrees, f.paths[0]!)?.facts).toMatchObject({ mergedIntoDefault: true, mergedByPatchId: true, mergeStatus: 'merged_patch_id' });
+        const main = f.find(worktrees, f.root);
+        expect(main?.facts?.mergeStatus).toBe('merged_ancestry');
+        expect(main?.facts?.retention?.losses?.unpushedBranches.find(branch => branch.name === 'b0')).toEqual({ name: 'b0', ahead: 1, mergedByPatchId: true });
+        expect(main?.facts?.retention?.losses?.unpushedBranches.find(branch => branch.name === 'b1')).toEqual({ name: 'b1', ahead: 1 });
+        expect(worktrees.every(worktree => worktree.fingerprint)).toBe(true);
+    }, 120_000);
+
+    it('does not repeat the repository for Sessions in its other worktrees', async () => {
+        const f = await fixture();
+        let snapshots = 0;
+        const runner: ScmCommandRunner = command => {
+            if (command.args[0] === 'status' && command.args.includes('--show-stash')) snapshots++;
+            return host(command);
+        };
+        const worktrees = await runWithScmCommandRunner(runner, () => readStorageWorktrees({ cwds: [f.root, ...f.paths], registry: f.registry }));
+        expect(worktrees.length).toBeGreaterThan(WORKTREES);
+        // Only the reads already running beside the first one can overlap it.
+        expect(snapshots).toBeLessThanOrEqual(4);
+    }, 120_000);
+
+    it('checks a branch again for the main checkout when its worktree check was cut short', async () => {
+        const f = await fixture();
+        const landed = git(f.root, 'rev-parse', 'b0');
+        let interrupted = false;
+        let interruptComparison = false;
+        const runner: ScmCommandRunner = async command => {
+            if (!interrupted && command.args[0] === 'cherry' && command.args.includes(landed)) {
+                interrupted = true;
+                interruptComparison = true;
+                return { success: false, stdout: '', stderr: 'interrupted', exitCode: -1, timedOut: true };
+            }
+            // Keep the fallback comparison from proving the merge, so only the repeated cherry can.
+            if (interruptComparison && command.args[0] === 'log') {
+                interruptComparison = false;
+                return { success: false, stdout: '', stderr: 'interrupted', exitCode: -1, timedOut: true };
+            }
+            return host(command);
+        };
+        const worktrees = await runWithScmCommandRunner(runner, () => readStorageWorktrees({ cwds: [f.root], registry: f.registry }));
+        expect(interrupted).toBe(true);
+        expect(f.find(worktrees, f.paths[0]!)?.facts?.mergeStatus).toBe('unmerged');
+        expect(f.find(worktrees, f.root)?.facts?.retention?.losses?.unpushedBranches.find(branch => branch.name === 'b0'))
+            .toEqual({ name: 'b0', ahead: 1, mergedByPatchId: true });
+    }, 120_000);
+});
