@@ -52,9 +52,10 @@ it('shares Account facts during cold restore while preserving a fresh authority 
         const identities = await Promise.all(Array.from({ length: 20 }, () => fetchAccountEncryptionIdentity(
             context.credentials, { request: context.request, usage: 'identity' })));
         expect(identities.every(identity => identity.mode === 'plain')).toBe(true);
-        // The lazy context has not admitted its transport yet. Concurrent identity
-        // borrowers of this exact request still own only one physical read.
-        expect((counts.get('/v1/account/encryption/currentness') ?? 0) - beforeBorrowers).toBe(1);
+        // The lazy context has not admitted its transport yet. Concurrent identity borrowers of this exact
+        // request share one read, or none when the bootstrap's fresh currentness snapshot is adopted
+        // (098a9a982ae); never one read per borrower.
+        expect((counts.get('/v1/account/encryption/currentness') ?? 0) - beforeBorrowers).toBeLessThanOrEqual(1);
         const beforeAuthority = counts.get('/v1/account/encryption/currentness') ?? 0;
         await fetchAccountEncryptionIdentity(context.credentials, { request: context.request, usage: 'fresh-authority' });
         expect(counts.get('/v1/account/encryption/currentness')).toBe(beforeAuthority + 1);
