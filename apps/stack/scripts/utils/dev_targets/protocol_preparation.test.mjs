@@ -457,6 +457,8 @@ for (const basis of ['matching', 'changed', 'linked']) {
     const workerTool = join(workerRepoDir, 'node_modules/external-tool/index.cjs');
     await mkdir(dirname(workerTool), { recursive: true });
     await writeFile(workerTool, 'shared installation');
+    const toolManifest = JSON.stringify({ name: 'external-tool', version: '1.0.0' });
+    await writeFile(join(dirname(workerTool), 'package.json'), toolManifest);
     const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
       HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'), HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
       HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp };
@@ -489,6 +491,7 @@ for (const basis of ['matching', 'changed', 'linked']) {
       if (process.cwd() === ${JSON.stringify(repoDir)}) process.exit(97);
       fs.mkdirSync('node_modules/external-tool', { recursive: true });
       fs.writeFileSync('node_modules/external-tool/index.cjs', 'shared installation');
+      fs.writeFileSync('node_modules/external-tool/package.json', ${JSON.stringify(toolManifest)});
     `, { mode: 0o755 });
     env.PATH = root + delimiter + env.PATH;
     if (basis === 'changed') await writeFile(join(repoDir, 'pnpm-lock.yaml'), '# changed installation\n');
@@ -507,8 +510,21 @@ for (const basis of ['matching', 'changed', 'linked']) {
         }
         const admission = spawnSync(process.execPath, ['--input-type=module', '-e', `
           import { withDependencyConsumption } from ${JSON.stringify(new URL('../proc/dependency_refresh.mjs', import.meta.url).href)};
-          await withDependencyConsumption({ installDir: process.argv[1], wait: false }, () => {});
-        `, repoDir], { env: validationEnv, encoding: 'utf8' });
+          import assert from 'node:assert/strict';
+          import { join } from 'node:path';
+          import { resolveInstalledRuntimePackage } from ${JSON.stringify(new URL('../../../../../packages/cli-common/workspaceRuntimeDependencies.mjs', import.meta.url).href)};
+          const [repoDir, packageDir] = process.argv.slice(1);
+          await withDependencyConsumption({ installDir: repoDir, wait: false }, () => {
+            const request = {
+              packageName: 'external-tool',
+              resolveFromPackageJsonPath: join(repoDir, packageDir, 'package.json'),
+            };
+            assert.equal(resolveInstalledRuntimePackage({ ...request, dereferenceRootDir: repoDir }).packageJson.version, '1.0.0');
+            assert.throws(() => resolveInstalledRuntimePackage({
+              ...request, dereferenceRootDir: join(repoDir, packageDir),
+            }), /outside the caller-approved root/u);
+          });
+        `, repoDir, packageDir], { env: validationEnv, encoding: 'utf8' });
         assert.equal(admission.status, 0, admission.stderr || admission.stdout);
         if (fail) throw failure;
       });

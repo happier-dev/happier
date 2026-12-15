@@ -180,7 +180,8 @@ export async function withRemoteValidationDependencies({
     return await withBasisDependencyInstall({ repoDir, workspaceDirs: dirs, env, signal, beforeInstall },
       (sourceDir, workspaceLinks, identity) => {
         log(`[dev-targets] worker replica uses the shared install for dependency identity ${identity}`);
-        return stageView({ custody, publication: repoDir, stage: async staging => {
+        // Capture consumers dereference the mounted modules under this pinned install.
+        return stageView({ custody, publication: sourceDir, stage: async staging => {
           await mountRevisionWorkspaceDependencies({
             sourceDir, captureDir: repoDir, workspaceDirs: dirs, workspaceLinks, capturedOnly: true, modulesViewDir: staging,
           });
