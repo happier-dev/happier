@@ -104,12 +104,14 @@ test('retained legacy CPU requests take the class bound in original queue order'
 test('a head past its learned runtime still admits a fitting job before protected FIFO starts', { ...linux, timeout: 6000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  const { root } = await fixture(t, { cpuCores: 8, readCpuPressure: () => 0 });
   const className = 'validation';
+  const validationCores = resolveColdAdmissionCpuCost(className);
+  const { root } = await fixture(t, { cpuCores: 2 * validationCores - 1, readCpuPressure: () => 0 });
   const history = JSON.stringify([className, '.', 'node prior-validation.mjs', []]);
   await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [500, 1000] }));
-  const blocker = await (await acquire(root, 20, t, { cpuCost: 5 })).admit();
-  const head = await acquire(root, 20, t, { className, cpuCost: 4, arrivedAt: now });
+  const blocker = await (await acquire(root, 20, t, { className, cpuCost: validationCores })).admit();
+  const head = await acquire(root, 20, t, { className, cpuCost: validationCores, arrivedAt: now });
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1, 'the head needs the occupied cores');
   now += 1001;
   const follower = await acquire(root, 20, t, { className: 'focused-validation', cpuCost: 1, arrivedAt: now });
   const sample = await requestAdmissionSample(root);
