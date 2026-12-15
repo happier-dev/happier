@@ -10,8 +10,9 @@ import { join } from 'node:path';
 import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
-import type { AgentSessionModelsSnapshot, AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunConversationEventV1, AgentSessionModelsSnapshot, AgentSessionModelsSource, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 
 import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
 import { readOpenCodeSessionRuntimeHandleFromMetadata } from '../../identity/runtimeDescriptor.js';
@@ -29,7 +30,7 @@ import {
 import { materializeOpenCodeAuthEnvironment } from '../../auth/services/materialize.js';
 import { OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL } from '../../auth/services/requestAuth/source.js';
 
-import { createContextFixture } from './assembly.managedServices.testkit.js';
+import { createContextFixture, managedServiceHandle } from './assembly.managedServices.testkit.js';
 import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from '../../providerBinding/adapter.js';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../cliproxyapi/src/provider/contribution.js';
 
@@ -38,6 +39,74 @@ afterEach(() => {
 });
 
 describe('OpenCode server managed-service assembly', () => {
+  it.each(['session', 'execution_run'] as const)('settles an admitted %s turn on managed process exit without a provider event or completion poll', async scope => {
+    const managedServerBaseUrl = 'http://127.0.0.1:49213';
+    const ctx = createContextFixture({ managedServerBaseUrl });
+    const dispatchedPrompts: unknown[] = [];
+    const handle = managedServiceHandle({
+      baseUrl: managedServerBaseUrl,
+      request: async input => {
+        const path = input.pathAndQuery.split('?')[0]!;
+        if (path === '/event') {
+          return {
+            ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
+            body: new ReadableStream<Uint8Array>({ start(controller) {
+              controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","properties":{}}\n\n'));
+              input.signal?.addEventListener('abort', () => controller.close(), { once: true });
+            } }),
+          };
+        }
+        if (input.method === 'POST' && path.endsWith('/message')) dispatchedPrompts.push(input.body);
+        const response = path === '/session' ? { id: 'oc-process-exit' }
+          : path.endsWith('/message') ? { id: 'native-admitted-input' } : {};
+        return { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify(response)).body };
+      },
+    });
+    let snapshot = handle.snapshot();
+    let notifyLifecycle: (snapshot: ManagedServiceSnapshot) => void = () => { throw new Error('Managed service not observed'); };
+    vi.mocked(ctx.managedServices.supervise).mockResolvedValueOnce({
+      ...handle,
+      snapshot: () => snapshot,
+      observe(listener) {
+        notifyLifecycle = listener;
+        listener(snapshot);
+        return { dispose() {} };
+      },
+    });
+    const common = { ctx, directory: '/repo', endpoint: { mode: 'managed-spawn' as const } };
+    const assembly = scope === 'session'
+      ? await createOpenCodeServerRuntimeAssembly({ ...common, happierSessionId: 'session-exit',
+        request: { kind: 'create', sessionId: 'session-exit', cwd: '/repo' } })
+      : await createOpenCodeServerRuntimeAssembly({ ...common, executionRunId: 'run-exit',
+        request: { kind: 'create', runId: 'run-exit', cwd: '/repo', input: { text: 'Start work' },
+          profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } });
+    const events: (AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1)[] = [];
+    const watch = assembly.runtime.watch((event: AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1) => events.push(event));
+    try {
+      await expect(assembly.runtime.send({ inputIds: ['admitted-input'], input: { text: 'Start work' },
+        delivery: { kind: 'newTurn', turnId: 'active-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+      expect(dispatchedPrompts).toHaveLength(1);
+
+      snapshot = { ...snapshot, state: 'unhealthy',
+        diagnostics: [{ code: 'plugin_managed_server_health_probe_failed', severity: 'error' }] };
+      notifyLifecycle(snapshot);
+      expect(events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+
+      snapshot = { ...snapshot,
+        diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error', message: 'Provider process exited' }] };
+      notifyLifecycle(snapshot);
+      notifyLifecycle(snapshot);
+
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-failed')).toEqual([
+        expect.objectContaining({ kind: 'turn-failed', turnId: 'active-turn', diagnostic: expect.objectContaining({
+          code: 'opencode_managed_server_unhealthy', details: expect.objectContaining({ source: 'agent_process_exit' }),
+        }) }),
+      ]));
+      expect(dispatchedPrompts).toHaveLength(1);
+    } finally { await watch.dispose(); await assembly.dispose(); }
+  });
+
   it.each(['session', 'execution_run'] as const)('enforces workspace denial in launch and native Session rules through %s', async scope => {
     let sessionBody: Record<string, unknown> | undefined;
     const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49213', managedServerRequest: async input => {

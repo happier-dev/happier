@@ -17,6 +17,10 @@ import { createRuntimeTurnFailureAlreadySurfacedError } from '@/agent/runtime/tu
 import { settleExecutionRunController } from '../settleExecutionRunController';
 import { projectExecutionRunPublicState } from '../publicState';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
+import { createNativeAgentExecutionRunHostRuntime } from '../nativeAgentExecutionRun';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createOpenCodeAgentRuntime } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
+import { managedServiceHandle } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 
 function createResumableBackendHarness(): Readonly<{
   runtime: ExecutionRunHostRuntime;
@@ -925,6 +929,111 @@ describe('sendBackendLongLivedRun (resume)', () => {
       await expect(sendBackendLongLivedRun(send)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
     }
     expect(deliverInput).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { scenario: 'caller input ID', localInputId: 'original-open-code-input' },
+    { scenario: 'no caller input ID', localInputId: undefined },
+  ])('preserves one HTTP-accepted OpenCode input when inventory cannot prove custody ($scenario)', async ({ localInputId }) => {
+    const lifetime = new AbortController();
+    const native = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+      agent: { id: 'opencode' }, signal: lifetime.signal });
+    const run = createLongLivedResumableRun({ sessionId: null, backendId: 'opencode',
+      backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, resumeHandle: {
+        kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' },
+        providerSessionId: 'native-open-code',
+      } });
+    const baseUrl = 'http://opencode.test';
+    const submitted: unknown[] = [];
+    let failedInventory = 0;
+    const handle = managedServiceHandle({ baseUrl, async request({ method, pathAndQuery, body, signal }) {
+      const path = new URL(pathAndQuery, baseUrl).pathname;
+      if (path === '/event') {
+        return { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
+          body: new ReadableStream<Uint8Array>({ start(controller) {
+            controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","properties":{}}\n\n'));
+            signal?.addEventListener('abort', () => controller.close(), { once: true });
+          } }) };
+      }
+      let response = Response.json({});
+      if (path === '/global/health') response = Response.json({ healthy: true, version: '1.18.25' });
+      if (path === '/session/native-open-code') response = Response.json({ id: 'native-open-code' });
+      if (path === '/session/native-open-code/message') {
+        if (method === 'POST') {
+          submitted.push(JSON.parse(new TextDecoder().decode(body)));
+          response = new Response(null, { status: 204 });
+        } else if (submitted.length > 0) {
+          failedInventory += 1;
+          response = Response.json({ message: 'PRIVATE_NATIVE_INVENTORY_FAILURE' }, { status: 503 });
+        } else {
+          response = Response.json([]);
+        }
+      }
+      return { ok: response.ok, status: response.status, statusText: response.statusText,
+        headers: Object.fromEntries(response.headers), body: response.body };
+    } });
+    const services = createUnavailablePluginServices();
+    const lease = { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode', localAgentId: 'opencode',
+      occurrenceId: 'open-code-custody', isCurrent: () => true };
+    const host = createNativeAgentExecutionRunHostRuntime({ runtime: native,
+      executionRunContextV1: native.sessions?.executionRunContextV1, retainedConversation: true, lease,
+      generationSignal: lifetime.signal, supportsResume: true, options: {
+        cwd: '/repo', runId: run.runId, scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
+        isolation: { env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server' } },
+        configuration: { model: { value: null, updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: { opencodeServerBaseUrl: { value: baseUrl, updatedAtMs: 1 } } },
+        start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' },
+      },
+      services: Promise.resolve<typeof services>({ ...services, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+        connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; },
+          watch(_purpose, listen) { listen({ kind: 'resync', authorityChanged: false }); return { dispose() {} }; } },
+        managedServices: { ...services.managedServices, supervise: async () => handle },
+      }),
+    });
+    const runtimeEvents: ExecutionRunHostRuntimeEvent[] = [];
+    const unsubscribe = host.subscribeRuntimeEvents?.(event => runtimeEvents.push(event));
+    const runs = new Map([[run.runId, run]]);
+    const controllers = new Map<string, ExecutionRunBackendController>();
+    const actionRequestId = 'original-open-code-request';
+    const send = { runId: run.runId, params: { message: 'Apply the change once', actionRequestId, resume: true,
+      ...(localInputId ? { localInputId } : {}) },
+      runs, controllers, budgetRegistry: null, createRuntime: () => host, maxTurns: null, getNowMs: Date.now,
+      finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'opencode' as const,
+      streamedTranscriptSession: null, writeActivityMarker: async () => {}, };
+    try {
+      await host.provisionRuntime({ resumeRuntimeId: 'native-open-code' });
+      await expect(host.deliverInput(run.runId, { text: ' ' }, { localId: 'missing-prompt' })).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { code: 'opencode_input_missing_text' },
+      });
+      expect(submitted).toEqual([]);
+      const result = await sendBackendLongLivedRun(send);
+      expect(submitted).toEqual([expect.objectContaining({ parts: expect.arrayContaining([
+        { type: 'text', text: 'Apply the change once' },
+      ]) })]);
+      expect(failedInventory).toBeGreaterThan(0);
+      expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown',
+        failureCause: { requestId: actionRequestId, httpStatus: 503 } });
+      const custodyEvents = runtimeEvents.filter(event => event.kind === 'input-custody-unknown');
+      expect(custodyEvents).toEqual([
+        expect.objectContaining({ inputIds: [localInputId ?? expect.any(String)] }),
+      ]);
+      const projectRun = () => projectExecutionRunPublicState(runs.get(run.runId)!, controllers.get(run.runId));
+      expect(JSON.stringify([result, runtimeEvents])).not.toContain('PRIVATE_NATIVE_INVENTORY_FAILURE');
+      if (localInputId) {
+        await vi.waitFor(() => expect(projectRun().inputTurns?.last).toMatchObject({ state: 'failed', inputIds: [localInputId] }));
+        const observe = () => observeWorkflowDetachedExecutionRunInput({ runId: run.runId, localInputId,
+          get: async () => ({ run: projectRun() }) });
+        const uncertainty = await observe();
+        expect(uncertainty).toMatchObject({ kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown',
+          failureCause: { requestId: actionRequestId, httpStatus: 503 } });
+        expect(await observe()).toEqual(uncertainty);
+        expect(JSON.stringify(uncertainty)).not.toContain('PRIVATE_NATIVE_INVENTORY_FAILURE');
+      } else {
+        expect(projectRun().inputTurns).toBeUndefined();
+        expect(JSON.stringify(result)).not.toContain(custodyEvents[0]?.inputIds[0]);
+      }
+      expect(submitted).toHaveLength(1);
+    } finally { unsubscribe?.(); await host.dispose(); lifetime.abort(); }
   });
 
   it('keeps existing turn custody when an effectful steer throws an untyped error', async () => {

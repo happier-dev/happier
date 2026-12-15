@@ -1,7 +1,6 @@
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import type { OpenCodeServerClient } from './openCodeServerClient.js';
 import type { OpenCodeMcpRegistrationResult, OpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import type { OpenCodeServerDialect } from './dialect.js';
@@ -26,7 +25,7 @@ export function createOpenCodeServerRuntime(params: Readonly<{
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null | undefined;
   mcpRegistration: Promise<OpenCodeMcpRegistrationResult>;
   mcpProjection: OpenCodeSessionMcpProjection;
-}> & OpenCodeHostRuntimeIdentity): OpenCodeRuntimeTurnOperations {
+}> & OpenCodeHostRuntimeIdentity) {
   return createOpenCodeServerRuntimeController({
     ...params,
     scope: resolveOpenCodeRuntimeScope(params),

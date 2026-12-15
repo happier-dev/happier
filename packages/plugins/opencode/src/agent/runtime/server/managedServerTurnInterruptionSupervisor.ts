@@ -13,10 +13,13 @@ export type OpenCodeManagedServerTurnInterruptionAction =
   | 'failed_turn_interrupted'
   | 'cleared_no_active_turn';
 
+type ManagedServiceTerminalSource = 'agent_process_exit' | 'agent_session_error';
+
 export type OpenCodeManagedServerTurnInterruptionDeps = Readonly<{
   logger: OpenCodeRuntimeContext['logger'];
   isTurnActive: () => boolean;
   readManagedServiceSnapshot: () => ManagedServiceSnapshot | null;
+  failTurnForTerminalService: (snapshot: ManagedServiceSnapshot, source: ManagedServiceTerminalSource) => Promise<void>;
   reconcileLiveKnownToolStateFromHistory: () => Promise<void>;
   hasUnreconciledActiveLiveKnownToolWork: () => boolean;
   failActiveTurnDueToManagedServiceLoss: (input: Readonly<{ sanitizedPreview: string }>) => Promise<void>;
@@ -28,7 +31,10 @@ export type OpenCodeManagedServerTurnInterruptionDeps = Readonly<{
 
 export type OpenCodeManagedServerTurnInterruptionSupervisor = Readonly<{
   captureTurnStartSnapshot: () => void;
-  observeManagedServiceSnapshot: () => Promise<void>;
+  observeManagedServiceSnapshot: (input?: Readonly<{
+    snapshot?: ManagedServiceSnapshot;
+    statusRequestFailed?: boolean;
+  }>) => Promise<void>;
 }>;
 
 function hasManagedServiceBeenLost(
@@ -97,8 +103,25 @@ export function createOpenCodeManagedServerTurnInterruptionSupervisor(
     });
   };
 
-  const observeManagedServiceSnapshot = (): Promise<void> => {
-    const current = deps.readManagedServiceSnapshot();
+  const observeManagedServiceSnapshot: OpenCodeManagedServerTurnInterruptionSupervisor['observeManagedServiceSnapshot'] = (input) => {
+    const current = input?.snapshot ?? deps.readManagedServiceSnapshot();
+    if (current) {
+      // The managed process owner publishes a confirmed exit as unhealthy.
+      // Settle from this proof even if the provider can no longer answer.
+      const terminal = current.state === 'failed' || current.state === 'stopped';
+      const processExited = (terminal || current.state === 'unhealthy') && current.diagnostics.some(({ code }) => (
+        code === 'plugin_managed_server_process_exited' || code === 'plugin_managed_server_process_failed'
+      ));
+      if (processExited || (terminal && input?.statusRequestFailed)) {
+        return deps.failTurnForTerminalService(current, processExited ? 'agent_process_exit' : 'agent_session_error')
+          .catch(error => {
+            deps.logger.debug('[OpenCodeServer] managed-service terminal publication failed', { error });
+          });
+      }
+    }
+    // Nonterminal pushes should not start a provider history read. Existing
+    // consumers reconcile ambiguous service loss when observing the turn.
+    if (input?.snapshot) return Promise.resolve();
     if (!turnStartSnapshot) {
       turnStartSnapshot = current;
       return Promise.resolve();

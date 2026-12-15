@@ -155,6 +155,7 @@ export async function publishOpenCodeTurnFailed(params: Readonly<{
   turnId: string;
   issue: OpenCodeRuntimeIssue;
   emittedAtMs: number;
+  unresolvedInputIds?: Extract<OpenCodeRuntimeEvent, { kind: 'turn-failed' }>['unresolvedInputIds'];
 }>): Promise<void> {
   await publishOpenCodeRuntimeEvent(params.publishRuntimeEvent, {
     kind: 'turn-failed',
@@ -162,6 +163,7 @@ export async function publishOpenCodeTurnFailed(params: Readonly<{
     turnId: params.turnId,
     emittedAtMs: params.emittedAtMs,
     issue: params.issue,
+    ...(params.unresolvedInputIds ? { unresolvedInputIds: params.unresolvedInputIds } : {}),
   });
   await publishOpenCodeRuntimeEvent(params.publishRuntimeEvent, {
     kind: 'transcript-agent-message-committed',

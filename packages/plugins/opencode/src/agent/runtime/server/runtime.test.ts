@@ -5335,7 +5335,10 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(true);
   });
 
-  it('fails active turns when status polling fails after the managed server exits', async () => {
+  it.each([
+    { diagnosticCode: 'plugin_managed_server_process_exited', source: 'agent_process_exit', statusRequests: 0 },
+    { diagnosticCode: 'plugin_managed_server_health_probe_failed', source: 'agent_session_error', statusRequests: 1 },
+  ])('settles active turns after terminal managed-service failure ($source)', async ({ diagnosticCode, source, statusRequests }) => {
     const { ctx, harness, runtimeEvents, transcriptAppends } = createContextFixture();
     const client = createClientFixture();
     vi.mocked(client.sessionStatus).mockRejectedValue(new Error('connect ECONNREFUSED 127.0.0.1:49196'));
@@ -5348,9 +5351,9 @@ describe('createOpenCodeServerRuntime', () => {
         startedAtMs: 100,
         lastHealthyAtMs: 120,
         diagnostics: [{
-          code: 'plugin_managed_server_process_exited',
+          code: diagnosticCode,
           severity: 'error',
-          message: "Managed server 'opencode-server' exited after becoming healthy",
+          message: "Managed server 'opencode-server' became unavailable after start",
         }],
       }),
     });
@@ -5364,8 +5367,8 @@ describe('createOpenCodeServerRuntime', () => {
         issue: expect.objectContaining({
           agentId: 'opencode',
           code: 'opencode_managed_server_unhealthy',
-          source: 'agent_process_exit',
-          sanitizedPreview: expect.stringContaining('exited after becoming healthy'),
+          source,
+          sanitizedPreview: expect.stringContaining('became unavailable after start'),
         }),
       }),
       expect.objectContaining({
@@ -5380,7 +5383,7 @@ describe('createOpenCodeServerRuntime', () => {
     expect(transcriptAppends).toHaveLength(0);
 
     await runtime.waitForTurnCompletion();
-    expect(client.sessionStatus).toHaveBeenCalledTimes(1);
+    expect(client.sessionStatus).toHaveBeenCalledTimes(statusRequests);
   });
 
   it('keeps an active lifecycle without an exact submitted prompt open', async () => {

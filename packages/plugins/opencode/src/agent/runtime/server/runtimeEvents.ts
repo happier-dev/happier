@@ -1,5 +1,5 @@
 import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export type OpenCodeRuntimeIssue = Readonly<{
   v: 1;
@@ -53,7 +53,11 @@ export type OpenCodeRuntimeEvent =
   | (TurnEventBase & Readonly<{ kind: 'message-delta'; channel: 'assistant' | 'reasoning'; text: string; messageId?: string }>)
   | (TurnEventBase & Readonly<{ kind: 'turn-complete'; outputLimitReached?: true }>)
   | (TurnEventBase & Readonly<{ kind: 'turn-cancelled'; reason?: string }>)
-  | (TurnEventBase & Readonly<{ kind: 'turn-failed'; issue: OpenCodeRuntimeIssue }>)
+  | (TurnEventBase & Readonly<{
+      kind: 'turn-failed';
+      issue: OpenCodeRuntimeIssue;
+      unresolvedInputIds?: AgentSessionSendRequest['inputIds'];
+    }>)
   | (EventBase & Readonly<{
       turnId?: string;
       kind: 'tool-call';

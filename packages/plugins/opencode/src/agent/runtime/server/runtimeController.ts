@@ -35,6 +35,8 @@ import { isTerminalOpenCodeToolPartStatus, createOpenCodeForegroundToolTracker }
 import {
   OPENCODE_SERVER_RESTARTED_DURING_TURN_ISSUE_CODE,
   createOpenCodeManagedServerTurnInterruptionSupervisor,
+  type OpenCodeManagedServerTurnInterruptionDeps,
+  type OpenCodeManagedServerTurnInterruptionSupervisor,
 } from './managedServerTurnInterruptionSupervisor.js';
 import { attachOpenCodeProviderEventSubscriptionIfNeeded } from './providerEvents.js';
 import {
@@ -147,6 +149,15 @@ function createDeferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
+// Both states follow a dispatched prompt, so a terminal service failure leaves these inputs' custody unknown.
+type PendingPromptAcceptance = Readonly<{
+  turnId: string;
+  inputIds: Extract<OpenCodeRuntimeEvent, { kind: 'turn-failed' }>['unresolvedInputIds'];
+}> & (
+  | Readonly<{ kind: 'awaiting_response'; observe(): Promise<void> }>
+  | Readonly<{ kind: 'resolving_identity' }>
+);
+
 export function createOpenCodeServerRuntimeController(params: Readonly<{
   ctx: OpenCodeRuntimeContext;
   directory: string;
@@ -162,7 +173,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null | undefined;
   mcpRegistration: Promise<OpenCodeMcpRegistrationResult>;
   mcpProjection: OpenCodeSessionMcpProjection;
-}>): OpenCodeRuntimeTurnOperations {
+}>): OpenCodeRuntimeTurnOperations & Pick<OpenCodeManagedServerTurnInterruptionSupervisor, 'observeManagedServiceSnapshot'> {
   const client = params.client;
   const sessionPermissions = buildOpenCodeSessionScopedPermissionRuleset(params.permissionMode, params.mcpProjection, params.mcpToolPolicy, params.workspaceWrites);
   const state = createOpenCodeServerRuntimeState();
@@ -199,7 +210,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   let pendingCancellation: Readonly<{ turnId: string; completion: Promise<void> }> | null = null;
   let nativeCommandTurnId: string | null = null;
   let nativeCommandResponsePending = false;
-  let observePendingPromptAcceptance: (() => Promise<void>) | null = null;
+  let pendingPromptAcceptance: PendingPromptAcceptance | null = null;
   const liveMessageProjectionById = new Map<string, 'assistant' | 'suppressed'>();
   const livePartTypes = new Map<string, string>();
   const livePartTexts = new Map<string, string>();
@@ -1225,49 +1236,29 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     await completeTurnIfReady({}, historyProjection);
   };
 
-  const readTerminalManagedServerFailure = (): Readonly<{
-    source: 'agent_process_exit' | 'agent_session_error';
-    message: string;
-  }> | null => {
-    const snapshot = params.readManagedServiceSnapshot?.();
-    if (!snapshot || (snapshot.state !== 'failed' && snapshot.state !== 'stopped')) return null;
-    const hasProcessExit = snapshot.diagnostics.some((diagnostic) => (
-      diagnostic.code.includes('process_exited')
-      || diagnostic.code.includes('process_failed')
-    ));
-    const details = snapshot.diagnostics.flatMap((diagnostic) => (
-      diagnostic.message ? [diagnostic.message] : [diagnostic.code]
-    ));
-    return {
-      source: hasProcessExit ? 'agent_process_exit' : 'agent_session_error',
-      message: formatOpenCodeServerPromptErrorMessage(
-        details.length > 0
-          ? details.join('\n')
-          : `OpenCode managed server became ${snapshot.state}`,
-      ),
-    };
-  };
-
-  const failCurrentTurnForManagedServerTerminalFailure = async (): Promise<boolean> => {
-    const failure = readTerminalManagedServerFailure();
-    if (!failure) return false;
+  const failTurnForTerminalService: OpenCodeManagedServerTurnInterruptionDeps['failTurnForTerminalService'] = async (snapshot, source) => {
     const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
-    if (!turnId) return false;
+    if (!turnId) return;
     const emittedAtMs = Date.now();
+    const details = snapshot.diagnostics.map(({ code, message }) => message || code);
+    const unresolvedInputIds = pendingPromptAcceptance?.turnId === turnId ? pendingPromptAcceptance.inputIds : undefined;
+    foregroundToolTracker.reset();
     resetCurrentTurnObservations();
     await publishOpenCodeTurnFailed({
       publishRuntimeEvent,
       scope: params.scope,
       turnId,
       emittedAtMs,
+      unresolvedInputIds,
       issue: buildOpenCodeRuntimeIssue({
         code: 'opencode_managed_server_unhealthy',
-        source: failure.source,
-        message: failure.message,
+        source,
+        message: formatOpenCodeServerPromptErrorMessage(
+          details.length > 0 ? details.join('\n') : `OpenCode managed server became ${snapshot.state}`,
+        ),
         occurredAt: emittedAtMs,
       }),
     });
-    return true;
   };
 
   // If the exact managed-service handle is lost mid-turn, reconcile once and fail unresolved work
@@ -1300,6 +1291,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     logger: params.ctx.logger,
     isTurnActive: () => state.turnInFlight && state.activeTurnId !== null,
     readManagedServiceSnapshot: () => params.readManagedServiceSnapshot?.() ?? null,
+    failTurnForTerminalService,
     reconcileLiveKnownToolStateFromHistory: async () => {
       const providerSessionId = state.providerSessionId;
       if (!providerSessionId) return;
@@ -1933,10 +1925,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
     // V1 commits the user and its parts before entering the long prompt loop.
     // The live event is a wake to read that committed identity, never an ack by itself.
-    if (eventSessionId === state.providerSessionId && observePendingPromptAcceptance
+    if (eventSessionId === state.providerSessionId && pendingPromptAcceptance?.kind === 'awaiting_response'
       && (type === 'message.updated' || type === 'message.part.updated' || type === 'message.part.created'
         || type === 'session.status' || type === 'session.idle')) {
-      await observePendingPromptAcceptance();
+      await pendingPromptAcceptance.observe();
     }
 
     if (type.startsWith('session.next.')) {
@@ -1999,7 +1991,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
     if (type === 'server.connected') {
       markServerConnected();
-      await observePendingPromptAcceptance?.();
+      if (pendingPromptAcceptance?.kind === 'awaiting_response') await pendingPromptAcceptance.observe();
       await refreshModelCatalog();
       await refreshModeCatalog();
       await refreshNativeSelection();
@@ -2563,6 +2555,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         text: prompt,
         submittedAtMs: promptSubmittedAtMs,
       });
+      const [firstInputId, ...remainingInputIds] = meta?.localInputIds ?? [];
+      const dispatchedInputIds: PendingPromptAcceptance['inputIds'] = firstInputId === undefined
+        ? undefined : [firstInputId, ...remainingInputIds];
       const failPromptSubmission = async (error: unknown): Promise<void> => {
         if (!ownsActiveHostTurn(turnId)) return;
         const failedTurnId = claimOpenCodeActiveTurnForTerminalEvent(state);
@@ -2574,6 +2569,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             scope: params.scope,
             turnId: failedTurnId,
             emittedAtMs,
+            // A failed request after dispatch cannot prove OpenCode never committed the input.
+            unresolvedInputIds: nativeInputDispatched && !isPromptRejectedBeforeProviderEffect(error)
+              ? dispatchedInputIds : undefined,
             issue: buildOpenCodeProviderErrorIssue({
               code: isPromptRejectedBeforeProviderEffect(error)
                 ? 'opencode_prompt_rejected'
@@ -2599,6 +2597,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             scope: params.scope,
             turnId: failedTurnId,
             emittedAtMs,
+            unresolvedInputIds: dispatchedInputIds,
             issue: buildOpenCodeRuntimeIssue({
               code: 'opencode_prompt_identity_unresolved',
               source: 'agent_session_error',
@@ -2610,6 +2609,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         }
         return failure;
       };
+      let acceptanceForThisSend: PendingPromptAcceptance | null = null;
+      let retireAcceptance: ((event: OpenCodeRuntimeEvent) => void) | null = null;
       try {
         const mcpRegistration = await params.mcpRegistration;
         assertPromptTurnStillOwnsDispatch();
@@ -2671,29 +2672,31 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           return { providerUserMessageId: null };
         }
         const committedInput = createDeferred<string>();
+        const retired = createDeferred<never>();
         let committedProviderUserMessageId: string | null = null;
         const observeAcceptance = async (): Promise<void> => {
-          if (observePendingPromptAcceptance !== observeAcceptance || !ownsActiveHostTurn(turnId)) return;
+          if (pendingPromptAcceptance !== awaitingResponse || !ownsActiveHostTurn(turnId)) return;
           try {
             const messages = await client.sessionMessages({ sessionId: providerSessionId });
-            if (observePendingPromptAcceptance !== observeAcceptance || !ownsActiveHostTurn(turnId)) return;
+            if (pendingPromptAcceptance !== awaitingResponse || !ownsActiveHostTurn(turnId)) return;
             const resolution = await adoptCurrentProviderUserMessageFromAuthoritativeInventory(messages, turnId, steering);
-            if (resolution.status !== 'resolved' || observePendingPromptAcceptance !== observeAcceptance) return;
+            if (resolution.status !== 'resolved' || pendingPromptAcceptance !== awaitingResponse) return;
             committedProviderUserMessageId = resolution.providerUserMessageId;
             committedInput.resolve(resolution.providerUserMessageId);
           } catch (error) {
             params.ctx.logger.debug('[OpenCodeServer] native input commit observation unavailable', { error });
           }
         };
-        const retireAcceptance = (event: OpenCodeRuntimeEvent): void => {
+        const awaitingResponse = { kind: 'awaiting_response', turnId, inputIds: dispatchedInputIds, observe: observeAcceptance } as const;
+        retireAcceptance = (event: OpenCodeRuntimeEvent): void => {
           if ('turnId' in event && event.turnId === turnId
             && (event.kind === 'turn-cancelled' || event.kind === 'turn-failed')) {
-            committedInput.reject(new OpenCodePromptIdentityUnresolvedError(
+            retired.reject(new OpenCodePromptIdentityUnresolvedError(
               'OpenCode turn retired while dispatched input custody remained unresolved.',
             ));
           }
         };
-        observePendingPromptAcceptance = observeAcceptance;
+        pendingPromptAcceptance = acceptanceForThisSend = awaitingResponse;
         messageHandlers.add(retireAcceptance);
         nativeInputDispatched = true;
         const submission = client.sessionPromptAsync({
@@ -2713,6 +2716,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           const outcome = await Promise.race([
             submission,
             committedInput.promise.then(id => ({ kind: 'committed' as const, id })),
+            retired.promise,
           ]);
           if (outcome.kind === 'error') {
             // A lost HTTP response cannot erase an input already committed natively.
@@ -2722,8 +2726,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             promptSubmission = outcome.response;
           }
         } finally {
-          if (observePendingPromptAcceptance === observeAcceptance) observePendingPromptAcceptance = null;
-          messageHandlers.delete(retireAcceptance);
+          if (pendingPromptAcceptance === awaitingResponse) pendingPromptAcceptance = null;
         }
         assertPromptTurnStillOwnsDispatch();
         void refreshCommandCatalog().catch((error: unknown) => params.ctx.logger.warn('opencode_command_catalog_read_failed', { error }));
@@ -2738,10 +2741,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           assertPromptTurnStillOwnsDispatch();
           observeCurrentTurnMessageId(admittedMessageId);
         } else {
+          pendingPromptAcceptance = acceptanceForThisSend = {
+            kind: 'resolving_identity',
+            turnId,
+            inputIds: dispatchedInputIds,
+          };
           let authoritativeMessages: readonly unknown[];
           try {
-            authoritativeMessages = await client.sessionMessages({ sessionId: providerSessionId });
+            authoritativeMessages = await Promise.race([
+              client.sessionMessages({ sessionId: providerSessionId }),
+              retired.promise,
+            ]);
           } catch (error) {
+            if (error instanceof OpenCodePromptIdentityUnresolvedError) throw error;
             throw await failPromptIdentityResolution(
               'OpenCode accepted the prompt, but its authoritative message inventory could not be read to establish input custody.',
               error,
@@ -2809,6 +2821,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         ) throw error;
         await failPromptSubmission(error);
         throw error;
+      } finally {
+        if (pendingPromptAcceptance === acceptanceForThisSend) pendingPromptAcceptance = null;
+        if (retireAcceptance) messageHandlers.delete(retireAcceptance);
       }
     },
     // V2 admits input to a Session inbox without binding it to an execution.
@@ -2826,7 +2841,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         status = await client.sessionStatus({ sessionId: state.providerSessionId });
       } catch (error) {
         if (!ownsActiveHostTurn(hostTurnId)) return;
-        if (await failCurrentTurnForManagedServerTerminalFailure()) return;
+        await managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot({ statusRequestFailed: true });
+        if (!ownsActiveHostTurn(hostTurnId)) return;
         params.ctx.logger.debug('[OpenCodeServer] status poll failed during turn completion', { error });
         return;
       }
@@ -3042,5 +3058,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       resetServerConnectedReadiness();
     },
   };
-  return operations;
+  return Object.assign(operations, {
+    observeManagedServiceSnapshot: managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot,
+  });
 }

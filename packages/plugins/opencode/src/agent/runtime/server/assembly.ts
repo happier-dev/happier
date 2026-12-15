@@ -12,7 +12,6 @@ import { AGENT_DEFINITION } from '../../definition.js';
 import { describeOpenedOpenCodeTranscriptSource } from '../../surfaces/sessions/external/client.js';
 import type {
   ManagedServiceHandle,
-  ManagedServiceSnapshot,
   ManagedServiceSpec,
 } from '@happier-dev/plugin-sdk/managed-services';
 
@@ -62,8 +61,6 @@ export type OpenCodeServerRuntimeAssembly<Runtime = AgentSessionRuntime | AgentE
 
 type ResolvedOpenCodeServer = Readonly<{
   managedService: ManagedServiceHandle;
-  observation: Disposable;
-  readSnapshot(): ManagedServiceSnapshot;
   /**
    * The generation of the executable Happier spawned for this session, or
    * `null` for a server it only attached to. Readiness and request routing both
@@ -79,30 +76,23 @@ async function disposeBestEffort(ctx: OpenCodeRuntimeContext, label: string, dis
   });
 }
 
-async function observeHealthyManagedService(params: Readonly<{
+async function waitForHealthyManagedService(params: Readonly<{
   ctx: OpenCodeRuntimeContext;
   managedService: ManagedServiceHandle;
   signal?: AbortSignal;
   failureLabel: string;
   managedServerDialect: OpenCodeServerDialect | null;
 }>): Promise<ResolvedOpenCodeServer> {
-  let currentSnapshot = params.managedService.snapshot();
-  const observation = params.managedService.observe((snapshot) => {
-    currentSnapshot = snapshot;
-  });
   try {
-    currentSnapshot = await params.managedService.waitUntilHealthy({
+    await params.managedService.waitUntilHealthy({
       timeoutMs: OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS,
       signal: params.signal,
     });
     return {
       managedService: params.managedService,
-      observation,
-      readSnapshot: () => currentSnapshot,
       managedServerDialect: params.managedServerDialect,
     };
   } catch (error) {
-    await disposeBestEffort(params.ctx, `${params.failureLabel} observation`, observation);
     await disposeBestEffort(params.ctx, params.failureLabel, params.managedService);
     throw error;
   }
@@ -146,7 +136,7 @@ async function resolveOpenCodeServer(params: Readonly<{
       spec,
       { signal: params.signal ?? params.ctx.abort.signal },
     );
-    return await observeHealthyManagedService({
+    return await waitForHealthyManagedService({
       ctx: params.ctx,
       managedService,
       signal: params.signal,
@@ -178,7 +168,7 @@ async function resolveOpenCodeServer(params: Readonly<{
     { signal: params.signal ?? params.ctx.abort.signal,
       ...(params.ctx.nativeLaunch ? { nativeLaunch: params.ctx.nativeLaunch } : {}) },
   );
-  return await observeHealthyManagedService({
+  return await waitForHealthyManagedService({
     ctx: params.ctx,
     managedService,
     signal: params.signal,
@@ -279,7 +269,6 @@ export async function createOpenCodeServerRuntimeAssembly(
       requestAuthRequested,
     });
     managedService = server.managedService;
-    managedServiceObservation = server.observation;
     const transport = createOpenCodeServerTransport({
       managedService: server.managedService,
       signal: params.signal ?? params.ctx.abort.signal,
@@ -360,10 +349,13 @@ export async function createOpenCodeServerRuntimeAssembly(
       workspaceWrites: configuration?.workspaceWrites,
       pinNativeAgent: noTools,
       ...(typeof providerConfigPart?.model === 'string' ? { providerModelId: providerConfigPart.model } : {}),
-      readManagedServiceSnapshot: () => server.readSnapshot(),
+      readManagedServiceSnapshot: () => server.managedService.snapshot(),
       mcpRegistration,
       mcpProjection,
       mcpToolPolicy: params.request.mcpToolPolicy,
+    });
+    managedServiceObservation = server.managedService.observe(snapshot => {
+      void operations.observeManagedServiceSnapshot({ snapshot });
     });
     await operations.openSession(params.executionRunId === undefined
       ? params.request.kind === 'create'

@@ -83,6 +83,11 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     }
     if (event.kind === 'turn-failed') {
       activeTurnId = null;
+      // The Run host retires the active input on its first terminal fact.
+      if (event.unresolvedInputIds) {
+        publish({ kind: 'input-custody-unknown', inputIds: event.unresolvedInputIds, emittedAtMs: event.emittedAtMs,
+          issue: diagnostic('opencode_input_custody_unknown', event.issue.sanitizedPreview, event.issue) });
+      }
       publish({
         kind: 'turn-failed',
         turnId: event.turnId,

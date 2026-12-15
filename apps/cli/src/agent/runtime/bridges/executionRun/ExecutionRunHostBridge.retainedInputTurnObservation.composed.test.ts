@@ -44,6 +44,12 @@ import { withCodexNativeAttachFixture } from '../../../../../../../packages/plug
 import type { ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { projectExecutionRunSessionUpdateState } from './publicState';
+import { createOpenCodeManagedCustodyFixture } from './testkit/openCodeManagedCustody';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
+import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
+import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
+import { createContextFixture as createOpenCodeContextFixture } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
+import { resumeBackendControllerForResumableRun } from './resumeBackendController';
 
 const TEST_BACKEND_ID = `${'test'}.${'agent'}` as never;
 
@@ -241,7 +247,325 @@ function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', on
         beforeCommittedResultRead: (hook: () => Promise<void>) => { beforeCommittedResultRead = hook; } };
 }
 
+function composeDetachedCustodyRun(params: Readonly<{
+    runId: string;
+    cwd: string;
+    backendId: 'opencode' | 'codex';
+    providerSessionId: string;
+    requester: NonNullable<ExecutionRunState['requesterWorkAttributionV1']>;
+}>) {
+    const { runId, cwd, backendId, providerSessionId, requester } = params;
+    const manager = new ExecutionRunHostBridge({ cwd, happyHomeDir: cwd, runtimeAccountId: 'installed-custodian',
+        parentProvider: backendId, sendAcp: async () => {} });
+    const internals = manager as unknown as {
+        runs: Map<string, ExecutionRunState>;
+        controllers: Parameters<typeof resumeBackendControllerForResumableRun>[0]['controllers'];
+        finishRun: import('./executionRunFinishRun').FinishExecutionRun;
+        emitPublicStateUpdated(id: string): void;
+        registerRunOccurrence: RegisterExecutionRunOccurrence;
+    };
+    const backendTarget = { kind: 'builtInAgent', agentId: backendId } as const;
+    // Load the prior occurrence's retained facts. Real recovery installs the next
+    // controller, runtime subscription and exact witness before any new Send.
+    internals.runs.set(runId, { runId, callId: 'call-1', sidechainId: 'sidechain-1', sessionId: null,
+        backendId, backendTarget, depth: 0, instructions: 'Earlier detached instruction', intent: 'delegate',
+        permissionMode: 'read_only', runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming',
+        status: 'cancelled', startedAtMs: 1, requesterWorkAttributionV1: requester,
+        resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId } });
+    const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId: null, cwd },
+        isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+            reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+    return { manager, rpc,
+        read: () => rpc.executionRunGet!(null, { runId, includeStructured: false }, { requesterWorkAttributionV1: requester }),
+        resume: (createRuntime: () => ExecutionRunHostRuntime) => resumeBackendControllerForResumableRun({
+            runId, run: manager.get(runId)!, runs: internals.runs, controllers: internals.controllers,
+            budgetRegistry: null, createRuntime, sendAcp: async () => {}, parentProvider: backendId, streamedTranscriptSession: null,
+            writeActivityMarker: async () => {}, getNowMs: Date.now, finishRun: internals.finishRun.bind(manager),
+            onPublicStateUpdated: internals.emitPublicStateUpdated.bind(manager), registerRunOccurrence: internals.registerRunOccurrence.bind(manager),
+        }),
+    };
+}
+
+function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof createOpenCodeManagedCustodyFixture>>, runId: string) {
+    return createLazyExecutionRunHostRuntime({ resolveRuntime: async () => {
+        const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+            agent: { id: 'opencode' }, signal: provider.signal });
+        return createNativeAgentExecutionRunHostRuntime({
+            runtime, executionRunContextV1: runtime.sessions?.executionRunContextV1, retainedConversation: true,
+            lease: { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode',
+                localAgentId: 'opencode', occurrenceId: 'opencode-custody-exit', isCurrent: () => !provider.signal.aborted },
+            generationSignal: provider.signal, supportsResume: true, services: Promise.resolve(provider.services),
+            options: { cwd: provider.cwd, runId, scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
+                isolation: { env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server' } },
+                start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+        });
+    } });
+}
+
 describe('ExecutionRunHostBridge retained exact input observation', () => {
+    it.each([
+        { outcome: 'managed process exit', localInputId: 'original-open-code-input' },
+        { outcome: 'inventory HTTP 503', localInputId: 'original-open-code-input' },
+        { outcome: 'inventory HTTP 503', localInputId: undefined },
+    ] as const)('keeps a native OpenCode input uncertain after $outcome (caller input $localInputId)', async ({ outcome, localInputId }) => {
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const provider = await createOpenCodeManagedCustodyFixture(requester);
+        const runId = 'open-code-custody-exit';
+        const backend = createRetainedOpenCodeBackend(provider, runId);
+        const { manager, rpc, read, resume } = composeDetachedCustodyRun({ runId, cwd: provider.cwd, backendId: 'opencode',
+            providerSessionId: provider.nativeSessionId, requester });
+        const actionRequestId = 'original-open-code-request';
+        const events: RuntimeEvent[] = [];
+        const unsubscribe = backend.subscribeRuntimeEvents?.(event => events.push(event));
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            await expect(rpc.executionRunGet!(null, { runId }, {
+                requesterWorkAttributionV1: { ...requester, accountId: 'installed-custodian' },
+            })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+            if (outcome === 'managed process exit') {
+                await expect(backend.deliverInput(runId, { text: ' ' }, { localId: 'malformed-input' }))
+                    .resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'opencode_input_missing_text' } });
+                expect(provider.submissions).toEqual([]);
+            }
+            const sent = rpc.detachedExecutionRunSend!(null, { runId, message: 'Submit once',
+                ...(localInputId ? { localInputId } : {}) }, {
+                requesterWorkAttributionV1: requester, actionRequestId,
+            });
+            // The inventory request proves the provider's 204 reached OpenCode's
+            // interaction owner. The native inventory has not answered yet.
+            await Promise.race([provider.inventoryRequested, sent.then(result => {
+                throw new Error(`OpenCode Send settled before inventory (${result.ok ? 'accepted' : result.errorCode})`);
+            })]);
+            expect(provider.submissions).toEqual([[{ type: 'text', text: 'Submit once' }]]);
+            if (outcome === 'managed process exit') {
+                const nativeTurnFailure = expect(backend.waitForTurnCompletion!()).rejects.toMatchObject({
+                    executionRunErrorCode: 'opencode_input_custody_unknown',
+                });
+                await provider.exitProcess();
+                await nativeTurnFailure;
+            } else {
+                provider.releaseInventory();
+            }
+            const result = await sent;
+            expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown',
+                ...(outcome === 'inventory HTTP 503' ? { failureCause: { requestId: actionRequestId, httpStatus: 503 } } : {}) });
+            await manager.waitForTerminal(runId);
+            const receipt = ExecutionRunGetResponseSchema.parse(await read());
+            const uncertainty = events.filter(event => event.kind === 'input-custody-unknown');
+            expect(uncertainty).toEqual([expect.objectContaining({ inputIds: [localInputId ?? expect.any(String)] })]);
+            expect(JSON.stringify({ result, receipt })).not.toContain('PRIVATE_NATIVE_INVENTORY_FAILURE');
+            if (localInputId) {
+                expect(receipt.run.inputTurns?.last).toMatchObject({ state: 'failed', inputIds: [localInputId],
+                    error: { code: 'execution_run_send_outcome_unknown' } });
+                const observe = () => observeWorkflowDetachedExecutionRunInput({ runId, localInputId, get: read });
+                const witness = await observe();
+                expect(witness).toMatchObject({ kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown',
+                    ...(outcome === 'inventory HTTP 503' ? { failureCause: { requestId: actionRequestId, httpStatus: 503 } } : {}) });
+                provider.releaseInventory();
+                expect(await observe()).toEqual(witness);
+            } else {
+                expect(receipt.run.inputTurns?.current).toBeUndefined();
+                expect(receipt.run.inputTurns?.last).toBeUndefined();
+                expect(JSON.stringify({ result, receipt })).not.toContain(uncertainty[0]!.inputIds[0]);
+                expect(await read()).toEqual(receipt);
+            }
+            expect(provider.submissions).toHaveLength(1);
+            expect(provider.requestsAfterExit).toEqual([]);
+            if (outcome === 'managed process exit') {
+                // A separate retained recovery may submit new work. It consumes
+                // the admitted requester and provider identity of the failed Run.
+                const retained = manager.get(runId)!;
+                expect(retained.requesterWorkAttributionV1).toEqual(requester);
+                const reopened = await createOpenCodeManagedCustodyFixture(retained.requesterWorkAttributionV1!, {
+                    giveNativeInputId: true, cwd: provider.cwd,
+                });
+                const replacement = createRetainedOpenCodeBackend(reopened, runId);
+                try {
+                    await expect(resume(() => replacement)).resolves.toMatchObject({ ok: true });
+                    await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'New work', localInputId: 'next-input' }, {
+                        requesterWorkAttributionV1: requester,
+                    })).resolves.toEqual({ ok: true });
+                    expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.current)
+                        .toMatchObject({ state: 'active', inputIds: ['next-input'] });
+                    expect(provider.submissions).toHaveLength(1);
+                    expect(reopened.submissions).toEqual([[{ type: 'text', text: 'New work' }]]);
+                } finally { try { await replacement.dispose(); } finally { await reopened.dispose(); } }
+            }
+        } finally {
+            provider.releaseInventory();
+            unsubscribe?.();
+            try { await backend.dispose(); } finally { await provider.dispose(); }
+        }
+    });
+
+    it('keeps a Run input uncertain when the managed process exits before OpenCode answers its prompt', async () => {
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const provider = await createOpenCodeManagedCustodyFixture(requester, { holdPromptResponse: true });
+        const runId = 'open-code-exit-awaiting-response';
+        const backend = createRetainedOpenCodeBackend(provider, runId);
+        const { manager, rpc, read, resume } = composeDetachedCustodyRun({ runId, cwd: provider.cwd, backendId: 'opencode',
+            providerSessionId: provider.nativeSessionId, requester });
+        const events: RuntimeEvent[] = [];
+        const unsubscribe = backend.subscribeRuntimeEvents?.(event => events.push(event));
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            const sent = rpc.detachedExecutionRunSend!(null, { runId, message: 'Submit once', localInputId: 'held-input' }, {
+                requesterWorkAttributionV1: requester, actionRequestId: 'held-request',
+            });
+            // OpenCode has the prompt; its HTTP response is still outstanding when the process exits.
+            await Promise.race([provider.promptReceived, sent.then(result => {
+                throw new Error(`OpenCode Send settled before the prompt arrived (${result.ok ? 'accepted' : result.errorCode})`);
+            })]);
+            await provider.exitProcess();
+            await expect(sent).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown' });
+            expect(events.filter(event => event.kind === 'input-custody-unknown'))
+                .toEqual([expect.objectContaining({ inputIds: ['held-input'] })]);
+            await manager.waitForTerminal(runId);
+            expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last).toMatchObject({
+                state: 'failed', inputIds: ['held-input'], error: { code: 'execution_run_send_outcome_unknown' },
+            });
+            expect(provider.submissions).toHaveLength(1);
+            expect(provider.requestsAfterExit).toEqual([]);
+        } finally {
+            unsubscribe?.();
+            try { await backend.dispose(); } finally { await provider.dispose(); }
+        }
+    });
+
+    it('keeps a Run input uncertain when the prompt connection drops after OpenCode read it', async () => {
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const provider = await createOpenCodeManagedCustodyFixture(requester, { resetPromptConnection: true });
+        const runId = 'open-code-prompt-connection-reset';
+        const backend = createRetainedOpenCodeBackend(provider, runId);
+        const { manager, rpc, read, resume } = composeDetachedCustodyRun({ runId, cwd: provider.cwd, backendId: 'opencode',
+            providerSessionId: provider.nativeSessionId, requester });
+        const events: RuntimeEvent[] = [];
+        const unsubscribe = backend.subscribeRuntimeEvents?.(event => events.push(event));
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            const sent = rpc.detachedExecutionRunSend!(null, { runId, message: 'Submit once', localInputId: 'reset-input' }, {
+                requesterWorkAttributionV1: requester, actionRequestId: 'reset-request',
+            });
+            // The lost response sends the controller to the native inventory, which cannot answer either.
+            await Promise.race([provider.inventoryRequested, sent.then(result => {
+                throw new Error(`OpenCode Send settled before its inventory read (${result.ok ? 'accepted' : result.errorCode})`);
+            })]);
+            provider.releaseInventory();
+            await expect(sent).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown' });
+            expect(events.filter(event => event.kind === 'input-custody-unknown'))
+                .toEqual([expect.objectContaining({ inputIds: ['reset-input'] })]);
+            await manager.waitForTerminal(runId);
+            expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last).toMatchObject({
+                state: 'failed', inputIds: ['reset-input'], error: { code: 'execution_run_send_outcome_unknown' },
+            });
+            expect(provider.submissions).toHaveLength(1);
+        } finally {
+            unsubscribe?.();
+            try { await backend.dispose(); } finally { await provider.dispose(); }
+        }
+    });
+
+    it.each(['session', 'execution_run'] as const)('settles an admitted OpenCode %s turn exactly once on managed process exit', async (scope) => {
+        const provider = await createOpenCodeManagedCustodyFixture({ accountId: 'original-requester', serverId: 'test-home',
+            machineId: 'machine-1', installationId: 'installation-1' }, { giveNativeInputId: true });
+        const common = { ctx: { ...createOpenCodeContextFixture({ managedServerBaseUrl: 'http://127.0.0.1' }),
+            exec: provider.services.exec, managedServices: provider.services.managedServices },
+            directory: provider.cwd, endpoint: { mode: 'managed-spawn' as const }, signal: provider.signal };
+        const id = 'observed-native-scope';
+        try {
+            const assembly = scope === 'session'
+                ? await createOpenCodeServerRuntimeAssembly({ ...common, happierSessionId: id,
+                    request: { kind: 'create', sessionId: id, cwd: provider.cwd } })
+                : await createOpenCodeServerRuntimeAssembly({ ...common, executionRunId: id,
+                    request: { kind: 'create', runId: id, cwd: provider.cwd,
+                        profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'Start work' } } });
+            const events: (AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1)[] = [];
+            const watch = assembly.runtime.watch((event: AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1) => events.push(event));
+            try {
+                await expect(assembly.runtime.send({ inputIds: ['accepted-input'], input: { text: 'Keep working' },
+                    delivery: { kind: 'newTurn', turnId: 'active-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+                await provider.exitProcess();
+                await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-failed')).toEqual([
+                    expect.objectContaining({ kind: 'turn-failed', turnId: 'active-turn', diagnostic: expect.objectContaining({
+                        code: 'opencode_managed_server_unhealthy', details: expect.objectContaining({ source: 'agent_process_exit' }),
+                    }) }),
+                ]));
+                expect(events.some(event => event.kind === 'input-custody-unknown')).toBe(false);
+                expect(provider.submissions).toEqual([[{ type: 'text', text: 'Keep working' }]]);
+                expect(provider.requestsAfterExit).toEqual([]);
+            } finally { await watch.dispose(); await assembly.dispose(); }
+        } finally { await provider.dispose(); }
+    });
+
+    it('settles OpenCode Session Send without inventory when its managed process exits after HTTP 204', async () => {
+        const provider = await createOpenCodeManagedCustodyFixture({ accountId: 'original-requester', serverId: 'test-home',
+            machineId: 'machine-1', installationId: 'installation-1' });
+        try {
+            const sessionId = 'open-code-process-exit-session';
+            const assembly = await createOpenCodeServerRuntimeAssembly({
+                ctx: { ...createOpenCodeContextFixture({ managedServerBaseUrl: 'http://127.0.0.1' }),
+                    exec: provider.services.exec, managedServices: provider.services.managedServices },
+                directory: provider.cwd, endpoint: { mode: 'managed-spawn' }, signal: provider.signal,
+                happierSessionId: sessionId, request: { kind: 'create', sessionId, cwd: provider.cwd },
+            });
+            const events: AgentSessionRuntimeEvent[] = [];
+            const watch = assembly.runtime.watch(event => events.push(event));
+            try {
+                const sent = assembly.runtime.send({ inputIds: ['session-input'], input: { text: 'Submit once' },
+                    delivery: { kind: 'newTurn', turnId: 'session-turn' } });
+                await Promise.race([provider.inventoryRequested, sent.then(result => {
+                    throw new Error(`OpenCode Session Send settled before inventory (${result.status})`);
+                })]);
+                await provider.exitProcess();
+                await expect(sent).resolves.toMatchObject({ status: 'unavailable', retryable: false,
+                    diagnostic: { code: 'opencode_input_custody_unknown' } });
+                expect(events.filter(event => event.kind === 'input-custody-unknown')).toEqual([
+                    expect.objectContaining({ inputIds: ['session-input'] }),
+                ]);
+                expect(events.some(event => event.kind === 'input-accepted')).toBe(false);
+                expect(provider.submissions).toEqual([[{ type: 'text', text: 'Submit once' }]]);
+                expect(provider.requestsAfterExit).toEqual([]);
+            } finally { provider.releaseInventory(); await watch.dispose(); await assembly.dispose(); }
+        } finally { await provider.dispose(); }
+    });
+
+    it.skipIf(process.platform === 'win32')('accepts ID-less retained Codex Send without publishing its private native input ID', async () => {
+        await withCodexNativeAttachFixture(async ({ directory, openConfiguredRun, requests, emitNotification }) => {
+            const runId = 'codex-input-without-caller-id';
+            const providerSessionId = 'fixture-existing-thread';
+            const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+            const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
+                openConversation: request => openConfiguredRun(request.kind === 'resume' ? request.checkpointId : undefined),
+            };
+            const backend = createLazyExecutionRunHostRuntime({ resolveRuntime: async () => createNativeAgentExecutionRunHostRuntime({
+                runtime: { sessions: { async open() { throw new Error('Expected detached Codex conversation'); }, executionRunContextV1: factory } },
+                executionRunContextV1: factory, retainedConversation: true, supportsResume: true,
+                lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'codex',
+                    localAgentId: 'codex', occurrenceId: 'codex-id-less', isCurrent: () => true },
+                options: { cwd: directory, runId, scope: 'detached', backendId: 'codex', permissionMode: 'read_only',
+                    start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+            }) });
+            const { read, rpc, resume } = composeDetachedCustodyRun({ runId, cwd: directory, backendId: 'codex', providerSessionId, requester });
+            const events: RuntimeEvent[] = [];
+            const unsubscribe = backend.subscribeRuntimeEvents?.(event => events.push(event));
+            try {
+                await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+                await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'Continue once' }, {
+                    requesterWorkAttributionV1: requester,
+                })).resolves.toEqual({ ok: true });
+                expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
+                const admissions = events.filter(event => event.kind === 'input-accepted');
+                expect(admissions).toEqual([expect.objectContaining({ inputIds: [expect.any(String)] })]);
+                emitNotification('turn/completed', { threadId: providerSessionId, turn: { id: 'provider-turn-1', status: 'completed' } });
+                await backend.waitForTurnCompletion?.();
+                const receipt = ExecutionRunGetResponseSchema.parse(await read());
+                expect(receipt.run.inputTurns?.current).toBeUndefined();
+                expect(receipt.run.inputTurns?.last).toBeUndefined();
+                expect(JSON.stringify(receipt)).not.toContain(admissions[0]!.inputIds[0]);
+            } finally { unsubscribe?.(); await backend.dispose(); }
+        });
+    });
+
     it.skipIf(process.platform === 'win32')('keeps a Codex usage-limit cause on the failed native turn through the structured Run read', async () => {
         await withCodexNativeAttachFixture(async ({ openConfiguredSession, emitNotification }) => {
             const native = createNativeAgentSessionInteractionHostRuntime({

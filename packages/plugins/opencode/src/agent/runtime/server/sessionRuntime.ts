@@ -365,7 +365,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     } else if (event.kind === 'turn-failed') {
       if (
         event.issue.code === 'opencode_prompt_submission_failed'
-        || event.issue.code === 'opencode_prompt_identity_unresolved'
+        || event.unresolvedInputIds !== undefined
       ) {
         if (deferUntilCustody) {
           publishInputCustody(
