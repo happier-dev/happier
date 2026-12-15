@@ -17,6 +17,12 @@ const router = createExpoRouterMock();
 installSettingsViewCommonModuleMocks({ router: () => router.module });
 vi.mock('@/components/ui/popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+// The chooser's Machine list is a windowed roster and this renderer has no layout, so the recycler
+// boundary renders every row the list supplies (as MachineAdministrationTargetSelector.test does).
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 
 const { PageHeader, NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
