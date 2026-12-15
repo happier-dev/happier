@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { runCommitGate } from './commitGate.mjs';
-import { checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, regenerateCommitOutputs, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
+import { publicationRenderScope, renderRegisteredProductOutputs, checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, regenerateCommitOutputs, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
 
 // A miniature shared checkout: this repository's HEAD objects (alternates, no copy), a full working
 // tree of HEAD with the installation mounted the way captured trees mount it, and uncommitted edits
@@ -627,6 +627,74 @@ function miniatureRevision(t, files) {
   git('commit', '-qm', 'selected revision');
   return { repo, tree: git('rev-parse', 'HEAD'), write };
 }
+
+test('Action DTO publication skips SDK implementation edits but keeps additions and removals of support imports', async t => {
+  const sdk = 'packages/plugin-sdk/src/deploymentTargets.ts';
+  const source = 'export const deployment = true;\n';
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': 'throw Error("unnecessary Action derivation");',
+    [sdk]: source,
+  });
+  const change = text => {
+    write(sdk, text);
+    execFileSync('git', ['add', sdk], { cwd: repo });
+    return execFileSync('git', ['write-tree'], { cwd: repo, encoding: 'utf8' }).trim();
+  };
+  const implementation = change('export const deployment = false;\n');
+  const support = change("export type { Result } from './actions/dtos/pluginActionDtoSupport.generated.js';\n");
+  const options = { repo, base, tree: implementation, paths: [sdk], env: process.env };
+  assert.equal(await publicationRenderScope(options), 'none');
+  assert.deepEqual((await renderRegisteredProductOutputs(options)).entries, []);
+  assert.equal(await publicationRenderScope({ ...options, tree: support }), 'full');
+  assert.equal(await publicationRenderScope({ ...options, base: support }), 'full');
+  assert.equal(await publicationRenderScope({ ...options, paths: [sdk, 'packages/protocol/src/actions/actionSpecs.ts'] }), 'full');
+  assert.equal(await publicationRenderScope({ ...options, paths: [sdk, 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts'] }), 'full');
+});
+
+test('SDK support changes publish real DTO aliases', async t => {
+  const c = await sharedCheckout(t);
+  const schema = 'packages/protocol/src/actions/actionSpecs.ts';
+  const sdk = 'packages/plugin-sdk/src/deploymentTargets.ts';
+  const output = 'packages/plugin-sdk/src/actions/dtos/pluginActionDtoSupport.generated.ts';
+  const base = c.packet({
+    [schema]: c.read(schema) + '\nexport type GateSupportOperand = { gateValue: string };\n',
+  });
+  assert.doesNotMatch(c.read(output), /\bGateSupportOperand\b/u);
+  const tree = c.packet({
+    [sdk]: c.read(sdk) + "\nexport type { GateSupportOperand as DeploymentOperand } from './actions/dtos/pluginActionDtoSupport.generated.js';\n",
+  }, base);
+  const { entries } = await renderRegisteredProductOutputs({ repo: c.dir, base, tree, paths: [sdk], env: process.env });
+  const emitted = new Map(entries).get(output);
+  assert.ok(emitted, 'SDK support re-export must change the generated support module');
+  const source = Buffer.from(emitted.content, 'base64').toString('utf8');
+  assert.match(source, /export type GateSupportOperand\b/u);
+  assert.match(source, /\bgateValue\b/u);
+  assert.doesNotMatch(source, /export type DeploymentOperand\b/u);
+});
+
+test('an SDK edit still renders Protocol exports without running the unrelated Action compiler', async t => {
+  const sdk = 'packages/plugin-sdk/src/deploymentTargets.ts';
+  const output = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': 'throw Error("unnecessary Action derivation");',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/protocol/scripts/hostProvidedModules.mjs': "export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';",
+    'packages/protocol/scripts/generate-exports.mjs': `import { writeFileSync } from 'node:fs'; writeFileSync('${output}', 'projected');`,
+    [output]: 'old',
+    [sdk]: 'export const deployment = true;',
+  });
+  write(sdk, 'export const deployment = false;');
+  execFileSync('git', ['add', sdk], { cwd: repo });
+  const tree = execFileSync('git', ['write-tree'], { cwd: repo, encoding: 'utf8' }).trim();
+  const options = { repo, base, tree, paths: [sdk], env: process.env };
+  assert.equal(await publicationRenderScope(options), 'full');
+  const { entries } = await renderRegisteredProductOutputs(options);
+  assert.deepEqual(entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
+});
 
 test('revision bundles resolve candidate-only entry points and never load primary workspace dist', async t => {
   const entry = 'packages/plugins/machine-ssh/src/index.ts';

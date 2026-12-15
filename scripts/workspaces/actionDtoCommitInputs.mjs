@@ -27,7 +27,7 @@ export function sdkApiPathsTouched(paths) {
         || /^packages\/plugin-sdk\/scripts\/(?:apiSurface|publicationSpec)/u.test(path))));
 }
 
-export function actionDtoPathsTouched(paths) {
+export function actionDtoPathsTouched(paths, revisions) {
   const inputs = [
     'packages/protocol/src', ...PROTOCOL_POLICY_INPUTS, ACTION_TYPE_MAP_ENTRY,
     SDK_ROOT + '/scripts/deriveActionDtos.mjs', SDK_ROOT + '/scripts/projectCatalogMetadata.mjs',
@@ -35,11 +35,22 @@ export function actionDtoPathsTouched(paths) {
     SDK_ROOT + '/scripts/shareWorkflowDtoStructures.mjs', SDK_ROOT + '/package.json',
     'packages/protocol/package.json', 'pnpm-lock.yaml',
   ];
-  // The DTO compiler reads authored SDK source for support aliases.
-  return paths.some(path => !TEST_OR_DOC.test(path) && (
-    (path.startsWith(SDK_ROOT + '/src/') && path !== SDK_TOOLCHAIN_OUTPUT)
-    || inputs.some(input => path === input || path.startsWith(input + '/'))
-  ));
+  const sources = paths.filter(path => !TEST_OR_DOC.test(path));
+  if (sources.some(path => inputs.some(input => path === input || path.startsWith(input + '/')))) return true;
+  const sdk = sources.filter(path => path.startsWith(SDK_ROOT + '/src/') && path !== SDK_TOOLCHAIN_OUTPUT);
+  if (!sdk.length) return false;
+  if (!revisions?.base || sdk.some(isActionDtoOutput)) return true;
+  // deriveActionDtos reads authored SDK files for named support imports and
+  // re-exports. Check both snapshots: removing the last import changes the DTOs.
+  // Whole files matter because a multiline import can change far from its path.
+  const { git, base, tree } = revisions;
+  try {
+    git(['--literal-pathspecs', 'grep', '--threads=1', '-l', '-F', 'pluginActionDtoSupport.generated', base, tree, '--', ...sdk]);
+    return true;
+  } catch (error) {
+    if (error.status === 1 && !error.stderr?.length) return false;
+    throw error;
+  }
 }
 
 /** Read the prepared output map recorded by the Action writer in its private capture cache. */

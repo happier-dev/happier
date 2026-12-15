@@ -625,15 +625,21 @@ test('a UI translation change shares quick preparation only for the standalone S
   const locale = 'apps/ui/sources/text/translations/en.ts';
   const page = 'apps/ui/sources/components/reviews/Review.tsx';
   const font = 'apps/ui/sources/assets/fonts/Inter-Regular.ttf';
+  const kv = 'apps/server/sources/app/kv/userKvKeyStorage.ts';
   const { repo, git, base } = fixture(t, {
+    'apps/server/scripts/schemaSync.ts': 'export {};',
     'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts': 'export {};',
     'apps/server/scripts/generatePublicProfileFontCoverage.mjs': 'export {};',
   });
   const tree = git('rev-parse', base + '^{tree}');
   const scope = paths => publicationRenderScope({ repo, base, tree, paths });
   assert.equal(await scope([page, locale]), 'scoped');
+  assert.equal(await scope([page, locale, 'apps/docs/content/docs/organize/session-organization.mdx']), 'scoped');
+  assert.equal(await scope([page, locale, 'apps/server/sources/app/billing/registerSupporterRoutes.ts']), 'scoped');
+  assert.equal(await scope([locale, 'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts']), 'full');
   assert.equal(await scope([page]), 'none');
   assert.equal(await scope([locale, font]), 'full');
+  assert.equal(await scope([locale, kv]), 'full');
   assert.equal(await scope(['apps/ui/sources/.gitattributes']), 'full');
   assert.equal(await scope([locale, 'packages/plugins/design/src/view.ts']), 'full');
 });

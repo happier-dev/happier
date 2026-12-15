@@ -1175,7 +1175,7 @@ function sdkGeneratedOutputFindings(result, dir) {
 }
 
 /** Run the owning renderers against the same captured tree the commit gate judges. */
-function selectGeneratedOutputChecks(paths, hasWorkspace) {
+function selectGeneratedOutputChecks(paths, hasWorkspace, revisions) {
   const sourceTouched = inputs => paths.some(path => !TEST_OR_DOC.test(path)
     && inputs.some(input => path === input || path.startsWith(`${input}/`)));
   const protocolSource = 'packages/protocol/src';
@@ -1184,7 +1184,7 @@ function selectGeneratedOutputChecks(paths, hasWorkspace) {
     && hasWorkspace('apps/website/package.json');
   const api = sdkApiPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`);
   const toolchain = sdkToolchainPathsTouched(paths) && hasWorkspace(SDK_TOOLCHAIN_ENTRY);
-  const dto = (actionDtoPathsTouched(paths) || paths.some(isActionDtoOutput)) && hasWorkspace(ACTION_TYPE_MAP_ENTRY);
+  const dto = (actionDtoPathsTouched(paths, revisions) || paths.some(isActionDtoOutput)) && hasWorkspace(ACTION_TYPE_MAP_ENTRY);
   const protocolExports = sourceTouched(['packages/protocol', 'packages/plugin-sdk', 'packages/plugin-ui',
     'packages/plugins', 'apps/cli/package.json', ...PROTOCOL_POLICY_INPUTS])
     && hasWorkspace(PROTOCOL_EXPORTS_ENTRY);
@@ -1211,8 +1211,8 @@ async function prepareGeneratedOutputInputs(dir, env) {
   await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
 }
 
-function registeredGeneratedOutputChecks(git, tree, paths) {
-  return selectGeneratedOutputChecks(paths, path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0);
+function registeredGeneratedOutputChecks(git, tree, paths, base) {
+  return selectGeneratedOutputChecks(paths, path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0, { git, base, tree });
 }
 
 function publicationGeneratedChecks({ website, ...checks }) {
@@ -1301,7 +1301,7 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
   const contains = path => [tree, base].some(revision =>
     git(['ls-tree', '--name-only', revision, '--', path]).length > 0);
   const archivesDiffer = paths.some(path => /(?:^|\/)\.gitattributes$/u.test(path));
-  const actionCatalogChanged = archivesDiffer || actionDtoPathsTouched(paths);
+  const actionCatalogChanged = archivesDiffer || actionDtoPathsTouched(paths, { git, base, tree });
   return {
     translations: (archivesDiffer || paths.some(isPluginTranslationOutput) || pluginTranslationSourcesTouched(repo, base, tree, paths, conservative))
       && contains(PLUGIN_TRANSLATION_KEYS) && contains(BUNDLED_MANIFEST_GRAPH.entry),
@@ -1315,9 +1315,11 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
 function runtimeGenerationScope(selected, standalone, paths) {
   if (Object.values(selected).some(Boolean)) return 'full';
   if (!standalone.length) return 'none';
-  // A page and its locale strings need only the English Settings projection.
+  // UI and server source can travel with their docs. A second producer
+  // (including schema sync or font coverage) still needs full preparation.
   return standalone.length === 1 && standalone[0].entry === settingsEnglishEntry
-    && paths.every(path => path.startsWith('apps/ui/sources/')) ? 'scoped' : 'full';
+    && paths.every(path => path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/')
+      || path.startsWith('apps/docs/content/docs/')) ? 'scoped' : 'full';
 }
 
 function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(repo), conservative }) {
@@ -1454,7 +1456,7 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
   }
   if (!defersSharedBundledPluginRender(paths)
     && (selected.size || sharedRoots.size || generatorChanged || paths.some(isBundledProductEntry))) return 'full';
-  const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths);
+  const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, base);
   return dto || protocolExports ? 'full' : runtimeInputScope({ repo, base, tree, paths, git });
 }
 
@@ -1535,7 +1537,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
 export async function renderRegisteredProductOutputs(options) {
   const { repo, tree, paths, env } = options;
   const git = gitAt(repo);
-  const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths);
+  const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, options.base);
   const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({
     ...options, productFamilies: { dto, protocolExports },
   }) : [];
