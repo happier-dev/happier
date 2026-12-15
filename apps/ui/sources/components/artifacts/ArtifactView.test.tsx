@@ -128,7 +128,7 @@ let setupSequence = 0;
 
 async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: Promise<Response>, warm = false,
     override?: (request: ServedHomeRequest) => Response | Promise<Response> | undefined, cold = false, currentAccount = false,
-    serverIdentityId?: string) {
+    serverIdentityId?: string, settings?: Readonly<Record<string, unknown>>) {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
     const bytes = new TextEncoder().encode(kind === 'html' ? '<!doctype html><h1>Saved HTML</h1>' : `Private bytes ${++setupSequence}`);
     const reference = { blobId: 'e704b26f-9c31-4728-9590-858378e34ed9', mime: kind === 'html' ? 'text/html' : kind === 'image' ? 'image/png' : 'application/zip',
@@ -143,7 +143,7 @@ async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: P
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     artifacts.replaceStoredRow(head);
     const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: `https://view-${setupSequence}.test`, accountId: 'owner', currentAccount,
-        ...(serverIdentityId ? { serverIdentityId } : {}) }], route: request => {
+        ...(settings ? { settings } : {}), ...(serverIdentityId ? { serverIdentityId } : {}) }], route: request => {
         const overridden = override?.(request);
         if (overridden !== undefined) return overridden;
         if (request.path === '/v1/artifacts/document') return Response.json(head);
@@ -1182,15 +1182,8 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
     it('honors a disabled Artifact get Action before opening the ordinary detail body', async () => {
-        const { served } = await setup('document', undefined, false, undefined, true);
-        const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
-        const scope = captureActiveServerAccountScopeLifetime()?.scope;
-        if (!scope) throw new Error('The test Home must be applied');
-        getStorage().setState({ settingsScope: scope });
-        getStorage().getState().applySettingsForScope(scope, {
-            ...getStorage().getState().settings,
-            actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { 'artifact.get': { enabled: false } } }),
-        }, 1);
+        const { served } = await setup('document', undefined, false, undefined, true, false, undefined,
+            { actionsSettingsV1: { v: 1, actions: { 'artifact.get': { enabled: false } } } });
         const screen = await renderScreen(<OpenView id="document" />);
         try {
             const { t } = await import('@/text');
