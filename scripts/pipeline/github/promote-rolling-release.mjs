@@ -1,20 +1,23 @@
 // @ts-check
 
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { closeSync, createReadStream, openSync } from 'node:fs';
+import { closeSync, openSync } from 'node:fs';
 import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import {
   inspectImmutableReleaseCandidate,
   resolveImmutableCandidateIdentity,
 } from '../release/lib/immutable-release-candidate.mjs';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
-import { downloadReleaseAssetWithRetry, isTransientReleaseTransportError } from './lib/release-asset-transfer.mjs';
+import {
+  downloadReleaseAssetWithRetry, fileSha256, isTransientReleaseTransportError, runReleaseAssetUpload, uploadReleaseAssets,
+} from './lib/release-asset-transfer.mjs';
 
+const ghCommandTimeoutMs = 10 * 60_000;
 const FULL_SHA = /^[a-f0-9]{40}$/;
 const DEFAULT_UPLOAD_ATTEMPTS = 8;
 const DEFAULT_UPLOAD_RETRY_DELAY_MS = 5_000;
@@ -78,7 +81,7 @@ function run(cmd, args, opts = {}) {
       env: { ...process.env, ...(opts.env ?? {}) },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 10 * 60_000,
+      timeout: ghCommandTimeoutMs,
     });
   } catch (error) {
     if (opts.allowNotFound && isExplicitHttpNotFound(error)) return '';
@@ -130,12 +133,6 @@ function commandFailureOutput(error) {
 function sleepSync(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.trunc(ms));
-}
-
-async function fileSha256(filePath) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
-  return hash.digest('hex');
 }
 
 async function assertAssetPlanEqual(expectedDir, actualDir, assetPlan) {
@@ -252,23 +249,23 @@ function originalReleaseName(name, backupTag) {
 function readReleaseAssetRows({ repo, releaseId, env, dryRun }) {
   const raw = run('gh', [
     'api', `repos/${repo}/releases/${releaseId}`,
-    '--jq', '.assets[] | [.id, .name] | @tsv',
+    '--jq', '.assets[] | [.id, .name, (.digest // "")] | @tsv',
   ], { env, dryRun }).trim();
   return raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
     const separator = line.indexOf('\t');
     if (separator <= 0) fail(`Invalid release asset row: ${line}`);
     const id = line.slice(0, separator);
-    const name = line.slice(separator + 1);
+    const [name, digest] = line.slice(separator + 1).split('\t');
     if (!/^[A-Za-z0-9._-]+$/u.test(id) || !name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
       fail(`Invalid release asset row: ${line}`);
     }
-    return { id, name };
+    return { id, name, digest };
   });
 }
 
 function assetRowsEqual(left, right) {
   return left.length === right.length
-    && left.every((entry, index) => entry.id === right[index]?.id && entry.name === right[index]?.name);
+    && left.every((entry, index) => entry.id === right[index]?.id && entry.name === right[index]?.name && entry.digest === right[index]?.digest);
 }
 
 function readReleaseSnapshotByTag({ repo, tag, env, dryRun }) {
@@ -294,7 +291,7 @@ function assertReleaseSnapshotCurrent({ repo, snapshot, expectedTag, expectedDra
   return current;
 }
 
-function uploadReleaseAssetWithRetry({
+async function uploadReleaseAssetWithRetry({
   repo,
   releaseId,
   name,
@@ -309,18 +306,17 @@ function uploadReleaseAssetWithRetry({
     'HAPPIER_PIPELINE_GH_ROLLING_UPLOAD_MAX_RETRY_DELAY_MS',
     DEFAULT_UPLOAD_MAX_RETRY_DELAY_MS,
   ),
-  sleep = sleepSync,
 }) {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     let uploadError = null;
     try {
-      run('gh', [
+      await runReleaseAssetUpload([
         'api', '-X', 'POST',
         `https://uploads.github.com/repos/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(name)}`,
         '-H', 'Content-Type: application/octet-stream',
         '--input', sourcePath,
         '--silent',
-      ], { env });
+      ], { env, timeoutMs: ghCommandTimeoutMs });
     } catch (error) {
       uploadError = error;
     }
@@ -342,7 +338,7 @@ function uploadReleaseAssetWithRetry({
       `[pipeline] GitHub asset upload connection failed; retrying ${name} `
       + `(${nextAttempt}/${attempts})`,
     );
-    sleep(delayMs);
+    await delay(delayMs);
   }
   fail(`GitHub asset upload retry loop exhausted unexpectedly for ${name}.`);
 }
@@ -499,26 +495,35 @@ async function auditReleaseById({
   publicKey,
   env,
 }) {
-  const destination = await mkdtemp(join(tmpdir(), 'happier-visible-release-audit-'));
-  try {
-    const snapshot = readReleaseSnapshotById({ repo, releaseId, env, dryRun: false });
-    if (!snapshot || snapshot.release.tagName !== expectedTag || snapshot.release.draft !== expectedDraft) {
-      fail(`GitHub release ${releaseId} no longer identifies ${expectedTag}.`);
-    }
-    await downloadReleaseAssetsById({ repo, assets: snapshot.assets, destination, env, dryRun: false });
-    assertReleaseSnapshotCurrent({ repo, snapshot, expectedTag, expectedDraft, env });
-    await auditDownloadedAssetDirectory({
-      directory: destination,
-      expectedDir,
-      assetPlan,
-      sourceTag,
-      expectedProduct,
-      expectedVersion,
-      publicKey,
-    });
-  } finally {
-    await rm(destination, { recursive: true, force: true });
+  const snapshot = readReleaseSnapshotById({ repo, releaseId, env, dryRun: false });
+  if (!snapshot || snapshot.release.tagName !== expectedTag || snapshot.release.draft !== expectedDraft) {
+    fail(`GitHub release ${releaseId} no longer identifies ${expectedTag}.`);
   }
+  const digests = new Map(snapshot.assets.map(({ name, digest }) => [name, digest]));
+  if (snapshot.assets.length !== assetPlan.length || digests.size !== assetPlan.length
+      || assetPlan.some(({ name }) => !digests.has(name))) {
+    fail('Rolling release asset names differ from the audited asset plan.');
+  }
+  for (const { name, sourceName } of assetPlan) {
+    const digest = digests.get(name);
+    if (digest && digest !== `sha256:${await fileSha256(join(expectedDir, sourceName))}`) {
+      fail(`Rolling release asset differs from the authorized bytes: ${name}`);
+    }
+  }
+  // The source envelope was already signature-verified. Matching digests bind every
+  // signed file and compatibility alias to those bytes, including the signature.
+  if ([...digests.values()].some((digest) => !digest)) {
+    const destination = await mkdtemp(join(tmpdir(), 'happier-visible-release-audit-'));
+    try {
+      await downloadReleaseAssetsById({ repo, assets: snapshot.assets, destination, env, dryRun: false });
+      await auditDownloadedAssetDirectory({
+        directory: destination, expectedDir, assetPlan, sourceTag, expectedProduct, expectedVersion, publicKey,
+      });
+    } finally {
+      await rm(destination, { recursive: true, force: true });
+    }
+  }
+  assertReleaseSnapshotCurrent({ repo, snapshot, expectedTag, expectedDraft, env });
 }
 
 async function main() {
@@ -574,7 +579,6 @@ async function main() {
     ...(String(process.env.GH_TOKEN ?? '').trim() ? { GH_TOKEN: String(process.env.GH_TOKEN) } : {}),
   };
   const sourceDir = await mkdtemp(join(tmpdir(), 'happier-immutable-release-'));
-  const auditDir = await mkdtemp(join(tmpdir(), 'happier-rolling-release-audit-'));
   let assetPlan = [];
   try {
     const immutableSha = readTagSha({ repo, tag: sourceTag, env: ghEnv, dryRun });
@@ -753,49 +757,19 @@ async function main() {
     }
 
     if (!dryRun) {
-      for (const { name, sourceName } of assetPlan) {
-        uploadReleaseAssetWithRetry({
-          repo,
-          releaseId: draftReleaseId,
-          name,
-          sourcePath: join(sourceDir, sourceName),
-          env: ghEnv,
-        });
-      }
+      await uploadReleaseAssets(assetPlan, ({ name, sourceName }) => uploadReleaseAssetWithRetry({
+        repo,
+        releaseId: draftReleaseId,
+        name,
+        sourcePath: join(sourceDir, sourceName),
+        env: ghEnv,
+      }));
+      await auditReleaseById({
+        repo, releaseId: draftReleaseId, expectedTag: stagingTag, expectedDraft: true,
+        expectedDir: sourceDir, assetPlan, sourceTag, expectedProduct, expectedVersion, publicKey, env: ghEnv,
+      });
     } else {
       console.log(`[dry-run] upload every verified asset from ${sourceTag} to staging release ${stagingTag}`);
-    }
-
-    const draftSnapshot = dryRun
-      ? null
-      : readReleaseSnapshotById({ repo, releaseId: draftReleaseId, env: ghEnv, dryRun: false });
-    if (!dryRun && (!draftSnapshot || draftSnapshot.release.tagName !== stagingTag || draftSnapshot.release.draft !== true)) {
-      fail(`Staging release ${draftReleaseId} changed before its asset audit.`);
-    }
-    await downloadReleaseAssetsById({
-      repo,
-      assets: draftSnapshot?.assets ?? [],
-      destination: auditDir,
-      env: ghEnv,
-      dryRun,
-    });
-    if (!dryRun) {
-      assertReleaseSnapshotCurrent({
-        repo,
-        snapshot: draftSnapshot,
-        expectedTag: stagingTag,
-        expectedDraft: true,
-        env: ghEnv,
-      });
-      await auditDownloadedAssetDirectory({
-        directory: auditDir,
-        expectedDir: sourceDir,
-        assetPlan,
-        sourceTag,
-        expectedProduct,
-        expectedVersion,
-        publicKey,
-      });
     }
 
     const predecessor = rollingRelease;
@@ -905,10 +879,7 @@ async function main() {
     deleteRefIfPresent({ repo, tag: stagingTag, env: ghEnv, dryRun });
     console.log(`[pipeline] promoted immutable release ${sourceTag} to ${rollingTag} after exact remote audit.`);
   } finally {
-    await Promise.all([
-      rm(sourceDir, { recursive: true, force: true }),
-      rm(auditDir, { recursive: true, force: true }),
-    ]);
+    await rm(sourceDir, { recursive: true, force: true });
   }
 }
 

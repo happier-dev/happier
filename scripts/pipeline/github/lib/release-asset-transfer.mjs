@@ -1,5 +1,48 @@
 // @ts-check
 
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+
+export async function fileSha256(filePath) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/** @param {string[]} args @param {{env: Record<string, string>; timeoutMs: number}} options */
+export async function runReleaseAssetUpload(args, { env, timeoutMs }) {
+  try {
+    await exec('gh', args, { env: { ...process.env, ...env }, encoding: 'utf8', timeout: timeoutMs });
+  } catch (error) {
+    // execFile reports its own timeout as a killed child, while execFileSync uses ETIMEDOUT.
+    const failure = /** @type {NodeJS.ErrnoException & { killed?: boolean; signal?: string }} */ (error);
+    if (failure.killed && failure.signal === 'SIGTERM' && failure.code === null) {
+      failure.code = 'ETIMEDOUT';
+    }
+    throw failure;
+  }
+}
+
+/**
+ * Drain all started uploads before failing the batch, leaving a resumable draft.
+ * @template T
+ * @param {T[]} assets
+ * @param {(asset: T) => Promise<void>} upload
+ */
+export async function uploadReleaseAssets(assets, upload) {
+  const concurrency = 4;
+  for (let offset = 0; offset < assets.length; offset += concurrency) {
+    const results = await Promise.allSettled(assets.slice(offset, offset + concurrency).map(upload));
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+  }
+}
+
 /** @param {string} name @param {number} defaultValue */
 function readPositiveIntegerEnv(name, defaultValue) {
   const raw = String(process.env[name] ?? '').trim();
@@ -33,6 +76,7 @@ export function formatExecError(error) {
 
 /** @param {unknown} error */
 export function isTransientReleaseTransportError(error) {
+  if (error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT') return true;
   const raw = formatExecError(error);
   return /error connecting to (?:api\.)?uploads\.github\.com|REFUSED_STREAM|ETIMEDOUT|ECONNRESET|connection reset by peer|socket hang up|Service Unavailable|\bHTTP(?:\/\S+)?[\s:]+50[234]\b/i.test(raw);
 }

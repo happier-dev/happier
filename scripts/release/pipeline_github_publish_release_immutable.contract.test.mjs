@@ -41,6 +41,7 @@ function fixture({ existingSha = targetSha } = {}) {
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const args = process.argv.slice(2);
 const remote = ${JSON.stringify(remote)};
 const stateFile = ${JSON.stringify(state)};
@@ -52,7 +53,14 @@ if (args[0] === 'api') {
 } else if (args[1] === 'view') {
   if (!state) process.exit(1);
   if (args.includes('isDraft')) console.log(state.draft);
-  if (args.includes('assets')) console.log(fs.readdirSync(remote).join('\\n'));
+  if (args.includes('assets')) {
+    for (const name of fs.readdirSync(remote)) {
+      if (process.env.ASSET_DIGESTS && args.at(-1).includes('.digest')) {
+        const digest = createHash('sha256').update(fs.readFileSync(path.join(remote, name))).digest('hex');
+        console.log(name + '\\tsha256:' + digest);
+      } else console.log(name);
+    }
+  }
 } else if (args[1] === 'create') {
   if (state) throw new Error('release already exists');
   save({ draft: args.includes('--draft') });
@@ -176,6 +184,24 @@ for (const failure of ['FAIL_UPLOAD', 'CORRUPT_UPLOAD']) {
     }
   });
 }
+
+test('immutable publication checks matching digests before publishing and refuses a different digest', () => {
+  const f = fixture();
+  const env = { ...process.env, GH_REPO: 'test/test', PATH: `${f.bin}:${process.env.PATH ?? ''}`, ASSET_DIGESTS: '1' };
+  try {
+    const bad = spawnSync(process.execPath, args(f.local), { cwd: repoRoot, env, encoding: 'utf8' });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /differs from the authorized bytes/);
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /release (download|upload|edit)/);
+
+    writeFileSync(join(f.remote, 'archive.tar.gz'), 'authorized bytes\n');
+    execFileSync(process.execPath, args(f.local), { cwd: repoRoot, env, encoding: 'utf8' });
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /release download/);
+    assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).draft, false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
 
 test('a public immutable release is audited without adding, replacing, pruning, or unpublishing assets', () => {
   const f = fixture();

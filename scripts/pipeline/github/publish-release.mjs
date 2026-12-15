@@ -1,9 +1,8 @@
 // @ts-check
 
 import { parseArgs } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,10 +10,13 @@ import path from 'node:path';
 import { buildRollingReleaseEditArgs } from './lib/gh-release-commands.mjs';
 import {
   downloadReleaseAssetWithRetry,
+  fileSha256,
   formatExecError,
   isAlreadyUploadedReleaseAssetError,
   isTransientReleaseTransferError,
   resolveReleaseAssetTransferPolicy,
+  runReleaseAssetUpload,
+  uploadReleaseAssets,
 } from './lib/release-asset-transfer.mjs';
 
 function fail(message) {
@@ -132,14 +134,25 @@ function listFilesRecursively(filePath) {
   return out;
 }
 
-async function fileSha256(filePath) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
-  return hash.digest('hex');
+function readImmutableAssetDigests({ tag, repo, env, dryRun }) {
+  const rows = run('gh', [
+    'release', 'view', tag, '--repo', repo, '--json', 'assets',
+    '--jq', '.assets[] | [.name, (.digest // "")] | @tsv',
+  ], { env, dryRun }).trim();
+  return new Map(rows.split(/\r?\n/).filter(Boolean).map((row) => {
+    const [name, digest] = row.split('\t');
+    return [name, digest];
+  }));
 }
 
-/** @param {{ tag: string; repo: string; name: string; expectedPath: string; env: Record<string, string>; policy: ReturnType<typeof resolveReleaseAssetTransferPolicy> }} input */
-async function assertRemoteAssetMatches({ tag, repo, name, expectedPath, env, policy }) {
+/** @param {{ tag: string; repo: string; name: string; expectedPath: string; digest?: string; env: Record<string, string>; policy: ReturnType<typeof resolveReleaseAssetTransferPolicy> }} input */
+async function assertRemoteAssetMatches({ tag, repo, name, expectedPath, digest, env, policy }) {
+  if (digest) {
+    if (digest !== `sha256:${await fileSha256(expectedPath)}`) {
+      fail(`Immutable release asset differs from the authorized bytes: ${name}`);
+    }
+    return;
+  }
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-immutable-release-audit-'));
   try {
     await downloadReleaseAssetWithRetry({
@@ -575,74 +588,48 @@ async function main() {
       }
       localByName.set(name, spec);
     }
-    const existingAssetNames = run('gh', [
-      'release', 'view', tag,
-      '--repo', repo,
-      '--json', 'assets',
-      '--jq', '.assets[].name',
-    ], { env: ghEnv, dryRun }).trim()
-      .split(/\r?\n/)
-      .map((name) => name.trim())
-      .filter(Boolean);
-    const unexpected = existingAssetNames.filter((name) => !localByName.has(name));
+    const existing = readImmutableAssetDigests({ tag, repo, env: ghEnv, dryRun });
+    const unexpected = [...existing.keys()].filter((name) => !localByName.has(name));
     if (unexpected.length > 0) {
       fail(`Immutable release contains unexpected pre-existing asset(s): ${unexpected.join(', ')}`);
     }
-    const existing = new Set(existingAssetNames);
-    if (!immutableDraft) {
-      const missing = [...localByName.keys()].filter((name) => !existing.has(name));
-      if (missing.length > 0) {
-        fail(`Published immutable release is missing authorized asset(s): ${missing.join(', ')}. Refusing to mutate it.`);
-      }
+    const missing = [...localByName.entries()].filter(([name]) => !existing.has(name));
+    if (!immutableDraft && missing.length > 0) {
+      fail(`Published immutable release is missing authorized asset(s): ${missing.map(([name]) => name).join(', ')}. Refusing to mutate it.`);
     }
-    if (!dryRun) {
-      for (const name of existingAssetNames) {
-        await assertRemoteAssetMatches({
-          tag,
-          repo,
-          name,
-          expectedPath: /** @type {string} */ (localByName.get(name)),
-          env: ghEnv,
-          policy: transferPolicy,
-        });
-      }
+    for (const [name, digest] of existing) {
+      await assertRemoteAssetMatches({
+        tag, repo, name, digest, expectedPath: /** @type {string} */ (localByName.get(name)), env: ghEnv, policy: transferPolicy,
+      });
     }
-    for (const [name, spec] of localByName) {
-      if (existing.has(name)) continue;
-      let uploaded = false;
+    await uploadReleaseAssets(missing, async ([name, spec]) => {
+      const args = ['release', 'upload', tag, spec];
+      if (dryRun) {
+        run('gh', args, { env: ghEnv, dryRun });
+        return;
+      }
       for (let attempt = 1; attempt <= uploadRetries; attempt += 1) {
         try {
-          run('gh', ['release', 'upload', tag, spec], {
-            env: ghEnv,
-            dryRun,
-            timeoutMs: transferTimeoutMs,
-          });
-          uploaded = true;
-          break;
+          await runReleaseAssetUpload(args, { env: ghEnv, timeoutMs: transferTimeoutMs });
+          return;
         } catch (err) {
-          // The timed-out attempt landed; the byte audit below proves it matches.
-          if (!dryRun && attempt > 1 && isAlreadyUploadedReleaseAssetError(err)) {
-            uploaded = true;
-            break;
-          }
-          if (!dryRun && isTransientReleaseTransferError(err) && attempt < uploadRetries) {
-            sleepSync(uploadRetryDelayMs);
-            continue;
-          }
-          throw err;
+          // A timed-out attempt may have landed. The audit below proves it matches.
+          if (attempt > 1 && isAlreadyUploadedReleaseAssetError(err)) return;
+          if (!isTransientReleaseTransferError(err) || attempt === uploadRetries) throw err;
+          await delay(uploadRetryDelayMs);
         }
       }
-      if (!uploaded) fail(`Failed to upload immutable release asset: ${name}`);
-    }
-    if (!dryRun) {
+      throw new Error(`Failed to upload immutable release asset: ${name}`);
+    });
+    if (!dryRun && missing.length > 0) {
+      const uploaded = readImmutableAssetDigests({ tag, repo, env: ghEnv, dryRun: false });
+      const unexpected = [...uploaded.keys()].filter((name) => !localByName.has(name));
+      if (unexpected.length > 0) {
+        fail(`Immutable release contains unexpected uploaded asset(s): ${unexpected.join(', ')}`);
+      }
       for (const [name, expectedPath] of localByName) {
         await assertRemoteAssetMatches({
-          tag,
-          repo,
-          name,
-          expectedPath,
-          env: ghEnv,
-          policy: transferPolicy,
+          tag, repo, name, expectedPath, digest: uploaded.get(name), env: ghEnv, policy: transferPolicy,
         });
       }
     }

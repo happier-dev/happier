@@ -174,9 +174,11 @@ if [ "$1" = "api" ]; then
   fi
   case "$*" in
     *uploads.github.com*releases/77/assets*)
+      while ! mkdir ${JSON.stringify(uploadCounter + '.lock')} 2>/dev/null; do sleep 0.01; done
       count="$(cat ${JSON.stringify(uploadCounter)})"
       count=$((count + 1))
       printf '%s' "$count" > ${JSON.stringify(uploadCounter)}
+      rmdir ${JSON.stringify(uploadCounter + '.lock')}
       if [ "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-0}" = "$count" ]; then
         echo "injected upload failure" >&2
         exit 1
@@ -326,7 +328,17 @@ if [ "$1" = "api" ]; then
         if [ "$draft_value" = "true" ]; then : > ${JSON.stringify(draftState)}; fi
       else
         case "$*" in
-          *"@tsv"*) for file in ${JSON.stringify(staging)}/*; do [ -e "$file" ] || continue; name="$(basename "$file")"; printf '77-%s\\t%s\\n' "$name" "$name"; done ;;
+          *"@tsv"*)
+            for file in ${JSON.stringify(staging)}/*; do
+              [ -e "$file" ] || continue
+              name="$(basename "$file")"
+              printf '77-%s\\t%s' "$name" "$name"
+              if [ "\${HAPPIER_TEST_ASSET_DIGESTS:-0}" = "1" ] && echo "$*" | grep -q "\.digest"; then
+                digest="$(openssl dgst -sha256 -r "$file")"
+                printf '\\tsha256:%s' "\${digest%% *}"
+              fi
+              printf '\\n'
+            done ;;
           *) printf '{"id":77,"tag_name":"%s","name":"staging","body":"","prerelease":true,"draft":%s}\\n' "$(cat ${JSON.stringify(release77Tag)})" "$([ -f ${JSON.stringify(draftState)} ] && echo true || echo false)" ;;
         esac
       fi
@@ -467,6 +479,29 @@ test('rolling promotion dry-run shows private staging and whole-release backup c
   assert.match(output, /happier-rolling-staging-server-preview-/);
   assert.match(output, /happier-rolling-backup-server-preview/);
   assert.doesNotMatch(output, /releases\/assets\//);
+});
+
+test('rolling promotion checks staging digests and keeps the predecessor when an alias digest differs', async (t) => {
+  for (const corrupt of [false, true]) {
+    await t.test(corrupt ? 'different alias digest' : 'matching digests', () => {
+      const fixtureState = fixture();
+      try {
+        const result = spawnSync(process.execPath, args(), {
+          cwd: repoRoot, encoding: 'utf8',
+          env: {
+            ...process.env, PATH: `${fixtureState.bin}:${process.env.PATH ?? ''}`,
+            HAPPIER_TEST_ASSET_DIGESTS: '1', HAPPIER_TEST_CORRUPT_ALIAS: String(Number(corrupt)),
+          },
+        });
+        assert.equal(result.status, Number(corrupt), result.stderr);
+        assert.equal(readFileSync(fixtureState.channelRef, 'utf8'), corrupt ? oldSha : targetSha);
+        assert.doesNotMatch(readFileSync(fixtureState.log, 'utf8'), /releases\/assets\/77-/);
+        if (corrupt) assert.match(result.stderr, /differs from the authorized bytes/);
+      } finally {
+        rmSync(fixtureState.root, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 test('rolling promotion removes an abandoned staging draft from an older target SHA', () => {
@@ -824,7 +859,7 @@ test('rolling promotion retries a transient GitHub asset upload connectivity fai
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
       .filter((line) => line.includes('uploads.github.com'));
-    assert.equal(uploadCalls.length, 5, 'the first asset upload should retry exactly once');
+    assert.equal(uploadCalls.length, 5, 'one asset upload should retry exactly once');
   } finally {
     rmSync(testFixture.root, { recursive: true, force: true });
   }
@@ -851,7 +886,7 @@ test('rolling promotion retries an upload whose HTTP/2 stream GitHub refused', (
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
       .filter((line) => line.includes('uploads.github.com'));
-    assert.equal(uploadCalls.length, 5, 'the first asset upload should retry exactly once');
+    assert.equal(uploadCalls.length, 5, 'one asset upload should retry exactly once');
   } finally {
     rmSync(testFixture.root, { recursive: true, force: true });
   }
@@ -875,7 +910,7 @@ test('rolling promotion outlasts four consecutive GitHub asset upload connection
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
       .filter((line) => line.includes('uploads.github.com'));
-    assert.equal(uploadCalls.length, 8, 'the first asset should recover on attempt five before the remaining three uploads');
+    assert.equal(uploadCalls.length, 8, 'four transient failures should be retried before publication');
   } finally {
     rmSync(testFixture.root, { recursive: true, force: true });
   }
@@ -903,7 +938,9 @@ test('rolling promotion keeps repeated GitHub upload connection retries bounded'
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
       .filter((line) => line.includes('uploads.github.com'));
-    assert.equal(uploadCalls.length, 8);
+    const uploadsByAsset = Map.groupBy(uploadCalls, (line) => /[?&]name=([^ ]+)/u.exec(line)?.[1]);
+    assert.equal(uploadsByAsset.size, 4);
+    for (const attempts of uploadsByAsset.values()) assert.equal(attempts.length, 8);
   } finally {
     rmSync(testFixture.root, { recursive: true, force: true });
   }

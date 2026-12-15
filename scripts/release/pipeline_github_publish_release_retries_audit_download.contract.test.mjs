@@ -89,8 +89,8 @@ process.exit(0);
   const log = fs.readFileSync(ghLog, 'utf8');
   assert.equal(
     log.match(/gh release download server-v0\.2\.10-dev\.test /g)?.length ?? 0,
-    3,
-    'the pre-upload audit should retry once and the post-upload audit should still verify the asset',
+    2,
+    'the fallback audit retries the failed download and verifies the returned bytes',
   );
   assert.equal(log.match(/gh release upload server-v0\.2\.10-dev\.test /g)?.length ?? 0, 0);
 });
