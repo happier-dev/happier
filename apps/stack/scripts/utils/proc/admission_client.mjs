@@ -348,13 +348,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   else signal?.addEventListener('abort', onExternalAbort, { once: true });
   let resources, slotServer, control, priorityScope;
   const slotConnections = new Set();
-  let payload, payloadSettled = false;
+  let payload, payloadStarted = false, payloadSettled = false;
   const reportProgress = settleStalledPayload ? () => {
     for (const socket of slotConnections) socket.write('{"kind":"slot-progress"}\n');
   } : undefined;
   const interrupt = name => {
     // A `timeout` around a queued command lands here; its output must not read as a run.
-    if (!payload && !cancellation.signal.aborted) {
+    if (!payloadStarted && !cancellation.signal.aborted) {
       process.stderr.write(`[admission] interrupted by ${name} while queued for admission; the command was not run\n`);
     }
     cancellation.abort();
@@ -369,7 +369,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     releasePeer?.end('{"kind":"slot-released"}\n');
     await closed;
   };
-  const run = (acquiredEnv, onProgress) => Promise.resolve().then(() => action(acquiredEnv, cancellation.signal, onProgress));
+  const run = (acquiredEnv, onProgress) => Promise.resolve().then(() => {
+    payloadStarted = true;
+    return action(acquiredEnv, cancellation.signal, onProgress);
+  });
   const runInherited = async inheritedEnv => {
     const { withWorkspaceBuildResources, assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
     const env = { ...inheritedEnv };

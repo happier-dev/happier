@@ -21,6 +21,7 @@ import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-com
 import { requestAdmissionSample, runAdmissionCommand } from './admission_client.mjs';
 import * as admissionClient from './admission_client.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, HEAVYWEIGHT_COMMAND_RESOURCES } from '../dev_targets/command_resources.mjs';
+import { resolveCommandWorkspaceLocks, resolveRemoteCommandPolicy } from '../dev_targets/remote_commands.mjs';
 
 // Finite cutover coverage consumes an explicitly selected pre-broker producer.
 // Remove with the old admitted cohort; never reinterpret the current checkout
@@ -802,6 +803,46 @@ test('intentional cancellation of a queued admission settles instead of reconnec
     assert.match(client.stderr(), /interrupted by SIGTERM while queued for admission; the command was not run/);
   });
 
+test('SIGTERM after an inherited command returns a result does not report queued cancellation',
+  { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
+    const fixture = await restartFixture(t);
+    await fixture.native.setMemoryObservation({ availableMemoryKiB: 64 * 1024 * 1024, totalMemoryKiB: 64 * 1024 * 1024 });
+    writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
+    const checker = `
+      const { spawn } = require('node:child_process');
+      const { createInterface } = require('node:readline');
+      const launcher = process.argv[1];
+      const payload = ${JSON.stringify(`
+        const assert = require('node:assert/strict');
+        assert.ok(process.env.TEST_PARENT_SLOT);
+        assert.equal(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT, process.env.TEST_PARENT_SLOT);
+        process.stdin.resume();
+        console.log('native diagnostics');
+      `)};
+      const api = spawn('/bin/sh', [launcher, '--heavyweight-admission', '--class=compilation-cli',
+        '--machine=worker', '--exec-admitted', '--', process.execPath, '-e', payload],
+      { env: { ...process.env, TEST_PARENT_SLOT: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT },
+        stdio: ['pipe', 'pipe', 'inherit'] });
+      createInterface({ input: api.stdout }).once('line', result => {
+        console.log(result);
+        // The native API closes its own wrapper after returning diagnostics.
+        api.kill('SIGTERM');
+      });
+      api.once('close', (status, signal) => console.log(JSON.stringify({ status, signal })));
+    `;
+    const parent = fixture.own(spawn('/bin/sh', [fixture.native.launcher,
+      '--heavyweight-admission', '--class=validation', '--machine=worker', '--',
+      process.execPath, '-e', checker, fixture.native.launcher],
+    { env: { ...buildNativeAdmissionFixtureEnv(), PATH: `${fixture.path('bin')}:${process.env.PATH}`,
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_DEV_TARGET_EXECUTION: '1' }, stdio: ['ignore', 'pipe', 'pipe'] }));
+    let stdout = '', stderr = '';
+    parent.child.stdout.on('data', value => { stdout += value; });
+    parent.child.stderr.on('data', value => { stderr += value; });
+    assert.deepEqual(await parent.closed, [0, null], stderr);
+    assert.equal(stdout, 'native diagnostics\n{"status":130,"signal":null}\n', stderr);
+    assert.doesNotMatch(stderr, /while queued for admission; the command was not run/u);
+  });
+
 test('a queued client survives a failed successor startup and launches only once',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
     const fixture = await restartFixture(t);
@@ -927,7 +968,8 @@ Socket.prototype.write = function (chunk, ...args) {
     const bin = fixture.path('bin');
     const { NODE_TEST_CONTEXT, ...env } = buildNativeAdmissionFixtureEnv();
     writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-    const component = join(dirname(fixture.native.launcher), '../../server');
+    const repoDir = join(dirname(fixture.native.launcher), '../../..');
+    const component = join(repoDir, 'apps/server');
     const manifest = JSON.parse(await readFile(new URL('../../../../server/package.json', import.meta.url), 'utf8'));
     await mkdir(component, { recursive: true });
     const smoke = join(component, 'nested.test.mjs');
@@ -945,8 +987,16 @@ Socket.prototype.write = function (chunk, ...args) {
         'test:db-contract:local': manifest.scripts['test:db-contract:local'],
       },
     }));
+    const workerEnv = { ...env, PATH: `${bin}:${process.env.PATH}`, npm_config_manage_package_manager_versions: 'false',
+      TEST_NODE: process.execPath, TEST_DB_LEAF: smoke,
+      NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload).href}`,
+      HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_DEV_TARGET_EXECUTION: '1' };
+    // The outer shell stands in for a dispatched validation. Declare the
+    // dependency reader its nested validation inherits from the real launcher.
+    const policy = resolveRemoteCommandPolicy([process.execPath, '--test', smoke], { cwd: repoDir, repoRoot: repoDir, env: workerEnv });
+    const locks = resolveCommandWorkspaceLocks(policy, repoDir, workerEnv);
     const parent = fixture.own(spawn('/bin/sh', [fixture.native.launcher,
-      '--heavyweight-admission', '--class=focused-validation', '--machine=worker', '--',
+      '--heavyweight-admission', '--class=focused-validation', '--machine=worker', `--workspace-locks=${JSON.stringify(locks)}`, '--',
       '/bin/bash', '-c', [
         'set -eu',
         'export TEST_PARENT_SLOT="$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT"',
@@ -957,10 +1007,7 @@ Socket.prototype.write = function (chunk, ...args) {
         'public_status=0; pnpm --dir "$4" run --silent test:db-contract public-operand || public_status=$?',
         'printf "local=%s public=%s\\n" "$local_status" "$public_status"',
       ].join('\n'), 'nested-admission', fixture.native.launcher, process.execPath, smoke, component],
-    { env: { ...env, PATH: `${bin}:${process.env.PATH}`, npm_config_manage_package_manager_versions: 'false',
-      TEST_NODE: process.execPath, TEST_DB_LEAF: smoke,
-      NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload).href}`,
-      HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_DEV_TARGET_EXECUTION: '1' }, stdio: ['ignore', 'pipe', 'pipe'] }));
+    { cwd: repoDir, env: workerEnv, stdio: ['ignore', 'pipe', 'pipe'] }));
     let stdout = '', stderr = '';
     parent.child.stdout.on('data', value => { stdout += value; });
     parent.child.stderr.on('data', value => { stderr += value; });
