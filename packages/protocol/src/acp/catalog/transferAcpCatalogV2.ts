@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { PluginAgentAcpStderrRulesV2Schema, type PluginAgentAcpStderrRulesV2 } from '../../plugins/contributions/agentAcpStderrRules.js';
+import type { PluginAgentAcpStderrRulesV2 } from '../../plugins/contributions/agentAcpStderrRules.js';
 import type { PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { AcpBackendAuthConfigV1Schema, AcpBackendDefinitionV1Schema, foldStoredAcpBackendLaunchV1, type AcpBackendDefinitionV1 } from './settingsV1.js';
 import { AcpCatalogRecordV1Schema, listAcpCatalogSavedSecretRefsV1, type AcpCatalogDiagnosticV1, type AcpCatalogRecordV1 } from './catalogRowsV1.js';
@@ -15,8 +15,14 @@ const predecessorDefinition = (<I extends z.core.$ZodType, O extends z.core.$Zod
     statusCommand: z.optional(z.array(z.string())),
     parser: z.optional(z.enum(['unknown', 'exitCodeOnly', 'stdoutNonEmpty', 'kiroWhoamiJson'])),
   })),
-  transportProfile: z._default(z.enum(['generic', 'kiro']), 'generic'),
+  // 0.2 only ever saved these two (its schema rejects any other). Reading another value as `generic` is our choice, so one entry cannot hide the rest.
+  transportProfile: z._default(z.catch(z.enum(['generic', 'kiro']), 'generic'), 'generic'),
 }))));
+// What the predecessor's `kiro` profile did: hide the CLI's complaint about optional notifications. This belongs
+// to the saved format; today's Kiro Agent can change its own runtime without changing what people saved.
+const predecessorKiroStderrRules: PluginAgentAcpStderrRulesV2 = {
+  suppress: [{ includes: ['error handling notification', '_kiro.dev/', 'method not found'] }],
+};
 const predecessorInventory = createStoredReadSchema(lazyZodSchema(() => z.object({
   v: z.literal(2), backends: z.array(z.unknown()),
 })));
@@ -37,7 +43,7 @@ export type AcpCatalogTransferSourceV2Result = (AcpCatalogTransferSourceInventor
   | Readonly<{ status: 'not-required' }>
   | Readonly<{ status: 'unavailable'; reason: 'invalid-stored-content' | 'unsupported-source-version' | 'saved-secret-unavailable' }>;
 
-/** Cold admitted facts consumed by retained transport-profile translation, never activation authority. */
+/** No longer read: the transfer owns the predecessor's profile rules. Callers stop passing it in a follow-up. */
 export type AcpCatalogTransferAgentDeclarationV2 = Readonly<{
   identity: PluginContributionIdentityV1;
   acpStderrRules?: PluginAgentAcpStderrRulesV2 | null;
@@ -125,11 +131,7 @@ export function prepareAcpCatalogTransferV2(input: Readonly<{
     }
     let runtime = current.runtime;
     if (transportProfile === 'kiro') {
-      const declaration = input.agentDeclarations?.find(candidate =>
-        candidate.identity.pluginId === 'happier.agent.kiro' && candidate.identity.localId === 'kiro');
-      const rules = PluginAgentAcpStderrRulesV2Schema.safeParse(declaration?.acpStderrRules);
-      if (!rules.success) return { status: 'unavailable', reason: 'transport-contribution-unavailable' };
-      runtime = { ...runtime, stderrRules: rules.data };
+      runtime = { ...runtime, stderrRules: predecessorKiroStderrRules };
     }
     let currentAuth: AcpBackendDefinitionV1['auth'];
     let compatibility = current.compatibility;

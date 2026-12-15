@@ -168,7 +168,8 @@ describe('Account configured ACP catalog (SQLite)', () => {
         expect((await db.account.findUniqueOrThrow({ where: { id: incomplete.id } })).settings).toBe(JSON.stringify(content));
     });
 
-    it.each(['generic', 'kiro'] as const)('activates only an exact captured predecessor transfer before ordinary user CAS (%s)', async transportProfile => {
+    // `later-profile` is not one 0.2 saved: a profile this version does not know transfers as `generic`.
+    it.each(['generic', 'kiro', 'later-profile'] as const)('activates only an exact captured predecessor transfer before ordinary user CAS (%s)', async transportProfile => {
         const rawSettings = { acpCatalogSettingsV1: {
             v: 2, backends: predecessorDefinitions.map(definition => ({ ...definition, transportProfile })),
         }, unrelatedPreference: 'retained' };

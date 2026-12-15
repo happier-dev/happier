@@ -18,12 +18,10 @@ import * as codexDefinition from '../../../../packages/plugins/codex/src/agent/d
 import * as claudeDefinition from '../../../../packages/plugins/claude/src/agent/definition';
 import * as ohMyPiDefinition from '../../../../packages/plugins/ohmypi/src/agent/definition';
 import { AGENT_DEFINITION as CUSTOM_ACP_DEFINITION } from '../../../../packages/plugins/custom-acp/src/agent/definition';
-import { KIRO_UI_DESCRIPTOR } from '../../../../packages/plugins/kiro/src/ui/descriptor';
 import { PLUGIN_MANIFEST as CUSTOM_ACP_MANIFEST } from '../../../../packages/plugins/custom-acp/src/manifest';
 import { collectBundledFirstPartyVoiceProjectionSources, collectBundledPluginUiTranslations, reconcileBundledPluginInstalledRuntime, readExternalSessionSourceDeclaration, renderRetainedCliBundledPluginImplementationEntriesTs, resolveGeneratorPackagedRuntimePreparation, selectCanonicalRuntimeWorkspacePackageRoots, publishBundledPluginEntries, publishBundledPluginSemanticProjection, readInheritedBundledPluginFailures } from './generateBundledPluginEntries.ts';
 import { renderBundledAgentDefinitionsTs } from './bundledPlugins/agentFacts.ts';
 import { renderBundledPluginTranslationKeysTs, renderBundledPluginTranslationsTs, renderUiBundledPluginEntriesTs } from './bundledPlugins/agentUi.ts';
-import { prepareAcpCatalogTransferV2, type AcpCatalogTransferAgentDeclarationV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import { renderBundledVoiceEntriesTs, renderBundledVoiceRuntimeEntriesTs } from './bundledPlugins/voice.ts';
 import { readBundledAgentNativeHomeEnvironmentKeys } from '../../../stack/scripts/utils/env/scrub_env.mjs';
 import { readAgentNativeHomeEnvironmentKeys } from '../../src/plugins/authoring/agentNativeHomeEnvironmentKeys';
@@ -107,39 +105,6 @@ describe('bundled Agent skill delivery coverage', () => {
           .toMatch(/\brunAgentSkillDeliveryContract\s*\(/u);
       }
     }
-  });
-});
-
-describe('bundled Agent ACP declarations', () => {
-  it('transfers predecessor stderr behavior from the real no-execute manifest projection and fails closed when absent', () => {
-    const authored = authoredAgentManifests.find(entry => entry.metadata.pluginPackageId === 'kiro');
-    if (!authored) throw new Error('The bundled Kiro declaration must be available');
-    const ingestion = ingestPluginManifestV2(authored.authored.PLUGIN_MANIFEST);
-    if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
-    const rendered = renderUiBundledPluginEntriesTs({
-      packageNames: [authored.metadata.packageName],
-      pluginPackages: [{
-        pluginPackageId: 'kiro', pluginId: ingestion.manifest.id, packageName: authored.metadata.packageName,
-        packageVersion: authored.metadata.packageVersion, manifest: ingestion.manifest, agentId: 'kiro',
-        agentUiDescriptor: KIRO_UI_DESCRIPTOR,
-      }],
-    });
-    const declarations = sourceBetween('export type BundledAgentDeclaration', 'export const BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS', rendered);
-    const exports: Record<string, unknown> = {};
-    runInNewContext(transpileModule(declarations, { compilerOptions: { module: ModuleKind.CommonJS } }).outputText, { exports });
-    // This is the generated module's runtime boundary, not another declaration producer.
-    const projected = exports.BUNDLED_CANONICAL_AGENT_DECLARATIONS as Record<string, AcpCatalogTransferAgentDeclarationV2>;
-    const rawSettings = { acpCatalogSettingsV1: { v: 2, backends: [{
-      id: 'retained-kiro', name: 'retained-kiro', title: 'Retained Kiro', command: 'custom-kiro-cli',
-      transportProfile: 'kiro', createdAt: 1, updatedAt: 1,
-    }] } };
-    const prepared = prepareAcpCatalogTransferV2({ rawSettings, sourceSettingsVersion: 1,
-      agentDeclarations: Object.values(projected) });
-    const agent = ingestion.manifest.contributes.agents?.[0];
-    if (!agent || agent.runtime.kind !== 'acp') throw new Error('Kiro must declare its ACP runtime');
-    expect(prepared).toMatchObject({ status: 'ready', record: { definitions: [{ runtime: { stderrRules: agent.runtime.definition?.stderrRules } }] } });
-    expect(prepareAcpCatalogTransferV2({ rawSettings, sourceSettingsVersion: 1, agentDeclarations: [] }))
-      .toMatchObject({ status: 'unavailable', reason: 'transport-contribution-unavailable' });
   });
 });
 

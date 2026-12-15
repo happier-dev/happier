@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { KIRO_ACP_STDERR_RULES } from '@happier-dev/plugins-kiro/agent/acp/transport';
 import { prepareAcpCatalogTransferV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import { createAcpTransportHandlerFromDefinition } from '@/agent/acp/runtime/definition/transport';
 
@@ -22,8 +21,7 @@ const predecessorSource = {
 
 describe('configured ACP predecessor transport', () => {
   it('preserves optional native notification suppression without suppressing a neighboring real error', () => {
-    const prepared = prepareAcpCatalogTransferV2({ rawSettings: predecessorSource, sourceSettingsVersion: 7,
-      agentDeclarations: [{ identity: { pluginId: 'happier.agent.kiro', localId: 'kiro' }, acpStderrRules: KIRO_ACP_STDERR_RULES }] });
+    const prepared = prepareAcpCatalogTransferV2({ rawSettings: predecessorSource, sourceSettingsVersion: 7 });
     expect(prepared.status).toBe('ready');
     if (prepared.status !== 'ready') return;
     const definition = prepared.record.definitions[0]!;
