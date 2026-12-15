@@ -62,6 +62,9 @@ import { createFakeControlPort } from '../../../../../../../packages/plugins/cla
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerSessionClientRuntimeHandlers } from '@/api/session/client/executionRuns/registerSessionClientRuntimeHandlers';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
@@ -1382,10 +1385,10 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
   });
 
   it.each([
-    { requester: 'guest', receivesGuestMcp: true },
-    { requester: 'contributor', receivesGuestMcp: false },
-    { requester: undefined, receivesGuestMcp: false },
-  ] as const)('gives the protected requester\'s selected MCP to an attached Run only when $requester requested it', async ({ requester, receivesGuestMcp }) => {
+    { requester: 'guest', receivesGuestCapabilities: true },
+    { requester: 'contributor', receivesGuestCapabilities: false },
+    { requester: undefined, receivesGuestCapabilities: false },
+  ] as const)('gives the protected requester\'s selected MCP and Skills to an attached Run only when $requester requested it', async ({ requester, receivesGuestCapabilities }) => {
     // The owner's Machine hosts guest's protected Session. A third person's attached
     // Run crosses the real bridge, Run scope, runtime core and Session tool composer,
     // and must never receive guest's selected MCP servers, whose relay resolves guest's saved secrets.
@@ -1416,8 +1419,13 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       },
       readDaemonPluginToolCatalog: async () => [],
     } });
-    // The Home is the persistence boundary: guest's plain Account has no Project rows, and this host
+    // The Home is the persistence boundary: guest's plain Account has one Skill and no Project rows, and this host
     // runs on guest's own Session credential, as the protected Session launch binds it.
+    const guestSkill = { id: 'selected', ownerAccountId: 'guest', access: 'owner', encryptionMode: 'plain',
+      header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Guest skill', bundleSchemaId: 'skills.skill_md_v1' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [{ path: 'SKILL.md',
+        contentBase64: Buffer.from('---\nname: guest-private-review\ndescription: Guest only\n---\nBody').toString('base64'), contentKind: 'utf8' }] }) }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const home = createServer((incoming, response) => {
       const path = new URL(incoming.url!, 'http://localhost').pathname;
       response.setHeader('Content-Type', 'application/json');
@@ -1426,6 +1434,16 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       else if (path === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
       else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({ mode: 'plain', version: 1,
         settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+      else if (path === '/v1/account/entity-rows/prompt-library') response.end(JSON.stringify({ status: 'listed',
+        rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain',
+          v: key === 'skill-rules' ? { key, value: { v: 1, rules: [{ id: 'all', skillId: 'selected', target: { t: 'allMachines' },
+            enabled: true, createdAt: 1, updatedAt: 1 }] } } : emptyPromptLibraryRecordV1(key) } })) }));
+      else if (path === '/v2/account/settings/history') response.end(JSON.stringify({ snapshots: [] }));
+      else if (path === '/v1/account/entity-rows/profiles/transfer'
+        || path === '/v1/account/entity-rows/registry-sources/transfer') response.end(JSON.stringify({ status: 'absent' }));
+      else if (path === '/v1/artifacts') response.end(JSON.stringify([guestSkill]));
+      else if (path === '/v1/artifacts/selected') response.end(JSON.stringify(guestSkill));
+      else if (path === '/v2/account/settings') response.end(JSON.stringify({ version: 1, content: { t: 'plain', v: { schemaVersion: 6 } } }));
       else { response.statusCode = 404; response.end('{}'); }
     });
     home.listen(0, '127.0.0.1');
@@ -1439,11 +1457,12 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       serverId: 'owner-home', serverHttpBaseUrl: serverUrl, requesterSession: { sessionId, attribution: {
         serverId: 'owner-home', accountId: 'guest', machineId: 'owner-machine', installationId: 'installation' } } });
     const environment = { ...process.env };
+    const sessionRpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
     const registration = hostedSessionScope.run({
       environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, sessionId,
       protectedRequesterLaunch: { projection: { accountId: 'guest', serverId: 'owner-home', sessionId, versionFloor: 0 } },
     }, () => registerSessionClientRuntimeHandlers({
-      rpcHandlerManager: session.rpcHandlerManager, token, serverId: 'owner-home', serverUrl,
+      rpcHandlerManager: sessionRpc, token, serverId: 'owner-home', serverUrl,
       session, sessionId, metadataPath: process.cwd(), metadata, getSessionMetadata: () => metadata,
       sessionRuntimeControls: { resolveAccountSettingsSnapshot: Object.assign(guestSettingsRead, { readAdmittedFacts }),
         readPermissionHandler: () => permissionHandler as never },
@@ -1457,6 +1476,11 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
     }));
     if (!realHost?.composeRunToolBinding) throw new Error('Missing production Run tool composer');
+    const composeRunToolBinding = realHost.composeRunToolBinding;
+    let skillIndex = '';
+    // An ordinary Skill read opens guest's Account settings for this Session first.
+    await sessionRpc.handleRequest({ method: `${sessionId}:skills.read`,
+      params: { name: 'guest-private-review', sessionId }, callerAuthority: 'present_user' });
     // The native Agent factory is the external boundary; it records what the Run opened with.
     const opened = Promise.withResolvers<{ mcpServers?: unknown }>();
     const executionSurfaces = createEmptyBackendExecutionSurfaces();
@@ -1491,7 +1515,11 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       sessionInteractionHost: { session, machineId: 'owner-machine', permissionHandler,
         readAppliedChildSelection: async () => ({ status: 'applied', backendTarget: { kind: 'agent', identity },
           modelId: null, connectedServices: null }),
-        composeRunToolBinding: realHost.composeRunToolBinding },
+        composeRunToolBinding: async (request: Parameters<typeof composeRunToolBinding>[0]) => {
+          const binding = await composeRunToolBinding(request);
+          skillIndex = binding.skillIndex ?? '';
+          return binding;
+        } },
     } as never);
     try {
       const started = await bridge.start({ sessionId, cwd: process.cwd(), intent: 'delegate',
@@ -1502,8 +1530,9 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       const request = await Promise.race([opened.promise,
         bridge.waitForTerminal(started.runId).then(() => { throw new Error(`Run ended before native open: ${JSON.stringify(bridge.get(started.runId)?.error)}`); })]);
       const servers = (request.mcpServers ?? {}) as Record<string, unknown>;
-      expect(Object.hasOwn(servers, 'guestDocs')).toBe(receivesGuestMcp);
-      expect(readAdmittedFacts.mock.calls.length > 0).toBe(receivesGuestMcp);
+      expect(Object.hasOwn(servers, 'guestDocs')).toBe(receivesGuestCapabilities);
+      expect(readAdmittedFacts.mock.calls.length > 0).toBe(receivesGuestCapabilities);
+      expect(skillIndex.includes('guest-private-review')).toBe(receivesGuestCapabilities);
     } finally {
       await bridge.dispose();
       await registration.disposeExecutionRuns();

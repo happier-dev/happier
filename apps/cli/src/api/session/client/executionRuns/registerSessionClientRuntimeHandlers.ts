@@ -602,7 +602,7 @@ export function registerSessionClientRuntimeHandlers(
                     return { supportedSessionReadActions: [], dispose: (): void => undefined };
                 }
                 // A contributor's Run gets this Session's tools without its
-                // requester's selected MCP servers or their saved secrets.
+                // requester's selected MCP servers, their saved secrets or Skills.
                 const contributorRun = isProtectedSessionContributor(request.requesterAccountId);
                 const managedMcpExplicitlyEmpty = contributorRun
                     || hasExplicitlyEmptyManagedMcpSelection(parentSessionForTools.getMetadataSnapshot());
@@ -737,7 +737,7 @@ export function registerSessionClientRuntimeHandlers(
                     : undefined;
                 };
                 const mcpToolPolicy = admittedManagedMcp ? resolved.mcpToolPolicy : resolveMcpToolPolicy();
-                runSkills = ownerCredentials ? await resolveRunnerSkills({
+                runSkills = ownerCredentials && !contributorRun ? await resolveRunnerSkills({
                     ownerKey: `${params.sessionId}/runs/${request.runId}`,
                     agentId: request.agentId, machineId: sessionMachineId, directory: request.cwd,
                     sessionMetadata: parentSessionForTools.getMetadataSnapshot() ?? null,
