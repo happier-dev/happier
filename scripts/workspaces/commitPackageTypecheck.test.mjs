@@ -1611,6 +1611,56 @@ test('dependencies are prepared once per dependency generation, outside the comp
   assert.equal(prepare(tree(manifest)), true, 'moving back restores the predecessor Prisma declarations');
 });
 
+function prepareWorkerFixture(repo, state) {
+  const worktree = join(state, 'worktree');
+  execFileSync('git', ['init', '--quiet', '--bare', repo]);
+  const tree = execFileSync('git', ['--git-dir', repo, 'mktree'], { input: '', encoding: 'utf8' }).trim();
+  const revision = execFileSync('git', ['--git-dir', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit-tree', tree, '-m', 'fixture'], { encoding: 'utf8' }).trim();
+  treeDependencyPreparer({ repo, state, worktreeRev: revision, bootstrap: () => fs.mkdirSync(join(worktree, 'node_modules')) })(tree);
+  return { tree, worktree };
+}
+
+for (const registration of ['unregistered', 'locked']) {
+  test(`dependency preparation preserves interrupted ${registration} worktree files and reuses the replacement`, async t => {
+    const { repo } = await workspace(t);
+    const state = join(repo, 'lane-replay');
+    // Git reports the physical worktree path even when the pool uses an alias (e.g. /var on macOS).
+    await mkdir(join(repo, 'pool'));
+    await symlink(join(repo, 'pool'), state, 'junction');
+    const worktree = join(state, 'worktree');
+    const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    const tree = git(repo, 'rev-parse', 'HEAD^{tree}');
+    const prepare = treeDependencyPreparer({ repo, state, bootstrap: () => fs.mkdirSync(join(worktree, 'node_modules')) });
+    if (registration === 'locked') {
+      assert.equal(prepare(tree), true);
+      await rm(join(worktree, '.git')); // The dependency stamp and installed modules survive.
+    } else {
+      await mkdir(worktree, { recursive: true });
+    }
+    await writeFile(join(worktree, 'leftover'), 'keep');
+    assert.equal(prepare(tree), true);
+    assert.equal(fs.realpathSync(git(worktree, 'rev-parse', '--show-toplevel')), fs.realpathSync(worktree));
+    assert.equal(git(worktree, 'rev-parse', 'HEAD^{tree}'), tree);
+    const preserved = (await readdir(state)).find(name => name !== 'worktree' && existsSync(join(state, name, 'leftover')));
+    assert.ok(preserved);
+    assert.equal(await readFile(join(state, preserved, 'leftover'), 'utf8'), 'keep');
+    assert.equal(prepare(tree), false);
+  });
+}
+
+test('dependency preparation leaves another owner’s locked checkout in place when its Git link is missing', async t => {
+  const { repo } = await workspace(t);
+  const state = join(repo, 'lane-replay');
+  const worktree = join(state, 'worktree');
+  execFileSync('git', ['worktree', 'add', '--detach', '--lock', '--reason', 'other owner', worktree, 'HEAD'], { cwd: repo });
+  await rm(join(worktree, '.git'));
+  await writeFile(join(worktree, 'leftover'), 'keep');
+  const prepare = treeDependencyPreparer({ repo, state, bootstrap: () => {} });
+  assert.throws(() => prepare('HEAD'), { status: 128 });
+  assert.equal(await readFile(join(worktree, 'leftover'), 'utf8'), 'keep');
+});
+
 test('dependency preparation recovers an evicted locked rolling worktree', async t => {
   const { repo } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-commit-typecheck-evicted-'));
@@ -3252,14 +3302,8 @@ test('entry-load worker executes in its admitted exact slot', { skip: process.pl
   const worker = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture');
   const state = join(worker, 'lane-entryloads');
   const slot = join(state, 'slot-2');
-  const worktree = join(slot, 'worktree');
-  const repo = join(worker, 'repo.git');
+  const { tree, worktree } = prepareWorkerFixture(join(worker, 'repo.git'), slot);
   await mkdir(join(worktree, 'scripts/workspaces'), { recursive: true });
-  await mkdir(join(worktree, 'node_modules'));
-  execFileSync('git', ['init', '--quiet', '--bare', repo]);
-  const tree = execFileSync('git', ['--git-dir', repo, 'mktree'], { input: '', encoding: 'utf8' }).trim();
-  await writeFile(join(slot, 'worktree-tree'), tree);
-  await writeFile(join(slot, 'dependencies-generation'), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
   await writeFile(join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'), 'console.log("entry-load slot reached");\n');
   await withWorkspaceBundleLock(async ({ heldLockValue }) => {
     const result = spawnSync(process.execPath, [
@@ -4275,9 +4319,9 @@ test('gate compiler waits for its occupied worktree before preparing the request
   t.after(() => rm(home, { recursive: true, force: true }));
   const state = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture/lane-gate');
   const lockPath = join(state, 'worktree.lock');
-  await mkdir(join(state, 'worktree', 'node_modules'), { recursive: true });
-  await writeFile(join(state, 'dependencies-generation'), 'fixture');
-  execFileSync('git', ['init', '--bare', '--quiet', join(state, '..', 'repo.git')]);
+  prepareWorkerFixture(join(state, '..', 'repo.git'), state);
+  // Model a worker before admission, without inheriting the test runner's charged payload.
+  const env = { PATH: process.env.PATH, HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1' };
   const events = watch(state, { signal: t.signal });
   let child;
   let closed;
@@ -4287,8 +4331,7 @@ test('gate compiler waits for its occupied worktree before preparing the request
       child = spawn(process.execPath, [
         fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url)), '--worker-rows',
         '--slug=fixture', '--lane=gate', '--tree=missing-tree', '--packages=packages/fixture',
-      ], { env: { ...process.env, HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1' },
-        stdio: ['ignore', 'ignore', 'pipe'], signal: t.signal });
+      ], { env, stdio: ['ignore', 'ignore', 'pipe'], signal: t.signal });
       child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
       closed = once(child, 'close');
       const waiting = (async () => {

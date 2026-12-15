@@ -225,20 +225,26 @@ export function commitPackageTypecheckStateDir(repo, env = process.env) {
   return join(homedir(), '.happier-stack', 'cache', 'commit-typecheck', slug);
 }
 
-function ensureWorktree(repo, worktree, rev = 'HEAD') {
+function ensureWorktree(repo, worktree, log, rev = 'HEAD') {
   if (existsSync(join(worktree, '.git'))) return;
   mkdirSync(resolve(worktree, '..'), { recursive: true });
   const git = gitAt(repo);
   const reason = 'commit package typecheck (scripts/workspaces/commitPackageTypecheck.mjs)';
   const force = [];
-  // Scratch eviction can remove the directory while leaving the protected
-  // registration. Recover only this missing worktree under its existing lease.
-  if (!lstatSync(worktree, { throwIfNoEntry: false })) {
-    const registration = git(['worktree', 'list', '--porcelain', '-z']).split('\0\0')
-      .map(row => row.split('\0')).find(row => row[0] === `worktree ${resolve(worktree)}`);
-    if (registration?.includes(`locked ${reason}`)) force.push('--force', '--force');
-    else if (registration?.some(field => field.startsWith('prunable '))) force.push('--force');
+  const path = join(realpathSync(dirname(worktree)), basename(worktree));
+  const registration = git(['worktree', 'list', '--porcelain', '-z']).split('\0\0')
+    .map(row => row.split('\0')).find(([field]) => field.startsWith('worktree ') && resolve(field.slice('worktree '.length)) === path);
+  const owned = registration?.includes(`locked ${reason}`);
+  const entry = lstatSync(worktree, { throwIfNoEntry: false });
+  // An interrupted checkout can leave files without a Git link. Preserve them
+  // under the pool lock, without displacing another owner's registration.
+  if (entry?.isDirectory() && (!registration || owned)) {
+    const preserved = `${worktree}.interrupted-${randomUUID()}`;
+    renameSync(worktree, preserved);
+    log(`[commit-package-typecheck] preserved interrupted checkout at ${preserved}`);
   }
+  if (owned && (!entry || entry.isDirectory())) force.push('--force', '--force');
+  else if (!entry && registration?.some(field => field.startsWith('prunable '))) force.push('--force');
   git(['worktree', 'add', '--detach', '--lock', '--reason', reason, ...force, worktree, rev]);
 }
 
@@ -459,7 +465,7 @@ const compileEnvOf = (env, privateWorktree) => {
 /** Moves the warm worktree to a tree (the caller holds the worktree lock). */
 function moveWorktree({ repo, state, log, worktreeRev }, treeId) {
   const worktree = join(state, 'worktree');
-  ensureWorktree(repo, worktree, worktreeRev);
+  ensureWorktree(repo, worktree, log, worktreeRev);
   const currentPath = join(state, 'worktree-tree');
   writeFileSync(currentPath, '');
   // The caller holds the worktree lock, and only its holder runs git in this worktree, so an index.lock
@@ -534,7 +540,7 @@ export function treeDependencyPreparer({ repo, state, env = process.env, log = (
   const matchesGeneration = treeId => {
     let expected;
     return candidate => {
-      if (!existsSync(join(candidate, 'worktree', 'node_modules'))) return false;
+      if (!existsSync(join(candidate, 'worktree', 'node_modules')) || !existsSync(join(candidate, 'worktree', '.git'))) return false;
       let installed;
       try { installed = readFileSync(join(candidate, 'dependencies-generation'), 'utf8').trim(); }
       catch (error) {
