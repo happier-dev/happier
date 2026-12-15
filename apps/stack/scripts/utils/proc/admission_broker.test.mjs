@@ -3358,6 +3358,68 @@ test('windows2-linux: a short backfill can use an overdue head’s pledge during
   assert.equal((await requestAdmissionSample(root)).waitingCount, 0, 'the head starts when the holder ends');
 });
 
+for (const learnedMs of [500, 1_500]) test(`queued backfill uses a sibling’s ${learnedMs} ms success and preserves caller estimates`, linux, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t);
+  const batch = { className: 'package-dist', component: '.', entry: 'node scripts/workspaces/ensureWorkspacePackagesBuilt.mjs', projects: ['.'] };
+  const outlivesHead = learnedMs > 1_000;
+  if (outlivesHead) {
+    const key = JSON.stringify([batch.className, batch.component, batch.entry, batch.projects]);
+    await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [key]: [500] }));
+  }
+  const holder = await (await acquire(root, 60, t, { durationClass: 'validation', p99DurationMs: learnedMs + 1_000 })).admit();
+  const sibling = await (await acquire(root, 40, t, batch)).admit();
+  const head = await acquire(root, 75, t, { arrivedAt: now - headReservationDelayMs });
+  const retained = await acquire(root, 10, t, batch);
+  const explicit = await acquire(root, 20, t, { ...batch, durationClass: 'package-dist', p99DurationMs: outlivesHead ? 500 : 1_500 });
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 3);
+
+  now += learnedMs;
+  await sibling.report({ kind: 'slot-completed', status: 0 });
+  await sibling.release();
+  const after = await requestAdmissionSample(root);
+  assert.equal(after.backfillCount, 1, 'only the 500 ms job can finish within the remaining second');
+  assert.equal(after.reservedMemoryKiB, 60 + (outlivesHead ? 20 : 10));
+  const short = await (outlivesHead ? explicit : retained).admit();
+  assert.equal(short.reserved.backfill.headStartInMs, 1_000);
+  await short.release();
+  await holder.release();
+  await (await head.admit()).release();
+  await (await (outlivesHead ? retained : explicit).admit()).release();
+});
+
+test('a returned workspace offer uses the sibling duration learned before resources-busy', linux, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t);
+  const batch = { className: 'package-dist', component: '.', entry: 'node scripts/workspaces/ensureWorkspacePackagesBuilt.mjs', projects: ['.'] };
+  const key = JSON.stringify([batch.className, batch.component, batch.entry, batch.projects]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [key]: [500] }));
+  const locks = [{ path: join(root, 'batch.lock'), kind: 'workspace' }];
+  const lock = await tryWorkspaceBuildResources({ locks });
+  assert.equal(lock.acquired, true);
+  t.after(() => lock.release());
+  const holder = await (await acquire(root, 60, t, { durationClass: 'validation', p99DurationMs: 2_500 })).admit();
+  const sibling = await (await acquire(root, 30, t, batch)).admit();
+  const pending = await acquire(root, 10, t, { ...batch, locks });
+  assert.equal((await pending.next()).kind, 'reserved');
+  assert.equal((await tryWorkspaceBuildResources({ locks })).acquired, false);
+  const head = await acquire(root, 75, t, { arrivedAt: now - headReservationDelayMs });
+  now += 1_500;
+  await sibling.report({ kind: 'slot-completed', status: 0 });
+  await sibling.release();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 2, 'the offer survives its sibling’s release');
+  await lock.release();
+  pending.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
+  const returned = await requestAdmissionSample(root);
+  assert.equal(returned.backfillCount, 0, 'the returned 1,500 ms job cannot fit the remaining second');
+  assert.equal(returned.waitingCount, 2);
+  await holder.release();
+  await (await head.admit()).release();
+  await (await pending.admit()).release();
+});
+
 test('without projected run times the aged head pledge stays exclusive', linux, async t => {
   const { root } = await fixture(t);
   await (await acquire(root, 40, t)).admit();

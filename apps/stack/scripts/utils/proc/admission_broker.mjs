@@ -438,15 +438,21 @@ export function createAdmissionBroker({ root,
     const durations = recordedIdentityDurations();
     learnedClassMaximums = undefined;
     durations.set(key, [...(durations.get(key) ?? []), durationMs].slice(-DURATION_WINDOW));
+    const duration = recordedIdentityDuration(key);
+    for (const item of waiting) {
+      // A provisional offer can return to this queue. Admitted slots keep their original estimate.
+      if (item.identityKey === key) item.identityDuration = duration;
+    }
     const target = join(root, IDENTITY_DURATIONS_FILENAME);
     writeFileSync(`${target}.tmp`, JSON.stringify(Object.fromEntries(durations)), { mode: 0o600 });
     renameSync(`${target}.tmp`, target);
   }
-  function recordedIdentityDuration(item) {
-    const key = identityKey(item);
+  function recordedIdentityDuration(key) {
     const p99DurationMs = key === null ? null : nearestRankP99(recordedIdentityDurations().get(key) ?? []);
-    return p99DurationMs > 0 ? { durationClass: IDENTITY_DURATION_CLASS, p99DurationMs } : {};
+    return p99DurationMs > 0 ? { durationClass: IDENTITY_DURATION_CLASS, p99DurationMs } : undefined;
   }
+  // A caller's run estimate takes precedence. Only the identity fallback changes while queued.
+  const projectedDuration = item => item.p99DurationMs === undefined && item.identityDuration ? item.identityDuration : item;
   function recordedMemoryWarmupMs(key) {
     return key === null ? undefined : nearestRank(recordedIdentityDurations().get(key) ?? [], 0.5);
   }
@@ -1350,7 +1356,7 @@ export function createAdmissionBroker({ root,
       .map(item => ({ floorKiB: minimumFloor(item),
         // A release can clear a host floor only if the running slots hold enough resident memory.
         hostRequest: hostMemoryFloorAchievable(item) ? item : undefined,
-        cores: minimumCpuCores(item), runMs: item.p99DurationMs > 0 ? item.p99DurationMs : undefined }));
+        cores: minimumCpuCores(item), runMs: projectedDuration(item).p99DurationMs }));
     const recorded = [...[...slots.values()].filter(slot => slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)).map(slot => slot.p99DurationMs),
       ...queued.filter(entry => entry.runMs !== undefined).map(entry => entry.runMs)];
     const work = slots.size + queued.length;
@@ -1468,9 +1474,10 @@ export function createAdmissionBroker({ root,
       if (firstProtected && (firstProtected.blocked || firstProtected.settled || firstProtected.socket.destroyed)) {
         return drain({ memoryObserved });
       }
+      const { durationClass, p99DurationMs } = projectedDuration(item);
       const followsProtected = firstProtected && serviceComparison(item, firstProtected) > 0;
       const backfillsHead = followsProtected && firstProtected === head && headStartAt !== undefined
-        && item.p99DurationMs > 0 && Date.now() + item.p99DurationMs <= headStartAt;
+        && p99DurationMs > 0 && Date.now() + p99DurationMs <= headStartAt;
       if (followsProtected && !backfillsHead && !(waitingOnlyForDisk(firstProtected)
         && (!item.cacheBaseDir || workerDiskAdditionalBytes(diskClassFor(item), item.requiredAdditionalBytes) === 0))) {
         if (item.noWait) refuse(item, backfillBlockedBy ?? 'HSTACK_CPU_BUSY');
@@ -1585,7 +1592,7 @@ export function createAdmissionBroker({ root,
       let backfill;
       if (backfillsHead) {
         const headStartInMs = headStartAt - Date.now();
-        if (item.p99DurationMs > headStartInMs) {
+        if (p99DurationMs > headStartInMs) {
           if (item.noWait) refuse(item, backfillBlockedBy);
           continue;
         }
@@ -1599,9 +1606,9 @@ export function createAdmissionBroker({ root,
       hasExemption ||= pressureExempt;
       const holdsDisk = disk.requiredAdditionalBytes > 0;
       const address = slotAddress(root, item.pid, floorKiB, slotId, cpuCores, pressureExempt, holdsDisk);
-      const key = identityKey(item);
+      const key = item.identityKey;
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
-        slotId, durationClass: item.durationClass, p99DurationMs: item.p99DurationMs, identityKey: key,
+        slotId, durationClass, p99DurationMs, identityKey: key,
         identityDuration: item.identityDuration,
         memoryWarmupMs: recordedMemoryWarmupMs(key), pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment };
@@ -1719,8 +1726,7 @@ export function createAdmissionBroker({ root,
             slot.resourceClass = metadata.resourceClass;
             slot.projects = metadata.projects;
             slot.memoryWarmupMs = recordedMemoryWarmupMs(key);
-            const duration = recordedIdentityDuration(metadata);
-            if (duration.p99DurationMs > 0) slot.identityDuration = duration;
+            slot.identityDuration = recordedIdentityDuration(key);
           }
           const peaks = recordedIdentityPeaks().get(key);
           const peak = peaks && nearestRank(peaks, 0.95);
@@ -1982,9 +1988,8 @@ export function createAdmissionBroker({ root,
           className: Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass) ? resourceClass : 'unknown',
           cpuCost: item.mappedCpuCost, cpuCores: item.workerCeiling }));
       }
-      const identityDuration = recordedIdentityDuration(item);
-      if (identityDuration.p99DurationMs > 0) item.identityDuration = identityDuration;
-      if (item.p99DurationMs === undefined) Object.assign(item, identityDuration);
+      item.identityKey = identityKey(item);
+      item.identityDuration = recordedIdentityDuration(item.identityKey);
       // A waiter re-registering after a succession resends the releases it was holding
       // (`held`), so the successor does not admit work ahead of it. Capped by its own
       // minimum floor and cores; it still applies only while the waiter is the head.
