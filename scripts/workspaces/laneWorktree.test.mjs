@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
+import { SERVER_SCHEMA_SYNC } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { mountInstalledNodeModules } from './buildInputConvergence.mjs';
 import { flipDependencyGeneration, newDependencyGenerationName, resolveDependencyGenerationContainer } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -184,7 +185,7 @@ test('a sparse exact-testing lane includes cross-app tools without expanding the
     'packages/tests/src/testkit/process/providerSourcePreparation.mjs',
     'scripts/board/postBoardEntry.mjs',
   ];
-  const otherSource = 'apps/server/sources/server.ts';
+  const otherSource = 'apps/server/sources/app/unrelated/server.ts';
   const files = [...tooling, otherSource, 'scripts/testing/runExactTree.mjs', 'apps/stack/bin/hstack-exec'];
   for (const file of files) {
     await mkdir(dirname(join(repo.repo, file)), { recursive: true });
@@ -199,6 +200,31 @@ test('a sparse exact-testing lane includes cross-app tools without expanding the
       assert.equal(await readFile(join(lane.path, file), 'utf8'), 'fixture\n', file);
     }
     await assert.rejects(readFile(join(lane.path, otherSource)), { code: 'ENOENT' });
+  }
+});
+
+test('sparse lanes exposing Server can check Prisma schemas without pulling migration history', async t => {
+  const repo = await fixture(t);
+  const generator = [SERVER_SCHEMA_SYNC.entry, ...SERVER_SCHEMA_SYNC.inputs, ...SERVER_SCHEMA_SYNC.outputs,
+    'apps/server/package.json'];
+  const migration = 'apps/server/prisma/migrations/fixture/migration.sql';
+  for (const file of generator) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), await readFile(new URL('../../' + file, import.meta.url)));
+  }
+  await mkdir(dirname(join(repo.repo, migration)), { recursive: true });
+  await writeFile(join(repo.repo, migration), 'fixture');
+  repo.git('add', '--', ...generator, migration);
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'server generator');
+  for (const [index, selection] of ['scripts/testing', 'apps/server/sources/feature', 'selected'].entries()) {
+    const args = ['create', `LANE-PRISMA-${index}`, `--sparse=${selection}`];
+    const lane = await runLaneWorktreeCommand({ ...repo, args, write() {} });
+    await assert.rejects(readFile(join(lane.path, migration)), { code: 'ENOENT' });
+    if (selection === 'selected') {
+      await assert.rejects(readFile(join(lane.path, 'apps/server/package.json')), { code: 'ENOENT' });
+      continue;
+    }
+    execFileSync(process.execPath, ['--import', 'tsx', join(lane.path, SERVER_SCHEMA_SYNC.entry), '--check'], { stdio: 'pipe' });
   }
 });
 

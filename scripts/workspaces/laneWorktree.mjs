@@ -595,6 +595,14 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       });
       const testingTools = includesExactTesting ? exactTestingDirectories : [];
       const directories = new Set([...sparse, ...sparseInstallDirectories, ...testingTools]);
+      // Exposing the Server manifest makes provider generation part of install
+      // readiness. Use the schema files as cone leaves before checkout so Git
+      // includes their siblings without expanding the migration directories.
+      if ([...directories].some(directory => normalize(directory).startsWith(join('apps', 'server') + sep))) {
+        const { SERVER_SCHEMA_SYNC } = await import('../../apps/stack/scripts/build/server_generated_clients.mjs');
+        directories.add(dirname(SERVER_SCHEMA_SYNC.entry));
+        for (const file of [...SERVER_SCHEMA_SYNC.inputs, ...SERVER_SCHEMA_SYNC.outputs]) directories.add(file);
+      }
       // Selecting any UI subdirectory exposes its package.json in cone mode.
       // Dependency refresh then loads the UI postinstall and its asset helpers.
       if ([...directories].some(directory => normalize(directory).startsWith(join('apps', 'ui') + sep))) {
