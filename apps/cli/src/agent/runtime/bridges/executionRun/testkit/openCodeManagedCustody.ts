@@ -22,6 +22,8 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
     cwd?: string;
 }>) {
     const lifetime = new AbortController();
+    // Named so the exported fixture type can refer to the global AbortSignal.
+    const signal: AbortSignal = lifetime.signal;
     const cwd = options?.cwd ?? await mkdtemp(join(tmpdir(), 'open-code-managed-custody-'));
     const nativeSessionId = 'native-open-code';
     const submissions: unknown[] = [];
@@ -143,7 +145,7 @@ export async function createOpenCodeManagedCustodyFixture(requester: RequesterWo
             return handle;
         } },
     };
-    return { cwd, nativeSessionId, services, signal: lifetime.signal, submissions, requestsAfterExit,
+    return { cwd, nativeSessionId, services, signal, submissions, requestsAfterExit,
         inventoryRequested: inventoryRequested.promise,
         releaseInventory: () => inventoryResponse.resolve(),
         promptReceived: promptReceived.promise,
