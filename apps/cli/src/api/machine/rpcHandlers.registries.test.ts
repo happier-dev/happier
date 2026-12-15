@@ -7,7 +7,10 @@ import {sealSavedSecretResourceStoredContentV1} from '@happier-dev/protocol/acco
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { prepareSavedSecretResourceCreateForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import {runWithServerHttpBaseUrl} from '@/api/client/serverHttpBaseUrl';
-import {openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import {deriveAccountContentRootV2} from '@happier-dev/protocol/crypto/keyDerivation';
+import {PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import {openResourceDataKeyEnvelope} from '@/api/encryption/resourceDataKey';
+import {createAccountSealCurrentnessFixture} from '@/testkit/backends/sessionFixtures';
 import tweetnacl from 'tweetnacl';
 import {PromptLibraryCatalogKeyV1Schema} from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import {emptyPromptLibraryRecordV1} from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -51,25 +54,44 @@ describe('registry RPC production registration',()=>{
       readCatalog:async()=>({catalog:{status:'ready',rows:[{revision:1,record:{key:'registry-sources',value:{v:2,disabledSourceIds:[],sources:[source]}}}],tombstones:[],diagnostics:[]}}),
       writeRecord:async()=>{throw new Error('Read must not mutate');}}});
     const result=REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list',{sourceIds:[source.id],kind:'plugin'}));
-    expect(result.pages[0]?.status.state).toBe('ok');expect(boundary).toHaveLength(3);
-    expect(boundary.slice(0,2).every(item=>item.authorization===`Bearer ${credentials.token}`)).toBe(true);
+    expect(result.pages[0]?.status.state).toBe('ok');
+    expect(boundary).toEqual([
+      {url:base+'/v1/account/saved-secrets/resources/materials',authorization:`Bearer ${credentials.token}`},
+      {url:source.url,authorization:'Bearer origin-private-value'},
+    ]);
   });
   it('keeps public shared registry bytes usable while refusing foreign private tokens and refreshing custodian material',async()=>{
     const token=`e30.${Buffer.from(JSON.stringify({sub:'daemon-primary',session:'daemon-fixture',provenance:{v:1,kind:'terminal',authority:'account_automation'}})).toString('base64url')}.fixture`;
     const machineKey=new Uint8Array(32).fill(12);const publicKey=tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
-    const credentials={token,encryption:{type:'dataKey' as const,machineKey,publicKey}};
+    const credentials={token,encryption:{type:'dataKey' as const,machineKey,publicKey,contentRoot:deriveAccountContentRootV2(machineKey)}};
     // Persistence and Home/third-party transports are genuine system boundaries.
     const persistence=await import('@/persistence');vi.spyOn(persistence,'readStoredCredentials').mockResolvedValue(credentials);
+    // Home is the boundary: it selects the own-Account recipient and names itself; sealing stays real.
+    const homeId='srv_registry_daemon';const seal=await createAccountSealCurrentnessFixture(credentials,homeId);
+    vi.spyOn(axios,'post').mockImplementation(async(url,body)=>{
+      expect(String(url).endsWith(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH)).toBe(true);
+      expect(body).toEqual({owner:{kind:'account',accountId:'daemon-primary'}});
+      return {status:200,data:{contentEncryptionMode:'e2ee',recipients:[{
+        account:{kind:'account',accountId:'daemon-primary',firstName:null,lastName:null,username:null,avatarUrl:null},
+        readiness:{status:'unavailable',reason:'encryption_setup_required'},envelopeStatus:'missing',
+        recipientEd25519Pk:seal.recipientEd25519Pk,signedXWingRecipient:seal.signedXWingRecipient}]}};
+    });
+    vi.stubGlobal('fetch',async(url:unknown)=>{
+      expect(new URL(String(url)).pathname).toBe('/v1/features/authenticated');
+      return Response.json(FeaturesResponseSchema.parse({features:{teams:{enabled:true}},capabilities:{serverIdentity:{serverIdentityId:homeId}}}));
+    });
     const prepare=(value:string)=>prepareSavedSecretResourceCreateForOperation({credentials,accountId:'daemon-primary',accountMode:'e2ee',resourceId:'daemon-token',displayName:'Daemon token',kind:'token',value});
     const old=await prepare('stale-private-token');const fresh=await prepare('fresh-private-token');
     if(!old.keyEnvelopes?.length||!fresh.keyEnvelopes?.length)throw new Error('Encrypted secrets must produce recipient envelopes');
     const freshEnvelope=fresh.keyEnvelopes[0]!;
+    const oldKey=await openResourceDataKeyEnvelope({credentials,dataEncryptionKey:old.keyEnvelopes[0]!.encryptedDataKey,purpose:'saved-secret'});
+    if(!oldKey)throw new Error('The own-Account envelope must open with the daemon sign-in');
     const handlers=new Map<string,RpcHandler>();
     const rpcHandlerManager={registerHandler(method:string,handler:RpcHandler){handlers.set(method,handler);}} as unknown as RpcHandlerManager;
     const ref='happier:shared-secret:v1:daemon-token';
     setActiveAccountSettingsSnapshot({settings:accountSettingsParse({}),rawSettings:{},source:'network',settingsVersion:1,loadedAtMs:1,settingsSecretsReadKeys:[],scopeKey:resolveAccountSettingsScopeKey(credentials),
       savedSecretCatalogState:'ready',savedSecretResources:[{resourceId:'daemon-token',ownerAccountId:'daemon-primary',displayName:'Daemon token',kind:'token',encryptionMode:'e2ee',revision:1,
-        materialStatus:'ready',storedContent:old.storedContent,resourceDataKey:openEncryptedDataKeyEnvelopeV1({envelope:Buffer.from(old.keyEnvelopes[0]!.encryptedDataKey,'base64'),recipientSecretKeyOrSeed:machineKey})!}],
+        materialStatus:'ready',storedContent:old.storedContent,resourceDataKey:oldKey}],
       promptLibraryCatalog:{status:'ready',rows:[{revision:1,record:{key:'registry-sources',value:{v:2,disabledSourceIds:[],sources:[
         {id:'token-repo',title:'Tokened',format:'git',kinds:['skill'],url:'https://github.com/token/repo',enabled:true,addedAt:0,token:{secretRef:ref}},
         {id:'public-repo',title:'Public',format:'git',kinds:['skill'],url:'https://github.com/public/repo',enabled:true,addedAt:0},
@@ -98,7 +120,7 @@ describe('registry RPC production registration',()=>{
       const foreign:RpcHandlerContext={signal:new AbortController().signal,machineAdmission:{actorAccountId:'foreign-requester',custodianAccountId:'daemon-primary',
         machineId:'fixture-machine',installationId:'fixture-installation',role:'use',encryptionMode:'e2ee'}};
       expect(RegistryFetchResponseV1Schema.parse(await handler({op:'list',kind:'skill',sourceId:'token-repo'},foreign)))
-        .toMatchObject({op:'list',page:{status:{state:'auth_failed'}}});
+        .toMatchObject({op:'error',status:{state:'auth_failed'}});
       expect(RegistryFetchResponseV1Schema.parse(await handler({op:'files',kind:'skill',sourceId:'token-repo',itemId:'',version:'1'.repeat(40)},foreign)))
         .toMatchObject({op:'error',status:{state:'auth_failed'}});
       const download=handlers.get(RPC_METHODS.DAEMON_REGISTRIES_DOWNLOAD_INIT);if(!download)throw new Error('production registry download registration missing');
@@ -121,7 +143,7 @@ describe('registry RPC production registration',()=>{
       expect(observations.length).toBeGreaterThan(0);
       expect(observations.every(item=>item.authorization==='Bearer fresh-private-token')).toBe(true);
       const disclosed=observations.length;revoked=true;
-      expect(RegistryFetchResponseV1Schema.parse(await handler({op:'list',kind:'skill',sourceId:'token-repo'}))).toMatchObject({op:'list',page:{status:{state:'auth_failed'}}});
+      expect(RegistryFetchResponseV1Schema.parse(await handler({op:'list',kind:'skill',sourceId:'token-repo'}))).toMatchObject({op:'error',status:{state:'auth_failed'}});
       expect(observations).toHaveLength(disclosed);
     }finally{await root.dispose();}
   });

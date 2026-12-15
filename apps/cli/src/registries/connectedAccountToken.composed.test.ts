@@ -117,7 +117,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
       expect(admission).toMatchObject({ kind: 'admitted', role: scenario === 'use' ? 'use' : 'manage' });
       if (admission.kind !== 'admitted') throw new Error('Expected real Machine admission');
       const tokenAccountId = scenario === 'foreign-token' ? owner.id : requester.id;
-      const credentials = { token: await auth.createToken(tokenAccountId, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+      const credentials = { token: await auth.createToken(tokenAccountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
       const home = 'https://registry-native-home.example.test';
       const purposeCatalog = { status: 'ready' as const, revision: 1, record: { key: 'purposes' as const, value: { v: 1 as const,
         bindings: scenario === 'invalid-selection' ? [{
@@ -134,7 +134,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
         isCurrent: async () => true });
       const snapshot = operationContext.readSnapshot();
       if (!snapshot) throw new Error('Expected captured requester snapshot');
-      const custodianCredentials = { token: await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+      const custodianCredentials = { token: await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
       const custodianCatalog = { status: 'ready' as const, revision: 1, record: { key: 'purposes' as const, value: { v: 1 as const, bindings: [{
         purpose: { consumer: { pluginId: PLUGIN_MANIFEST.id, localId: 'github' }, purpose: 'authentication' },
         target: { kind: 'account' as const, account: { service: { pluginId: PLUGIN_MANIFEST.id, localId: 'github-account' }, accountId: 'custodian-private' } },
