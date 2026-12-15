@@ -62,7 +62,13 @@ for (const scenario of [
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-relayout-signing-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const uiDir = path.join(root, 'ui');
-    const bundle = path.join(uiDir, 'src-tauri', 'target', 'release', 'bundle', 'dmg');
+    const target = scenario.verified ? 'x86_64-apple-darwin' : '';
+    const globalBundle = path.join(uiDir, 'src-tauri', 'target', 'release', 'bundle', 'dmg');
+    const bundle = target ? path.join(uiDir, 'src-tauri', 'target', target, 'release', 'bundle', 'dmg') : globalBundle;
+    if (target) {
+      fs.mkdirSync(globalBundle, { recursive: true });
+      fs.writeFileSync(path.join(globalBundle, 'Happier.dmg'), 'other target');
+    }
     const mount = path.join(root, 'mount');
     const bin = path.join(root, 'bin');
     fs.mkdirSync(bundle, { recursive: true });
@@ -101,15 +107,21 @@ for (const method of ['existsSync', 'readdirSync', 'rmSync']) {
   fs[method] = (name, ...args) => original(typeof name === 'string' && name.startsWith('/Volumes/Happier') ? ${JSON.stringify(mount)} + name.slice('/Volumes/Happier'.length) : name, ...args);
 }
 `);
-    const result = spawnSync(process.execPath, ['--import', bootstrap, fileURLToPath(new URL('./relayout-macos-dmg.mjs', import.meta.url)), '--ui-dir', uiDir], {
+    const result = spawnSync(process.execPath, ['--import', bootstrap, fileURLToPath(new URL('./relayout-macos-dmg.mjs', import.meta.url)), '--ui-dir', uiDir,
+      ...(target ? ['--tauri-target', target] : []),
+    ], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, APPLE_SIGNING_IDENTITY: 'Developer ID Application: Fixture' },
     });
+    assert.equal(result.status === 0, scenario.verified, result.stderr);
+    if (target) {
+      assert.equal(fs.readFileSync(path.join(globalBundle, 'Happier.dmg'), 'utf8'), 'other target');
+      assert.equal(fs.readFileSync(path.join(bundle, 'Happier.dmg'), 'utf8'), 'converted');
+    }
     const calls = fs.readFileSync(callsPath, 'utf8').trim().split('\n').map(JSON.parse);
     const signs = calls.filter((call) => call.tool === 'codesign' && call.args.includes('--sign'));
     assert.equal(signs.length, scenario.signs, result.stderr);
     assert.equal(calls.some((call) => call.tool === 'codesign' && call.args.includes('--verify')), scenario.verified, result.stderr);
-    assert.equal(result.status === 0, scenario.verified, result.stderr);
     assert.equal((result.stderr.match(/retrying codesign/g) ?? []).length, scenario.signs - 1, result.stderr);
     if (!scenario.verified) assert.ok(result.stderr.includes(scenario.error), result.stderr);
   });

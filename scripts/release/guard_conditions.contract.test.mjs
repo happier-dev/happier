@@ -89,12 +89,10 @@ function descendants(root, seen = new Set()) {
   }
   return seen;
 }
-test('scheduled caller chains and direct desktop dispatch retain child admission and publishing', () => {
+test('remaining scheduled caller chains retain child admission and publishing', () => {
   const roots = ['release.yml', 'nightly-alpha.yml', 'release-build-dry-run.yml'].filter(file => workflows[file]);
   assert.ok(roots.includes('release.yml'));
   assert.ok(workflows['release.yml'].on.schedule);
-  assert.ok(descendants('release.yml').has('publish-github-release.yml'), 'scheduled desktop chain reaches GitHub publisher');
-  roots.push('build-tauri.yml');
   let evaluated = 0;
   for (const root of roots) {
     const event = workflows[root].on.schedule ? 'schedule' : 'workflow_dispatch';

@@ -28,9 +28,7 @@ test('promote-ui keeps workflow_dispatch inputs under GitHub limit with compact 
     'allow_cross_promote',
     'bump',
     'deploy_web',
-    'expo_action',
     'release_notes_id',
-    'desktop_mode',
   ]) {
     assert.ok(inputs[key], `expected compact manual input ${key}`);
   }
@@ -40,7 +38,9 @@ test('promote-ui keeps workflow_dispatch inputs under GitHub limit with compact 
     assert.equal(callInputs[legacyKey], undefined, `workflow_call input ${legacyKey} should be removed from promote-ui`);
   }
 
-  assert.ok(callInputs.desktop_mode, 'workflow_call should also define desktop_mode so reusable invocations validate');
+  assert.equal(inputs.expo_action, undefined);
+  assert.equal(inputs.desktop_mode, undefined);
+  assert.equal(callInputs.desktop_mode, undefined);
 });
 
 test('release passes only declared inputs to reusable promote-ui', async () => {
@@ -80,7 +80,7 @@ test('promote-ui verifies exact Mermaid bytes once per candidate preparation ind
   );
 
   assert.ok(verifyIndex >= 0, 'candidate promotion must run the exact Mermaid bundle verifier');
-  assert.equal(steps[verifyIndex]?.if, '${{ !inputs.use_prepared }}', 'Mermaid freshness is verified during preparation, independent of optional run_tests');
+  assert.equal(steps[verifyIndex]?.if, undefined, 'Mermaid freshness is independent of optional run_tests');
   assert.ok(parsed?.jobs?.apply_bump, 'candidate mutation must complete before secret-free validation');
 });
 
@@ -95,7 +95,7 @@ test('promote-ui carries the resolver authorized SHA into every exact-candidate 
   assert.equal(candidateCheckout?.with?.ref, '${{ needs.resolve_source.outputs.candidate_sha }}');
 });
 
-test('mobile reusable concurrency separates channel and deliverable lanes without canceling in-flight work', async () => {
+test('mobile recovery concurrency separates channel and deliverable lanes without canceling in-flight work', async () => {
   const parsed = parse(await loadWorkflow('build-ui-mobile-local.yml'));
   const group = String(parsed?.concurrency?.group ?? '');
   assert.equal(parsed?.concurrency?.['cancel-in-progress'], false);
@@ -104,6 +104,5 @@ test('mobile reusable concurrency separates channel and deliverable lanes withou
   assert.match(group, /inputs\.platform/);
   assert.match(group, /inputs\.profile/);
   assert.match(group, /inputs\.action/);
-  assert.match(group, /inputs\.publish_apk_release/);
   assert.doesNotMatch(group, /^build-ui-mobile-local-\$\{\{ github\.ref \}\}$/);
 });

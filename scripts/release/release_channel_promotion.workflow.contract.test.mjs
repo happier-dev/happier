@@ -1,9 +1,7 @@
+import { devIosNodeIds, planGraph } from '../pipeline/release/release-graph.mjs';
 import { evaluate as evaluateCondition } from './releaseConditionsTestkit.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse } from 'yaml';
 
@@ -65,63 +63,21 @@ test('GitHub Latest is promoted only after the production channel and final stat
   for (const id of ['promote_main', 'promote_github_latest']) assert.ok(jobs.release_status.needs.includes(id));
 });
 
-test('terminal release gates wait for OTA and APK publication without waiting for best-effort iOS', () => {
-  // Reusable callers settle only after every nested job, even best-effort jobs.
-  assert.equal(jobs.publish_ui_mobile.with.submit_ios_testflight, false);
-  assert.equal(jobs.publish_ui_mobile.with.publish_ota, true);
-  assert.equal(jobs.publish_ui_mobile.with.publish_android_apk, true);
+test('terminal release gates consume graph publication outcomes while TestFlight stays asynchronous', () => {
   for (const id of ['release_verify', 'release_status', 'promote_main', 'promote_github_latest', 'advance_release_issues']) {
-    const dependencies = ancestors(id);
-    assert.ok(dependencies.has('publish_ui_mobile'), `${id} must retain OTA/APK gating`);
-    assert.ok(!dependencies.has('ios_testflight'), `${id} must not wait for best-effort iOS`);
-    for (const parent of dependencies) {
-      assert.notEqual(jobs[parent].with?.ios_best_effort, true, `${id} reaches a nested best-effort iOS build via ${parent}`);
-    }
+    assert.ok(ancestors(id).has('release_graph'), `${id} must retain graph publication evidence`);
   }
-  // Store publication remains required on channels that select it.
-  assert.ok(ancestors('release_verify').has('publish_ui_native'));
-  assert.notEqual(jobs.publish_ui_native.with.ios_best_effort, true);
+  const graph = planGraph({ environment: 'production', uiExpoAction: 'full', deployTargets: ['cli', 'ui'] });
+  const { deps } = graph.find(({ id }) => id === 'terminal:main');
+  assert.ok(deps.includes('mobile:publish-ota') && deps.includes('mobile:publish-apk'));
+  assert.ok(deps.includes('mobile:submit-ios') && deps.includes('mobile:submit-android'));
+  assert.ok(!deps.includes('mobile:testflight'));
 });
 
-test('dev iOS runs separately from the release and receives the exact verified candidate', () => {
-  const ios = jobs.ios_testflight;
-  assert.equal(ios.uses, undefined, 'a nested build would hold the channel until iOS finishes');
-  assert.equal(ios.if, jobs.publish_ui_mobile.if, 'same verified candidate and resume admission');
-  assert.deepEqual(ios.needs, jobs.publish_ui_mobile.needs);
-  assert.deepEqual(ios.permissions, {});
-  const step = ios.steps.find(item => item.run?.includes('gh workflow run'));
-  assert.equal(step.env.SOURCE_SHA, jobs.publish_ui_mobile.with.source_ref);
-
-  // Run the real command against a recording gh and check it against the target workflow's own contract.
-  const scratch = mkdtempSync(join(tmpdir(), 'release-ios-dispatch-'));
-  try {
-    const log = join(scratch, 'args');
-    writeFileSync(join(scratch, 'gh'), '#!/usr/bin/env bash\nprintf \'%s\\0\' "$@" > "$GH_LOG"\n', { mode: 0o755 });
-    const message = 'Notes with `$(touch pwned)` and "quotes"\nsecond line';
-    const result = spawnSync('bash', ['-c', step.run], { cwd: scratch, encoding: 'utf8', env: { ...process.env,
-      PATH: `${scratch}:${process.env.PATH}`, GH_LOG: log, GITHUB_REPOSITORY: 'happier-dev/happier', GITHUB_REF_NAME: 'dev',
-      SOURCE_SHA: 'a'.repeat(40), RELEASE_MESSAGE: message, GITHUB_STEP_SUMMARY: join(scratch, 'summary') } });
-    assert.equal(result.status, 0, result.stderr);
-    const args = readFileSync(log, 'utf8').split('\0').slice(0, -1);
-    assert.deepEqual(args.slice(0, 7), ['workflow', 'run', 'build-ui-mobile-local.yml', '--repo', 'happier-dev/happier', '--ref', 'dev']);
-    const fields = Object.fromEntries(args.slice(7).filter(arg => arg !== '-f').map(arg => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]));
-    assert.equal(fields.source_ref, 'a'.repeat(40));
-    assert.equal(fields.platform, 'ios');
-    assert.equal(fields.environment, 'dev');
-    assert.equal(fields.action, 'build_and_submit');
-    assert.equal(fields.release_message, message);
-    const owner = parse(readFileSync(new URL('../../.github/workflows/build-ui-mobile-local.yml', import.meta.url), 'utf8'));
-    const declared = owner.on.workflow_dispatch.inputs;
-    for (const [name, value] of Object.entries(fields)) {
-      assert.ok(declared[name], `${name} is not a dispatch input`);
-      if (declared[name].options) assert.ok(declared[name].options.includes(value), `${name}=${value} is not an accepted choice`);
-    }
-    const build = owner.jobs.build_ios;
-    const control = build.steps.find(item => item.with?.path === '.testflight-control');
-    assert.equal(control.with.repository, '${{ job.workflow_repository }}');
-    assert.equal(control.with.ref, '${{ job.workflow_sha }}');
-    const submit = build.steps.find(item => item.run?.includes('--testflight-distribution-mode deferred'));
-    assert.match(submit.run, /node \.testflight-control\/scripts\/pipeline\/run\.mjs/);
-    assert.ok(build.steps.some(item => item.run?.includes('dispatch-testflight-reconciliation.mjs')));
-  } finally { rmSync(scratch, { recursive: true, force: true }); }
+test('dev TestFlight is dispatched after its original build and submit', () => {
+  const graph = planGraph({ environment: 'dev', deployTargets: ['ui'] }, { resumeNodeIds: devIosNodeIds(true) });
+  const testflight = graph.find(({ id }) => id === 'mobile:testflight');
+  assert.equal(testflight.detach, true);
+  assert.equal(testflight.nonBlocking, true);
+  assert.deepEqual(testflight.deps, ['mobile:build-ios', 'mobile:submit-ios']);
 });

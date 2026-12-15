@@ -159,6 +159,7 @@ async function main() {
     options: {
       environment: { type: 'string' },
       'ui-version': { type: 'string' },
+      version: { type: 'string', default: '' },
       repo: { type: 'string' },
       'artifacts-dir': { type: 'string', default: 'dist/tauri/updates' },
       'publish-dir': { type: 'string', default: 'dist/tauri/publish' },
@@ -189,9 +190,10 @@ async function main() {
   const dryRun = values['dry-run'] === true;
   const opts = { dryRun };
 
-  const version = environment === 'production' ? uiVersion : computeRollingVersion(uiVersion, /** @type {'preview' | 'publicdev'} */ (environment));
+  const exactVersion = String(values.version ?? '').trim();
+  const version = exactVersion || (environment === 'production' ? uiVersion : computeRollingVersion(uiVersion, /** @type {'preview' | 'publicdev'} */ (environment)));
   const releaseTag =
-    environment === 'preview' ? 'ui-desktop-preview' : environment === 'publicdev' ? 'ui-desktop-dev' : `ui-desktop-v${uiVersion}`;
+    exactVersion ? `ui-desktop-v${version}` : environment === 'preview' ? 'ui-desktop-preview' : environment === 'publicdev' ? 'ui-desktop-dev' : `ui-desktop-v${uiVersion}`;
   const notes =
     environment === 'preview'
       ? 'Rolling preview build.'
@@ -237,10 +239,10 @@ async function main() {
   const publicdevDir = path.join(publishDir, 'ui-desktop-dev');
   const versionedDir = path.join(publishDir, 'ui-desktop-v');
 
-  if (environment === 'preview') {
+  if (!exactVersion && environment === 'preview') {
     copyFile(repoRoot, latestJsonRel, path.join(previewDir, 'latest.json'), opts);
     copyDir(repoRoot, artifactsDir, previewDir, opts);
-  } else if (environment === 'publicdev') {
+  } else if (!exactVersion && environment === 'publicdev') {
     copyFile(repoRoot, latestJsonRel, path.join(publicdevDir, 'latest.json'), opts);
     copyDir(repoRoot, artifactsDir, publicdevDir, opts);
   } else {
@@ -257,9 +259,9 @@ async function main() {
     await createSignedReleaseAssetEnvelope({
       assetsDir: versionedDir,
       product: 'happier-ui-desktop',
-      version: uiVersion,
+      version,
       assetNames,
-      trustedComment: `happier-ui-desktop ${uiVersion} production`,
+      trustedComment: `happier-ui-desktop ${version} ${environment}`,
     });
   }
 }

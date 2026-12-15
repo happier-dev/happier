@@ -196,7 +196,7 @@ export function projectReleaseStatus(mode, env) {
       accepted('deploy_ui', 'DEPLOY_UI_RESULT', 'DEPLOY_UI_RESUME_COMPLETE', { job: 'deploy_ui' }, deployUiResumeIdentity), accepted('deploy_server', 'DEPLOY_SERVER_RESULT', 'DEPLOY_SERVER_RESUME_COMPLETE', { job: 'deploy_server' }), accepted('deploy_website', 'DEPLOY_WEBSITE_RESULT', 'DEPLOY_WEBSITE_RESUME_COMPLETE', { job: 'deploy_website' }), accepted('deploy_docs', 'DEPLOY_DOCS_RESULT', 'DEPLOY_DOCS_RESUME_COMPLETE', { job: 'deploy_docs' }), accepted('docker', 'DOCKER_RESULT', 'DOCKER_RESUME_COMPLETE', { job: 'publish_docker' }), npm,
       ...(devDelivery ? [
         accepted('ui_mobile', 'MOBILE_RESULT', 'UI_MOBILE_RESUME_COMPLETE', { job: 'ui_mobile' }),
-        accepted('ui_desktop', 'DESKTOP_RESULT', 'UI_DESKTOP_RESUME_COMPLETE', { job: 'ui_desktop', action: 'Rerun the separate BUILD — Desktop workflow if it failed; or resume the exact-source release.' }, { candidateOriginRunId: desktopOriginRunId }),
+        accepted('ui_desktop', 'DESKTOP_RESULT', 'UI_DESKTOP_RESUME_COMPLETE', { job: 'ui_desktop', action: 'Resume the exact-source release to retry desktop delivery.' }, { candidateOriginRunId: desktopOriginRunId }),
       ] : []),
       observed('post_promotion_identity', 'RELEASE_VERIFY_RESULT', exact('RELEASE_VERIFY_RESULT'), { job: 'release_verify' }),
     ],

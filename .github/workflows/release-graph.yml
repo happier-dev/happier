@@ -6,6 +6,9 @@ on:
       request:
         type: string
         required: true
+      release_notes_id:
+        type: string
+        default: ""
       ci_run_id:
         type: string
         required: true
@@ -49,6 +52,14 @@ on:
         type: string
         required: true
     outputs:
+      apk_result:
+        value: ${{ jobs.coordinator.outputs.apk_result }}
+      desktop_result:
+        value: ${{ jobs.coordinator.outputs.desktop_result }}
+      mobile_result:
+        value: ${{ jobs.coordinator.outputs.mobile_result }}
+      ui_result:
+        value: ${{ jobs.coordinator.outputs.ui_result }}
       candidates_verified:
         value: ${{ jobs.coordinator.outputs.candidates_verified }}
       cli_complete:
@@ -84,6 +95,10 @@ jobs:
       contents: read
       actions: read
     outputs:
+      apk_result: ${{ steps.status.outputs.apk_result }}
+      desktop_result: ${{ steps.status.outputs.desktop_result }}
+      mobile_result: ${{ steps.status.outputs.mobile_result }}
+      ui_result: ${{ steps.status.outputs.ui_result }}
       version: ${{ steps.status.outputs.version }}
       candidates_verified: ${{ steps.status.outputs.candidates_verified }}
       cli_complete: ${{ steps.status.outputs.cli_complete }}
@@ -115,6 +130,7 @@ jobs:
           RELEASE_BOT_APP_ID: ${{ secrets.RELEASE_BOT_APP_ID }}
           RELEASE_BOT_PRIVATE_KEY: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
           PLAN: ${{ inputs.request }}
+          RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
           ENVIRONMENT: ${{ inputs.environment }}
           SOURCE_BINARY_SMOKE_VALIDATED: ${{ inputs.source_binary_smoke_validated }}
           INCLUDE_VALIDATION_SUITES: ${{ inputs.include_validation_suites }}

@@ -172,6 +172,7 @@ function main() {
   const { values } = parseArgs({
     options: {
       'ui-dir': { type: 'string', default: 'apps/ui' },
+      'tauri-target': { type: 'string', default: '' },
       'dry-run': { type: 'boolean', default: false },
       // Finder's `item ".background"` only resolves invisible files while
       // Finder shows them. On a CI runner we flip the preference for the
@@ -193,7 +194,10 @@ function main() {
     fail('tauri.conf.json bundle.macOS.dmg must define windowSize, appPosition and applicationFolderPosition.');
   }
 
-  const dmgPath = opts.dryRun ? path.join(tauriDir, 'target', 'release', 'bundle', 'dmg', 'DRY_RUN.dmg') : pickBundledDmg(walkFiles(path.join(tauriDir, 'target')));
+  const targetDir = path.join(tauriDir, 'target', String(values['tauri-target']));
+  const dmgPath = opts.dryRun
+    ? path.join(targetDir, 'release', 'bundle', 'dmg', 'DRY_RUN.dmg')
+    : pickBundledDmg(walkFiles(targetDir));
   if (!dmgPath) {
     console.log('No bundled DMG found; nothing to re-lay-out.');
     return;

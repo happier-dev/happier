@@ -16,16 +16,6 @@ on:
         description: Canonical exact-source channel plan already computed by this release root
         required: true
         type: string
-      shared_desktop_prepared:
-        description: "Exact-source unsigned desktop candidates already prepared in this run"
-        required: false
-        default: false
-        type: boolean
-      shared_dev_mobile_prepared:
-        description: Exact-source unsigned dev OTA already prepared in this run
-        required: false
-        default: false
-        type: boolean
       shared_source_contracts_dev:
         required: false
         default: ""
@@ -46,9 +36,6 @@ on:
       force_deploy:
         required: true
         type: boolean
-      ui_expo_action:
-        required: true
-        type: string
       waive_ci:
         required: true
         type: boolean
@@ -248,104 +235,9 @@ jobs:
             || format('promote main from {0}', fromJSON(needs.plan.outputs.value || '{}').source_ref)
         }}
 
-  prepare_ui:
-    name: Prepare exact UI OTA and unsigned desktop candidates
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'ota' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
-    needs:
-      - plan
-    permissions:
-      packages: write
-      contents: write
-      actions: write
-    uses: ./.github/workflows/promote-ui.yml
-    secrets: inherit
-    with:
-      environment: ${{ inputs.environment }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      allow_cross_promote: true
-      preparation_only: true
-      bump: none
-      run_tests: false
-      source_ci_result: ${{ inputs.shared_ci_result }}
-      deploy_web: false
-      expo_action: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action }}
-      desktop_mode: ${{ inputs.shared_desktop_prepared && 'none' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode }}
-      release_notes_id: ${{ inputs.release_notes_id }}
-      resume_desktop_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_finalized_artifacts }}
-      resume_desktop_run_number: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_run_number }}
-      resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
-      ui_ota_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_ota_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
-
-  publish_ui_native:
-    name: Publish native store builds
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && !(fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true') && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
-    needs:
-      - plan
-    permissions:
-      actions: write
-      contents: write
-    uses: ./.github/workflows/build-ui-mobile-local.yml
-    secrets: inherit
-    with:
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      environment: ${{ inputs.environment }}
-      platform: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && 'android' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true' && 'ios' || 'all' }}
-      profile: auto
-      action: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' && 'build_only' || 'build_and_submit' }}
-      publish_apk_release: "false"
-      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_expo_message }}
-      release_notes_id: ${{ inputs.release_notes_id }}
-
-  publish_ui_apk:
-    name: Publish native APK
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
-    needs:
-      - plan
-    permissions:
-      actions: write
-      contents: write
-    uses: ./.github/workflows/build-ui-mobile-local.yml
-    secrets: inherit
-    with:
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      environment: ${{ inputs.environment }}
-      platform: android
-      profile: ${{ inputs.environment == 'production' && 'production-apk' || 'preview-apk' }}
-      action: build_only
-      publish_apk_release: "true"
-      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
-      release_notes_id: ${{ inputs.release_notes_id }}
-
-  finalize_ui:
-    name: Finalize and validate prepared desktop candidates
-    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && ((inputs.environment != 'dev' && needs.prepare_ui.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none')) && (needs.release_graph.outputs.version != '' || needs.release_graph.outputs.requested != 'true') }}
-    needs: [plan, prepare_ui, release_graph]
-    permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/build-tauri.yml
-    secrets: inherit
-    with:
-      environment: ${{ inputs.environment }}
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      use_prepared: true
-      publish_release: false
-      candidate_cli_version: ${{ needs.release_graph.outputs.version }}
-      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
-      release_notes_id: ${{ inputs.release_notes_id }}
-      resume_desktop_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_finalized_artifacts }}
-      resume_desktop_run_number: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_run_number }}
-      resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
-
   deploy_ui:
-    if: ${{ !cancelled() && (needs.finalize_ui.result == 'success' || (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode == 'none' && needs.finalize_ui.result == 'skipped')) && inputs.dry_run != true && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode == 'none' || needs.release_graph.outputs.candidates_verified == 'true') && (always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web != 'true' || fromJSON(needs.release_graph.outputs.products || '{}').ui_web.verified == true)) }}
-    needs:
-      - plan
-      - release_graph
-      - prepare_ui
-      - finalize_ui
+    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web == 'true' && fromJSON(needs.release_graph.outputs.products || '{}').ui_web.verified == true }}
+    needs: [plan, release_graph]
     permissions:
       packages: write
       contents: write
@@ -360,103 +252,8 @@ jobs:
       bump: none
       run_tests: false
       source_ci_result: ${{ inputs.shared_ci_result }}
-      publication_only: ${{ needs.finalize_ui.result == 'success' }}
-      use_prepared: ${{ needs.prepare_ui.result == 'success' }}
-      deploy_web: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web == 'true' }}
-      expo_action: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full' && 'ota' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'ota' && 'ota' || 'none' }}
-      desktop_mode: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode }}
-      candidate_cli_version: ${{ needs.release_graph.outputs.version || '' }}
+      deploy_web: true
       release_notes_id: ${{ inputs.release_notes_id }}
-      resume_desktop_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_finalized_artifacts }}
-      resume_desktop_run_number: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_run_number }}
-      resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
-      ui_ota_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_ota_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
-      ui_native_ios_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
-      ui_native_android_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
-      ui_apk_complete: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_ui_expo_action == inputs.ui_expo_action }}
-
-  publish_ui_mobile:
-    name: Publish dev OTA and APK
-    if: ${{ !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && needs.release_graph.outputs.candidates_verified == 'true' && inputs.shared_dev_mobile_prepared && fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete != 'true' }}
-    needs: [plan, release_graph]
-    permissions:
-      contents: write
-      actions: write
-    uses: ./.github/workflows/publish-ui-mobile-dev.yml
-    secrets: inherit
-    with:
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      use_prepared: true
-      publish_ota: true
-      publish_android_apk: true
-      submit_ios_testflight: false
-      eas_builder: eas_local
-      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
-
-  # iOS takes most of an hour and nothing in the release waits for it. Its own run keeps it
-  # from holding this channel's concurrency slot and blocking the next release.
-  ios_testflight:
-    name: Start iOS TestFlight build (separate run)
-    if: ${{ !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && needs.release_graph.outputs.candidates_verified == 'true' && inputs.shared_dev_mobile_prepared && fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete != 'true' }}
-    needs: [plan, release_graph]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment: release-shared
-    permissions: {}
-    steps:
-      - name: Create release App dispatch token
-        id: dispatch_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-actions: write
-      - name: Dispatch the exact-source iOS build
-        env:
-          GH_TOKEN: ${{ steps.dispatch_token.outputs.token }}
-          SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-          RELEASE_MESSAGE: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
-        run: |
-          set -euo pipefail
-          gh workflow run build-ui-mobile-local.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
-            -f source_ref="$SOURCE_SHA" -f environment=dev -f platform=ios -f profile=dev \
-            -f action=build_and_submit -f publish_apk_release=false -f fingerprint_mode=if-changed \
-            -f release_message="$RELEASE_MESSAGE"
-          echo "Started the iOS build for $SOURCE_SHA; follow it in the BUILD — UI Mobile workflow." >> "$GITHUB_STEP_SUMMARY"
-
-  publish_ui_desktop:
-    name: Start desktop build and publication (separate run)
-    if: ${{ !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && needs.release_graph.outputs.version != '' && fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete != 'true' }}
-    needs: [plan, release_graph]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment: release-shared
-    permissions: {}
-    steps:
-      - name: Create release App dispatch token
-        id: dispatch_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-actions: write
-      - name: Dispatch the exact-source desktop build
-        env:
-          GH_TOKEN: ${{ steps.dispatch_token.outputs.token }}
-          SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-          CLI_VERSION: ${{ needs.release_graph.outputs.version }}
-          RELEASE_MESSAGE: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
-        run: |
-          set -euo pipefail
-          gh workflow run build-tauri.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
-            -f source_ref="$SOURCE_SHA" -f environment=dev -f publish_release=true \
-            -f candidate_cli_version="$CLI_VERSION" -f release_message="$RELEASE_MESSAGE"
-          echo "Desktop not delivered yet: started a separate BUILD — Desktop run for $SOURCE_SHA. Rerun that build if runners are unavailable." >> "$GITHUB_STEP_SUMMARY"
 
   deploy_server:
     if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && (fromJSON(needs.release_graph.outputs.products || '{}').server.verified == true || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}
@@ -489,6 +286,7 @@ jobs:
     secrets: inherit
     with:
       request: ${{ needs.plan.outputs.value }}
+      release_notes_id: ${{ inputs.release_notes_id }}
       environment: ${{ inputs.environment }}
       ci_run_id: ${{ inputs.ci_run_id }}
       waive_ci: ${{ inputs.waive_ci }}
@@ -592,8 +390,6 @@ jobs:
     name: Verify promoted release references
     needs:
       - plan
-      - publish_ui_mobile
-      - publish_ui_desktop
       - deploy_server
       - deploy_ui
       - release_graph
@@ -601,15 +397,12 @@ jobs:
       - deploy_website
       - deploy_docs
       - await_release_npm
-      - prepare_ui
       - publish_homebrew_tap
-      - publish_ui_native
-      - publish_ui_apk
     if: >-
       ${{ always() && inputs.dry_run != true &&
           needs.plan.result == 'success' && needs.release_graph.result == 'success' &&
           (inputs.environment == 'dev' &&
-            (needs.publish_ui_mobile.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete == 'true') ||
+            (needs.release_graph.outputs.apk_result != 'failed' || fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete == 'true') ||
           inputs.environment != 'dev' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
             (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true' ||
              fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested != 'true' && needs.deploy_server.result == 'skipped')) }}
@@ -639,8 +432,8 @@ jobs:
           SERVER_PROMOTED: ${{ (fromJSON(needs.release_graph.outputs.products || '{}').server.rolling_result || 'skipped') == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true' }}
           UI_WEB_PROMOTED: ${{ (fromJSON(needs.release_graph.outputs.products || '{}').ui_web.rolling_result || 'skipped') == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true' }}
           # The rolling APK tag moves only when the native fingerprint changed; an OTA-only release keeps the last native build.
-          MOBILE_PROMOTED: ${{ inputs.environment == 'dev' && needs.publish_ui_mobile.result == 'success' && needs.publish_ui_mobile.outputs.android_apk_published == 'true' }}
-          DESKTOP_PROMOTED: ${{ inputs.environment == 'dev' && fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete == 'true' }}
+          MOBILE_PROMOTED: ${{ inputs.environment == 'dev' && needs.release_graph.outputs.apk_result == 'success' }}
+          DESKTOP_PROMOTED: ${{ inputs.environment == 'dev' && (needs.release_graph.outputs.desktop_result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete == 'true') }}
         run: |
           set -euo pipefail
           for tag in server-$CHANNEL_SUFFIX stack-$CHANNEL_SUFFIX cli-$CHANNEL_SUFFIX ui-web-$CHANNEL_SUFFIX ui-mobile-$CHANNEL_SUFFIX ui-desktop-$CHANNEL_SUFFIX; do
@@ -825,8 +618,6 @@ jobs:
     if: ${{ always() && inputs.dry_run != true }}
     needs:
       - plan
-      - publish_ui_mobile
-      - publish_ui_desktop
       - release_graph
       - deploy_ui
       - deploy_server
@@ -839,8 +630,6 @@ jobs:
       - promote_main
       - promote_github_latest
       - publish_homebrew_tap
-      - publish_ui_native
-      - publish_ui_apk
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -875,8 +664,8 @@ jobs:
           REQUEST_UI_WEB: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_requested == 'true' || fromJSON(needs.release_graph.outputs.products || '{}').ui_web.requested == true || (needs.release_graph.outputs.products == '' && fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed == 'true') }}
           REQUEST_UI_MOBILE: ${{ fromJSON(needs.plan.outputs.value || '{}').ui_mobile_requested == 'true' }}
           REQUEST_UI_DESKTOP: ${{ fromJSON(needs.plan.outputs.value || '{}').ui_desktop_requested == 'true' }}
-          MOBILE_RESULT: ${{ needs.publish_ui_mobile.result }}
-          DESKTOP_RESULT: ${{ needs.publish_ui_desktop.result == 'success' && 'pending' || needs.publish_ui_desktop.result }}
+          MOBILE_RESULT: ${{ needs.release_graph.outputs.mobile_result }}
+          DESKTOP_RESULT: ${{ needs.release_graph.outputs.desktop_result }}
           UI_MOBILE_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete }}
           UI_DESKTOP_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete }}
           DESKTOP_ORIGIN_RUN_ID: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_origin_run_id || github.run_id }}
@@ -922,7 +711,7 @@ jobs:
           STACK_RESULT: ${{ (fromJSON(needs.release_graph.outputs.products || '{}').stack.rolling_result || 'skipped') }}
           SERVER_RESULT: ${{ (fromJSON(needs.release_graph.outputs.products || '{}').server.rolling_result || 'skipped') }}
           UI_WEB_RESULT: ${{ (fromJSON(needs.release_graph.outputs.products || '{}').ui_web.rolling_result || 'skipped') }}
-          DEPLOY_UI_RESULT: ${{ (needs.publish_ui_native.result == 'failure' || needs.publish_ui_apk.result == 'failure' || needs.publish_ui_native.result == 'cancelled' || needs.publish_ui_apk.result == 'cancelled') && 'failure' || needs.deploy_ui.result }}
+          DEPLOY_UI_RESULT: ${{ (needs.release_graph.outputs.ui_result == 'failed' || needs.deploy_ui.result == 'failure' || needs.deploy_ui.result == 'cancelled') && 'failure' || ((needs.release_graph.outputs.ui_result == 'success' || needs.deploy_ui.result == 'success') && 'success' || needs.deploy_ui.result) }}
           DEPLOY_SERVER_RESULT: ${{ needs.deploy_server.result }}
           DEPLOY_WEBSITE_RESULT: ${{ needs.deploy_website.result }}
           DEPLOY_DOCS_RESULT: ${{ needs.deploy_docs.result }}

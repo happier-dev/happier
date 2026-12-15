@@ -14,16 +14,4 @@ test('store-only recovery uses trusted control and exact candidate notes, never 
   assert.match(recovery, /project-release-notes\.mjs/);
   assert.match(recovery, /store-publish\.mjs/);
   assert.doesNotMatch(recovery, /native-build|submit\.mjs|ui-mobile-release|eas submit/);
-  for (const name of ['build_android', 'build_ios']) {
-    assert.match(job(name), /inputs.action != 'retry_store_publication'/, `${name} must not run during store-only recovery`);
-  }
-});
-
-test('production Android receives the environment Play credential and a source-bound notes projection', () => {
-  assert.match(job('build_android'), /GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: \$\{\{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON \}\}/);
-  assert.match(job('build_android'), /--release-notes-json/);
-  assert.match(job('build_android'), /--source-sha/);
-  assert.match(job('build_ios'), /--release-id/);
-  assert.match(job('build_android'), /ref: \$\{\{ job.workflow_sha \}\}[\s\S]*?path: \.mobile-control/);
-  assert.match(job('build_android'), /node \.mobile-control\/scripts\/pipeline\/run\.mjs/);
 });

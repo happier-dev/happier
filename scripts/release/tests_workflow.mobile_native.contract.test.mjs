@@ -15,7 +15,7 @@ function assertReclaimBeforeCompilation(steps) {
   assert.equal(reclaim, xcode + 1, 'reclaim immediately after selecting the Xcode to preserve');
   assert.equal(steps[reclaim].if, steps[xcode].if, 'reclaim has the same platform guard as Xcode');
   assert.equal(steps[reclaim]['continue-on-error'], undefined);
-  const compile = steps.findIndex(step => /ensureWorkspacePackagesBuilt|expo prebuild|xcodebuild|ui-mobile-release/.test(step.run ?? '')
+  const compile = steps.findIndex(step => /ensureWorkspacePackagesBuilt|expo prebuild|xcodebuild|ui-mobile-release|release-node --request/.test(step.run ?? '')
     && !/--preflight-only/.test(step.run ?? ''));
   assert.ok(compile > reclaim, 'reclaim before the native build entry point or workspace compilation');
 }
@@ -126,31 +126,25 @@ test('selected pre-release native validation compiles Android and iOS without pu
   assert.match(steps[ios].run, /build CODE_SIGNING_ALLOWED=NO/);
 });
 
-for (const [file, jobId] of [
-  ['build-ui-mobile-local.yml', 'build_ios'],
-  ['publish-ui-mobile-dev.yml', 'ios_local'],
-]) {
-  test(`${file} compiles iOS with the same stable SDK as native validation`, () => {
-    const release = parse(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8'));
-    const caller = release.jobs[jobId];
-    const owner = caller.uses
-      ? parse(readFileSync(new URL(`../../${caller.uses}`, import.meta.url), 'utf8'))
-      : release;
-    const job = caller.uses ? owner.jobs.build_ios : caller;
-    assert.equal(job['runs-on'], 'xcode-27');
-    const xcode = job.steps.find(step => step.uses === './.github/actions/setup-xcode');
-    assert.equal(xcode?.with.xcode_version, '27.1');
-    assertReclaimBeforeCompilation(job.steps);
-  });
-}
+test('release.yml compiles iOS with the same stable SDK as native validation', () => {
+  const release = parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
+  const job = release.jobs.release_node_ui;
+  assert.match(job['runs-on'], /"mobile-ios":"xcode-27"/);
+  const xcode = job.steps.find(step => step.uses === './.github/actions/setup-xcode');
+  assert.equal(xcode?.with.xcode_version, '27.1');
+  assertReclaimBeforeCompilation(job.steps);
+});
 
 test('the Android CI compile reads the release build\'s native cache without owning a second one', () => {
   // Without it every native change downloads the whole Maven dependency graph, which Maven Central rate limits.
-  const releaseBuild = parse(readFileSync(new URL('../../.github/workflows/build-ui-mobile-local.yml', import.meta.url), 'utf8'));
+  const releaseBuild = parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
   const owner = Object.values(releaseBuild.jobs).flatMap(job => job.steps ?? []).find(step => step.id === 'android_native_cache');
   const steps = workflow.jobs['pre-release-mobile-native'].steps;
   const restoreIndex = steps.findIndex(step => step.uses === owner.uses && step.with.key === owner.with.key);
   assert.ok(restoreIndex >= 0, 'restore the entry the release build saves');
+  assert.ok(steps.findIndex(step => step.id === 'native_cache_inputs') < restoreIndex);
+  assert.match(steps.find(step => step.id === 'native_cache_inputs').run, /native-build-cache-inputs\.sh HEAD android/u);
+  assert.match(releaseBuild.jobs.release_node_ui.steps.find(step => step.id === 'native_cache_inputs').run, /native-build-cache-inputs\.sh/u);
   assert.equal(steps[restoreIndex].with.path, owner.with.path, 'GitHub matches cache entries by path as well as key');
   assert.equal(steps[restoreIndex].with['restore-keys'], owner.with['restore-keys']);
   assert.match(steps[restoreIndex].if, /matrix\.platform == 'android'/);

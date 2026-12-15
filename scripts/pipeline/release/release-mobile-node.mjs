@@ -1,0 +1,122 @@
+import { releaseNodeVersion } from './release-graph.mjs';
+import { normalizePipelineEnvAliases } from '../env/normalize-pipeline-env.mjs';
+import { requireProductionAppKeys } from '../env/require-production-app-keys.mjs';
+import { readBoundStoreNotes } from './release-notes/project-release-notes.mjs';
+import { requireGooglePlayCredential } from '../expo/google-play-publish.mjs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { normalizeMobileReleaseEnvironment, resolveMobileNativeArtifactRelativePath } from '../expo/mobile-release-environments.mjs';
+import { parseTestflightBuildRequest, readTestflightBuildRequest } from '../expo/testflight-build-request.mjs';
+import { resolveTestflightDistributionConfig } from '../expo/testflight-distribution-config.mjs';
+
+const platforms = ['android', 'ios'];
+const profileFor = (environment, id) => id === 'mobile:build-apk' ? `${environment}-apk` : environment;
+const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'));
+
+export async function executeMobileNode(node, { admitted, out, dir, artifactDir, controlRoot, candidate, trusted, buildEnv, run }) {
+  const { id, platform } = node;
+  const { environment, sourceSha, releaseNotesId } = admitted;
+  const production = environment === 'production';
+  const version = releaseNodeVersion(admitted, id);
+  const result = { version, sourceSha };
+  if (id === 'mobile:prepare-ota' || id === 'mobile:publish-ota') {
+    const prepare = id === 'mobile:prepare-ota';
+    const credentials = prepare ? { root: controlRoot, env: buildEnv } : await trusted();
+    const cwd = prepare ? await candidate() : credentials.root;
+    for (const os of platforms) {
+      await run(controlRoot, 'expo/ota-update', [
+        '--phase', prepare ? 'prepare' : 'publish', '--environment', environment, '--platform', os,
+        '--input-dir', join(prepare ? dir : artifactDir('mobile:prepare-ota'), os),
+        prepare ? '--source-sha' : '--expected-source-sha', sourceSha,
+        ...(prepare ? [] : [`--message=${admitted.expoReleaseMessage ?? admitted.releaseMessage ?? ''}`]),
+      ], { ...credentials, cwd, env: { ...credentials.env, HAPPIER_RELEASE_SOURCE_CI_RESULT: 'success' } });
+    }
+    return result;
+  }
+
+  if (id.startsWith('mobile:build-')) {
+    const credentials = await trusted();
+    const env = normalizePipelineEnvAliases(credentials.env);
+    requireProductionAppKeys({ environment, env });
+    const cwd = await candidate();
+    const os = platform ?? 'android';
+    const profile = profileFor(environment, id);
+    const artifact = resolveMobileNativeArtifactRelativePath({
+      environment: normalizeMobileReleaseEnvironment(environment), platform: os, appVersion: version, outDir: '', profile,
+    });
+    if (production && node.storeSubmit) {
+      if (os === 'android') requireGooglePlayCredential(credentials.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON);
+      const bundlePath = join(dir, 'store-release-notes.json');
+      await run(controlRoot, 'release/release-notes/project-release-notes', [
+        '--release-id', releaseNotesId, '--source-sha', sourceSha, '--component-version', `ui=${version}`,
+        '--changelog', join(cwd, 'apps/ui/CHANGELOG.md'), '--out', bundlePath,
+      ], { cwd, env: buildEnv });
+      readBoundStoreNotes({ bundlePath, releaseId: releaseNotesId, sourceSha, appVersion: version, platform: os });
+    }
+    const output = join(dir, 'build.json');
+    await run(controlRoot, 'expo/native-build', [
+      '--platform', os, '--profile', profile, '--build-mode', 'local',
+      '--out', output, '--artifact-out', join(dir, artifact),
+      '--fingerprint-mode', environment === 'dev' ? 'if-changed' : 'always',
+    ], { ...credentials, cwd, env });
+    const metadata = await readJson(output);
+    if (metadata.skipped === true) return { ...result, skipped: true };
+    const storeBuild = os === 'ios' ? readTestflightBuildRequest({ buildJsonPath: output, env: buildEnv }) : undefined;
+    return { ...result, artifact, ...(storeBuild && { storeBuild }) };
+  }
+
+  if (id === 'mobile:publish-apk') {
+    const build = out('mobile:build-apk');
+    if (build.skipped) return { ...result, skipped: true };
+    const credentials = await trusted();
+    const upstream = artifactDir('mobile:build-apk');
+    await run(credentials.root, 'expo/publish-apk-release', [
+      '--environment', environment, '--version', version, '--apk-path', join(upstream, build.artifact),
+      '--build-json', join(upstream, 'build.json'), '--target-sha', sourceSha,
+      `--release-message=${admitted.releaseMessage ?? ''}`,
+    ], credentials);
+    return result;
+  }
+
+  const os = platform ?? 'ios';
+  const buildId = `mobile:build-${os}`;
+  const build = out(buildId);
+  if (build.skipped) return { ...result, skipped: true };
+  const credentials = await trusted();
+  if (id === 'mobile:testflight') {
+    const config = resolveTestflightDistributionConfig({
+      environment: normalizeMobileReleaseEnvironment(environment), env: credentials.env,
+    });
+    if (!config.enabled) return { ...result, skipped: true };
+    const storeBuild = parseTestflightBuildRequest(build.storeBuild);
+    await run(controlRoot, 'expo/testflight-distribute', [
+      '--environment', environment, '--profile', environment,
+      '--external-groups', config.externalGroups,
+      '--eas-build-id', storeBuild.easBuildId, '--build-number', storeBuild.buildNumber, '--app-version', storeBuild.appVersion,
+      '--submit-beta-review', config.submitBetaReview, '--wait-processing', String(config.waitProcessing),
+      '--processing-timeout-seconds', String(config.processingTimeoutSeconds),
+    ], { ...credentials, cwd: await candidate() });
+    return { ...result, storeBuild };
+  }
+
+  const cwd = await candidate();
+  const binding = production ? [
+    '--release-notes-json', join(artifactDir(buildId), 'store-release-notes.json'), '--release-id', releaseNotesId,
+    '--source-sha', sourceSha, '--app-version', version,
+  ] : [];
+  if (id === 'mobile:publish-app-store') {
+    const storeBuild = parseTestflightBuildRequest(build.storeBuild);
+    await run(controlRoot, 'expo/store-publish', [
+      '--environment', environment, '--platform', 'ios', ...binding,
+      '--eas-build-id', storeBuild.easBuildId, '--build-number', storeBuild.buildNumber,
+    ], { ...credentials, cwd });
+    return { ...result, storeBuild };
+  }
+  if (id !== `mobile:submit-${os}`) throw new Error(`[release] unsupported node ${id}`);
+  const artifact = join(artifactDir(buildId), build.artifact);
+  // Pass the exact file produced by the build. Store reconciliation uses its persisted identity.
+  await run(controlRoot, 'expo/submit', [
+    '--environment', environment, '--platform', os, '--path', artifact, '--wait', String(os === 'android'), ...binding,
+  ], { ...credentials, cwd });
+  return { ...result, ...(build.storeBuild && { storeBuild: build.storeBuild }) };
+}

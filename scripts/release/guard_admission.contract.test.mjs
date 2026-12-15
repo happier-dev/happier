@@ -92,11 +92,12 @@ function reachable(file, target, seen = new Set()) {
 test('mixed release children consume caller admission without suppressing their output producers', () => {
   for (const [file, workflow] of Object.entries(workflows)) {
     const guard = workflow.jobs?.release_actor_guard;
-    if (!guard || !Object.hasOwn(workflow.on ?? {}, 'workflow_call') || ['providers-contracts.yml','publish-ui-mobile-dev.yml'].includes(file)) continue;
+    if (!guard || !Object.hasOwn(workflow.on ?? {}, 'workflow_call') || ['providers-contracts.yml'].includes(file)) continue;
     const inherited = inheritedCallerAdmission(file, workflows);
     const guardRequired = '${{ !(' + inherited + ') }}';
     const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
     assert.ok(actor, file);
+    if (!guard.if && !actor.if) continue; // An unconditional guard performs its own admission.
     if (guard.outputs || guard.steps.length !== 2) {
       assert.ok(!guard.if?.includes('!(' + inherited + ')'), `${file} must still produce resume/source outputs and input validation`);
       assert.equal(actor.if, guardRequired, `${file} must skip only actor admission`);
@@ -164,9 +165,9 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     assert.equal(red.status, 1, red.stdout + red.stderr);
     assert.match(red.stdout, /direct release entry retains trusted-ref and actor admission/);
     writeFileSync(resolve(scratch, '.github/workflows/release.yml'), YAML.stringify(workflows['release.yml']));
-    const child = structuredClone(workflows['build-tauri.yml']);
+    const child = structuredClone(workflows['publish-docker.yml']);
     child.jobs.release_actor_guard.if = "${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}";
-    writeFileSync(resolve(scratch, '.github/workflows/build-tauri.yml'), YAML.stringify(child));
+    writeFileSync(resolve(scratch, '.github/workflows/publish-docker.yml'), YAML.stringify(child));
     const duplicate = run();
     assert.equal(duplicate.status, 1, duplicate.stdout + duplicate.stderr);
     assert.match(duplicate.stdout, /mixed release children consume caller admission/);
@@ -210,7 +211,7 @@ test('every additional caller identity requires successful admission on every pa
 
 test('scheduled dev inherits release admission only from canonical root control and the original actor', () => {
   const trusted = { repository: 'happier-dev/happier', event_name: 'schedule', ref: 'refs/heads/dev', actor: 'maintainer', triggering_actor: 'maintainer', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev' };
-  for (const file of ['publish-server-runtime.yml', 'build-tauri.yml', 'build-ui-mobile-local.yml', 'release-npm.yml', 'publish-docker.yml', 'publish-github-release.yml', 'tests.yml', 'publish-ui-mobile-dev.yml']) {
+  for (const file of ['publish-server-runtime.yml', 'release-npm.yml', 'publish-docker.yml', 'tests.yml']) {
     const guard = workflows[file].jobs.release_actor_guard;
     const actor = guard?.steps.find(step => step.uses === './.github/actions/release-actor-guard');
     const refusal = actor?.if || guard?.if;

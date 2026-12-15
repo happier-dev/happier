@@ -226,7 +226,6 @@ test('release actor credentials are unavailable until secret-free workflow-ref a
     'providers-contracts.yml',
     'publish-docker.yml',
     'publish-server-runtime.yml',
-    'publish-ui-mobile-dev.yml',
     'release-npm.yml',
     'release.yml',
     'tests-dispatch.yml',

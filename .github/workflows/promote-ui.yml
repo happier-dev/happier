@@ -1,4 +1,4 @@
-name: PROMOTE — UI (deploy branch + optional Expo)
+name: PROMOTE — UI web (deploy branch)
 
 on:
   workflow_dispatch:
@@ -45,52 +45,17 @@ on:
         required: true
         default: true
         type: boolean
-      expo_action:
-        description: "Deploy (Expo) — Action (full includes OTA + native submit + APK)"
-        required: true
-        default: none
-        type: choice
-        options:
-          - none
-          - ota
-          - native
-          - native_submit
-          - full
       release_notes_id:
         description: "Release notes — Exact approved project release ID"
         required: true
         type: string
-      desktop_mode:
-        description: "Deploy (Desktop) — Desktop bundle mode"
-        required: true
-        default: none
-        type: choice
-        options:
-          - none
-          - build_only
-          - build_and_publish
   workflow_call:
     inputs:
-      publication_only:
-        description: "Publish desktop assets finalized and setup-validated in this workflow run"
-        required: false
-        default: false
-        type: boolean
       source_ci_result:
         description: Exact-source canonical CI result admitted by the release owner
         required: false
         default: ""
         type: string
-      preparation_only:
-        description: "Prepare exact-source OTA and unsigned desktop artifacts without promotion"
-        required: false
-        default: false
-        type: boolean
-      use_prepared:
-        description: "Consume artifacts prepared for this exact source in the current run"
-        required: false
-        default: false
-        type: boolean
       environment:
         description: "Target — Environment (deploy branch)"
         required: true
@@ -125,64 +90,9 @@ on:
         required: false
         default: true
         type: boolean
-      expo_action:
-        description: "Deploy (Expo) — Action (requires EXPO_TOKEN secret)"
-        required: false
-        default: none
-        type: string
       release_notes_id:
         description: "Release notes — Exact approved project release ID"
         required: true
-        type: string
-      desktop_mode:
-        description: "Deploy (Desktop) — Desktop bundle mode"
-        required: false
-        default: none
-        type: string
-      candidate_cli_version:
-        description: "Published CLI candidate for the desktop setup gate"
-        required: false
-        default: ""
-        type: string
-      ui_ota_complete:
-        description: "Admitted current-origin OTA publication completion"
-        required: false
-        default: false
-        type: boolean
-      ui_native_ios_complete:
-        description: "Admitted current-origin iOS native flow completion"
-        required: false
-        default: false
-        type: boolean
-      ui_native_android_complete:
-        description: "Admitted current-origin Android native flow completion"
-        required: false
-        default: false
-        type: boolean
-      ui_apk_complete:
-        description: "Admitted current-origin APK publication completion"
-        required: false
-        default: false
-        type: boolean
-      resume_desktop_artifacts:
-        description: "Admitted unsigned desktop artifacts from the release resolver"
-        required: false
-        default: "{}"
-        type: string
-      resume_desktop_finalized_artifacts:
-        description: "Admitted finalized desktop artifacts from the release resolver"
-        required: false
-        default: "{}"
-        type: string
-      resume_desktop_run_number:
-        description: "Admitted desktop origin run number"
-        required: false
-        default: ""
-        type: string
-      resume_source_sha:
-        description: "Exact source bound by the release resume resolver"
-        required: false
-        default: ""
         type: string
 
 permissions:
@@ -288,17 +198,9 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
           ALLOW_CROSS_PROMOTE: ${{ inputs.allow_cross_promote }}
           BUMP: ${{ inputs.bump }}
-          PREPARATION_ONLY: ${{ inputs.preparation_only }}
-          USE_PREPARED: ${{ inputs.use_prepared }}
         run: |
           set -euo pipefail
           src="$SOURCE_REF"
-          if [ "${PREPARATION_ONLY:-false}" = true ] || [ "${USE_PREPARED:-false}" = true ]; then
-            if [[ ! "$src" =~ ^[a-f0-9]{40}$ ]] || [ "$BUMP" != none ] || { [ "${PREPARATION_ONLY:-false}" = true ] && [ "${USE_PREPARED:-false}" = true ]; }; then
-              echo "Same-run UI preparation requires an exact SHA, no version bump, and one phase." >&2
-              exit 1
-            fi
-          fi
           if [ "$src" = auto ]; then
             if [ "$DEPLOY_ENVIRONMENT" = preview ]; then src=preview; else src=main; fi
           fi
@@ -425,8 +327,6 @@ jobs:
       release_notes_expo_message: ${{ steps.release_notes.outputs.expo_message }}
     env:
       EAS_CLI_VERSION: 18.0.1
-      POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
-      SENTRY_DSN: ${{ vars.SENTRY_DSN }}
     steps:
       # Same cleanup as build-tauri: run 41640860025 hit ENOSPC installing dependencies here.
       - name: Free runner disk
@@ -446,10 +346,10 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Enable Corepack
-        if: ${{ !inputs.use_prepared }}
+
         uses: ./.github/actions/enable-corepack-yarn
       - name: Install candidate dependencies
-        if: ${{ !inputs.use_prepared }}
+
         env:
           YARN_PRODUCTION: "false"
           npm_config_production: "false"
@@ -460,19 +360,13 @@ jobs:
         with:
           args: --frozen-lockfile --ignore-engines
       - name: Verify generated Mermaid WebView bundle
-        if: ${{ !inputs.use_prepared }}
+
         run: yarn --cwd apps/ui verify:mermaid-webview-bundle
       - name: Run app tests
-        if: ${{ inputs.run_tests && !inputs.use_prepared }}
+        if: ${{ inputs.run_tests }}
         run: |
           yarn --cwd apps/ui test:unit
           yarn --cwd apps/ui test:integration
-      - name: Generate release notes manifest
-        if: ${{ !inputs.use_prepared }}
-        run: yarn --cwd apps/ui tsx sources/scripts/parseReleaseNotes.ts
-      - name: Build release notes assets
-        if: ${{ !inputs.use_prepared }}
-        run: node scripts/pipeline/release/release-notes/build-release-notes-assets.mjs --out-dir "$RUNNER_TEMP/release-notes-assets"
       - name: Project approved release notes from exact candidate
         id: release_notes
         env:
@@ -506,46 +400,9 @@ jobs:
                 appendFileSync(process.env.GITHUB_OUTPUT, `${key}<<${delimiter}\n${value}\n${delimiter}\n`);
               }
             '
-      - name: Upload release notes assets
-        if: ${{ !inputs.use_prepared }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ui-release-notes-${{ inputs.environment }}-${{ needs.apply_bump.outputs.release_sha }}
-          path: ${{ runner.temp }}/release-notes-assets
-          if-no-files-found: error
-          retention-days: 1
-      - name: Prepare Android OTA artifact without credentials
-        if: ${{ !inputs.use_prepared && !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
-        env:
-          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-          RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
-        run: |
-          node scripts/pipeline/expo/ota-update.mjs \
-            --phase prepare --environment "$DEPLOY_ENVIRONMENT" --platform android \
-            --input-dir "$RUNNER_TEMP/prepared-ota/android" --source-sha "$RELEASE_SHA" \
-            --eas-cli-version "$EAS_CLI_VERSION"
-      - name: Prepare iOS OTA artifact without credentials
-        if: ${{ !inputs.use_prepared && !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
-        env:
-          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-          RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
-        run: |
-          node scripts/pipeline/expo/ota-update.mjs \
-            --phase prepare --environment "$DEPLOY_ENVIRONMENT" --platform ios \
-            --input-dir "$RUNNER_TEMP/prepared-ota/ios" --source-sha "$RELEASE_SHA" \
-            --eas-cli-version "$EAS_CLI_VERSION"
-      - name: Upload prepared OTA artifacts
-        if: ${{ !inputs.use_prepared && !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ui-ota-${{ inputs.environment }}-${{ needs.apply_bump.outputs.release_sha }}
-          path: ${{ runner.temp }}/prepared-ota
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
 
   publish_hosted:
-    if: ${{ !cancelled() && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (inputs.deploy_web && !inputs.preparation_only) }}
+    if: ${{ !cancelled() && needs.apply_bump.result == 'success' && needs.validate_candidate.result == 'success' && (inputs.deploy_web) }}
     needs: [apply_bump, validate_candidate]
     permissions:
       contents: read
@@ -562,7 +419,7 @@ jobs:
       hosted_services: ui
 
   promote:
-    if: ${{ (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (!cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
+    if: ${{ (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (!cancelled() && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
     needs:
       - release_actor_guard
       - resolve_source
@@ -580,7 +437,6 @@ jobs:
     outputs:
       source_ref: ${{ needs.resolve_source.outputs.source_ref }}
       release_sha: ${{ needs.apply_bump.outputs.release_sha }}
-      desktop_mode: ${{ inputs.desktop_mode }}
       release_notes_github_markdown: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
       release_notes_expo_message: ${{ needs.validate_candidate.outputs.release_notes_expo_message }}
     steps:
@@ -595,30 +451,6 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - name: Enable Corepack
-        if: ${{ !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
-        uses: ./.github/actions/enable-corepack-yarn
-      - name: Install trusted OTA publisher dependencies
-        if: ${{ !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
-        env:
-          YARN_PRODUCTION: "false"
-          npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: ui,protocol,release-runtime
-          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
-        uses: ./.github/actions/install-yarn-dependencies
-        with:
-          args: --frozen-lockfile --ignore-engines
-      - name: Download release notes assets
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: ui-release-notes-${{ inputs.environment }}-${{ needs.apply_bump.outputs.release_sha }}
-          path: ${{ runner.temp }}/release-notes-assets
-      - name: Download prepared OTA artifacts
-        if: ${{ !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: ui-ota-${{ inputs.environment }}-${{ needs.apply_bump.outputs.release_sha }}
-          path: ${{ runner.temp }}/prepared-ota
       - name: Create GitHub App token
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
@@ -630,46 +462,6 @@ jobs:
           permission-contents: write
           permission-workflows: write
           permission-actions: write
-      - name: Create release notes asset token
-        id: release_notes_assets_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: happier-assets
-          permission-contents: write
-      - name: Publish release notes assets with trusted control
-        env:
-          GH_TOKEN: ${{ steps.release_notes_assets_token.outputs.token }}
-          GH_REPO: happier-dev/happier-assets
-        run: |
-          node scripts/pipeline/release/release-notes/publish-release-notes-assets.mjs \
-            --in-dir "$RUNNER_TEMP/release-notes-assets" --repo happier-dev/happier-assets --tag release-notes
-      - name: Publish Android OTA from validated bytes
-        if: ${{ !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-          RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
-          UPDATE_MESSAGE: ${{ needs.validate_candidate.outputs.release_notes_expo_message }}
-        run: |
-          node scripts/pipeline/expo/ota-update.mjs \
-            --phase publish --environment "$DEPLOY_ENVIRONMENT" --platform android \
-            --input-dir "$RUNNER_TEMP/prepared-ota/android" --expected-source-sha "$RELEASE_SHA" \
-            --message "$UPDATE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
-      - name: Publish iOS OTA from validated bytes
-        if: ${{ !inputs.ui_ota_complete && (inputs.expo_action == 'ota' || inputs.expo_action == 'full') }}
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-          RELEASE_SHA: ${{ needs.apply_bump.outputs.release_sha }}
-          UPDATE_MESSAGE: ${{ needs.validate_candidate.outputs.release_notes_expo_message }}
-        run: |
-          node scripts/pipeline/expo/ota-update.mjs \
-            --phase publish --environment "$DEPLOY_ENVIRONMENT" --platform ios \
-            --input-dir "$RUNNER_TEMP/prepared-ota/ios" --expected-source-sha "$RELEASE_SHA" \
-            --message "$UPDATE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
       - name: Promote exact release SHA to deploy branch
         if: inputs.deploy_web
         id: promote_ref
@@ -691,65 +483,3 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
         run: node scripts/pipeline/deploy/dispatch-hosted-deploy.mjs --images "$HOSTED_IMAGES"
-
-  mobile_native:
-    name: Mobile native (local runner)
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && !(inputs.ui_native_ios_complete && inputs.ui_native_android_complete) && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
-    needs: [apply_bump, validate_candidate]
-    permissions:
-      actions: write
-      contents: write
-    uses: ./.github/workflows/build-ui-mobile-local.yml
-    secrets: inherit
-    with:
-      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
-      environment: ${{ inputs.environment }}
-      platform: ${{ inputs.ui_native_ios_complete && 'android' || inputs.ui_native_android_complete && 'ios' || 'all' }}
-      profile: auto
-      action: ${{ (inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') && 'build_and_submit' || 'build_only' }}
-      publish_apk_release: "false"
-      release_message: ${{ needs.validate_candidate.outputs.release_notes_expo_message }}
-      release_notes_id: ${{ inputs.release_notes_id }}
-
-  mobile_apk_release:
-    name: Mobile APK release (local runner)
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
-    needs: [apply_bump, validate_candidate]
-    permissions:
-      actions: write
-      contents: write
-    uses: ./.github/workflows/build-ui-mobile-local.yml
-    secrets: inherit
-    with:
-      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
-      environment: ${{ inputs.environment }}
-      platform: android
-      profile: ${{ inputs.environment == 'production' && 'production-apk' || 'preview-apk' }}
-      action: build_only
-      publish_apk_release: ${{ 'true' }}
-      release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
-      release_notes_id: ${{ inputs.release_notes_id }}
-
-  desktop:
-    name: Desktop bundles (Tauri)
-    if: ${{ !cancelled() && inputs.desktop_mode != 'none' && needs.validate_candidate.result == 'success' }}
-    needs: [apply_bump, validate_candidate]
-    permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/build-tauri.yml
-    secrets: inherit
-    with:
-      environment: ${{ inputs.environment }}
-      source_ref: ${{ needs.apply_bump.outputs.release_sha }}
-      preparation_only: ${{ inputs.preparation_only }}
-      use_prepared: ${{ inputs.use_prepared }}
-      publication_only: ${{ inputs.publication_only }}
-      publish_release: ${{ inputs.desktop_mode == 'build_and_publish' }}
-      candidate_cli_version: ${{ inputs.candidate_cli_version }}
-      release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
-      release_notes_id: ${{ inputs.release_notes_id }}
-      resume_desktop_artifacts: ${{ inputs.resume_desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ inputs.resume_desktop_finalized_artifacts }}
-      resume_desktop_run_number: ${{ inputs.resume_desktop_run_number }}
-      resume_source_sha: ${{ inputs.resume_source_sha }}

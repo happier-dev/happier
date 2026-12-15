@@ -12,7 +12,7 @@ import { allowlistReleaseBuildEnv, loadSecrets } from '../secrets/load-secrets.m
 import { admitRelease } from './admit-release.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
-import { npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
+import { devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
 import { createReleaseNodeExecutor, nodeArtifact, runReleaseProcess } from './release-node.mjs';
 import { runRelease } from './release-runner.mjs';
 import { readHostedReleaseOperationStatus, resolveReleaseResume } from './resolve-release-resume.mjs';
@@ -24,7 +24,12 @@ const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 
 const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'));
 const operationPath = (operationId) => join(homedir(), '.happier', 'release-operations', operationId);
 
-async function materialize(root, sha, directory, env) {
+async function materialize(root, sha, directory, env, withGit) {
+  if (withGit) {
+    await runReleaseProcess('git', ['clone', '--shared', '--no-checkout', '--', root, directory], { cwd: root, env });
+    await runReleaseProcess('git', ['switch', '--detach', sha], { cwd: directory, env });
+    return;
+  }
   await mkdir(directory, { recursive: false });
   const archive = `${directory}.tar`;
   git(root, 'archive', '--format=tar', `--output=${archive}`, sha);
@@ -34,10 +39,11 @@ async function materialize(root, sha, directory, env) {
 function executor({ root, operationDir, admitted, env, secrets, artifactDir }) {
   let candidate;
   let control;
+  let otaControl;
   const ring = normalizePublicReleaseChannel(admitted.environment);
-  async function checkout({ name, sha, buildEnv, install }) {
+  async function checkout({ name, sha, buildEnv, install, withGit }) {
     const directory = join(operationDir, `${name}-${randomUUID()}`);
-    await materialize(root, sha, directory, buildEnv);
+    await materialize(root, sha, directory, buildEnv, withGit);
     await install(directory, buildEnv);
     return directory;
   }
@@ -45,9 +51,9 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir }) {
     controlRoot: root, env, secrets, artifactDir,
     candidateRoot(buildEnv) {
       candidate ??= checkout({
-        name: 'candidate', sha: admitted.sourceSha, buildEnv,
+        name: 'candidate', sha: admitted.sourceSha, buildEnv, withGit: true,
         install: async (directory, env) => {
-          if (process.platform === 'win32') return;
+          if (process.platform === 'win32' && !admitted.versions.desktop) return;
           await runReleaseProcess('corepack', ['yarn', 'install', '--frozen-lockfile', '--ignore-engines', '--ignore-platform', '--non-interactive'], {
             cwd: directory,
             env: { ...env, YARN_PRODUCTION: 'false', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
@@ -58,7 +64,19 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir }) {
       });
       return candidate;
     },
-    trustedRoot() {
+    trustedRoot({ ota = false } = {}) {
+      if (ota) {
+        otaControl ??= checkout({
+          name: 'ota-control', sha: admitted.controlSha, buildEnv: allowlistReleaseBuildEnv(env), withGit: true,
+          install: (directory, env) => runReleaseProcess('bash', ['scripts/ci/yarn-install-with-retry.sh',
+            '--frozen-lockfile', '--ignore-engines', '--non-interactive'], {
+            cwd: directory,
+            env: { ...env, HAPPIER_INSTALL_SCOPE: 'ui,protocol,release-runtime', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
+              YARN_PRODUCTION: 'false', npm_config_production: 'false' },
+          }),
+        });
+        return otaControl;
+      }
       control ??= checkout({
         name: 'control', sha: admitted.controlSha, buildEnv: allowlistReleaseBuildEnv(env),
         install: (directory, env) => runReleaseProcess(process.execPath, ['scripts/pipeline/release/install-signing-dependencies.mjs'], {
@@ -85,9 +103,15 @@ async function resolveVersions(input, root, products, suppliedVersions = {}) {
     const baseVersion = JSON.parse(git(root, 'show', `${input.sourceSha}:${RELEASE_PRODUCT_MANIFESTS[product]}`)).version;
     const explicitVersion = suppliedVersions[product];
     baseVersions[product] = baseVersion;
+    if (product === 'mobile') {
+      if (explicitVersion && explicitVersion !== baseVersion) throw new Error('[release] mobile version must match admitted source');
+      versions[product] = baseVersion;
+      return;
+    }
+    const productId = product === 'desktop' ? 'ui-desktop' : product;
     versions[product] = explicitVersion
-      ? validateExactRollingPublishVersion({ productId: product, channel, baseVersion, version: explicitVersion })
-      : (await resolveRollingPublishVersion({ repoRoot: root, productId: product, channel, baseVersion,
+      ? validateExactRollingPublishVersion({ productId, channel, baseVersion, version: explicitVersion })
+      : (await resolveRollingPublishVersion({ repoRoot: root, productId, channel, baseVersion,
         dryRun: input.dryRun, env: process.env })).version;
   }));
   return { ...input, versions, baseVersions };
@@ -130,6 +154,11 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
     ])].map((product) => [product, releaseNodeVersion(request, `${product}:publish`)])),
       sourceBranch: request.sourceBranch, deps,
       npmProducts,
+      desktopCliVersion: ids.includes('desktop:validate') ? out('cli:validate')?.version : undefined,
+      devIosSubmit: group.find(({ id }) => id === 'mobile:dev-ios')?.devIosSubmit,
+      storeSubmit: group.filter((node) => node.storeSubmit).map(({ id }) => id),
+      releaseNotesId: request.releaseNotesId,
+      expoReleaseMessage: group.some((node) => node.needsReleaseNotes) ? request.expoReleaseMessage : undefined,
       serverPromotionRetry: request.serverPromotionRetry,
       releaseMessage: group.some((node) => node.needsReleaseNotes) ? request.releaseMessage : undefined,
       sourceContractsResult: request.sourceContractsResult, trustRootsResult: request.trustRootsResult }),
@@ -138,7 +167,7 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
 
 export function hostedReleaseRequestFromEnvironment(env) {
   const plan = JSON.parse(env.PLAN);
-  const productFacts = (read) => Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS).map((id) => [
+  const productFacts = (read) => Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS).filter((id) => !['desktop', 'mobile'].includes(id)).map((id) => [
     id, read(id.replace('-', '_')),
   ]));
   const enabled = (key) => plan[key] === 'true';
@@ -155,6 +184,22 @@ export function hostedReleaseRequestFromEnvironment(env) {
     resumeNpmProducts: Object.keys(npmCandidateNodes).filter((id) => enabled(`resume_npm_publish_${id}_requested`)),
     resumeNpmComplete: enabled('resume_npm_complete'),
     releaseMessage: plan.release_notes_github_markdown,
+    expoReleaseMessage: plan.release_notes_expo_message,
+    releaseNotesId: env.RELEASE_NOTES_ID,
+    ...(env.ENVIRONMENT === 'dev' ? { uiExpoAction: 'full', desktopMode: 'build_and_publish' } : {
+      uiExpoAction: plan.deploy_ui_expo_action,
+      desktopMode: plan.deploy_ui_desktop_mode,
+    }),
+    uiCompleted: env.ENVIRONMENT === 'dev' ? {
+      ota: enabled('resume_mobile_complete'), apk: enabled('resume_mobile_complete'),
+      nativeIos: enabled('resume_mobile_complete'), desktop: enabled('resume_desktop_complete'),
+    } : {
+      ota: plan.resume_deploy_ui_expo_action === plan.deploy_ui_expo_action && enabled('resume_ui_ota_complete'),
+      apk: plan.resume_deploy_ui_expo_action === plan.deploy_ui_expo_action && enabled('resume_ui_apk_complete'),
+      nativeIos: plan.resume_deploy_ui_expo_action === plan.deploy_ui_expo_action && enabled('resume_ui_native_ios_complete'),
+      nativeAndroid: plan.resume_deploy_ui_expo_action === plan.deploy_ui_expo_action && enabled('resume_ui_native_android_complete'),
+      desktop: enabled('deploy_ui_resume_complete'),
+    },
     sourceBinarySmokeValidated: env.SOURCE_BINARY_SMOKE_VALIDATED === 'true',
     includeValidationSuites: env.INCLUDE_VALIDATION_SUITES, waiveValidationSuites: env.WAIVE_VALIDATION_SUITES,
     risks: { cliUpgrade: enabled('risk_cli_upgrade'), sessionContinuity: enabled('risk_session_continuity'),
@@ -181,13 +226,24 @@ export function projectHostedReleaseStatus(status, outcome) {
       rolling_result: lookup.get(`${id}:promote`)?.result ?? 'skipped',
     };
   }
+  function surfaceOutcome(entries) {
+    if (!entries.length || entries.every(({ result, identity }) => result === 'skipped' || identity?.skipped)) return 'skipped';
+    if (entries.some(({ result }) => ['failed', 'failure', 'cancelled'].includes(result))) return 'failed';
+    return entries.some(({ result }) => result === 'pending') ? 'pending' : 'success';
+  }
+  const mobile = surfaces.filter(({ id }) => id.startsWith('mobile:'));
+  const desktop = surfaces.filter(({ id }) => id.startsWith('desktop:'));
   const cli = product('cli');
-  const products = Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS).filter((id) => id !== 'cli')
+  const products = Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS).filter((id) => !['cli', 'desktop', 'mobile'].includes(id))
     .map((id) => [id.replace('-', '_'), product(id)]));
   const candidate = lookup.get('cli:publish');
   const rolling = lookup.get('cli:promote');
   const npm = lookup.get('npm:publish');
   const fields = {
+    apk_result: surfaceOutcome(mobile.filter(({ id }) => id.endsWith('-apk'))),
+    mobile_result: surfaceOutcome(mobile.filter(({ required }) => required !== false)),
+    desktop_result: surfaceOutcome(desktop),
+    ui_result: surfaceOutcome([...mobile, ...desktop].filter(({ required }) => required)),
     requested: cli.requested,
     candidates_verified: [cli, ...Object.values(products)].every((entry) => !entry.requested || entry.verified),
     cli_complete: (!cli.requested || cli.verified) && (rolling?.result ?? 'success') === 'success',
@@ -220,7 +276,9 @@ export async function writeHostedReleaseStatus({ operationDir, env }) {
   if (summary) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
 }
 
-export async function runReleaseOperation(input, { repoRoot, mode, dryRun = false, resumeOperation, operationDir, nodes }) {
+export async function runReleaseOperation(input, {
+  repoRoot, mode, dryRun = false, resumeOperation, operationDir, nodes, admittedNodeIds,
+}) {
   let hostedStatus = null;
   if (mode === 'hosted') {
     const { repository, environment: channel } = input;
@@ -228,7 +286,7 @@ export async function runReleaseOperation(input, { repoRoot, mode, dryRun = fals
     if (rerun.attempt > 1) {
       hostedStatus = await readHostedReleaseOperationStatus({ repository, channel, runId: rerun.id, rerun });
     }
-    if (!hostedStatus && input.resumeRunId) {
+    if (!hostedStatus && !admittedNodeIds && input.resumeRunId) {
       hostedStatus = await readHostedReleaseOperationStatus({ repository, channel, runId: input.resumeRunId });
     }
   }
@@ -303,9 +361,9 @@ export async function runReleaseOperation(input, { repoRoot, mode, dryRun = fals
     return readResults(retry, group, context);
   };
   const result = await runRelease({
-    mode, dryRun, operationDir: dir, resume, requestedNodeIds: nodes?.flatMap((ids) => ids.split(',').map((id) => id.trim())),
+    mode, dryRun, operationDir: dir, resume, admittedNodeIds, requestedNodeIds: nodes?.flatMap((ids) => ids.split(',').map((id) => id.trim())),
     admit: async () => {
-      admitted = await admitRelease({ ...input, resumeNpmProducts, resumeNodeIds: resume?.nodeIds, entry: mode, repoRoot, operationId, dryRun,
+      admitted = admittedNodeIds ? input : await admitRelease({ ...input, resumeNpmProducts, resumeNodeIds: resume?.nodeIds, entry: mode, repoRoot, operationId, dryRun,
         ciRunId: input.ciRunId || resume?.ciRunId,
         sourceSha: input.sourceSha || resume?.sourceSha,
         controlSha: input.controlSha || resume?.controlSha || git(repoRoot, 'rev-parse', 'HEAD'),
@@ -383,6 +441,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   if (selected.length === 0 || selected.length !== selectedIds.length || selected.some((node) => node.workflow || node.id === 'terminal:main' || node.id === 'terminal:latest')) {
     throw new Error('[release] unknown or misplaced release node');
   }
+  if (placement === 'dev-ios' && input.environment !== 'dev') throw new Error('[release] the detached iOS coordinator is dev-only');
   // The graph supplies exact versions for this placement's products and upstream artifacts.
   const versions = context.versions ?? { cli: context.version };
   const npmProducts = placement === 'npm-oidc' ? (context.npmProducts ?? ['cli']) : [];
@@ -403,6 +462,11 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   }
   const resolved = await resolveVersions({ ...admitted, releaseMessage: context.releaseMessage,
     serverPromotionRetry: context.serverPromotionRetry === true,
+    desktopCliVersion: context.desktopCliVersion, releaseNotesId: context.releaseNotesId,
+    expoReleaseMessage: context.expoReleaseMessage,
+    devIosSubmit: placement === 'dev-ios' && context.devIosSubmit === true,
+    storeSubmit: selected.filter(({ id }) => context.storeSubmit?.includes(id)).map(({ id }) => id),
+    workflowRef: process.env.GITHUB_REF_NAME,
   }, repoRoot, products, versions);
   const transfer = { ...resolved, ci: undefined, context: undefined, nodes: selectedIds, upstream };
   await writeFile(output, JSON.stringify(transfer));
@@ -411,6 +475,15 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   }
   if (process.env.GITHUB_OUTPUT) {
     await appendFile(process.env.GITHUB_OUTPUT, `control_sha=${controlSha}\n`);
+    if (selected.some(({ id }) => id.startsWith('desktop:finalize-')) && placement === 'darwin') {
+      await appendFile(process.env.GITHUB_OUTPUT, 'desktop_darwin=true\n');
+    }
+    if (placement === 'linux-release-shared') {
+      const allowSigningSecrets = !selected.some((node) => node.withholdSharedSigningSecrets);
+      await appendFile(process.env.GITHUB_OUTPUT, `shared_signing_secrets_allowed=${allowSigningSecrets}\n`);
+    }
+    const runner = selected.find((node) => node.runner)?.runner;
+    if (runner) await appendFile(process.env.GITHUB_OUTPUT, `runner=${runner}\n`);
     if (placement === 'npm-oidc') await appendFile(process.env.GITHUB_OUTPUT,
       `version=${resolved.versions.cli ?? ''}\nstack_version=${resolved.versions.stack ?? ''}\nserver_version=${resolved.versions.server ?? ''}\n`
       + `tag=${defaultDistTagForChannel(admitted.environment)}\npromotion_source_ref=${resolved.promotionSourceRef}\nlauncher_run=${upstream['shared:windows-launcher'] ?? ''}\n`);
@@ -425,7 +498,19 @@ export async function runHostedNodes({ repoRoot, requestFile, operationDir }) {
   const dir = resolve(operationDir ?? join(tmpdir(), request.operationId));
   await mkdir(dir, { recursive: true });
   const ids = request.nodes;
-  const nodes = RELEASE_NODES.filter(({ id }) => ids.includes(id));
+  if (ids.length === 1 && ids[0] === 'mobile:dev-ios') {
+    await runReleaseOperation(request, { repoRoot, mode: 'hosted', operationDir: dir,
+      admittedNodeIds: devIosNodeIds(request.devIosSubmit) });
+    const output = join(dir, 'results', nodeArtifact(ids[0]));
+    await mkdir(output, { recursive: true });
+    await writeFile(join(output, 'node-result.json'), JSON.stringify({
+      sourceSha: request.sourceSha, version: releaseNodeVersion(request, ids[0]),
+    }));
+    return;
+  }
+  const nodes = RELEASE_NODES.filter(({ id }) => ids.includes(id)).map((node) => ({
+    ...node, storeSubmit: request.storeSubmit?.includes(node.id),
+  }));
   const env = { ...process.env, GH_REPO: request.repository };
   const runGroups = Map.groupBy(Object.entries(request.upstream), ([, runId]) => runId);
   const transfers = await Promise.all([...runGroups].map(([runId, inputs]) => downloadArtifacts({
@@ -455,7 +540,7 @@ export async function runHostedNodes({ repoRoot, requestFile, operationDir }) {
       }
     }
     await Promise.all(ready.filter((node) => !node.target).map(async (node) => {
-      const result = await execute(node, { admitted: request });
+      const result = await execute(node, { admitted: request, out: (id) => available.get(id) });
       available.set(node.id, result);
       remaining.delete(node);
     }));

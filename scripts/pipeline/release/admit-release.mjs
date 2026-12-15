@@ -8,6 +8,8 @@ import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-rel
 import { assertApprovedReleaseIntent } from './approved-release-intent.mjs';
 import { resolveSourceBumpPlan } from './resolve-bump-plan.mjs';
 import { resolveReleaseGraphProducts } from './release-graph.mjs';
+import { releaseTargets } from './component-registry.mjs';
+import { selectsMobileNative, shouldPublishUiWeb } from './lib/ui-release-selection.mjs';
 import { resolvePublishedCandidate, validateCandidateVersions } from './verify-release-candidate-identity.mjs';
 import { assertCliCiWaiver, resolveReleaseCiWaiver, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs, validateReleaseOverrideReason } from './validate-release-dispatch.mjs';
 import { requiredReleaseCiLanes, verifyCanonicalCiEvidence } from './verify-existing-ci.mjs';
@@ -130,6 +132,19 @@ async function admitExactRelease(input) {
     dispatch = validateReleaseDispatchFromEnvironment(Object.fromEntries(
       Object.entries(grant).map(([key, value]) => [key.toUpperCase(), value]),
     ));
+    if (selectsMobileNative(dispatch.uiExpoAction) || input.resumeNodeIds?.some((id) => /^mobile:(build|submit|testflight|publish-app-store|publish-apk)/u.test(id))) {
+      throw new Error('[release] production native releases require the hosted coordinator for store baseline evidence');
+    }
+    const publishUiWeb = shouldPublishUiWeb(dispatch);
+    const unsupportedDeploys = dispatch.deployTargets.filter((target) => !['cli', 'stack', 'server_runner'].includes(target)
+      && (target !== 'ui' || publishUiWeb));
+    if (unsupportedDeploys.length) {
+      throw new Error(`Local production cannot execute deploy targets: ${unsupportedDeploys.join(', ')}. Run this packet on GitHub Actions.`);
+    }
+  }
+  if (entry === 'local' && dev) {
+    const unsupported = input.deployTargets?.find((target) => !releaseTargets.includes(target));
+    if (unsupported !== undefined) throw new Error(`--deploy-targets contains unsupported target '${unsupported}' (supported: ${releaseTargets.join(',')})`);
   }
   const hotfix = input.profile === 'hotfix';
   const waiveCi = dispatch ? dispatch.overrides.waiveCi : input.sourceChecksWaived === true;

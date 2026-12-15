@@ -544,24 +544,12 @@ For dev recovery, dispatch `release.yml` on `dev` with `channel=dev` and
 `resume_run_id=<terminal-dev-run-id>` (optionally its `ci_run_id`). Standard
 recovery continues through `hmaint` as described below.
 
-When only desktop publication remains, an authorized maintainer can dispatch
-`build-tauri.yml` from corrected `dev` control with `source_ref` set to the exact
-approved candidate, `resume_run_id` set to its terminal original run, and
-`release_notes_id` set to the approved notes. For a release origin, also set
-`resume_workflow=release.yml` or `release-preview-and-production.yml` and
-`resume_operation_id` to the exact conductor operation. `environment` selects
-the channel's status and artifacts; the canonical resolver still verifies the
-operation, source, run, and archive digests. `candidate_cli_version` can pin the
-immutable CLI used by the production setup gate. All available finalized
-platforms skip builds, signing, and notarization. This desktop-only recovery
-does not run mobile flows or change the failed parent operation's status.
-
-For the same-source origin, the canonical resume resolver can also retain accepted
-OTA, native iOS/Android, and APK flows from exact channel-scoped successful jobs
-and their decisive successful steps. The original Expo action remains unchanged;
-only satisfied flows are skipped, and a partial native recovery builds only the
-missing platform. Missing, failed, skipped, or ambiguous evidence does not mark a
-flow complete. This admission is not proof of public App Store or Play availability.
+For graph-backed releases, the operation checkpoint records mobile and desktop
+node results and their hosted run IDs. Resume the release when one of those
+phases needs another attempt. The original build result supplies the identity for
+TestFlight reconciliation. A successful submission is separate from public store
+availability. Historical origins still use source-bound artifact and job evidence
+when the resolver recognizes it.
 
 For a same-SHA transient failure, retain successful jobs and rerun only the
 failed jobs and their dependents:
@@ -653,18 +641,19 @@ the initial SDK are operator prerequisites, not actions performed by source CI.
 
 ### Release scheduling and dependency caches
 
-Standard desktop finalization may overlap candidate verification;
-desktop publication and rolling promotion wait for both. The dev iOS build runs
-as its own `BUILD — UI Mobile` run, started once the candidates verify. It
-reports its own result and does not hold the dev release or delay the next one.
-Dev desktop delivery is optional: unavailable or failed desktop candidates remain
-visible as not delivered with a recovery hint, while required publications and
-post-promotion verification still determine release success. Desktop runs
-separately after CLI verification, using the admitted source SHA and CLI version. Dispatch is reported as pending delivery, never as publication.
-Rerun the separate BUILD — Desktop workflow after a runner shortage, or resume
-the exact-source release. Other channels retain their desktop rules.
-Unsigned candidate preparation may overlap source validation; signing,
-candidate verification and publication retain their source-validation gates.
+The dev iOS build and submit run in a separate release graph through the
+hosted iOS and shared Linux placements. The coordinator records the child run
+URL and releases the dev channel without waiting for iOS. The TestFlight
+follow-up uses the original IPA build number and app version.
+
+Dev desktop delivery is optional. Its graph surfaces show failures and identify
+the affected runs. The coordinator waits for desktop phases that started, and
+a desktop failure leaves required dev publications eligible for verification.
+Resume the exact operation to recover unfinished desktop nodes.
+
+Unsigned desktop candidate preparation begins after exact-source validation.
+Signing and publication continue to use that admitted source.
+
 Docker publication consumes verified immutable candidates independently of their
 rolling channel promotions.
 
@@ -707,7 +696,7 @@ node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sh
 ```
 
 Local production and hotfix execution takes a hmaint-approved intent. Run
-packets with server, UI, website, or docs deploy targets on GitHub until those
+packets with server, UI web, website, or docs deploy targets on GitHub until those
 deploys join the graph. Local runs publish no Docker images or Homebrew
 formula yet; those still run only in the hosted release. A CI-waived stable
 release runs on GitHub, because hosted source validation supplies the release
@@ -717,6 +706,17 @@ Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
 the npm run URL when publication continues after the CLI is usable. Stable
 branch promotion, GitHub Latest, and stable issue labels wait for npm.
+
+For a local dev release, `--deploy-targets ui` includes web, mobile and desktop
+when no UI phase options are supplied. To release only web, add
+`--ui-expo-action none --desktop-mode none`. For a local dev OTA-only release, use
+`--deploy-targets ui --ui-expo-action ota --desktop-mode none`. For desktop-only
+publication, use `--deploy-targets ui --ui-expo-action none --desktop-mode build_and_publish`.
+Local OTA and desktop operations can use an approved hotfix intent with web
+publication excluded. The release graph publishes shared release-notes assets
+for production UI releases. Run production native builds through the hosted
+coordinator so its checkpoint records successful build and submission for
+hotfix baseline selection.
 
 Resume a local dev release with `release --resume <operation>`. To resume specific nodes,
 pass their IDs from the operation status, for example `--nodes npm:publish`. The runner

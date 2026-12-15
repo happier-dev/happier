@@ -276,72 +276,8 @@ test('publish-github-release delegates release creation + asset upload to the pi
   assert.doesNotMatch(raw, /gh api -X DELETE/, 'publish-github-release should not embed release asset pruning logic');
 });
 
-test('promote-ui native_submit uses the shared Expo submit script and reports preview credential gaps after preserving siblings', async () => {
-  const promoteUi = await loadWorkflow('promote-ui.yml');
-  assert.match(promoteUi, /uses:\s*\.\/\.github\/workflows\/build-ui-mobile-local\.yml/);
-  assert.match(promoteUi, /action:\s*\$\{\{\s*\(inputs\.expo_action == 'native_submit' \|\| inputs\.expo_action == 'full'\) && 'build_and_submit' \|\| 'build_only'\s*\}\}/);
 
-  const buildUiMobileLocal = await loadWorkflow('build-ui-mobile-local.yml');
-  assert.match(buildUiMobileLocal, /node \.mobile-control\/scripts\/pipeline\/run\.mjs ui-mobile-release/);
-  assert.match(buildUiMobileLocal, /--action "\$\{\{\s*inputs\.action == 'build_and_submit' && 'native_submit' \|\| 'native'\s*\}\}"/);
-  assert.doesNotMatch(buildUiMobileLocal, /node scripts\/pipeline\/run\.mjs expo-submit/);
 
-  const run = await loadFile('scripts/pipeline/run.mjs');
-  assert.match(run, /fileURLToPath\(new URL\('\.\/expo\/submit\.mjs',\s*import\.meta\.url\)\)/,
-    'submission must use the trusted control script, not candidate-owned code');
-
-  const script = await loadFile('scripts/pipeline/expo/submit.mjs');
-  assert.match(script, /\['ios', 'android'\]/);
-  assert.match(script, /for \(const platform of platforms\)/);
-  assert.match(script, /allowsBestEffortSubmit\(environment\)/);
-  assert.match(script, /::warning::Expo submit failed for/);
-  assert.match(script, /process\.exitCode = 1/);
-});
-
-test('promote-ui full publication prepares OTA and publishes native and APK surfaces', async () => {
-  const promoteUi = await loadWorkflow('promote-ui.yml');
-  assert.match(promoteUi, /- full\b/);
-  assert.match(promoteUi, /inputs\.expo_action == 'ota' \|\| inputs\.expo_action == 'full'/);
-  assert.match(promoteUi, /inputs\.expo_action == 'native_submit' \|\| inputs\.expo_action == 'full'/);
-  assert.match(promoteUi, /inputs\.expo_action == 'native' \|\| inputs\.expo_action == 'native_submit' \|\| inputs\.expo_action == 'full'/);
-  assert.match(promoteUi, /\(inputs\.expo_action == 'native_submit' \|\| inputs\.expo_action == 'full'\) && 'build_and_submit'/);
-});
-
-test('promote-ui prepares OTA bytes without secrets and publishes the exact bound artifacts with trusted control', async () => {
-  const raw = await loadWorkflow('promote-ui.yml');
-  const workflow = parse(raw);
-  const validate = workflow?.jobs?.validate_candidate;
-  const promote = workflow?.jobs?.promote;
-  const validateText = JSON.stringify(validate);
-  const promoteText = JSON.stringify(promote);
-
-  assert.ok(validate, 'promote-ui must validate the exact candidate in a separate job');
-  assert.equal(validate.environment, undefined, 'candidate OTA preparation must not receive release secrets');
-  assert.doesNotMatch(validateText, /EXPO_TOKEN|RELEASE_BOT_PRIVATE_KEY/);
-  assert.match(validateText, /--phase prepare/);
-  assert.match(validateText, /--platform android/);
-  assert.match(validateText, /--platform ios/);
-  assert.match(validateText, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/);
-
-  assert.equal(promote?.environment, 'release-shared');
-  assert.match(promoteText, /actions\/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093/);
-  assert.match(promoteText, /--phase publish/);
-  assert.match(promoteText, /--expected-source-sha/);
-  assert.match(promoteText, /EXPO_TOKEN/);
-  assert.doesNotMatch(promoteText, /ui-mobile-release/);
-  for (const step of promote.steps ?? []) {
-    assert.doesNotMatch(String(step?.run ?? ''), /\$\{\{\s*inputs\.expo_update_message\s*\}\}/);
-  }
-
-  const script = await loadFile('scripts/pipeline/expo/ota-update.mjs');
-  assert.match(script, /eas-cli@\$\{easCliVersion\}/);
-  assert.match(script, /resolveMobileAppEnvironmentConfig\(normalizedEnvironment\)\.updatesChannel/);
-  assert.match(script, /--channel/);
-  assert.match(script, /resolveExpoInteractivity/);
-  assert.match(script, /--message/);
-  assert.match(script, /--skip-bundler/);
-  assert.match(script, /--input-dir/);
-});
 
 test('release workflow lets promote-ui derive exact-candidate Expo notes from the approved release ID', async () => {
   const raw = await loadWorkflow('release-channel.yml');

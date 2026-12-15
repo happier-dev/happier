@@ -92,41 +92,6 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
   assert.match(source, /gh_api_paginate_retry "repos\/\$\{GH_REPO\}\/actions\/runs\/\$\{ORIGIN_RUN_ID\}\/jobs\?filter=latest&per_page=50" "\$RUNNER_TEMP\/resume-jobs.json"/);
   assert.match(source, /gh_api_paginate_retry "repos\/\$\{GH_REPO\}\/actions\/runs\/\$\{ORIGIN_RUN_ID\}\/artifacts\?per_page=100" "\$RUNNER_TEMP\/resume-artifacts.json"/);
 
-  const ui = workflow('promote-ui.yml');
-  const mobile = workflow('build-ui-mobile-local.yml');
-  for (const input of ['ui_ota_complete', 'ui_native_ios_complete', 'ui_native_android_complete', 'ui_apk_complete']) {
-    assert.equal(ui.on.workflow_call.inputs[input]?.type, 'boolean');
-    assert.equal(ui.on.workflow_call.inputs[input]?.default, false);
-  }
-  const evaluate = (expression, inputs) => Function('inputs', 'needs', 'cancelled', `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(
-    inputs, { validate_candidate: { result: 'success' } }, () => false,
-  );
-  const fresh = { expo_action: 'full', ui_ota_complete: false, ui_native_ios_complete: false, ui_native_android_complete: false, ui_apk_complete: false };
-  const complete = { ...fresh, ui_ota_complete: true, ui_native_ios_complete: true, ui_native_android_complete: true, ui_apk_complete: true };
-  assert.equal(evaluate(ui.jobs.mobile_native.if, fresh), true);
-  assert.equal(evaluate(ui.jobs.mobile_native.if, complete), false);
-  assert.equal(evaluate(ui.jobs.mobile_apk_release.if, fresh), true);
-  assert.equal(evaluate(ui.jobs.mobile_apk_release.if, { ...fresh, ui_native_android_complete: true }), true);
-  assert.equal(evaluate(ui.jobs.mobile_apk_release.if, complete), false);
-  assert.equal(evaluate(ui.jobs.mobile_native.with.platform, fresh), 'all');
-  assert.equal(evaluate(ui.jobs.mobile_native.with.platform, { ...fresh, ui_native_ios_complete: true }), 'android');
-  assert.equal(evaluate(ui.jobs.mobile_native.with.platform, { ...fresh, ui_native_android_complete: true }), 'ios');
-  assert.equal(ui.jobs.mobile_native.name, 'Mobile native (local runner)');
-  assert.equal(ui.jobs.mobile_apk_release.name, 'Mobile APK release (local runner)');
-  assert.equal(mobile.jobs.build_ios.name, 'Build (ios)');
-  assert.equal(mobile.jobs.build_android.name, 'Build (android)');
-  assert.equal(mobile.jobs.publish_android_apk.name, 'Sign and publish Android APK');
-  for (const [job, names] of [
-    [ui.jobs.validate_candidate, ['Prepare Android OTA artifact without credentials', 'Prepare iOS OTA artifact without credentials', 'Upload prepared OTA artifacts']],
-    [ui.jobs.promote, ['Enable Corepack', 'Install trusted OTA publisher dependencies', 'Download prepared OTA artifacts', 'Publish Android OTA from validated bytes', 'Publish iOS OTA from validated bytes']],
-  ]) {
-    for (const name of names) {
-      const steps = job.steps.filter((step) => step.name === name);
-      assert.equal(steps.length, 1);
-      assert.equal(evaluate(steps[0].if, fresh), true);
-      assert.equal(evaluate(steps[0].if, complete), false, 'satisfied OTA does not export or republish');
-    }
-  }
 });
 
 test('scheduled dev consumes canonical resume source and risk facts and records independent delivery identities', () => {
@@ -207,27 +172,12 @@ test('full release resume binds the prior run to the same operation and authoriz
   for (const environment of ['preview', 'production', 'dev']) {
     assert.equal(evaluate(plan.outputs.deploy_ui_web, { inputs: { environment }, steps: resumedWeb }), environment !== 'dev', 'dev delivery must not become a web/store deployment');
   }
-  assert.match(String(parsed.jobs.deploy_ui.if), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.deploy_ui_requested == 'true'/);
+  assert.match(String(parsed.jobs.deploy_ui.if), /deploy_ui_web == 'true'/);
   assert.match(String(parsed.jobs.deploy_ui.if), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.deploy_ui_resume_complete != 'true'/);
   assert.match(String(plan.outputs.deploy_ui_resume_complete), /steps\.resolve_resume\.outputs\.deploy_ui_complete == 'true'/);
   assert.match(String(plan.outputs.deploy_ui_resume_complete), /steps\.resolve_resume\.outputs\.deploy_ui_expo_action == fromJSON\(steps\.request\.outputs\.request_json\)\.ui_expo_action/);
   assert.match(String(plan.outputs.deploy_ui_resume_complete), /steps\.resolve_resume\.outputs\.deploy_ui_desktop_mode == fromJSON\(steps\.request\.outputs\.request_json\)\.desktop_mode/);
-  assert.match(String(parsed.jobs.deploy_ui.with.desktop_mode), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.deploy_ui_desktop_mode/);
-  const uiPromotion = workflow('promote-ui.yml');
-  for (const [input, output] of [
-    ['resume_desktop_artifacts', 'desktop_artifacts'],
-    ['resume_desktop_finalized_artifacts', 'desktop_finalized_artifacts'],
-    ['resume_desktop_run_number', 'desktop_run_number'],
-    ['resume_source_sha', 'source_sha'],
-  ]) {
-    assert.equal(parsed.jobs.deploy_ui.with[input], `\${{ fromJSON(needs.plan.outputs.value || '{}').resume_${output} }}`);
-    assert.equal(uiPromotion.on.workflow_call.inputs[input]?.type, 'string');
-    assert.equal(uiPromotion.jobs.desktop.with[input], `\${{ inputs.${input} }}`);
-  }
-  for (const output of ['ui_ota_complete', 'ui_native_ios_complete', 'ui_native_android_complete', 'ui_apk_complete']) {
-    assert.match(String(parsed.jobs.deploy_ui.with[output]), new RegExp(`fromJSON\\(needs\\.plan\\.outputs\\.value \\|\\| '\\{\\}'\\)\\.resume_${output} == 'true'`));
-    assert.match(String(parsed.jobs.deploy_ui.with[output]), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_deploy_ui_expo_action == inputs\.ui_expo_action/);
-  }
+  assert.equal(parsed.jobs.release_graph.with.request, '${{ needs.plan.outputs.value }}');
   assert.match(String(statusProjection.env.REQUEST_DEPLOY_UI), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_deploy_ui_requested == 'true'/);
   assert.match(String(statusProjection.env.REQUEST_DEPLOY_UI), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.deploy_ui_requested == 'true'/);
   for (const [jobName, outputName, requestEnv] of [

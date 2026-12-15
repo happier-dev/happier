@@ -6,13 +6,24 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { evaluate } from '../../release/releaseConditionsTestkit.mjs';
 import { admitRelease } from './admit-release.mjs';
-import { planGraph, RELEASE_NODES } from './release-graph.mjs';
+import { planGraph, RELEASE_NODES, resolveReleaseGraphProducts } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
 import { resolveReleaseResume } from './resolve-release-resume.mjs';
-import { admitHostedNodes, hostedReleaseRequestFromEnvironment, projectHostedReleaseNodeInputs, runHostedNodes } from './run-release-operation.mjs';
+import { admitHostedNodes, hostedReleaseRequestFromEnvironment, projectHostedReleaseNodeInputs, projectHostedReleaseStatus, runHostedNodes } from './run-release-operation.mjs';
+import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+async function nodeRequestFromWorkflow(workflow, inputs, repository, directory) {
+  const ingress = workflow.jobs.admit_release_node.steps.find(({ id }) => id === 'admit').run;
+  const encodeNodeRequest = ingress.slice(0, ingress.indexOf('\nnode scripts/pipeline/run.mjs'));
+  execFileSync('bash', ['-ec', encodeNodeRequest], { env: {
+    ...process.env, RUNNER_TEMP: directory, GITHUB_REPOSITORY: repository, INPUTS: JSON.stringify(inputs),
+  } });
+  return JSON.parse(await readFile(join(directory, 'node-request.json'), 'utf8'));
+}
 
 test('approved production CI waivers run server-only and web-only releases through hosted admission and node ingress, never locally', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'release-ci-waiver-'));
@@ -44,6 +55,8 @@ test('approved production CI waivers run server-only and web-only releases throu
   git('commit', '-m', 'fixture base');
   git('branch', 'main');
   await sourceFile('apps/ui/package.json', '{"version":"1.2.4"}');
+  await sourceFile('apps/server/package.json', '{"version":"1.2.4"}');
+  await sourceFile('packages/relay-server/package.json', '{"version":"1.2.4"}');
   await sourceFile('apps/server/prisma/schema.prisma', '// mysql contract change');
   await sourceFile('apps/stack/scripts/self_host/runtime.mjs', '// platform service change');
   git('commit', '-m', 'fixture candidate');
@@ -69,14 +82,7 @@ test('approved production CI waivers run server-only and web-only releases throu
     return { ...request, entry: 'local', ciRunId: '', approvedIntent, dispatchPlan: structuredClone(approvedIntent) };
   };
   const workflow = parse(await readFile(join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
-  const ingress = workflow.jobs.admit_release_node.steps.find(({ id }) => id === 'admit').run;
-  const encodeNodeRequest = ingress.slice(0, ingress.indexOf('\nnode scripts/pipeline/run.mjs'));
-  const nodeRequest = async (inputs) => {
-    execFileSync('bash', ['-ec', encodeNodeRequest], { env: {
-      ...process.env, RUNNER_TEMP: dir, GITHUB_REPOSITORY: repository, INPUTS: JSON.stringify(inputs),
-    } });
-    return JSON.parse(await readFile(join(dir, 'node-request.json'), 'utf8'));
-  };
+  const nodeRequest = (inputs) => nodeRequestFromWorkflow(workflow, inputs, repository, dir);
   const output = join(dir, 'admitted-node.json');
   const assertWaived = (value) => assert.deepEqual(value, { status: 'WAIVED', reason });
   const hostedRequest = {
@@ -86,7 +92,7 @@ test('approved production CI waivers run server-only and web-only releases throu
   for (const [target, product] of [['server', 'server'], ['ui', 'ui-web']]) {
     await t.test(target, async () => {
       const operationDir = join(dir, target);
-      const version = product === 'ui-web' ? '1.2.4' : '1.2.3';
+      const version = '1.2.4';
       const observe = ({ id }) => ({ sourceSha: sha, version, id });
       const hostedAdmission = () => admitRelease({ ...hostedRequest, bumpPlan: {
         publish_server_runtime_needed: product === 'server', publish_ui_web_needed: product === 'ui-web',
@@ -130,17 +136,17 @@ test('approved production CI waivers run server-only and web-only releases throu
     });
   }
   await t.test('refusals', async () => {
-    await assert.rejects(admitRelease({ ...localRequest('server'), resumeNodeIds: ['cli:validate'] }),
+    await assert.rejects(admitRelease({ ...localRequest('server_runner'), resumeNodeIds: ['cli:validate'] }),
       /waive_ci cannot be used when CLI is selected/);
-    await assert.rejects(admitRelease(localRequest('server,cli')), /waive_ci cannot be used when CLI is selected/);
-    await assert.rejects(admitRelease(localRequest('server', { waiveCi: false })), /canonical CI run ID/);
-    await assert.rejects(admitRelease(localRequest('server', { overrideReason: '' })), /override_reason is required/);
+    await assert.rejects(admitRelease(localRequest('server_runner,cli')), /waive_ci cannot be used when CLI is selected/);
+    await assert.rejects(admitRelease(localRequest('server_runner', { waiveCi: false })), /canonical CI run ID/);
+    await assert.rejects(admitRelease(localRequest('server_runner', { overrideReason: '' })), /override_reason is required/);
     // Hosted source validation runs the release contract suite for a waived candidate; local admission has no such evidence.
-    await assert.rejects(admitRelease(localRequest('server')), /exact-source release contract evidence is required/);
-    await assert.rejects(admitRelease(localRequest('ui')), /exact-source release contract evidence is required/);
+    await assert.rejects(admitRelease(localRequest('server_runner')), /exact-source release contract evidence is required/);
+    await assert.rejects(admitRelease(localRequest('ui')), /Local production cannot execute deploy targets: ui\./);
 
     const project = (id) => projectHostedReleaseNodeInputs([RELEASE_NODES.find((node) => node.id === id)], {
-      ...request, ciWaiver: { status: 'WAIVED', reason }, versions: { server: '1.2.3', cli: '1.2.3' },
+      ...request, ciWaiver: { status: 'WAIVED', reason }, versions: { server: '1.2.4', cli: '1.2.3' },
     }, () => undefined);
     const admit = async (inputs) => admitHostedNodes(await nodeRequest(inputs), { repoRoot: root, output });
     await assert.rejects(admit(project('cli:build-darwin-arm64')), /waive_ci cannot be used when CLI is selected/);
@@ -193,15 +199,17 @@ writeFileSync(join(dir, 'node-result.json'), JSON.stringify({ version: '1.2.3', 
   assert.deepEqual(result, { sourceSha: request.sourceSha });
 });
 
-test('npm node ingress admits source and CI and leaves immutable npm admission to the pack workflow', async (t) => {
+test('hosted node ingress admits exact source and supplies the placement contract', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'admitted-node-npm-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
     '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' }).trim();
   git('init', '-b', 'dev');
-  await mkdir(join(root, 'apps/cli'), { recursive: true });
-  await writeFile(join(root, 'apps/cli/package.json'), '{"version":"1.2.3"}');
-  git('add', 'apps/cli/package.json');
+  for (const app of ['cli', 'ui']) {
+    await mkdir(join(root, 'apps', app), { recursive: true });
+    await writeFile(join(root, 'apps', app, 'package.json'), '{"version":"1.2.3"}');
+    git('add', `apps/${app}/package.json`);
+  }
   git('commit', '-m', 'fixture');
   git('remote', 'add', 'origin', root);
   const sha = git('rev-parse', 'HEAD');
@@ -212,13 +220,15 @@ test('npm node ingress admits source and CI and leaves immutable npm admission t
 const { writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 if (process.argv[2] === 'api') console.log(JSON.stringify(${JSON.stringify({
-  id: 21, path: '.github/workflows/tests.yml', head_sha: sha, head_branch: 'hotfix/fixture',
+  id: 21, path: '.github/workflows/tests.yml', head_sha: sha, head_branch: 'dev',
   event: 'push', head_repository: { full_name: repository }, status: 'completed', conclusion: 'success',
 })}));
 else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(${JSON.stringify({
   schemaVersion: 1, runId: '21', sourceSha: sha, failures: [], lanes: [
-    { id: 'ci_plan', result: 'success', outputs: Object.fromEntries(classifiers.map((id) => [`run_${id}`, 'false'])) },
-    { id: 'trusted_ref_guard', result: 'success' },
+    ...DEFAULT_RELEASE_CI_LANES.map((id) => ({
+      id, result: 'success',
+      ...(id === 'ci_plan' && { outputs: Object.fromEntries(classifiers.map((key) => [`run_${key}`, 'false'])) }),
+    })),
     { id: 'release-contracts', result: 'success', outputs: { source_suite: 'release-contracts', source_sha: sha, source_profile: 'stable', source_policy: 'production' } },
   ],
 })}));
@@ -227,20 +237,95 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
   const originalEnv = process.env;
   process.env = { ...originalEnv, PATH: `${root}:${originalEnv.PATH}`, GITHUB_OUTPUT: githubOutput, GH_TOKEN: 'fixture' };
   t.mock.method(globalThis, 'fetch', () => assert.fail('node ingress must leave published-candidate reads to npm admission'));
-  try {
+  t.after(() => { process.env = originalEnv; });
+  const output = join(root, 'admitted-node.json');
+  const readOutputs = async () => Object.fromEntries((await readFile(githubOutput, 'utf8')).trim().split('\n').map((line) => line.split('=')));
+  await t.test('npm leaves immutable candidate admission to its pack workflow', async () => {
     await admitHostedNodes({
       repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha,
       ciRunId: '21', operationId: 'rel_npm_fixture', placement: 'npm-oidc', nodes: 'npm:publish',
       context: { version: '1.2.3', deps: { 'shared:windows-launcher': 23 } },
-    }, { repoRoot: root, output: join(root, 'admitted-node.json') });
-  } finally {
-    process.env = originalEnv;
+    }, { repoRoot: root, output });
+    const outputs = await readOutputs();
+    assert.equal(outputs.version, '1.2.3');
+    assert.equal(outputs.tag, 'latest');
+    assert.equal(outputs.promotion_source_ref, sha);
+    assert.equal(outputs.launcher_run, '23');
+  });
+
+  const workflow = parse(await readFile(join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+  async function admitPlacement(inputs) {
+    await writeFile(githubOutput, '');
+    const request = await nodeRequestFromWorkflow(workflow, inputs, repository, root);
+    await admitHostedNodes(request, { repoRoot: root, output });
+    const steps = { admit: { outputs: await readOutputs() } };
+    const outputs = Object.fromEntries(Object.entries(workflow.jobs.admit_release_node.outputs)
+      .map(([key, expression]) => [key, evaluate(expression, inputs, {}, {}, steps) ?? '']));
+    return { admit_release_node: { outputs } };
   }
-  const outputs = Object.fromEntries((await readFile(githubOutput, 'utf8')).trim().split('\n').map((line) => line.split('=')));
-  assert.equal(outputs.version, '1.2.3');
-  assert.equal(outputs.tag, 'latest');
-  assert.equal(outputs.promotion_source_ref, sha);
-  assert.equal(outputs.launcher_run, '23');
+  await t.test('only a Darwin desktop finalizer enables Xcode, Rust targets and Bun', async () => {
+    const job = workflow.jobs.release_node_darwin;
+    for (const [id, enabled] of [['desktop:finalize-darwin-aarch64', true], ['cli:sign-darwin', false]]) {
+      const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find((node) => node.id === id)], {
+        environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha, ciRunId: '21',
+        operationId: 'rel_placement_fixture', versions: { desktop: '1.2.3', cli: '1.2.3' },
+      }, () => undefined);
+      const needs = await admitPlacement(inputs);
+      assert.equal(evaluate(job.if, inputs, needs), true);
+      for (const action of ['.github/actions/setup-xcode', 'dtolnay/rust-toolchain', 'oven-sh/setup-bun']) {
+        const step = job.steps.find(({ uses }) => uses?.includes(action));
+        assert.equal(Boolean(evaluate(step.if, inputs, needs)), enabled, `${id} / ${action}`);
+      }
+    }
+  });
+  for (const [environment, profile, uiExpoAction, installs] of [
+    ['production', 'stable', 'native_submit', ['mobile:submit-android', 'mobile:submit-ios']],
+    ['dev', 'integrated', 'full', ['mobile:publish-ota']],
+  ]) await t.test(`${environment} ${uiExpoAction} dispatches keep APK signing available and mobile installs secret-free`, async () => {
+    const dispatched = [];
+    const version = '1.2.3';
+    await runRelease({
+      mode: 'hosted', platform: 'linux', operationDir: join(root, environment),
+      admit: async () => ({
+        repository, environment, profile, sourceSha: sha, controlSha: sha, ciRunId: '21',
+        operationId: 'rel_placement_fixture', deployTargets: ['ui'], uiExpoAction,
+        desktopMode: 'none', legacyTail: true, versions: { mobile: version },
+      }),
+      async dispatch(nodes, { admitted, out }) {
+        dispatched.push(projectHostedReleaseNodeInputs(nodes, admitted, out));
+        return Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha: sha, version }]));
+      },
+    });
+
+    const job = workflow.jobs.release_node_linux_release_shared;
+    const runner = job.steps.find(({ name }) => name === 'Run admitted placement nodes');
+    const secrets = { MINISIGN_SECRET_KEY: 'test-key', MINISIGN_PASSPHRASE: 'test-password', SENTRY_AUTH_TOKEN: 'test-sentry' };
+    const sharedNodes = new Set();
+    const observed = [];
+    for (const inputs of dispatched) {
+      const ids = JSON.parse(inputs.nodes).ids.split(',');
+      const needs = await admitPlacement(inputs);
+      const runsSharedJob = evaluate(job.if, inputs, needs);
+      const env = { ...job.env, ...runner.env };
+      const credentials = Object.fromEntries(Object.keys(secrets).map((key) => [
+        key, runsSharedJob && env[key] ? evaluate(env[key], inputs, needs, {}, {}, {}, {}, secrets) : '',
+      ]));
+      observed.push({ ids, credentials });
+      if (runsSharedJob) for (const id of ids) sharedNodes.add(id);
+    }
+    for (const id of ['mobile:publish-apk', ...installs]) assert.ok(sharedNodes.has(id), `missing shared Linux dispatch for ${id}`);
+    for (const { ids, credentials } of observed) {
+      const group = ids.join(', ');
+      if (ids.includes('mobile:publish-apk')) {
+        assert.equal(credentials.MINISIGN_SECRET_KEY, secrets.MINISIGN_SECRET_KEY, group);
+        assert.equal(credentials.MINISIGN_PASSPHRASE, secrets.MINISIGN_PASSPHRASE, group);
+      }
+      if (ids.some((id) => installs.includes(id) || id === 'mobile:dev-ios')) {
+        assert.deepEqual(credentials, { MINISIGN_SECRET_KEY: '', MINISIGN_PASSPHRASE: '', SENTRY_AUTH_TOKEN: '' }, group);
+      }
+      if (ids.includes('release-notes:publish')) assert.deepEqual(credentials, secrets, group);
+    }
+  });
 });
 
 test('hosted release notes travel only with immutable publication and rolling promotion', () => {
@@ -255,7 +340,8 @@ test('hosted release notes travel only with immutable publication and rolling pr
       notesConsumers.push(node.id);
     }
   }
-  assert.deepEqual(notesConsumers, ['cli:publish', 'cli:promote', 'stack:publish', 'stack:promote', 'server:publish', 'server:promote', 'ui-web:publish', 'ui-web:promote']);
+  assert.deepEqual(notesConsumers, ['cli:publish', 'cli:promote', 'stack:publish', 'stack:promote', 'server:publish', 'server:promote', 'ui-web:publish', 'ui-web:promote',
+    'mobile:publish-ota', 'mobile:publish-apk', 'desktop:publish', 'desktop:promote']);
 });
 
 test('the approved hotfix and hosted bump plan agree on exact-source server and web candidates', async (t) => {
@@ -280,6 +366,8 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
   await commit({
     'apps/ui/package.json': packageVersion('1.2.3'),
     'apps/server/package.json': packageVersion('1.2.3'),
+    'packages/relay-server/package.json': packageVersion('1.2.3'),
+    'scripts/pipeline/tauri/build-updater-artifacts.mjs': 'console.error("fixture desktop build reached"); process.exit(31);',
   });
   git('tag', 'ui-web-v1.2.3');
   git('tag', 'server-v1.2.3');
@@ -290,6 +378,8 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
   const changed = await commit({
     'apps/ui/package.json': packageVersion('1.2.4'),
     'apps/server/package.json': packageVersion('1.2.4'),
+    'packages/relay-server/package.json': packageVersion('1.2.4'),
+    'scripts/pipeline/expo/ota-update.mjs': 'console.log("fixture OTA preparation");',
   });
   git('branch', 'hotfix/fixture');
 
@@ -297,20 +387,29 @@ test('the approved hotfix and hosted bump plan agree on exact-source server and 
   const classifiers = ['ui', 'server', 'cli', 'stack', 'ui_e2e', 'server_db_contract', 'release_contracts',
     'installers_smoke', 'binary_smoke', 'cli_daemon_e2e', 'e2e_core', 'typecheck'];
   const operationId = 'rel_hotfix_selection';
-  function request(sourceSha, publishUiWeb) {
-    const approvedIntent = {
+  function request(sourceSha, publishUiWeb, deployTargets = 'server_runner,ui') {
+    const makePacket = (inputs) => ({
       kind: 'happier.release-dispatch-plan.v3', schemaVersion: 3,
-      hostedDispatch: { workflow: 'release.yml', ref: 'dev', repository, inputs: {
-        environment: 'production', validation_profile: 'hotfix', confirm: 'release dev to main',
-        deploy_targets: 'server,ui', authorized_promotion_source_sha: sourceSha, workflow_control_sha: changed,
-        hmaint_operation_id: operationId, hmaint_attempt_id: 'attempt_1', release_notes_id: 'fixture',
-        hotfix_base_ref: 'server-v1.2.3', hotfix_publish_ui_web: String(publishUiWeb),
-      } },
-    };
+      sourceBranch: 'dev', productionPromotionMode: 'fast-forward', authorizedPromotionSourceSha: sourceSha,
+      effectiveDeployTargets: inputs.deploy_targets.split(','), uiExpoAction: inputs.ui_expo_action, desktopMode: inputs.desktop_mode,
+      validationProfile: 'hotfix', hotfixBaseRef: inputs.hotfix_base_ref, operationId: inputs.hmaint_operation_id,
+      releaseNotesId: inputs.release_notes_id, approvals: { qualifiedV4Activation: false },
+      overrides: { waiveCi: false, includeValidationSuiteIds: [], waiveValidationSuiteIds: [], reason: '' },
+      hostedDispatch: { workflow: 'release.yml', ref: 'dev', repository, inputs },
+    });
+    const approvedIntent = makePacket({
+      environment: 'production', validation_profile: 'hotfix', confirm: 'release dev to main',
+      deploy_targets: deployTargets, authorized_promotion_source_sha: sourceSha, workflow_control_sha: changed,
+      hmaint_operation_id: operationId, hmaint_attempt_id: 'attempt_1', release_notes_id: 'fixture',
+      hotfix_base_ref: 'server-v1.2.3', hotfix_publish_ui_web: String(publishUiWeb),
+      dry_run: 'false', force_deploy: 'false', ui_expo_action: 'none', desktop_mode: 'none', waive_ci: 'false',
+      include_validation_suites: '', waive_validation_suites: '', override_reason: '',
+    });
     const dispatchPlan = structuredClone(approvedIntent);
     dispatchPlan.hostedDispatch.inputs.ci_run_id = '21';
     return { repository, environment: 'production', profile: 'hotfix', sourceSha, controlSha: changed,
-      repoRoot: root, operationId, entry: 'local', ciRunId: '21', approvedIntent, dispatchPlan };
+      repoRoot: root, operationId, entry: 'local', ciRunId: '21', approvedIntent, dispatchPlan,
+      packet: (overrides) => makePacket({ ...approvedIntent.hostedDispatch.inputs, ...overrides }) };
   }
   const oldPath = process.env.PATH;
   t.after(() => { process.env.PATH = oldPath; });
@@ -335,14 +434,14 @@ else process.exit(91);
 `, { mode: 0o755 });
   }
   const ids = (admitted) => planGraph(admitted).map(({ id }) => id);
-  async function hosted(sourceSha, publishUiWeb) {
+  async function hosted(sourceSha, publishUiWeb, deployTargets = 'server_runner,ui') {
     const run = (script, ...args) => JSON.parse(execFileSync(process.execPath, [
       join(repoRoot, 'scripts/pipeline/release', script + '.mjs'), ...args,
     ], { cwd: root, encoding: 'utf8' }));
     const changes = run('compute-changed-components', '--base', 'server-v1.2.3', '--head', sourceSha);
     const versioned = run('compute-versioned-component-changes', '--environment', 'production', '--head', sourceSha);
     const bump = run('resolve-bump-plan', '--environment', 'production', '--bump-preset', 'none',
-      '--require-materialized', '--deploy-targets', 'server,ui', '--publish-ui-web', String(publishUiWeb),
+      '--require-materialized', '--deploy-targets', deployTargets, '--publish-ui-web', String(publishUiWeb),
       ...['ui', 'cli', 'stack', 'server', 'website', 'shared']
         .flatMap((key) => [`--changed-${key}`, changes[`changed_${key}`]]),
       ...['app', 'cli', 'stack', 'server'].flatMap((key) => [`--versioned-${key}-changed`, versioned[`changed_${key}`]]));
@@ -352,36 +451,77 @@ else process.exit(91);
       GITHUB_REPOSITORY: repository, ENVIRONMENT: 'production', CONTROL_SHA: changed,
       CI_RUN_ID: '21', OPERATION_ID: operationId, SOURCE_VALIDATION_SHA: sourceSha, SOURCE_CONTRACTS_RESULT: 'success',
       PLAN: JSON.stringify({ validation_profile: 'hotfix', source_sha: sourceSha,
-        publish_server_runtime_needed: String(bump.publish_server_runtime),
+        publish_server_runtime_needed: String(bump.publish_server_runtime), npm_publish_server_needed: String(bump.publish_server),
         publish_ui_web_needed: String(bump.publish_ui_web), reuse_ui_web_version: reuseVersion }),
     });
     return await admitRelease({ ...request, entry: 'hosted', legacyTail: false, repoRoot: root });
   }
 
-  await t.test('refuses approved deploys before running any graph node', async () => {
+  async function localCli(args, grant) {
     const packet = join(dir, 'approved.json');
-    await writeFile(packet, JSON.stringify(request(changed, true).approvedIntent));
+    if (grant) await writeFile(packet, JSON.stringify(grant));
     const darwin = 'data:text/javascript,Object.defineProperty(process,"platform",{value:"darwin"})';
-    const result = spawnSync(process.execPath, ['--import', darwin, 'scripts/pipeline/run.mjs',
-      'release', '--run', 'local', '--approved-intent', packet, '--ci-run-id', '21', '--dry-run',
-    ], { cwd: repoRoot, encoding: 'utf8' });
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /Local production cannot execute deploy targets: server, ui/u);
+    return spawnSync(process.execPath, ['--import', darwin, 'scripts/pipeline/run.mjs', 'release', '--run', 'local',
+      '--ci-run-id', '21', '--dry-run', ...(grant ? ['--approved-intent', packet] : []), ...args,
+    ], { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, HOME: dir, HAPPIER_PIPELINE_REPO_ROOT: root, GITHUB_ACTIONS: '', POSTHOG_API_KEY: '', SENTRY_DSN: '' } });
+  }
+
+  await t.test('refuses approved deploys before running any graph node', async () => {
+    for (const deploy_targets of ['server,ui', 'server', 'ui']) {
+      const { approvedIntent: grant } = request(changed, true, deploy_targets);
+      const result = await localCli([], grant);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, new RegExp(`Local production cannot execute deploy targets: ${deploy_targets.replaceAll(',', ', ')}\\. Run`, 'u'));
+    }
+  });
+
+  await writeFile(join(dir, 'corepack'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await writeFile(join(dir, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+  for (const [name, ui_expo_action, desktop_mode] of [['OTA', 'ota', 'none'], ['desktop', 'none', 'build_and_publish']]) {
+    await t.test(`admits an approved production ${name}-only packet through the local CLI`, async () => {
+      await serveCi(changed);
+      const id = `rel_hotfix_${name.toLowerCase()}_only`;
+      const grant = request(changed, false, 'ui').packet({ ui_expo_action, desktop_mode, hmaint_operation_id: id });
+      const result = await localCli([], grant);
+      assert.match(result.stdout, new RegExp(`\\[release\\] ${id} control=${changed} source=${changed} status=`, 'u'), result.stderr);
+      const status = JSON.parse(await readFile(join(dir, '.happier', 'release-operations', id, 'release-status.json'), 'utf8'));
+      if (name === 'OTA') {
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(status.surfaces.map(({ id, result }) => [id, result]), [['mobile:prepare-ota', 'success']]);
+      } else {
+        // Stop at the build boundary, after admission, without running a Mac toolchain.
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /fixture desktop build reached/u);
+        assert.ok(status.surfaces.length > 0 && status.surfaces.every(({ id }) => id.startsWith('desktop:build-')));
+      }
+    });
+  }
+
+  await t.test('local dev validates the public target list and selects web from ui', async () => {
+    const invalid = await localCli(['--channel', 'dev', '--source-sha', changed, '--deploy-targets', 'ui_web']);
+    assert.match(invalid.stderr, /unsupported target 'ui_web'/u);
+    const { products } = resolveReleaseGraphProducts({ environment: 'dev', deployTargets: ['cli', 'ui'] });
+    assert.equal(products['ui-web'], true);
+    const ota = planGraph({ environment: 'dev', deployTargets: ['ui'], uiExpoAction: 'ota', desktopMode: 'none' });
+    assert.deepEqual(ota.map(({ id }) => id), ['mobile:prepare-ota', 'mobile:publish-ota']);
+    const web = planGraph({ environment: 'dev', deployTargets: ['ui'], uiExpoAction: 'none', desktopMode: 'none' });
+    assert.ok(web.some(({ id }) => id === 'ui-web:promote'));
+    assert.ok(web.every(({ id }) => id.startsWith('ui-web:')));
   });
 
   await t.test('unchanged server and web leave existing immutable tags alone', async () => {
     await serveCi(unchanged);
-    const local = await admitRelease(request(unchanged, false));
-    assert.deepEqual(ids(local), ids(await hosted(unchanged, false)));
+    const local = await admitRelease(request(unchanged, false, 'ui'));
+    assert.deepEqual(ids(local), ids(await hosted(unchanged, false, 'ui')));
     assert.deepEqual(ids(local), []);
   });
 
-  await t.test('F1 consumes the changed hotfix grant and reuses an existing exact-source web candidate', async () => {
+  await t.test('F1 consumes the changed runner-only hotfix grant through the same server graph as hosted', async () => {
     await serveCi(changed);
-    const local = await admitRelease(request(changed, true));
-    const hostedIds = ids(await hosted(changed, true));
+    const local = await admitRelease(request(changed, false));
+    const hostedIds = ids(await hosted(changed, false));
     assert.deepEqual(ids(local), hostedIds);
-    for (const product of ['server', 'ui-web']) assert.ok(ids(local).includes(`${product}:publish`));
+    assert.ok(ids(local).includes('server:publish'));
 
     const operated = new Set();
     function finish(node, env) {
@@ -394,7 +534,7 @@ else process.exit(91);
     const status = await runRelease({
       mode: 'local', platform: 'darwin', operationDir: join(dir, 'f1'),
       env: { PATH: '/fixture', MINISIGN_SECRET_KEY: 'secret', SENTRY_AUTH_TOKEN: 'secret' },
-      admit: () => admitRelease(request(changed, true)),
+      admit: () => admitRelease(request(changed, false)),
       execute: async (node, { env }) => {
         if (node.id === 'server:sign-darwin') assert.equal(node.placement, 'darwin');
         return finish(node, env);
@@ -402,12 +542,12 @@ else process.exit(91);
       dispatch: async (group) => Object.fromEntries(group.map((node) => [node.id, finish(node)])),
     });
     assert.deepEqual([...operated].sort(), hostedIds.sort());
-    for (const product of ['server', 'ui-web']) {
-      assert.equal(status.surfaces.find(({ id }) => id === `${product}:promote`).result, 'success');
-    }
+    assert.equal(status.surfaces.find(({ id }) => id === 'server:promote').result, 'success');
+  });
+  await t.test('hosted web reuses an existing exact-source candidate', async () => {
+    assert.ok(ids(await hosted(changed, true)).includes('ui-web:publish'));
     git('tag', 'ui-web-v1.2.4', changed);
-    const reused = await admitRelease(request(changed, true));
-    assert.deepEqual(ids(reused), ids(await hosted(changed, true)));
+    const reused = await hosted(changed, true);
     assert.ok(ids(reused).includes('ui-web:verify'));
     assert.ok(!ids(reused).includes('ui-web:publish'));
   });
@@ -440,4 +580,30 @@ test('the hosted coordinator carries the plan facts and historical resume inputs
   assert.ok(!ids.includes('cli:promote'));
   assert.ok(!ids.includes('server:promote'));
   assert.ok(!ids.includes('npm:publish'));
+});
+
+test('production OTA-only requests schedule the same release-notes assets as web releases', () => {
+  const plan = {
+    source_sha: 'a'.repeat(40), validation_profile: 'hotfix', deploy_ui_requested: 'true',
+    deploy_ui_expo_action: 'ota', deploy_ui_desktop_mode: 'none', publish_ui_web_needed: 'false',
+  };
+  const request = hostedReleaseRequestFromEnvironment({
+    PLAN: JSON.stringify(plan), ENVIRONMENT: 'production', RELEASE_NOTES_ID: 'release-123',
+  });
+  const graph = planGraph(request);
+  assert.ok(graph.find(({ id }) => id === 'mobile:publish-ota').deps.includes('release-notes:publish'));
+  assert.ok(graph.find(({ id }) => id === 'release-notes:publish').deps.includes('release-notes:build'));
+  assert.ok(!graph.some(({ id }) => id.startsWith('ui-web:')));
+});
+
+test('failed APK and desktop phases stay visible when the terminal publication cannot run', () => {
+  const surfaces = ['desktop:build-linux-x86_64', 'mobile:build-apk'].flatMap((id) => [
+    { id, result: 'failed', required: !id.startsWith('desktop:'), identity: {} },
+  ]).concat([
+    { id: 'desktop:promote', result: 'pending', required: false, identity: {} },
+    { id: 'mobile:publish-apk', result: 'pending', required: true, identity: {} },
+  ]);
+  const { fields } = projectHostedReleaseStatus({ surfaces }, 'failure');
+  assert.equal(fields.desktop_result, 'failed');
+  assert.equal(fields.apk_result, 'failed');
 });

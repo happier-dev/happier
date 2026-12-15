@@ -1,12 +1,10 @@
+import { planGraph } from '../pipeline/release/release-graph.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import YAML from 'yaml';
 const require = createRequire(import.meta.url);
 const plugin = require('../../apps/ui/plugins/withAndroidReactNativeArchitectures.js');
-const workflow = (name) => YAML.parse(fs.readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'));
 
 test('APK ABI splits select arm64 without changing the AAB native architecture property', async (t) => {
   const previous = process.env.HAPPIER_ANDROID_APK_ARCHS;
@@ -33,20 +31,13 @@ test('APK ABI splits select arm64 without changing the AAB native architecture p
   assert.equal(await applyMod(source, ''), source);
 });
 
-test('store releases build and publish APKs independently from APK profiles', () => {
-  const ui = workflow('promote-ui.yml').jobs;
-  const evaluate = (expression, inputs) => Function('inputs', 'needs', 'cancelled', `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(inputs, {validate_candidate:{result:'success'}}, () => false);
-  const fresh = {expo_action:'native_submit', ui_native_ios_complete:false, ui_native_android_complete:false, ui_apk_complete:false};
-  assert.equal(evaluate(ui.mobile_apk_release.if, fresh), true);
-  assert.equal(evaluate(ui.mobile_apk_release.if, {...fresh, ui_native_android_complete:true}), true);
-  assert.equal(evaluate(ui.mobile_apk_release.if, {...fresh, ui_apk_complete:true}), false);
-  assert.match(ui.mobile_apk_release.with.profile, /-apk/);
-  assert.equal(ui.mobile_native.with.build_android_apk, undefined);
-  assert.equal(ui.mobile_native.with.publish_apk_release, 'false');
-  const channel = workflow('release-channel.yml').jobs;
-  assert.equal(channel.publish_ui_native.with.build_android_apk, undefined);
-  assert.doesNotMatch(channel.publish_ui_apk.if, /resume_ui_native_android_complete == 'true'/);
-  assert.match(channel.publish_ui_apk.with.profile, /-apk/);
+test('store resume keeps Play and APK publication independent', () => {
+  const request = { environment: 'production', uiExpoAction: 'native_submit',
+    uiCompleted: { nativeAndroid: true } };
+  const nodes = planGraph(request);
+  assert.ok(nodes.some(({ id }) => id === 'mobile:publish-apk'));
+  assert.ok(!nodes.some(({ id }) => id === 'mobile:submit-android'));
+  assert.ok(!nodes.some(({ id }) => id === 'mobile:build-android'));
 });
 
 test('store profile cloud builds preserve cloud artifact handling', () => {

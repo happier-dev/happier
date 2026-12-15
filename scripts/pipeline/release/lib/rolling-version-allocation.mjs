@@ -22,6 +22,7 @@ const PRODUCT_SOURCES = Object.freeze({
     githubTagPrefix: 'server-v',
     npmPackage: '@happier-dev/relay-server',
   }),
+  'ui-desktop': Object.freeze({ githubTagPrefix: 'ui-desktop-v', npmPackage: '' }),
   'ui-web': Object.freeze({
     githubTagPrefix: 'ui-web-v',
     npmPackage: '',
@@ -240,9 +241,11 @@ function collectGitHubVersions(opts) {
     }
   }
 
+  const tagPatterns = [`refs/tags/${opts.githubTagPrefix}*`];
+  if (opts.githubTagPrefix === PRODUCT_SOURCES['ui-desktop'].githubTagPrefix) tagPatterns.push('refs/tags/ui-desktop-dev');
   const fromRemoteTags = tryExecLines(
     'git',
-    ['ls-remote', '--tags', 'origin', `refs/tags/${opts.githubTagPrefix}*`],
+    ['ls-remote', '--tags', 'origin', ...tagPatterns],
     { cwd: opts.repoRoot, env: opts.env, timeout: 20_000 },
   );
   if (fromRemoteTags.ok) {
@@ -364,6 +367,16 @@ export async function resolveRollingPublishVersion(opts) {
       sourceAvailable = true;
       sourceLabels.push('github');
       for (const version of github.values) {
+        publishedVersions.push({ version, surface: 'github' });
+      }
+      // Before desktop had immutable releases, latest.json carried the published version.
+      if (opts.productId === 'ui-desktop' && github.values.includes(`ui-desktop-${channelSuffix}`)) {
+        const feed = tryExecLines('gh', ['release', 'download', `ui-desktop-${channelSuffix}`,
+          '--repo', resolveGitHubRepoSlug({ repoRoot: opts.repoRoot, env }), '--pattern', 'latest.json', '--output', '-'],
+        { cwd: opts.repoRoot, env });
+        if (!feed.ok) throw new Error('[release] unable to read the current desktop updater version');
+        const { version } = JSON.parse(feed.values.join('\n'));
+        if (typeof version !== 'string' || !version) throw new Error('[release] desktop updater manifest is missing its version');
         publishedVersions.push({ version, surface: 'github' });
       }
     }

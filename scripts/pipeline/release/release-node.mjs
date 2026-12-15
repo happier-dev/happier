@@ -1,9 +1,12 @@
+import { executeDesktopNode } from './release-desktop-node.mjs';
+import { executeMobileNode } from './release-mobile-node.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { mintReleaseAppToken } from '../github/mint-release-app-token.mjs';
 import { createReleaseOutputRedactor } from '../lib/release-output-redaction.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 import { advanceIssueStage, snapshotOpenIssueNumbers } from '../github/reconcile-issue-stage.mjs';
@@ -19,7 +22,7 @@ const launcherPath = join('packages/cli-common/native/windows/bin/windows-x64', 
 const darwinTargets = ['darwin-arm64', 'darwin-x64'];
 const isArchive = (name) => name.endsWith('.tar.gz');
 const productPublishers = { cli: 'publish-cli-binaries', stack: 'publish-hstack-binaries', server: 'publish-server-runtime', 'ui-web': 'publish-ui-web' };
-const releaseNotesAssets = 'dist/release-notes-assets';
+const releaseNotesAssetsRepository = 'happier-dev/happier-assets';
 const linuxPtyPath = 'dist/native/node-pty/linux-arm64/pty.node';
 
 export async function runReleaseProcess(command, args, { cwd, env, secretValues = [], stdin = 'inherit' }) {
@@ -53,9 +56,10 @@ export async function stageCliPublicationAssets(deps, artifactDir, assets) {
 
 export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedRoot, env, secrets, artifactDir }) {
   const candidate = () => candidateRoot(allowlistReleaseBuildEnv(env));
-  const nodeScript = (root, script, args, environment, secretValues) => runReleaseProcess(process.execPath, [join(root, script), ...args], {
-    cwd: root, env: environment, secretValues,
-  });
+  const nodeScript = (root, script, args, environment, secretValues, cwd = root) =>
+    runReleaseProcess(process.execPath, [join(root, script), ...args], { cwd, env: environment, secretValues });
+  const run = (root, name, args, { cwd, env, secretValues }) =>
+    nodeScript(root, `scripts/pipeline/${name}.mjs`, args, env, secretValues, cwd);
   const script = (root, name, args, environment, secretValues) => nodeScript(root, `scripts/pipeline/release/${name}.mjs`, args, environment, secretValues);
   const depsDirectory = (id) => artifactDir(id);
   let candidateLauncher;
@@ -89,6 +93,7 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
     cliBuildTail = cliBuildTail.then(build, build);
     return cliBuildTail;
   };
+  let desktopTail = Promise.resolve();
   const execute = async (node, { admitted, env: nodeEnv = env, out = () => undefined }) => {
     if (node.target) return buildCliTargets([node], { admitted, env: nodeEnv });
     const { sourceSha, repository, environment } = admitted;
@@ -107,10 +112,23 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
     const dir = artifactDir(node.id);
     await mkdir(dir, { recursive: true });
     const buildEnv = allowlistReleaseBuildEnv(nodeEnv);
-    const trusted = async () => ({ ...await secrets(), root: await trustedRoot() });
+    const trusted = async () => {
+      const root = await trustedRoot({ ota: node.id === 'mobile:publish-ota' });
+      return { ...await secrets(), root };
+    };
     const { id } = node;
     let result = { ...(version && { version }), sourceSha };
-    if (id === 'shared:windows-launcher') {
+    if (id.startsWith('mobile:')) {
+      result = await executeMobileNode(node, { admitted, out, dir, artifactDir, controlRoot,
+        candidate, trusted, buildEnv, run });
+    } else if (id.startsWith('desktop:')) {
+      const build = () => executeDesktopNode(node, { admitted, out, dir, artifactDir, controlRoot,
+        candidate,
+        trusted, buildEnv, run, runProcess: runReleaseProcess });
+      // Tauri targets share generated frontend and sidecar paths in each desktop tree.
+      desktopTail = desktopTail.then(build, build);
+      result = await desktopTail;
+    } else if (id === 'shared:windows-launcher') {
       const root = await candidate();
       await script(controlRoot, 'build-windows-service-launcher', ['--source-tree', root, '--out', join(root, launcherPath)], buildEnv);
       await runReleaseProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'packages/cli-common/native/windows/service-launcher.test.ps1')], { cwd: root, env: buildEnv });
@@ -121,6 +139,16 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
       const require = createRequire(join(root, 'apps/cli/package.json'));
       require('node-pty');
       await copyFile(join(dirname(require.resolve('node-pty/package.json')), 'build/Release/pty.node'), join(dir, 'pty.node'));
+    } else if (id === 'release-notes:build') {
+      const root = await candidate();
+      await runReleaseProcess('corepack', ['yarn', '--cwd', 'apps/ui', 'tsx', 'sources/scripts/parseReleaseNotes.ts'], { cwd: root, env: buildEnv });
+      await run(root, 'release/release-notes/build-release-notes-assets', ['--out-dir', join(dir, 'assets')], { env: buildEnv });
+    } else if (id === 'release-notes:publish') {
+      const credentials = await secrets();
+      const { token } = await mintReleaseAppToken(releaseNotesAssetsRepository, credentials.env, 'write', { actions: null });
+      await run(controlRoot, 'release/release-notes/publish-release-notes-assets', [
+        '--in-dir', join(depsDirectory('release-notes:build'), 'assets'), '--repo', releaseNotesAssetsRepository, '--tag', 'release-notes',
+      ], { env: { ...buildEnv, GH_TOKEN: token }, secretValues: [...credentials.secretValues, token] });
     } else if (phase === 'build') {
       const root = await candidate();
       const buildArgs = ['--channel', channel, '--version', version];
@@ -137,9 +165,7 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
         const webEnv = { ...buildPolicy, ...resolveUiWebBuildEnvForChannel(ring, {}),
           EXPO_APP_SCHEME: getPublicReleaseRingEntry(ring).appScheme, EXPO_PUBLIC_SENTRY_RELEASE: version };
         await runReleaseProcess('corepack', ['yarn', '--cwd', 'apps/ui', 'tsx', 'sources/scripts/parseReleaseNotes.ts'], { cwd: root, env: webEnv });
-        await nodeScript(root, 'scripts/pipeline/release/release-notes/build-release-notes-assets.mjs', ['--out-dir', releaseNotesAssets], webEnv);
         await script(root, 'build-ui-web-bundle', buildArgs, webEnv);
-        await cp(join(root, releaseNotesAssets), join(dir, 'release-notes-assets'), { recursive: true });
       }
       await stageFiles(join(root, assetsPath), dir, isArchive);
     } else if (phase === 'sign-darwin') {
@@ -168,7 +194,6 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
             const signed = depsDirectory(`${product}:sign-darwin`);
             await Promise.all(darwinTargets.map((target) => stageFiles(join(signed, target), assets, (name) => !name.endsWith('.notary-log.json'))));
           } else {
-            await cp(join(build, 'release-notes-assets'), join(credentials.root, releaseNotesAssets), { recursive: true });
             const release = `happier-ui-web-v${version}-web-any`;
             const extractDir = join(dir, 'sourcemaps');
             try {

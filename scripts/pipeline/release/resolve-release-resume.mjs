@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 
 import { validateCandidateVersions } from './verify-release-candidate-identity.mjs';
 import { parseReleaseVerificationRisks, RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
+import { selectsMobileSubmit } from './lib/ui-release-selection.mjs';
 import { fileSha256 } from './lib/release-files.mjs';
 import { execFileSyncPortable } from '../lib/exec-file-sync-portable.mjs';
 import { downloadReleaseAssetWithRetry } from '../github/lib/release-asset-transfer.mjs';
@@ -600,17 +601,17 @@ export function resolveReleaseResume(input) {
  * Read the runner checkpoint only from the admitted GitHub release origin.
  * A missing graph artifact on a historical run leaves legacy resume in charge.
  */
-export async function readHostedReleaseOperationStatus({ repository, channel, runId, rerun, capture = execFileSyncPortable }) {
+export async function readHostedReleaseOperationStatus({ repository, channel, runId, rerun, capture = execFileSyncPortable, originRun, artifacts }) {
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repository) || !/^[1-9][0-9]*$/u.test(String(runId))) {
     throw new Error('[release] invalid hosted operation origin');
   }
   const base = `repos/${repository}/actions/runs/${runId}`;
   const api = (path, args = []) => JSON.parse(String(capture('gh', ['api', path, ...args], { encoding: 'utf8' })));
-  const artifacts = api(`${base}/artifacts?per_page=100`, ['--paginate', '--slurp']);
+  artifacts ??= api(`${base}/artifacts?per_page=100`, ['--paginate', '--slurp']);
   const statusArtifactName = `cli-release-operation-${channel}`;
   if (!flattenArtifacts(artifacts).some((artifact) => artifact.name === statusArtifactName)) return null;
 
-  const originRun = api(base);
+  originRun ??= api(base);
   const { artifactId, artifactDigest, workflowSha } = inspectReleaseResumeOrigin({ originRun, artifacts, rerun, expected: {
     repository, channel, statusArtifactName, workflowPath: '.github/workflows/release.yml',
   } });
@@ -630,7 +631,7 @@ export async function readHostedReleaseOperationStatus({ repository, channel, ru
 
 /**
  * Discover the most recent proven production store-build source for each platform.
- * Successful native jobs select candidates: their record outlives the short-lived native archives.
+ * The graph checkpoint records native completion independently of short-lived native archives.
  * @param {{ repository: string; capture?: typeof execFileSyncPortable }} input
  * @returns {Promise<{ android: { sourceSha: string; runId: number }; ios: { sourceSha: string; runId: number } }>}
  */
@@ -650,12 +651,31 @@ export async function resolveLatestProductionNativeBuildSources({ repository, ca
         const run = asRecord(rawRun, 'native baseline run');
         if (!Number.isSafeInteger(run.id) || Number(run.id) < 1) throw new Error('invalid native baseline run ID');
         const runId = Number(run.id);
+        if (String(run.display_title ?? '').startsWith('RELEASE node (')) continue;
+        const artifacts = api(`repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`, true);
+        const graph = await readHostedReleaseOperationStatus({ repository, channel: 'production', runId, capture, originRun: run, artifacts });
+        if (graph) {
+          const sourceSha = requiredSha(graph.sourceSha, 'native baseline source SHA');
+          if (graph.channel !== 'production') throw new Error('native baseline checkpoint channel mismatch');
+          for (const platform of platforms) {
+            const delivered = ['build', 'submit'].every((phase) => {
+              const surface = graph.surfaces.find(({ id }) => id === `mobile:${phase}-${platform}`);
+              return surface?.requested && surface.state === 'complete'
+                && surface.identity?.sourceSha === sourceSha && surface.identity.skipped !== true;
+            });
+            if (!sources[platform] && delivered) {
+              sources[platform] = { sourceSha, runId };
+            }
+          }
+          if (sources.android && sources.ios) return { android: sources.android, ios: sources.ios };
+          // U1 and U2 emitted graph checkpoints alongside legacy native jobs.
+          if (graph.surfaces.some(({ id }) => id.startsWith('mobile:'))) continue;
+        }
         const jobs = api(`repos/${repository}/actions/runs/${runId}/jobs?per_page=100`, true);
         const names = jobs.flatMap(page => page.jobs).filter(job => job.conclusion === 'success').map(job => String(job.name));
         const pending = platforms.filter(platform => !sources[platform]
           && names.some(name => name.startsWith('Release production channel / ') && name.endsWith(` / Build (${platform})`)));
         if (pending.length === 0) continue;
-        const artifacts = api(`repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`, true);
         const expected = { repository, workflowPath: '.github/workflows/release.yml', channel: 'production' };
         const inspected = inspectReleaseResumeOrigin({ originRun: run, artifacts, expected });
         const root = await mkdtemp(join(tmpdir(), 'happier-native-baseline-'));
@@ -669,6 +689,7 @@ export async function resolveLatestProductionNativeBuildSources({ repository, ca
             downloadedDigest: inspected.artifactDigest,
             expected: { ...expected, sourceSha: requiredSha(status.sourceSha, 'native baseline source SHA'),
               operationId: requiredString(status.operationId, 'native baseline operation ID') } });
+          if (!selectsMobileSubmit(resolved.resumeInputs?.deployUi.expoAction)) continue;
           for (const platform of pending) {
             if (resolved.uiCompleted[platform === 'android' ? 'nativeAndroid' : 'nativeIos']) {
               sources[platform] = { sourceSha: resolved.sourceSha, runId };

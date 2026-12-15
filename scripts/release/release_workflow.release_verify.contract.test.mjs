@@ -297,18 +297,11 @@ test('dev verification binds the rolling mobile tag only when this run published
   const mobilePromoted = verifyStep.env.MOBILE_PROMOTED;
   const needs = (published) => ({
     plan: { result: 'success', outputs: { value: '{}' } },
-    publish_ui_mobile: { result: 'success', outputs: { android_apk_published: published } },
+    release_graph: { result: 'success', outputs: { apk_result: published } },
   });
   // An unchanged native fingerprint ships OTA only, so the rolling APK tag legitimately stays at the last native build.
   assert.equal(evaluate(mobilePromoted, { environment: 'dev' }, needs('')), false);
-  assert.equal(evaluate(mobilePromoted, { environment: 'dev' }, needs('true')), true);
+  assert.equal(evaluate(mobilePromoted, { environment: 'dev' }, needs('success')), true);
 
-  const devPublisher = YAML.parse(await readFile(join(workflowsDir, 'publish-ui-mobile-dev.yml'), 'utf8'));
-  assert.match(devPublisher.on.workflow_call.outputs.android_apk_published.value, /jobs\.android_local\.outputs\.android_apk_published/);
-  const localBuild = YAML.parse(await readFile(join(workflowsDir, 'build-ui-mobile-local.yml'), 'utf8'));
-  assert.match(localBuild.on.workflow_call.outputs.android_apk_published.value, /jobs\.publish_android_apk\.outputs\.published/);
-  const publishJob = localBuild.jobs.publish_android_apk;
-  const publishStep = publishJob.steps.find((step) => step.id === 'publish_apk');
-  assert.match(publishJob.outputs.published, /steps\.publish_apk\.outputs\.published/);
-  assert.match(publishStep.run, /publish-apk-release\.mjs[\s\S]*published=true/);
+
 });

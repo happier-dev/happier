@@ -39,13 +39,6 @@ test('admission reaches its CI decision owner and requested publishers run for f
   }
 });
 
-test('dev publication consumes prepared products while store, APK and Homebrew paths remain excluded', () => {
-  const { inputs, needs } = context();
-  needs.plan.outputs.value = JSON.stringify(createAdmittedDevPlan());
-  Object.assign(inputs, { environment: 'dev', shared_dev_mobile_prepared: true, shared_desktop_prepared: true, shared_prepared_stack_version: '0.2.0-dev.1', shared_prepared_server_version: '0.2.0-dev.1', shared_prepared_ui_web_version: '0.2.0-dev.1' });
-  for (const [id, job] of Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_'))) assert.equal(Boolean(evaluate(job.if, inputs, needs)), !['publish_ui_native', 'publish_ui_apk', 'publish_homebrew_tap'].includes(id), id);
-  assert.equal(Boolean(evaluate(workflow.jobs.publish_ui_mobile.if, { ...inputs, shared_dev_mobile_prepared: false }, needs)), false);
-});
 
 test('admission owns failed or skipped CI results instead of its job condition re-deciding them', () => {
   for (const shared_ci_result of ['failure', 'cancelled', 'skipped']) {

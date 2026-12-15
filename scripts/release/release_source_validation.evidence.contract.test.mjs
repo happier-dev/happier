@@ -9,53 +9,17 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { evaluate } from './releaseConditionsTestkit.mjs';
 
-test('unsigned desktop preparation overlaps source validation while each channel admits only its own preparation', async () => {
+test('only the canonical source validation feeds the hosted channel and desktop node admission', async () => {
   const { jobs } = parse(await readFile(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
   assert.deepEqual(Object.keys(jobs).filter(id => jobs[id].uses === './.github/workflows/release-source-validation.yml'), ['source_validation']);
-  for (const environment of ['production']) {
-    const prepare = jobs[`prepare_desktop_${environment}`];
-    assert.ok(prepare, 'unsigned desktop preparation must start before platform validation finishes');
-    for (const dependency of ['release_preflight', `plan_${environment}`]) assert.ok(prepare.needs.includes(dependency), dependency);
-    assert.ok(!prepare.needs.includes('source_validation'), 'unsigned preparation overlaps source validation');
-    assert.equal(prepare.uses, './.github/workflows/build-tauri.yml');
-    assert.equal(prepare.with.preparation_only, true);
-    assert.equal(prepare.with.publish_release, false);
-    assert.equal(evaluate(prepare.with.source_ref, {}, { release_preflight: { outputs: { source_sha: 'a'.repeat(40) } }, prepare_release_candidate: { outputs: {} } }), 'a'.repeat(40));
-    assert.equal(prepare.with.release_notes_id, '${{ inputs.release_notes_id }}');
-    const needs = { release_preflight: { result: 'success' }, [`plan_${environment}`]: { result: 'success', outputs: { plan_json: JSON.stringify({ deploy_ui_requested: 'true', deploy_ui_desktop_mode: 'build_only' }) } } };
-    const inputs = { environment, dry_run: false, resume_run_id: '' };
-    assert.equal(evaluate(prepare.if, inputs, needs), true);
-    for (const overrides of [{ dry_run: true }, { resume_run_id: '42' }]) {
-      assert.equal(evaluate(prepare.if, { ...inputs, ...overrides }, needs), false);
-    }
-    for (const overrides of [{ deploy_ui_requested: 'false' }, { deploy_ui_desktop_mode: 'none' }]) {
-      const plan = { deploy_ui_requested: 'true', deploy_ui_desktop_mode: 'build_only', ...overrides };
-      assert.equal(evaluate(prepare.if, inputs, { ...needs, [`plan_${environment}`]: { result: 'success', outputs: { plan_json: JSON.stringify(plan) } } }), false);
-    }
-    const channel = jobs.release_channels;
-    assert.ok(channel.needs.includes('source_validation'));
-    assert.ok(channel.needs.includes(`prepare_desktop_${environment}`));
-    const channelNeeds = Object.fromEntries(Object.keys(jobs).map(id => [id, { result: ['prepare_release_candidate', 'plan_dev', 'verify_source_ci', 'prepare_ui_mobile'].includes(id) || id.endsWith('_dev') ? 'skipped' : 'success' }]));
-    assert.equal(evaluate(channel.with.shared_desktop_prepared, inputs, channelNeeds, {}, {}, {}, { channel: environment }), true);
-    const preparationAdmitted = needs => evaluate(channel.with.shared_preparation_success, inputs, needs, {}, {}, {}, { channel: environment });
-    assert.equal(evaluate(channel.if, inputs, channelNeeds), true);
-    assert.equal(preparationAdmitted(channelNeeds), true);
-    assert.equal(evaluate(channel.if, inputs, { ...channelNeeds, source_validation: { result: 'failure' } }), false);
-    for (const product of ['desktop']) {
-      assert.equal(preparationAdmitted({ ...channelNeeds, [`prepare_${product}_${environment}`]: { result: 'failure' } }), false);
-      assert.equal(preparationAdmitted({ ...channelNeeds, [`prepare_${product}_${environment}`]: { result: 'skipped' } }), true);
-    }
-    assert.equal(preparationAdmitted({ ...channelNeeds, plan_dev: { result: 'failure', outputs: {} } }), true, 'standard preparation does not consume the scheduled dev plan');
-    assert.equal(preparationAdmitted({ ...channelNeeds, [`plan_${environment}`]: { result: 'failure', outputs: {} } }), false);
-    assert.equal(evaluate(prepare.if, inputs, { ...needs, [`plan_${environment}`]: { result: 'failure', outputs: {} } }), false);
-  }
-  const devPrepare = jobs.prepare_desktop_production;
-  const devNeeds = { release_preflight: { result: 'skipped', outputs: {} }, plan_production: { result: 'skipped', outputs: {} }, plan_dev: { result: 'success' }, prepare_release_candidate: { outputs: { source_sha: 'b'.repeat(40) } } };
-  const github = { event_name: 'schedule' };
-  assert.equal(evaluate(devPrepare.if, {}, devNeeds, github), false, 'dev desktop builds run separately after verification');
-  assert.equal(devPrepare.with.environment, 'production');
-  assert.equal(evaluate(devPrepare.with.source_ref, {}, devNeeds, github), 'b'.repeat(40));
-  assert.equal(evaluate(devPrepare.if, {}, { ...devNeeds, plan_dev: { result: 'failure' } }, github), false);
+  const channel = jobs.release_channels;
+  assert.ok(channel.needs.includes('source_validation'));
+  const ready = Object.fromEntries(channel.needs.map(id => [id, {
+    result: ['release_preflight', 'plan_production', 'source_validation'].includes(id) ? 'success' : 'skipped',
+  }]));
+  assert.equal(evaluate(channel.if, { environment: 'production' }, ready), true);
+  assert.equal(evaluate(channel.if, { environment: 'production' }, { ...ready, source_validation: { result: 'failure' } }), false);
+  assert.ok(planGraph({ environment: 'production', desktopMode: 'build_only' }).some(({ id }) => id.startsWith('desktop:build-')));
 });
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');

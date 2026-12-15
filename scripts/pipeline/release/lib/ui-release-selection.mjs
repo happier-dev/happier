@@ -9,3 +9,13 @@ export function shouldPublishUiWeb(input) {
     && input.desktopMode === 'none';
   return input.deployTargets.includes('ui') && input.publishUiWeb && !nativeOnly;
 }
+
+/** @param {string | undefined} action */
+export function selectsMobileNative(action) {
+  return ['native', 'native_submit', 'full'].includes(action ?? '');
+}
+
+/** @param {string | undefined} action */
+export function selectsMobileSubmit(action) {
+  return ['native_submit', 'full'].includes(action ?? '');
+}

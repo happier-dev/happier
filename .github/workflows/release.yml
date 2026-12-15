@@ -341,22 +341,6 @@ jobs:
       admission_json: ${{ toJSON(needs.release_preflight.outputs) }}
       environment: production
 
-  prepare_desktop_production:
-    name: Prepare unsigned desktop before source validation finishes
-    if: ${{ (!cancelled() && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).deploy_ui_requested == 'true' && fromJSON(needs.plan_production.outputs.plan_json).deploy_ui_desktop_mode != 'none') }}
-    needs: [release_preflight, plan_production, prepare_release_candidate, plan_dev]
-    permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/build-tauri.yml
-    secrets: inherit
-    with:
-      environment: production
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
-      preparation_only: true
-      publish_release: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-      release_notes_id: ${{ inputs.release_notes_id }}
   source_validation:
     name: Validate shared exact source once
     needs: [release_preflight, prepare_release_candidate]
@@ -387,7 +371,7 @@ jobs:
       fail-fast: false
       matrix:
         channel: ${{ fromJSON(needs.release_preflight.outputs.channels || '["dev"]') }}
-    needs: [source_validation, release_preflight, plan_production, prepare_desktop_production, prepare_release_candidate, plan_dev, prepare_ui_mobile]
+    needs: [source_validation, release_preflight, plan_production, prepare_release_candidate, plan_dev]
     permissions:
       actions: write
       contents: write
@@ -399,12 +383,11 @@ jobs:
     secrets: inherit
     with:
       shared_plan_json: ${{ needs[format('plan_{0}', matrix.channel)].outputs.plan_json }}
-      shared_preparation_success: ${{ (matrix.channel == 'dev' && needs.plan_dev.result == 'success') || (matrix.channel != 'dev' && needs[format('plan_{0}', matrix.channel)].result == 'success' && (needs[format('prepare_desktop_{0}', matrix.channel)].result == 'success' || needs[format('prepare_desktop_{0}', matrix.channel)].result == 'skipped') ) }}
+      shared_preparation_success: ${{ needs[format('plan_{0}', matrix.channel)].result == 'success' }}
       validation_profile: ${{ matrix.channel == 'dev' && 'integrated' || needs.release_preflight.outputs.validation_profile }}
       dry_run: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && inputs.dry_run }}
       environment: ${{ matrix.channel }}
       force_deploy: ${{ !(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && inputs.force_deploy }}
-      ui_expo_action: ${{ matrix.channel == 'dev' && 'none' || needs.release_preflight.outputs.ui_expo_action }}
       waive_ci: ${{ needs.release_preflight.outputs.waive_ci == 'true' }}
       override_reason: ${{ inputs.override_reason }}
       include_validation_suites: ${{ inputs.include_validation_suites }}
@@ -419,10 +402,8 @@ jobs:
 
       shared_source_contracts_dev: ${{ needs.source_validation.outputs.source_contracts_production }}
       shared_binary_smoke_dev: ${{ needs.source_validation.outputs.binary_smoke_production }}
-      shared_dev_mobile_prepared: ${{ needs.prepare_ui_mobile.result == 'success' }}
       shared_source_contracts_production: ${{ needs.source_validation.outputs.source_contracts_production }}
       shared_binary_smoke_production: ${{ needs.source_validation.outputs.binary_smoke_production }}
-      shared_desktop_prepared: ${{ matrix.channel == 'dev' && needs.prepare_desktop_production.result == 'success' || (matrix.channel != 'dev' && needs[format('prepare_desktop_{0}', matrix.channel)].result == 'success') }}
       shared_source_validation_sha: ${{ needs.source_validation.outputs.source_sha }}
       shared_ci_result: ${{ needs.source_validation.outputs.ci_result }}
       shared_mysql_result: ${{ needs.source_validation.outputs.mysql_result }}
@@ -685,23 +666,6 @@ jobs:
       admission_json: ${{ toJSON(needs.prepare_release_candidate.outputs) }}
       environment: dev
 
-  prepare_ui_mobile:
-    name: Prepare UI mobile OTA (dev)
-    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
-    needs: [prepare_release_candidate]
-    permissions:
-      contents: write
-      actions: write
-    uses: ./.github/workflows/publish-ui-mobile-dev.yml
-    secrets: inherit
-    with:
-      source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-      preparation_only: true
-      publish_ota: true
-      publish_android_apk: false
-      submit_ios_testflight: false
-      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
-
   scheduled_idle_status:
     name: Project terminal nightly release status
     if: ${{ always() && inputs.nodes == '' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'dev')) && needs.prepare_release_candidate.outputs.decision != 'publish' }}
@@ -763,6 +727,9 @@ jobs:
       server_version: ${{ steps.admit.outputs.server_version }}
       tag: ${{ steps.admit.outputs.tag }}
       launcher_run: ${{ steps.admit.outputs.launcher_run }}
+      runner: ${{ steps.admit.outputs.runner }}
+      desktop_darwin: ${{ steps.admit.outputs.desktop_darwin }}
+      shared_signing_secrets_allowed: ${{ steps.admit.outputs.shared_signing_secrets_allowed }}
     steps:
       - name: Bind dispatch to trusted workflow control
         env:
@@ -818,9 +785,9 @@ jobs:
           if-no-files-found: error
 
   release_node_linux_untrusted:
-    if: ${{ inputs.nodes != '' && inputs.placement == 'linux-untrusted' }}
+    if: ${{ inputs.nodes != '' && contains(fromJSON('["linux-untrusted","desktop-darwin-build","desktop-linux-build","desktop-windows-build"]'), inputs.placement) }}
     needs: [admit_release_node]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ needs.admit_release_node.outputs.runner || 'ubuntu-24.04' }}
     permissions:
       actions: read
       contents: read
@@ -841,17 +808,32 @@ jobs:
           path: ${{ runner.temp }}
       - uses: ./.github/actions/enable-corepack-yarn
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: startsWith(inputs.placement, 'desktop-')
         with:
           bun-version: 1.4.4
+      - uses: ./.github/actions/setup-xcode
+        if: runner.os == 'macOS'
+        with:
+          xcode_version: "26.2"
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        if: startsWith(inputs.placement, 'desktop-')
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: ./.github/actions/install-tauri-linux-dependencies
+        if: inputs.placement == 'desktop-linux-build'
       - name: Run admitted placement nodes
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
         run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
       - name: Upload placement results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-node-results
           path: ${{ runner.temp }}/release-node/results
+          include-hidden-files: true
           if-no-files-found: error
 
   release_node_darwin:
@@ -879,6 +861,18 @@ jobs:
           name: admitted-release-node
           path: ${{ runner.temp }}
       - uses: ./.github/actions/enable-corepack-yarn
+      - uses: ./.github/actions/setup-xcode
+        if: needs.admit_release_node.outputs.desktop_darwin == 'true'
+        with:
+          xcode_version: "26.2"
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        if: needs.admit_release_node.outputs.desktop_darwin == 'true'
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: needs.admit_release_node.outputs.desktop_darwin == 'true'
+        with:
+          bun-version: 1.4.4
       - name: Setup Apple code signing identity
         id: apple_id
         uses: ./.github/actions/setup-apple-codesigning
@@ -889,6 +883,9 @@ jobs:
       - name: Run admitted placement nodes
         env:
           GH_TOKEN: ${{ github.token }}
+          POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.admit_release_node.outputs.desktop_darwin == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.admit_release_node.outputs.desktop_darwin == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           RELEASE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
@@ -910,7 +907,7 @@ jobs:
           rm -f "$CERTIFICATE_PATH"
 
   release_node_linux_release_shared:
-    if: ${{ inputs.nodes != '' && inputs.placement == 'linux-release-shared' }}
+    if: ${{ inputs.nodes != '' && (inputs.placement == 'linux-release-shared' || inputs.placement == 'dev-ios') }}
     needs: [admit_release_node]
     runs-on: ubuntu-24.04
     permissions:
@@ -947,10 +944,155 @@ jobs:
       - name: Run admitted placement nodes
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          MINISIGN_SECRET_KEY: ${{ needs.admit_release_node.outputs.shared_signing_secrets_allowed == 'true' && secrets.MINISIGN_SECRET_KEY || '' }}
+          MINISIGN_PASSPHRASE: ${{ needs.admit_release_node.outputs.shared_signing_secrets_allowed == 'true' && secrets.MINISIGN_PASSPHRASE || '' }}
+          SENTRY_AUTH_TOKEN: ${{ needs.admit_release_node.outputs.shared_signing_secrets_allowed == 'true' && secrets.SENTRY_AUTH_TOKEN || '' }}
+          EXPO_TOKEN: ${{ startsWith(fromJSON(inputs.nodes).ids, 'mobile:') && secrets.EXPO_TOKEN || '' }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ contains(fromJSON(inputs.nodes).ids, 'mobile:submit-android') && inputs.channel == 'production' && secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '' }}
+          APPLE_API_PRIVATE_KEY: ${{ contains(fromJSON(inputs.nodes).ids, 'mobile:submit-ios') && secrets.APPLE_API_PRIVATE_KEY || '' }}
+          RELEASE_BOT_APP_ID: ${{ (inputs.placement == 'dev-ios' || fromJSON(inputs.nodes).ids == 'release-notes:publish') && secrets.RELEASE_BOT_APP_ID || '' }}
+          RELEASE_BOT_PRIVATE_KEY: ${{ (inputs.placement == 'dev-ios' || fromJSON(inputs.nodes).ids == 'release-notes:publish') && secrets.RELEASE_BOT_PRIVATE_KEY || '' }}
         run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
+      - name: Upload detached iOS operation status
+        if: ${{ always() && inputs.placement == 'dev-ios' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cli-release-operation-dev
+          path: ${{ runner.temp }}/release-node/release-status.json
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Upload placement results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-node-results
+          path: ${{ runner.temp }}/release-node/results
+          if-no-files-found: error
+
+  release_node_ui:
+    if: ${{ inputs.nodes != '' && contains(fromJSON('["desktop-linux","desktop-windows","mobile-android","mobile-ios","mobile-reconcile"]'), inputs.placement) }}
+    needs: [admit_release_node]
+    runs-on: ${{ needs.admit_release_node.outputs.runner || fromJSON('{"mobile-android":"ubuntu-24.04","mobile-ios":"xcode-27","mobile-reconcile":"ubuntu-24.04"}')[inputs.placement] }}
+    permissions:
+      actions: read
+      contents: read
+    environment: release-shared
+    steps:
+      - name: Checkout workflow control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.admit_release_node.outputs.control_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: admitted-release-node
+          path: ${{ runner.temp }}
+      - uses: ./.github/actions/enable-corepack-yarn
+      - uses: ./.github/actions/setup-xcode
+        if: inputs.placement == 'mobile-ios'
+        with:
+          xcode_version: "27.1"
+      - uses: ./.github/actions/reclaim-ios-runner-disk
+        if: inputs.placement == 'mobile-ios'
+      - name: Select hosted Android toolchain and compiler cache
+        if: inputs.placement == 'mobile-android'
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          test -d "$ANDROID_HOME"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ccache
+          fi
+          ccache_executable="$(command -v ccache)"
+          echo "CCACHE_EXECUTABLE=$ccache_executable" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
+          ccache --version
+      - name: Read exact native cache inputs from the admitted Git tree
+        id: native_cache_inputs
+        if: inputs.placement == 'mobile-android' || inputs.placement == 'mobile-ios'
+        env:
+          SOURCE_SHA: ${{ inputs.authorized_promotion_source_sha }}
+          PLACEMENT: ${{ inputs.placement }}
+        run: bash scripts/ci/native-build-cache-inputs.sh "$SOURCE_SHA" "${PLACEMENT#mobile-}"
+      - name: Restore Android native build inputs
+        id: android_native_cache
+        if: inputs.placement == 'mobile-android'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.ccache
+          key: android-native-v1-${{ runner.os }}-${{ steps.native_cache_inputs.outputs.digest }}
+          restore-keys: |
+            android-native-v1-${{ runner.os }}-
+      - name: Restore iOS native build inputs
+        id: ios_native_cache
+        if: inputs.placement == 'mobile-ios'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          # EAS local host builds run pod install; keep its download cache only.
+          path: ~/Library/Caches/CocoaPods
+          key: ios-native-v1-${{ runner.os }}-${{ steps.native_cache_inputs.outputs.digest }}
+          restore-keys: |
+            ios-native-v1-${{ runner.os }}-
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: startsWith(inputs.placement, 'desktop-')
+        with:
+          bun-version: 1.4.4
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        if: startsWith(inputs.placement, 'desktop-')
+      - uses: ./.github/actions/install-tauri-linux-dependencies
+        if: inputs.placement == 'desktop-linux'
+        with:
+          bundled-webkit: 'true'
+      - name: Run admitted placement nodes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+          EXPO_TOKEN: ${{ startsWith(inputs.placement, 'mobile-') && secrets.EXPO_TOKEN || '' }}
+          SENTRY_AUTH_TOKEN: ${{ startsWith(inputs.placement, 'mobile-') && secrets.SENTRY_AUTH_TOKEN || '' }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ inputs.placement == 'mobile-android' && inputs.channel == 'production' && contains(fromJSON(inputs.nodes).storeSubmit, 'mobile:build-android') && secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || '' }}
+          APPLE_API_PRIVATE_KEY: ${{ inputs.placement == 'mobile-reconcile' && secrets.APPLE_API_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(inputs.placement, 'desktop-') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(inputs.placement, 'desktop-') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS: ${{ vars.APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS }}
+          APP_STORE_CONNECT_PUBLICDEV_SUBMIT_BETA_REVIEW: ${{ vars.APP_STORE_CONNECT_PUBLICDEV_SUBMIT_BETA_REVIEW }}
+          APP_STORE_CONNECT_PUBLICDEV_WAIT_PROCESSING: ${{ vars.APP_STORE_CONNECT_PUBLICDEV_WAIT_PROCESSING }}
+          APP_STORE_CONNECT_PUBLICDEV_PROCESSING_TIMEOUT_SECONDS: ${{ vars.APP_STORE_CONNECT_PUBLICDEV_PROCESSING_TIMEOUT_SECONDS }}
+          APP_STORE_CONNECT_PRODUCTION_EXTERNAL_GROUPS: ${{ vars.APP_STORE_CONNECT_PRODUCTION_EXTERNAL_GROUPS }}
+          APP_STORE_CONNECT_PRODUCTION_SUBMIT_BETA_REVIEW: ${{ vars.APP_STORE_CONNECT_PRODUCTION_SUBMIT_BETA_REVIEW }}
+          APP_STORE_CONNECT_PRODUCTION_WAIT_PROCESSING: ${{ vars.APP_STORE_CONNECT_PRODUCTION_WAIT_PROCESSING }}
+          APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS: ${{ vars.APP_STORE_CONNECT_PRODUCTION_PROCESSING_TIMEOUT_SECONDS }}
+        run: node scripts/pipeline/run.mjs release-node --request "$RUNNER_TEMP/admitted-node.json" --out "$RUNNER_TEMP/release-node"
+      - name: Save Android native build inputs
+        # Saved even when Gradle fails, so the retry reuses what was downloaded instead of
+        # re-fetching from Maven Central (which rate-limits hosted runners with HTTP 429).
+        if: always() && inputs.placement == 'mobile-android' && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.ccache
+          key: ${{ steps.android_native_cache.outputs.cache-primary-key }}
+      - name: Save iOS native build inputs
+        if: always() && inputs.placement == 'mobile-ios' && steps.ios_native_cache.outcome == 'success' && steps.ios_native_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ steps.ios_native_cache.outputs.cache-primary-key }}
       - name: Upload placement results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

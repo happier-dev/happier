@@ -66,57 +66,11 @@ test('promotion source refs and OTA messages cannot become shell syntax', async 
   }
 });
 
-test('promote-ui prepares OTA bytes without secrets and publishes only the bound prepared artifact', async () => {
-  const { parsed } = await loadWorkflow('promote-ui.yml');
-  const validateText = JSON.stringify(parsed?.jobs?.validate_candidate);
-  const promoteText = JSON.stringify(parsed?.jobs?.promote);
-  assert.doesNotMatch(validateText, /EXPO_TOKEN|RELEASE_BOT_PRIVATE_KEY|MINISIGN_SECRET_KEY/);
-  assert.match(validateText, /ota-update\.mjs/);
-  assert.match(validateText, /--phase prepare/);
-  assert.match(validateText, /actions\/upload-artifact@/);
-  assert.match(promoteText, /ota-update\.mjs/);
-  assert.match(promoteText, /--phase publish/);
-  assert.match(promoteText, /--expected-source-sha/);
-  assert.match(promoteText, /actions\/download-artifact@/);
-  assert.match(promoteText, /EXPO_TOKEN/);
-  assert.doesNotMatch(promoteText, /ui-mobile-release/);
-  for (const [uploadName, downloadName, prefix] of [
-    ['Upload prepared OTA artifacts', 'Download prepared OTA artifacts', 'ui-ota'],
-    ['Upload release notes assets', 'Download release notes assets', 'ui-release-notes'],
-  ]) {
-    const upload = parsed.jobs.validate_candidate.steps.find((step) => step.name === uploadName);
-    const download = parsed.jobs.promote.steps.find((step) => step.name === downloadName);
-    assert.equal(upload.with.name, `${prefix}-\${{ inputs.environment }}-\${{ needs.apply_bump.outputs.release_sha }}`);
-    assert.equal(download.with.name, upload.with.name);
-  }
-});
 
-test('promote-ui installs the app-config runtime before publishing prepared OTA bytes', async () => {
-  const { parsed } = await loadWorkflow('promote-ui.yml');
-  const steps = parsed?.jobs?.promote?.steps ?? [];
-  const installIndex = steps.findIndex((step) => step?.name === 'Install trusted OTA publisher dependencies');
-  const publishIndex = steps.findIndex((step) => step?.name === 'Publish Android OTA from validated bytes');
-  const firstCredentialIndex = steps.findIndex((step) => JSON.stringify(step).includes('secrets.'));
-  assert.ok(installIndex >= 0, 'trusted OTA publisher must install app-config dependencies');
-  assert.ok(installIndex < publishIndex, 'app-config dependencies must exist before EAS reads app.config.js');
-  assert.ok(installIndex < firstCredentialIndex, 'dependency lifecycle hooks must finish before any release credential is materialized');
-  assert.equal(steps[installIndex]?.uses, './.github/actions/install-yarn-dependencies');
-  assert.match(String(steps[installIndex]?.env?.HAPPIER_INSTALL_SCOPE ?? ''), /ui/);
-  assert.doesNotMatch(JSON.stringify(steps[installIndex]), /secrets\./);
-});
 
-test('prepared OTA artifacts preserve manifest-covered hidden files across the trust boundary', async () => {
-  for (const [workflowName, jobName, stepName] of [
-    ['publish-ui-mobile-dev.yml', 'prepare_ota', 'Upload exact prepared OTA bytes'],
-    ['promote-ui.yml', 'validate_candidate', 'Upload prepared OTA artifacts'],
-  ]) {
-    const { parsed } = await loadWorkflow(workflowName);
-    const upload = parsed?.jobs?.[jobName]?.steps?.find((step) => step?.name === stepName);
-    assert.ok(upload, `${workflowName} must upload its prepared OTA artifact`);
-    assert.equal(
-      upload.with?.['include-hidden-files'],
-      true,
-      `${workflowName} must preserve manifest-covered .well-known files`,
-    );
-  }
+
+test('the node upload preserves hidden files from prepared OTA artifacts', async () => {
+  const { parsed } = await loadWorkflow('release.yml');
+  const upload = parsed.jobs.release_node_linux_untrusted.steps.find(step => step.with?.name === 'release-node-results');
+  assert.equal(upload.with['include-hidden-files'], true);
 });

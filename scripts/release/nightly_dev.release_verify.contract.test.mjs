@@ -140,14 +140,7 @@ esac
 
 test('shared channel verifies exact immutable candidates before rolling promotion and native publication', async () => {
   const channel = await workflow('release-channel.yml');
-  assert.ok(needs(channel.jobs.publish_ui_desktop).includes('release_graph'), 'desktop waits for its embedded CLI proof');
-  assert.match(channel.jobs.publish_ui_desktop.if, /release_graph\.outputs\.version != ''/);
-  assert.ok(needs(channel.jobs.publish_ui_mobile).includes('release_graph'), 'dev mobile waits until every selected candidate is verified');
-  assert.match(channel.jobs.publish_ui_mobile.if, /needs\.release_graph\.outputs\.candidates_verified == 'true'/);
-  for (const native of ['publish_ui_mobile', 'publish_ui_desktop']) {
-    assert.ok(needs(channel.jobs[native]).includes('plan'), `${native} consumes the source-admitted channel plan`);
-    assert.ok(needs(channel.jobs.release_verify).includes(native));
-  }
+  assert.ok(needs(channel.jobs.release_verify).includes('release_graph'));
   const referenceProof = channel.jobs.release_verify.steps.find(step => /resolve-authorized-release-source/.test(step.run ?? ''));
   assert.ok(referenceProof);
   assert.match(referenceProof.run, /ui-mobile/);

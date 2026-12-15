@@ -4471,7 +4471,14 @@ async function runReleaseWrappedScript({
             await runReleaseOperation({
               repository: values.repository ?? 'happier-dev/happier', environment: 'dev', profile: 'integrated',
               sourceSha: values['source-sha'], ciRunId: values['ci-run-id'], controlSha: values['workflow-control-sha'],
-              operationId: values['operation-id'], deployTargets: ['cli'], sourceBranch: 'dev',
+              operationId: values['operation-id'],
+              deployTargets: tokens.some((token) => token.kind === 'option' && token.name === 'deploy-targets')
+                ? parseCsvList(values['deploy-targets']) : ['cli', 'stack', 'server_runner', 'ui'],
+              uiExpoAction: values['ui-expo-action'] === 'none' && !tokens.some((token) => token.kind === 'option' && token.name === 'ui-expo-action')
+                ? undefined : values['ui-expo-action'],
+              desktopMode: values['desktop-mode'] === 'none' && !tokens.some((token) => token.kind === 'option' && token.name === 'desktop-mode')
+                ? undefined : values['desktop-mode'],
+              sourceBranch: 'dev',
             }, { repoRoot, mode: 'local', dryRun: values['dry-run'], resumeOperation: values.resume, nodes: values.nodes });
             return;
           }
@@ -4710,14 +4717,10 @@ async function runReleaseWrappedScript({
               if (deployEnvironment !== 'production') {
                 fail('Local execution supports dev or an approved production release.');
               }
-              const unsupportedDeploys = deployTargets.filter((target) => !['cli', 'stack', 'server_runner'].includes(target));
-              if (unsupportedDeploys.length) {
-                fail(`Local production cannot execute deploy targets: ${unsupportedDeploys.join(', ')}. Run this packet on GitHub Actions.`);
-              }
               const { runReleaseOperation } = await import('./release/run-release-operation.mjs');
               await runReleaseOperation({
                 repository, environment: deployEnvironment, profile: releaseProfile.id, sourceSha: authorizedPromotionSource.sha,
-                controlSha: workflowControlSha, ciRunId, operationId, deployTargets, approvedIntent, dispatchPlan,
+                controlSha: workflowControlSha, ciRunId, operationId, deployTargets, approvedIntent, dispatchPlan, releaseNotesId,
               }, { repoRoot, mode: 'local', dryRun, resumeOperation: values.resume, nodes: values.nodes });
               return;
             }

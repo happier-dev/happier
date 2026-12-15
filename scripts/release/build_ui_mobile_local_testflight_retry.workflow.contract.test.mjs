@@ -16,7 +16,7 @@ test('build-ui-mobile-local can resume TestFlight distribution without rebuildin
   assert.match(src, /retry_testflight_build_number:/);
   assert.match(src, /retry_testflight_app_version:/);
 
-  const retryJob = src.slice(src.indexOf('  retry_testflight_distribution:'), src.indexOf('  ota_update:'));
+  const retryJob = src.slice(src.indexOf('  retry_store_publication:'), src.indexOf('  promote_existing_apk:'));
   assert.notEqual(retryJob.trim(), '', 'expected a dedicated TestFlight distribution retry job');
   assert.match(retryJob, /if:.*inputs\.action == 'retry_testflight_distribution'/);
   assert.match(retryJob, /runs-on: ubuntu-24.04/);
@@ -27,12 +27,6 @@ test('build-ui-mobile-local can resume TestFlight distribution without rebuildin
   assert.match(retryJob, /--app-version "\$RETRY_TESTFLIGHT_APP_VERSION"/);
   assert.doesNotMatch(retryJob, /Install dependencies|native-build\.mjs|ui-mobile-release/);
 
-  const androidJob = src.slice(src.indexOf('  build_android:'), src.indexOf('  publish_android_apk:'));
-  const iosJob = src.slice(src.indexOf('  build_ios:'), src.indexOf('  retry_testflight_distribution:'));
-  assert.match(androidJob, /inputs\.action != 'retry_testflight_distribution'/);
-  assert.match(androidJob, /if: \$\{\{ always\(\) && \(inputs\.native_build_mode == 'local' \|\| steps\.apk\.outputs\.has_apk == 'true'\) \}\}/);
-  assert.match(iosJob, /inputs\.action != 'retry_testflight_distribution'/);
-  assert.match(iosJob, /if: \$\{\{ always\(\) && inputs\.native_build_mode == 'local' \}\}/);
 });
 
 test('build-ui-mobile-local can resubmit a preserved Android store artifact without rebuilding it', () => {
@@ -42,7 +36,7 @@ test('build-ui-mobile-local can resubmit a preserved Android store artifact with
   assert.match(src, /retry_store_run_id:/);
   assert.match(src, /retry_store_source_sha:/);
 
-  const retryJob = src.slice(src.indexOf('  retry_android_store_submit:'), src.indexOf('  retry_testflight_distribution:'));
+  const retryJob = src.slice(src.indexOf('  retry_android_store_submit:'), src.indexOf('  retry_store_publication:'));
   assert.notEqual(retryJob.trim(), '', 'expected a dedicated Android store submission retry job');
   assert.match(retryJob, /if:.*inputs\.action == 'retry_android_store_submit'/);
   assert.match(retryJob, /actions: read/);
@@ -59,25 +53,6 @@ test('build-ui-mobile-local can resubmit a preserved Android store artifact with
   assert.match(retryJob, /--wait true/, 'recovery must report the terminal EAS submission result');
   assert.doesNotMatch(retryJob, /Install dependencies|native-build\.mjs|ui-mobile-release/);
 
-  const androidJob = src.slice(src.indexOf('  build_android:'), src.indexOf('  publish_android_apk:'));
-  const iosJob = src.slice(src.indexOf('  build_ios:'), src.indexOf('  retry_android_store_submit:'));
-  assert.match(androidJob, /inputs\.action != 'retry_android_store_submit'/);
-  assert.match(iosJob, /inputs\.action != 'retry_android_store_submit'/);
-});
-
-test('mobile build profiles have distinct artifacts and APK publication uses the exact producer ID', () => {
-  const workflow = parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
-  for (const platform of ['android', 'ios']) {
-    const upload = workflow.jobs[`build_${platform}`].steps.find((step) => step.name === 'Upload mobile build artifact');
-    assert.equal(upload.with.name, `ui-mobile-\${{ inputs.environment }}-${platform}-\${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}`);
-  }
-  const android = workflow.jobs.build_android;
-  const upload = android.steps.find((step) => step.name === 'Upload mobile build artifact');
-  assert.equal(upload.id, 'mobile_artifact');
-  assert.equal(android.outputs.artifact_id, '${{ steps.mobile_artifact.outputs.artifact-id }}');
-  const download = workflow.jobs.publish_android_apk.steps.find((step) => step.name === 'Download built APK candidate');
-  assert.equal(download.with['artifact-ids'], '${{ needs.build_android.outputs.artifact_id }}');
-  assert.equal(download.with.name, undefined);
 });
 
 test('Android recovery selects the exact profile or retains all legacy IDs without merging duplicate names', () => {

@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 import YAML from 'yaml';
 
+import { planGraph } from '../pipeline/release/release-graph.mjs';
+import { projectHostedReleaseNodeInputs } from '../pipeline/release/run-release-operation.mjs';
 import { runDesktopSetupValidation } from '../pipeline/release-validation/executors/desktop-setup.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -82,10 +84,8 @@ const loadWorkflow = async (name) => YAML.parse(await readFile(join(repoRoot, '.
 
 test('build-tauri gates the production desktop publish on desktop-setup against the just-built Linux bundle', async () => {
   const workflow = await loadWorkflow('build-tauri.yml');
-  for (const trigger of ['workflow_call', 'workflow_dispatch']) {
-    assert.equal(workflow.on[trigger].inputs.candidate_cli_version?.type, 'string', `${trigger} takes the CLI candidate`);
-    assert.equal(workflow.on[trigger].inputs.candidate_cli_version?.default, '');
-  }
+  assert.equal(workflow.on.workflow_call.inputs.candidate_cli_version.type, 'string');
+  assert.equal(workflow.on.workflow_call.inputs.candidate_cli_version.default, '');
 
   const job = workflow.jobs.desktop_setup;
   assert.ok(job, 'build-tauri must own one desktop-setup gate job');
@@ -186,19 +186,6 @@ test('build-tauri gates the production desktop publish on desktop-setup against 
   for (const result of ['failure', 'cancelled', 'skipped']) assert.equal(admits(result), false, `publish must not follow a ${result} gate`);
 });
 
-test('every desktop release caller passes its CLI candidate to the build-tauri gate', async () => {
-  const release = await loadWorkflow('release-channel.yml');
-  assert.ok(release.jobs.deploy_ui.needs.includes('release_graph'));
-  assert.equal(
-    release.jobs.deploy_ui.with.candidate_cli_version,
-    "${{ needs.release_graph.outputs.version || '' }}",
-  );
-  const promoteUi = await loadWorkflow('promote-ui.yml');
-  assert.equal(promoteUi.on.workflow_call.inputs.candidate_cli_version?.default, '');
-  assert.equal(promoteUi.jobs.desktop.with.candidate_cli_version, '${{ inputs.candidate_cli_version }}');
-  assert.ok(release.jobs.finalize_ui.needs.includes('release_graph'));
-  assert.equal(release.jobs.finalize_ui.with.candidate_cli_version, '${{ needs.release_graph.outputs.version }}');
-});
 
 test('desktop-setup runs in exactly one place: release verification no longer stages or runs it', async () => {
   const releaseVerify = await loadWorkflow('release-verify.yml');

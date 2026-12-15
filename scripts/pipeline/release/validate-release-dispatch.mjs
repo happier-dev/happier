@@ -8,13 +8,13 @@ import { assertReleaseRingActive } from './lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
 import { analyzeHotfixRelease, resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
 import { resolvePackagePublicationTargets } from './resolve-bump-plan.mjs';
+import { releaseTargets } from './component-registry.mjs';
 import { validateReleaseValidationRefinements } from '../release-validation/resolve-validation-plan.mjs';
 
 const SHA = /^[0-9a-f]{40}$/u;
 const OPERATION = /^rel_[A-Za-z0-9_-]{8,80}$/u;
 const ATTEMPT = /^attempt_[1-9][0-9]*$/u;
 const RELEASE_NOTES = /^[a-z0-9][a-z0-9._-]*$/u;
-const TARGETS = new Set(['ui', 'server', 'website', 'docs', 'cli', 'stack', 'server_runner']);
 const UI_EXPO_ACTIONS = new Set(['none', 'ota', 'native', 'native_submit', 'full']);
 const DESKTOP_MODES = new Set(['none', 'build_only', 'build_and_publish']);
 const OVERRIDE_REASON_MAX = 500;
@@ -154,7 +154,7 @@ export function validateReleaseDispatch(input) {
   }
   const deployTargets = text(input.deployTargets).toLowerCase().replaceAll(/\s/gu, '').split(',').filter(Boolean);
   for (const target of deployTargets) {
-    if (!TARGETS.has(target)) throw new Error(`Unknown deploy_targets entry: '${target}'.`);
+    if (!releaseTargets.includes(target)) throw new Error(`Unknown deploy_targets entry: '${target}'.`);
   }
   const ciWaiver = resolveReleaseCiWaiver({
     waiveCi, publishCli: resolvePackagePublicationTargets(deployTargets).publishCli,

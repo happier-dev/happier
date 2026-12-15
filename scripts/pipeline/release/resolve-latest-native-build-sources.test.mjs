@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import * as resume from './resolve-release-resume.mjs';
 import { projectReleaseStatus } from './project-release-status.mjs';
+import { runRelease } from './release-runner.mjs';
 
 const repository = 'happier-dev/happier';
 
@@ -78,6 +82,15 @@ test('latest production native sources paginate past OTA/APK-only runs and retai
   assert.ok(!boundary.requests.some(args => args[2]?.includes('page=3')));
 });
 
+test('a legacy build-only native run is not an eligible store baseline', async () => {
+  const builtButUnsubmitted = origin(40, ['android', 'ios'], { sourceSha: 'f'.repeat(40), expoAction: 'native' });
+  const submitted = origin(30, ['android', 'ios'], { expoAction: 'native_submit' });
+  const boundary = github([[builtButUnsubmitted, submitted]]);
+  assert.deepEqual(await resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }), {
+    android: { sourceSha: submitted.sourceSha, runId: 30 }, ios: { sourceSha: submitted.sourceSha, runId: 30 },
+  });
+});
+
 // GitHub stops listing the seven-day native archives, while status and job proof last for months.
 test('native sources stay discoverable after the native archives expire', async () => {
   const both = origin(30, ['android', 'ios']);
@@ -108,4 +121,39 @@ for (const corrupt of ['corruptDigest', 'corruptStatusSource']) test(`native sou
   const boundary = github([[origin(30, ['android', 'ios'], { [corrupt]: true })]]);
   await assert.rejects(() => resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }),
     error => error.code === 'HOTFIX_NATIVE_BASELINE_UNAVAILABLE');
+});
+
+test('native baseline uses the hosted graph checkpoint without historical job names', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-native-baseline-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const graph = origin(40, [], { sourceSha: 'd'.repeat(40) });
+  const historical = origin(30, ['ios']);
+  const builtButUnsubmitted = origin(50, [], { sourceSha: 'f'.repeat(40) });
+  const operationId = 'rel_native_source_40';
+  async function produceCheckpoint(entry, uiExpoAction) {
+    const status = await runRelease({
+      mode: 'hosted', operationDir,
+      admit: async () => ({
+        operationId, repository, environment: 'production', sourceSha: entry.sourceSha, controlSha: entry.run.head_sha,
+        ciRunId: '23', cliVersion: '1.2.3', uiVersion: '1.2.3',
+        run: { id: entry.run.id, url: entry.run.html_url, name: operationId, controlSha: entry.run.head_sha, ciRunId: '23' },
+        dispatch: { deployTargets: ['ui'], uiExpoAction, desktopMode: 'none' },
+      }),
+      dispatch: async (nodes) => Object.fromEntries(nodes.map(({ id }) => [id, {
+        sourceSha: entry.sourceSha, skipped: id.endsWith('-ios'),
+      }])),
+    });
+    entry.archive = Buffer.from(JSON.stringify(status));
+    Object.assign(entry.artifacts[0], {
+      name: 'cli-release-operation-production',
+      digest: `sha256:${createHash('sha256').update(entry.archive).digest('hex')}`,
+    });
+  }
+  await produceCheckpoint(graph, 'native_submit');
+  await produceCheckpoint(builtButUnsubmitted, 'native');
+  const boundary = github([[builtButUnsubmitted, graph, historical]]);
+  assert.deepEqual(await resume.resolveLatestProductionNativeBuildSources({ repository, capture: boundary.capture }), {
+    android: { sourceSha: graph.sourceSha, runId: 40 }, ios: { sourceSha: historical.sourceSha, runId: 30 },
+  });
+  assert.equal(boundary.requests.some(args => args[2]?.includes('/runs/40/jobs')), false);
 });

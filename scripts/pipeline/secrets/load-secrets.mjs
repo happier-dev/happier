@@ -126,10 +126,13 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
 // Release build/install/test nodes get an explicit set of toolchain and platform
 // settings. Add variables here only when an actual build input needs them.
 const releaseBuildEnvKeys = new Set([
-  'CI', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
+  'CI', 'GITHUB_ACTIONS', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
   'HOME', 'USERPROFILE', 'TMPDIR', 'TMP', 'TEMP',
   'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'NO_COLOR',
-  'DEVELOPER_DIR', 'SDKROOT',
+  'DEVELOPER_DIR', 'SDKROOT', 'POSTHOG_API_KEY', 'SENTRY_DSN',
+  'CCACHE_DIR', 'CCACHE_EXECUTABLE', 'CMAKE_C_COMPILER_LAUNCHER', 'CMAKE_CXX_COMPILER_LAUNCHER',
+  // Native UI SDK and compiler paths are public toolchain configuration.
+  'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'JAVA_HOME', 'HAPPIER_WEBKIT_STAGE',
   // VsDevCmd provides these to the native launcher compiler on Windows.
   'INCLUDE', 'LIB', 'LIBPATH',
 ]);

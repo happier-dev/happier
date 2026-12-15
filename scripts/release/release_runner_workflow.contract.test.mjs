@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { resolveReleaseValidationPlan } from '../pipeline/release-validation/resolve-validation-plan.mjs';
 import { evaluate } from './releaseConditionsTestkit.mjs';
-import { projectHostedReleaseStatus } from '../pipeline/release/run-release-operation.mjs';
+import { projectHostedReleaseNodeInputs, projectHostedReleaseStatus } from '../pipeline/release/run-release-operation.mjs';
+import { runRelease } from '../pipeline/release/release-runner.mjs';
 import { RELEASE_NODES } from '../pipeline/release/release-graph.mjs';
 
 const workflow = (name) => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
@@ -22,11 +23,15 @@ test('F2 the release dispatch has an independent node lane for each graph placem
   assert.notEqual(group('server:build'), group('ui-web:build'));
   assert.equal(group('server:build'), group('server:build'));
   for (const placement of new Set(RELEASE_NODES.filter((node) => !node.workflow).map((node) => node.placement))) {
-    const jobs = Object.values(release.jobs).filter((job) => job.if?.includes(`inputs.placement == '${placement}'`));
+    const jobs = Object.values(release.jobs).filter((job) => job.if?.includes(`inputs.placement == '${placement}'`)
+      || (job.if?.includes('inputs.placement') && job.if.includes(JSON.stringify(placement))));
     assert.equal(jobs.length, 1, placement);
     assert.deepEqual(jobs[0].needs, ['admit_release_node']);
   }
   assert.ok(release.jobs.admit_release_node.steps.some((step) => step.uses?.endsWith('/release-actor-guard')));
+  for (const [, output] of JSON.stringify(release.jobs).matchAll(/needs\.admit_release_node\.outputs\.(\w+)/gu)) {
+    assert.ok(Object.hasOwn(release.jobs.admit_release_node.outputs, output), `undeclared release node output: ${output}`);
+  }
 });
 
 test('F2 the hosted channel delegates CLI decisions to the shared runner', () => {
@@ -122,4 +127,46 @@ test('a dispatched CLI verification records a false verdict when a selected suit
   const passed = verify(selectedSuites);
   assert.equal(passed.status, 0, passed.stderr);
   assert.equal(JSON.parse(readFileSync(verdictFile, 'utf8')).cli, true);
+});
+
+test('parallel CLI, desktop, APK and OTA chains keep their active release runner slots', async (t) => {
+  const operationDir = mkdtempSync(join(tmpdir(), 'release-concurrency-'));
+  t.after(() => rmSync(operationDir, { recursive: true, force: true }));
+  const release = workflow('release');
+  const sourceSha = 'a'.repeat(40);
+  const admit = () => ({
+    repository: 'happier-dev/happier', environment: 'dev', operationId: 'rel_concurrency_fixture',
+    sourceSha, controlSha: 'b'.repeat(40), ciRunId: '42', deployTargets: ['cli', 'ui'],
+    uiExpoAction: 'full', desktopMode: 'build_and_publish',
+  });
+  const held = new Map();
+  const reserved = new Set(['cli:publish', 'desktop:publish', 'mobile:publish-apk', 'mobile:publish-ota']);
+  const active = new Set();
+  const otaDispatched = Promise.withResolvers();
+  await runRelease({
+    mode: 'hosted', operationDir, admit,
+    async dispatch(nodes, { admitted, out, onRun, detach }) {
+      const fields = projectHostedReleaseNodeInputs(nodes, admitted, out);
+      const group = evaluate(release.concurrency.group, fields, {});
+      assert.ok(!active.has(group), `GitHub would supersede a pending run in ${group}`);
+      const result = Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha }]));
+      // Desktop waits on CLI verification, so hold both mobile publications across that chain.
+      const id = nodes[0].id;
+      if (id === 'mobile:build-apk') await otaDispatched.promise;
+      if (id === 'mobile:publish-ota') otaDispatched.resolve();
+      if (reserved.has(id)) {
+        assert.match(group, /linux-release-shared/u);
+        active.add(group);
+        held.set(id, group);
+        if (held.size === reserved.size) active.clear();
+      }
+      if (detach) {
+        onRun({ id: 21, url: 'https://github.com/happier-dev/happier/actions/runs/21' });
+        return null;
+      }
+      return result;
+    },
+  });
+  assert.deepEqual(new Set(held.keys()), reserved);
+  assert.equal(new Set(held.values()).size, reserved.size);
 });

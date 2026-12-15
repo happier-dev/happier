@@ -287,7 +287,6 @@ test('release decision steps use workflow control bytes while the candidate rema
   ];
   const proof = source.source_contracts.steps.find((candidate) => candidate.run?.includes('--source-contract-reuse'));
   if (proof) decisions.push([source.source_contracts, 'classify-source-ci-paths.mjs']);
-  decisions.push([workflow('build-ui-mobile-local.yml').jobs.ota_update, 'ota-update.mjs']);
   for (const [job, script] of decisions) {
     const execution = job.steps.find((candidate) => candidate.run?.includes(script));
     assert.ok(execution, `missing decision script ${script}`);

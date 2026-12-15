@@ -41,14 +41,12 @@ export function everyTruthyPathRequires(expression, requiredAtom) {
 // caller path requires its own actor admission before reaching the child.
 export function inheritedCallerAdmission(file, workflows = {}) {
   const callers = {
-    'build-tauri.yml': ['release.yml', 'promote-ui.yml'],
-    'build-ui-mobile-local.yml': ['release.yml', 'promote-ui.yml'],
     'publish-docker.yml': ['release.yml', 'promote-ui.yml', 'promote-server.yml'],
     'publish-server-runtime.yml': ['release.yml', 'promote-server.yml'],
     'deploy.yml': ['deploy-on-deploy-branch.yml'],
     'tests.yml': ['release.yml', ...['providers-contracts.yml', 'tests-dispatch.yml'].filter(caller => workflows[caller]?.jobs?.release_actor_guard)],
   }[file] ?? ['release.yml'];
-  const scheduledDevConsumers = new Set(['publish-cli-binaries.yml', 'publish-hstack-binaries.yml', 'publish-server-runtime.yml', 'publish-ui-web.yml', 'build-tauri.yml', 'build-ui-mobile-local.yml', 'release-npm.yml', 'publish-docker.yml', 'publish-github-release.yml', 'tests.yml', 'publish-ui-mobile-dev.yml']);
+  const scheduledDevConsumers = new Set(['publish-cli-binaries.yml', 'publish-hstack-binaries.yml', 'publish-server-runtime.yml', 'publish-ui-web.yml', 'release-npm.yml', 'publish-docker.yml', 'tests.yml']);
   const releaseRefs = ["refs/heads/dev", "refs/heads/preview", "refs/heads/main"];
   const deployRefs = ["refs/heads/deploy/preview/ui", "refs/heads/deploy/preview/server", "refs/heads/deploy/preview/website", "refs/heads/deploy/preview/docs", "refs/heads/deploy/production/ui", "refs/heads/deploy/production/server", "refs/heads/deploy/production/website", "refs/heads/deploy/production/docs"];
   return callers.map(caller => {

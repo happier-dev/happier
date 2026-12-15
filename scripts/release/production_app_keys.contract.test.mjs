@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import YAML from 'yaml';
 
@@ -39,13 +40,100 @@ for (const [name, build] of Object.entries(BUILDS)) {
   });
 }
 
+
+function runGraphBuild({ id, controlRoot, output, env, environment = 'production', ci = 'true' }) {
+  // Run the real graph executor in a child so its build subprocess output is observable.
+  return spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import { join } from 'node:path';
+    import { createReleaseNodeExecutor } from './scripts/pipeline/release/release-node.mjs';
+    import { RELEASE_NODES } from './scripts/pipeline/release/release-graph.mjs';
+    const [id, controlRoot, output, environment] = process.argv.slice(1);
+    const executor = createReleaseNodeExecutor({
+      controlRoot,
+      candidateRoot: async () => controlRoot,
+      trustedRoot: async () => controlRoot,
+      env: process.env,
+      secrets: async () => ({ env: process.env, secretValues: [] }),
+      artifactDir: () => join(output, 'artifact'),
+    });
+    await executor.execute(RELEASE_NODES.find(node => node.id === id), {
+      admitted: {
+        environment, repository: 'happier-dev/happier', sourceSha: 'a'.repeat(40),
+        versions: { desktop: '1.2.3', mobile: '1.2.3' }, baseVersions: { desktop: '1.2.3' },
+      },
+    });
+  `, id, controlRoot, output, environment], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env: { PATH: '/nonexistent', HOME: '/nonexistent', GITHUB_ACTIONS: ci, ...env },
+  });
+}
+
+for (const [id, worker] of [
+  ['desktop:build-linux-x86_64', 'tauri/build-updater-artifacts'],
+  ['mobile:build-android', 'expo/native-build'],
+  ['mobile:prepare-ota', null],
+]) {
+  test(`the ${id} executor refuses invalid production app keys before handing off to the build`, (t) => {
+    const output = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-production-app-keys-'));
+    t.after(() => fs.rmSync(output, { recursive: true, force: true }));
+    // Native workers stop at the process boundary. OTA runs its real worker with
+    // no build tools on PATH and stops at the first fingerprint or Git command.
+    const controlRoot = worker ? path.join(output, 'control') : repoRoot;
+    if (worker) {
+      const file = path.join(controlRoot, 'scripts/pipeline', `${worker}.mjs`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `
+        console.log('native build reached', JSON.stringify([
+          process.env.EXPO_PUBLIC_POSTHOG_KEY, process.env.EXPO_PUBLIC_SENTRY_DSN,
+        ]));
+        process.exit(31);
+      `);
+    }
+    const run = (env, options) => runGraphBuild({ id, controlRoot, output, env, ...options });
+    const good = run(KEYS);
+    assert.notEqual(good.status, 0);
+    if (worker) {
+      assert.match(good.stdout, /native build reached/);
+    } else {
+      assert.match(good.stderr, /spawnSync (?:yarn|git) ENOENT/);
+    }
+
+    for (const [variable, wrong] of [
+      ['POSTHOG_API_KEY', ''], ['POSTHOG_API_KEY', 'phx_personal_api_key'],
+      ['SENTRY_DSN', ''], ['SENTRY_DSN', 'not-a-dsn'],
+    ]) {
+      const result = run({ ...KEYS, [variable]: wrong });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, new RegExp(`${variable} is missing`));
+      assert.doesNotMatch(result.stdout, /native build reached/);
+      assert.doesNotMatch(result.stderr, /phx_personal_api_key|spawnSync (?:yarn|git) ENOENT/);
+    }
+
+    if (worker) {
+      assert.ok(good.stdout.includes(JSON.stringify([KEYS.POSTHOG_API_KEY, KEYS.SENTRY_DSN])));
+    }
+    for (const options of [{ environment: 'dev' }, { ci: '' }]) {
+      const result = run({}, options);
+      if (worker) {
+        assert.match(result.stdout, /native build reached/);
+      } else {
+        assert.match(result.stderr, /spawnSync (?:yarn|git) ENOENT/);
+      }
+    }
+  });
+}
+
 test('every app build job that compiles in GitHub Actions passes the public app key variables', () => {
   const read = (file) => YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows', file), 'utf8')).jobs;
-  const mobile = read('build-ui-mobile-local.yml');
-  const jobs = [read('build-tauri.yml').build, mobile.build_android, mobile.build_ios, mobile.ota_update,
-    read('promote-ui.yml').validate_candidate, read('publish-ui-mobile-dev.yml').prepare_ota];
-  for (const job of jobs) {
-    assert.equal(job.env.POSTHOG_API_KEY, '${{ vars.POSTHOG_API_KEY }}');
-    assert.equal(job.env.SENTRY_DSN, '${{ vars.SENTRY_DSN }}');
+  const graph = read('release.yml');
+  const appBuildEnvs = [
+    read('build-tauri.yml').build.env,
+    ...[graph.release_node_linux_untrusted, graph.release_node_ui].map((job) =>
+      job.steps.find((step) => /node scripts\/pipeline\/run\.mjs release-node\b/.test(step.run ?? '')).env),
+  ];
+  for (const env of appBuildEnvs) {
+    assert.equal(env.POSTHOG_API_KEY, '${{ vars.POSTHOG_API_KEY }}');
+    assert.equal(env.SENTRY_DSN, '${{ vars.SENTRY_DSN }}');
   }
 });

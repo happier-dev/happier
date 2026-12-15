@@ -1,26 +1,27 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
+import { npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
 import { summarizeReleaseStatus } from './summarize-release-status.mjs';
 
 import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 
 function runsInPlace(node, mode, platform) {
-  return mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64'
-    && ['linux-untrusted', 'linux-release-shared', 'darwin'].includes(node.placement);
+  return mode === 'local' && platform === 'darwin' && node.target !== 'linux-x64' && !node.hosted
+    && ['linux-untrusted', 'linux-release-shared', 'darwin', 'desktop-darwin-build'].includes(node.placement);
 }
 
 export async function runRelease({
   admit, prepare = (request) => request, execute, dispatch, reattach, operationDir, mode, platform = process.platform,
-  env = process.env, dryRun = false, resume, requestedNodeIds, inspectCandidate,
+  env = process.env, dryRun = false, resume, admittedNodeIds, requestedNodeIds, inspectCandidate,
 }) {
   const request = await admit();
-  const nodes = planGraph(request, { dryRun, resumeNodeIds: resume?.nodeIds, requestedNodeIds });
+  const nodes = planGraph(request, { dryRun, resumeNodeIds: resume?.nodeIds ?? admittedNodeIds, requestedNodeIds });
   const admitted = nodes.length ? await prepare(request, nodes) : request;
   const pending = new Map(nodes.filter((node) => node.selectedForResume !== false).map((node) => [node.id, node]));
   const completed = new Map(Object.entries(resume?.completed ?? {}));
   const active = new Map();
+  const dispatched = new Set();
   const observations = new Map();
   const failures = [];
   const failedNodes = new Set();
@@ -30,7 +31,7 @@ export async function runRelease({
 
   if (resume || Object.values(admitted.resumeVersions ?? {}).some(Boolean)) {
     for (const node of pending.values()) {
-      if (!node.id.endsWith(':publish') || node.id === 'npm:publish') continue;
+      if (!node.id.endsWith(':publish') || !Object.hasOwn(npmCandidateNodes, node.id.split(':')[0]) && node.id !== 'ui-web:publish') continue;
       const product = node.id.split(':')[0];
       if (!inspectCandidate) throw new Error('[release] resume requires immutable candidate verification');
       const published = await inspectCandidate(admitted, product);
@@ -73,7 +74,10 @@ export async function runRelease({
       observe(node.id, 'success', { verified: true, ...completed.get(node.id) });
       pending.delete(node.id);
     } else {
-      observe(node.id, 'pending', resume?.hostedRuns?.[node.id] ? { hostedRun: resume.hostedRuns[node.id] } : {});
+      const hostedRun = resume?.hostedRuns?.[node.id];
+      observe(node.id, 'pending', hostedRun ? { hostedRun } : {});
+      // A detached optional follow-up stays independent when resuming the parent.
+      if (hostedRun && node.detach && node.bestEffort && !requestedNodeIds) pending.delete(node.id);
     }
   }
   const checkpoint = () => {
@@ -118,12 +122,19 @@ export async function runRelease({
     });
     const settled = work
       .then((results) => {
-        if (results === null) return;
+        if (results === null) {
+          for (const node of group) {
+            if (!node.requiredDispatch) continue;
+            if (!observations.get(node.id).identity.hostedRun) throw new Error(`[release] ${node.id} returned no hosted run`);
+            dispatched.add(node.id);
+          }
+          return;
+        }
         for (const { id } of group) {
           if (!Object.hasOwn(results ?? {}, id)) throw new Error(`[release] node ${id} returned no result`);
           const result = results[id];
           if (result.verified === false) {
-            failures.push(new Error(`[release] ${id} failed verification (${result.hostedRun?.url ?? 'no hosted run'})`));
+            if (!byId.get(id).bestEffort) failures.push(new Error(`[release] ${id} failed verification (${result.hostedRun?.url ?? 'no hosted run'})`));
             failedNodes.add(id);
             observe(id, 'failed', result);
           } else {
@@ -134,7 +145,8 @@ export async function runRelease({
         checkpoint();
       })
       .catch((error) => {
-        failures.push(error);
+        if (group.some((node) => !node.bestEffort)) failures.push(error);
+        else console.warn(`[release] ${group.map(({ id }) => id).join(', ')}: ${error.message}`);
         for (const { id } of group) {
           failedNodes.add(id);
           const { identity } = observations.get(id);
@@ -157,12 +169,16 @@ export async function runRelease({
       const local = !run && runsInPlace(node, mode, platform);
       // A placement run fails as a unit. Batch phases for one product so a failed
       // sibling cannot discard independently ready products' artifacts.
-      const key = run ? `run:${run.id}` : node.workflow ?? (local ? node.id : `${node.placement}/${node.id.split(':')[0]}`);
+      // Keep mobile dependency installs apart from runs that receive signing secrets.
+      const key = run ? `run:${run.id}` : node.workflow ?? (local ? node.id : [
+        node.placement, node.id.split(':')[0], Boolean(node.bestEffort), Boolean(node.detach),
+        Boolean(node.withholdSharedSigningSecrets),
+      ].join('/'));
       if (!groups.has(key)) groups.set(key, { nodes: [], run });
       groups.get(key).nodes.push(node);
     }
     for (const group of groups.values()) {
-      const ready = new Set(completed.keys());
+      const ready = new Set([...completed.keys(), ...dispatched]);
       const waiting = new Set(group.nodes);
       for (;;) {
         const next = [...waiting].filter((node) => node.deps.every((id) => ready.has(id)));
@@ -183,6 +199,7 @@ export async function runRelease({
     await Promise.race(active.values());
   }
   if (failures.length) throw new AggregateError(failures, failures.map((error) => error.message).join('\n'));
-  if (pending.size) throw new Error(`[release] nodes are missing inputs: ${[...pending.keys()].join(', ')}`);
+  const unresolved = [...pending.values()].filter((node) => !node.bestEffort || !hasFailedInput(node));
+  if (unresolved.length) throw new Error(`[release] nodes are missing inputs: ${unresolved.map(({ id }) => id).join(', ')}`);
   return checkpoint();
 }

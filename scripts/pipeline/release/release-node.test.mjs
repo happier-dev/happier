@@ -198,7 +198,7 @@ writeFileSync(join(process.cwd(), 'install-plan.json'), JSON.stringify(manifest.
   assert.deepEqual(JSON.parse(await readFile(join(root, 'install-plan.json'), 'utf8')), { '@sentry/react-native': expected });
 });
 
-test('web publish hands the candidate source maps to the trusted uploader and publishes its release notes', async (t) => {
+test('web publish hands the candidate source maps to the trusted uploader', async (t) => {
   const operationDir = await mkdtemp(join(tmpdir(), 'happier-web-publish-'));
   t.after(() => rm(operationDir, { recursive: true, force: true }));
   const candidate = join(operationDir, 'candidate');
@@ -212,13 +212,6 @@ test('web publish hands the candidate source maps to the trusted uploader and pu
 test -z "$SENTRY_AUTH_TOKEN" && test -z "$MINISIGN_SECRET_KEY" || exit 1
 touch release-notes-parsed
 `, { mode: 0o755 });
-  await writeFile(join(candidateScripts, 'release-notes/build-release-notes-assets.mjs'), `
-    import { access, mkdir, writeFile } from 'node:fs/promises';
-    await access('release-notes-parsed');
-    const dir = process.argv.at(-1);
-    await mkdir(dir, { recursive: true });
-    await writeFile(dir + '/notes.json', 'candidate notes');
-  `);
   await writeFile(join(candidateScripts, 'build-ui-web-bundle.mjs'), `
     import assert from 'node:assert/strict';
     import { execFileSync } from 'node:child_process';
@@ -260,10 +253,8 @@ touch release-notes-parsed
   `);
   await writeFile(join(controlScripts, 'publish-ui-web.mjs'), `
     import assert from 'node:assert/strict';
-    import { readFile, writeFile } from 'node:fs/promises';
     assert.ok(process.argv.includes('--prepared-artifacts'));
     assert.equal(process.argv[process.argv.indexOf('--phase') + 1], 'publish-immutable');
-    await writeFile('published', await readFile('dist/release-notes-assets/notes.json'));
   `);
 
   const env = { ...process.env, PATH: `${operationDir}:${process.env.PATH}`, SENTRY_AUTH_TOKEN: 'fixture-sentry',
@@ -279,7 +270,6 @@ touch release-notes-parsed
   const result = await execute(RELEASE_NODES.find(({ id }) => id === 'ui-web:publish'), { admitted });
   assert.equal(result.tag, 'ui-web-v1.2.3-dev.4');
   assert.equal(await readFile(join(control, 'uploaded'), 'utf8'), '1.2.3-dev.4:candidate source map');
-  assert.equal(await readFile(join(control, 'published'), 'utf8'), 'candidate notes');
 });
 
 test('the server candidate rejects mismatched authorized server and relay versions before building', async (t) => {

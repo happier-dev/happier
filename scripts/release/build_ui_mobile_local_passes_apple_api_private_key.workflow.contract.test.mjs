@@ -23,55 +23,29 @@ function runCheck(step, env) {
   return spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...process.env, ...env } });
 }
 
-test('build-ui-mobile-local workflow passes APPLE_API_PRIVATE_KEY for iOS submit', () => {
-  const src = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'build-ui-mobile-local.yml'), 'utf8');
-  assert.match(src, /workflow_call:[\s\S]*?secrets:[\s\S]*?APPLE_API_PRIVATE_KEY:/);
-  assert.match(src, /build_ios:[\s\S]*?env:/);
-  assert.match(src, /APPLE_API_PRIVATE_KEY:\s*\$\{\{\s*secrets\.APPLE_API_PRIVATE_KEY\s*\}\}/);
+test('Android recovery refuses a missing Expo token without printing it', () => {
+  const step = prerequisite('retry_android_store_submit', 'EXPO_TOKEN');
+  const missing = runCheck(step, { EXPO_TOKEN: '' });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /EXPO_TOKEN/);
+  const token = 'token-$(this-must-not-run)';
+  const valid = runCheck(step, { EXPO_TOKEN: token });
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(`${valid.stdout}${valid.stderr}`.includes(token), false, 'secret material must not be printed');
 });
 
-test('Expo consumers refuse missing tokens in release-shared without separate validation jobs', () => {
-  for (const id of ['build_android', 'build_ios', 'retry_android_store_submit', 'ota_update']) {
-    const step = prerequisite(id, 'EXPO_TOKEN');
-    const missing = runCheck(step, { EXPO_TOKEN: '' });
-    assert.notEqual(missing.status, 0, `${id} must refuse a missing Expo token`);
-    assert.match(missing.stderr, /EXPO_TOKEN/);
-    const token = 'token-$(this-must-not-run)';
-    const valid = runCheck(step, { EXPO_TOKEN: token });
-    assert.equal(valid.status, 0, valid.stderr);
-    assert.equal(`${valid.stdout}${valid.stderr}`.includes(token), false, 'secret material must not be printed');
-  }
-  for (const id of ['validate_expo_token', 'validate_apple_api_private_key']) {
-    assert.equal(workflow.jobs[id], undefined, `${id} must be folded into consumers`);
-    for (const job of Object.values(workflow.jobs)) {
-      assert.equal((job.needs ?? []).includes(id), false);
-      assert.equal(job.if?.includes(`needs.${id}.result`) ?? false, false);
-    }
-  }
-});
-
-test('Apple prerequisites apply to iOS submission and recovery while Android and build-only work stay independent', () => {
-  const build = prerequisite('build_ios', 'APPLE_API_PRIVATE_KEY');
+test('Apple prerequisites apply to iOS recovery while Android stays independent', () => {
   const retry = prerequisite('retry_testflight_distribution', 'APPLE_API_PRIVATE_KEY');
   const store = prerequisite('retry_store_publication', 'APPLE_API_PRIVATE_KEY');
-  for (const step of [build, retry, store]) {
+  for (const step of [retry, store]) {
     const missing = runCheck(step, { APPLE_API_PRIVATE_KEY: '' });
     assert.notEqual(missing.status, 0);
     assert.match(missing.stderr, /APPLE_API_PRIVATE_KEY/);
     assert.equal(runCheck(step, { APPLE_API_PRIVATE_KEY: 'test-key' }).status, 0);
   }
-  for (const environment of ['dev', 'preview', 'production', 'internalpreview']) {
-    for (const action of ['build_only', 'build_and_submit']) {
-      assert.equal(Boolean(evaluate(build.if, { action, environment }, {})),
-        action === 'build_and_submit' && environment !== 'internalpreview');
-    }
-  }
   assert.equal(Boolean(evaluate(store.if, { platform: 'ios' }, {})), true);
   assert.equal(Boolean(evaluate(store.if, { platform: 'android' }, {})), false);
-  for (const id of ['build_android', 'retry_android_store_submit', 'ota_update']) {
-    assert.equal(workflow.jobs[id].steps.some(step => step.name === 'Validate APPLE_API_PRIVATE_KEY'), false);
-  }
-  assert.equal(workflow.jobs.build_ios['continue-on-error'], '${{ inputs.ios_best_effort }}');
+  assert.equal(workflow.jobs.retry_android_store_submit.steps.some(step => step.name === 'Validate APPLE_API_PRIVATE_KEY'), false);
 });
 
 test('TestFlight prerequisite best effort skips distribution while real distribution failure remains hard', () => {
