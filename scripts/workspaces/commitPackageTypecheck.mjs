@@ -3207,6 +3207,7 @@ async function workerCoherence(argv, entry) {
     // supplies the exact source and its dependency generation.
     symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
     const child = spawn(process.execPath, [join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
+      `--compiler-admission-class=${compilerClass}`,
       `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`]),
       ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');

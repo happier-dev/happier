@@ -359,7 +359,7 @@ function diskIdlePath(slot) {
 export function createAdmissionBroker({ root,
   oldLockPath = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_LOCK_PATH : join(root, 'old-admission.lock'),
   oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
-  readCpuPressure,
+  readCpuPressure, readHostAvailableMemoryKiB = readLinuxHostAvailableMemoryKiB,
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
   readSlotMemoryPeakBytes = readProcessJobScopeMemoryPeakBytes,
   admitDisk = request => request.cacheBaseDir
@@ -2062,7 +2062,7 @@ export function createAdmissionBroker({ root,
         try {
           disk = await observeDiskAtOffer(item);
           if (disk.admitted && checkHostMemoryFloor) {
-            hostMemoryFits = hostMemoryFloorFits(item, readLinuxHostAvailableMemoryKiB());
+            hostMemoryFits = hostMemoryFloorFits(item, readHostAvailableMemoryKiB());
           }
         }
         catch (error) {

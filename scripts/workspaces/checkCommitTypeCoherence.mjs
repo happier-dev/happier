@@ -559,12 +559,10 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPat
   return compileCoherence(request, { repo, onlyGroups, rootPaths, captureDependencies: !rootPaths });
 }
 
-function openCompiler(API, repo, scope) {
-  const marker = 'HAPPIER_COMMIT_TYPE_COHERENCE_TOOLING';
+function openCompiler(API, repo, compilerClass) {
+  const marker = 'HAPPIER_COMMIT_TYPE_COHERENCE_CLASS';
   const previous = process.env[marker];
-  if (scope === 'declaration') process.env[marker] = scope;
-  else if (scope === 'tooling') process.env[marker] = '1';
-  else delete process.env[marker];
+  process.env[marker] = compilerClass;
   try {
     return new API({ cwd: repo, tsserverPath: process.platform === 'win32'
       ? resolveTypeScriptApiExecutable()
@@ -575,7 +573,7 @@ function openCompiler(API, repo, scope) {
   }
 }
 
-function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths, captureDependencies = false }) {
+function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths, compilerClass, captureDependencies = false }) {
   if (!git) return { ...result, ms: Date.now() - started };
   const { base, tree } = result;
   ts ??= require('typescript');
@@ -589,7 +587,9 @@ function compileCoherence({ git, result, started, slice, changed, treeIndex, pre
   if (onlyGroups) for (const dir of groups.keys()) if (!onlyGroups.has(dir)) groups.delete(dir);
   Object.assign(result, { roots: roots.length, unowned });
   if (!groups.size && (scope === 'tooling' || bundledPluginSources)) return { ...result, ms: Date.now() - started };
-  const api = openCompiler(API, repo, scope);
+  // An admitted API inherits the selected project grant. Standalone callers
+  // have no such grant and still request their own tooling or full reservation.
+  const api = openCompiler(API, repo, compilerClass ?? (scope === 'tooling' ? 'compilation' : COMMIT_TYPE_COHERENCE_ADMISSION_CLASS));
   try {
     const layer = git.layerFor(tree, treeIndex);
     const treeClients = git.generatedClientsFor(tree, treeIndex);
@@ -937,10 +937,11 @@ async function main(argv) {
         process.execve(launcher, [launcher, '--heavyweight-admission', ...admission,
           `--machine=${onWorker ? 'worker' : 'local'}`, ...(queueFirst ? ['--queue-first'] : []),
           '--exec-admitted', '--', process.execPath,
-          ...process.execArgv, checker, '--compiler-admitted', ...argv], process.env);
+          ...process.execArgv, checker, '--compiler-admitted', `--compiler-admission-class=${compilerClass}`, ...argv], process.env);
       }
     }
-    result ??= compileCoherence(request, { repo, rootPaths });
+    result ??= compileCoherence(request, { repo, rootPaths,
+      compilerClass: compilerAdmitted ? option('compiler-admission-class') : undefined });
     if (remoteResult) {
       if (!onWorker || !compilerAdmitted) throw new Error('Remote coherence verdict requires worker admission');
       const { fresh, resolved = [], unowned, roots, base, tree, changed, ms } = result;

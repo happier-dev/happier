@@ -249,10 +249,12 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const readMemory = ({ waitingResidentMemoryKiB = 0 } = {}) => {
     if (existsSync(${JSON.stringify(memoryOverridePath)})) {
       const memory = JSON.parse(readFileSync(${JSON.stringify(memoryOverridePath)}, 'utf8'));
-      return { ...memory, availableMemoryKiB: Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + waitingResidentMemoryKiB) };
+      return { hostAvailableMemoryKiB: memory.availableMemoryKiB, hostTotalMemoryKiB: memory.totalMemoryKiB,
+        ...memory, availableMemoryKiB: Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + waitingResidentMemoryKiB) };
     }
     const values = execFileSync('awk', ['/MemAvailable:/ {available=$2} /MemTotal:/ {total=$2} END {print available, total}', '/proc/meminfo'], { encoding: 'utf8' }).trim().split(/\\s+/u).map(Number);
-    return { availableMemoryKiB: Math.min(values[1], values[0] + waitingResidentMemoryKiB), totalMemoryKiB: values[1] };
+    return { hostAvailableMemoryKiB: values[0], hostTotalMemoryKiB: values[1],
+      availableMemoryKiB: Math.min(values[1], values[0] + waitingResidentMemoryKiB), totalMemoryKiB: values[1] };
   };
   const broker = createAdmissionBroker({ root: ${JSON.stringify(admissionRoot)}, oldLockPath: ${JSON.stringify(join(admissionRoot, 'old-admission.lock'))}, readCpuCapacity: ${totalCpuCores === undefined ? 'undefined' : '() => ' + JSON.stringify(totalCpuCores)}, sampleResources: ({ slots, waiters }) => {
     appendFileSync(${JSON.stringify(resourceSamplesPath)}, 'sample\\n');
@@ -262,7 +264,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const processes = () => snapshot ??= readProcesses();
     return readAdmissionMemorySample({ slots, waiters, readProcesses: processes, readMemory,
       readWaitingResidentKiB: pid => processes().get(pid)?.pssKiB });
-  } });
+  }, readHostAvailableMemoryKiB: () => readMemory().hostAvailableMemoryKiB });
   let started = false;
   try { await broker.start(); started = true; process.stdout.write('ready\\n'); }
   catch (error) {
@@ -302,9 +304,12 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       'export const readProcessJobScopeCpuUsageUsec = () => null;',
       'export const readProcessJobScopeOomCount = () => 0;',
       'export const readOwnJobScopeMemoryMeasurement = () => ({ peakBytes: null, events: {} });',
-      // No dedicated jobs scope in the fixture: report an uncapped scope so the
-      // compiler MemoryMax step keeps the class ceiling without a systemctl call.
-      `export const readOwnJobScopeMemoryMax = () => ({ unit: 'fixture.scope', bytes: 0 });`,
+      // Simulate an already capped worker. Zero is not a valid cgroup limit,
+      // and an uncapped worker would try to update the real systemd scope.
+      `import { HEAVYWEIGHT_COMMAND_RESOURCES, isTypeScriptCompilationClass } from '../dev_targets/command_resources.mjs';`,
+      `const bytes = 1024 * Math.min(...Object.entries(HEAVYWEIGHT_COMMAND_RESOURCES)`,
+      `  .filter(([name]) => isTypeScriptCompilationClass(name)).map(([, resource]) => resource.memoryKiB));`,
+      `export const readOwnJobScopeMemoryMax = () => ({ unit: 'fixture.scope', bytes });`,
       '',
     ].join('\n'));
     await copyFile(join(dirname(admissionClientSourcePath), '../dev_targets/command_resources.mjs'), join(targets, 'command_resources.mjs'));

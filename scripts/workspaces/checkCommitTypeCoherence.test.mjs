@@ -271,6 +271,25 @@ test('a scripts-only packet uses tooling coherence unless an application imports
   ]);
 });
 
+test('named CLI diagnostics reach the compiler under the project grant without a full coherence lease',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { repo, write, commitOnly } = await checkout(t);
+    const file = 'apps/cli/value.ts';
+    await mkdir(join(repo, 'apps/cli'), { recursive: true });
+    await write('apps/cli/tsconfig.json', await readFile(join(repo, 'tsconfig.json')));
+    await write('apps/cli/package.json', JSON.stringify({ name: '@happier-dev/cli' }));
+    await write(file, 'export const value: number = 1;\n');
+    const base = commitOnly('apps/cli');
+    await write(file, 'export const value: number = "broken";\n');
+    const tree = commitOnly(file);
+    const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+    const entry = fileURLToPath(new URL('./checkCommitTypeCoherence.mjs', import.meta.url));
+    const result = spawnSync(process.execPath, [entry, '--base=' + base, '--tree=' + tree,
+      '--diagnostic-roots=' + JSON.stringify([file])], { cwd: repo, env: native.env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.deepEqual(JSON.parse(result.stdout).fresh.map(row => [row.file, row.code]), [[file, 2322]]);
+  });
+
 test('scoped coherence is admitted below the full floor using the maximum exact project peak', { skip: process.platform !== 'linux' }, async t => {
   const gib = 1024 * 1024;
   const root = await mkdtemp(join(tmpdir(), 'happier-scoped-coherence-'));
