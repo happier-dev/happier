@@ -131,7 +131,7 @@ describe('provider probe HTTP client', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it('preserves the declared upstream identity from an OpenAI-compatible catalog', async () => {
+  it('leaves vendor-specific upstream identity opaque in a generic OpenAI-compatible catalog', async () => {
     const client = createProviderProbeHttpClient({
       resolveAddresses: async () => ['93.184.216.34'],
       transport: async () => response({
@@ -148,10 +148,7 @@ describe('provider probe HTTP client', () => {
       publicHeaders: {},
       ...authorizedDestination,
     });
-    expect(catalog.models.find(({ id }) => id === 'flash')?.upstreamRef).toEqual({
-      vendor: 'deepseek',
-      vendorModelId: 'deepseek-v4-flash',
-    });
+    expect(catalog.models.find(({ id }) => id === 'flash')).toEqual({ id: 'flash' });
     expect(catalog.models.find(({ id }) => id === 'gateway/opaque')).toEqual({ id: 'gateway/opaque' });
   });
 
