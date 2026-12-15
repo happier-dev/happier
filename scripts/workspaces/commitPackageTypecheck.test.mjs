@@ -2341,7 +2341,7 @@ test('a rolling worker declaration failure retains its typed stage in the verdic
     /ROLLING-INCOMPLETE .*failure=head:apps\/cli:declaration-preparation:UNKNOWN stalePackages=apps\/cli.*tsconfig\.test\.json: TS2322 worker evidence/u);
 });
 
-async function exactTreeWorkerFixture(t, { verifyCompiler = true } = {}) {
+async function exactTreeWorkerFixture(t, { verifyCompiler = true, worker = 'test-worker' } = {}) {
   const { repo, commit } = await workspace(t);
   const source = fileURLToPath(new URL('../../', import.meta.url));
   const workerHome = join(repo, 'worker-home');
@@ -2393,14 +2393,14 @@ if [ "$1" = --execution-workers-with-memory-floor=gate-entry-loads ]; then
   exit 0
 fi
 if [ "$1" = --execution-workers-with-memory-floor=gate-package-typecheck ] || [ "$1" = --execution-workers-with-memory-floor=compilation ] || [ "$1" = --execution-workers-with-memory-floor=focused-validation ]; then
-  printf '%s\\0' test-worker configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
+  printf '%s\\0' ${worker} configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
   exit 0
 fi
 case "$1" in
   --execution-workers-with-memory-floor=compilation-*)
-    printf '%s\\0' test-worker configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
+    printf '%s\\0' ${worker} configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
     exit 0 ;;
-  --select-git-worker) printf '%s\\n' test-worker; exit 0 ;;
+  --select-git-worker) printf '%s\\n' ${worker}; exit 0 ;;
 esac
 if [ "$1" = --heavyweight-admission ]; then
   [ "\${HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB-}" = 31457280 ] || exit 93
@@ -2506,11 +2506,20 @@ test('manual replay preserves priority and arrival through selection, dependency
 });
 
 test('a live rolling follower completes its worker turn and then batches the latest HEAD', { skip: process.platform === 'win32' }, async t => {
-  const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
-  for (const app of ['ui', 'server']) {
-    await write(`apps/${app}/package.json`, JSON.stringify({ name: `@x/${app}`, scripts: { typecheck: 'tsc' } }), 0o644);
+  const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false, worker: 'nl1' });
+  const resolvePackage = createRequire(import.meta.url).resolve;
+  for (const name of ['typescript', '@typescript/native', 'tsrs']) {
+    const target = join(repo, 'node_modules', name);
+    await mkdir(dirname(target), { recursive: true });
+    await symlink(dirname(resolvePackage(`${name}/package.json`)), target, 'dir');
   }
-  git('add', '--', 'apps/ui/package.json', 'apps/server/package.json');
+  for (const app of ['ui', 'server', 'cli']) {
+    const path = `apps/${app}/package.json`;
+    const manifest = app === 'cli' ? JSON.parse(await readFile(join(repo, path), 'utf8')) : { name: `@x/${app}` };
+    const typecheck = 'node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json';
+    await write(path, JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, typecheck } }), 0o644);
+    git('add', '--', path);
+  }
   git('commit', '--quiet', '-m', 'fixture app workspaces');
   const sha = git('rev-parse', 'HEAD');
   const treeId = git('rev-parse', 'HEAD^{tree}');
@@ -2557,8 +2566,9 @@ else {
     for await (const event of watched) if (event.filename === 'old-worker-ready') return;
   })();
   const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  // The controller runs outside worker admission and owns its own transfer locks.
   const child = spawn(process.execPath, [entry, '--rolling'], {
-    cwd: repo, env: { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`,
+    cwd: repo, env: { HOME: join(repo, '.git'), GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`,
       HAPPIER_COMMIT_TYPECHECK_DIR: state, P03_COMMIT_TREE_WORK_DIR: scratch },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -4070,6 +4080,351 @@ test('rolling HEAD publishes CLI and Server results while UI is still running', 
     clearTimeout(timeout);
   }
 });
+
+test('a free rolling scope names a new diagnostic before an older sibling finishes', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/rolling-state');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const treeOf = revision => git('rev-parse', `${revision}^{tree}`);
+  const verified = () => git('for-each-ref', '--format=%(objectname)', 'refs/happier/verified/v0.3');
+  const run = options => runRollingHeadBatches({
+    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, log: () => {}, post: () => {}, ...options,
+  });
+  const clean = dirs => new Map(dirs.map(dir => [dir, []]));
+  assert.equal(await run({ remoteForScope: () => async (_tree, dirs) => clean(dirs) }), 0);
+  const initial = verified();
+
+  const older = await commit('packages/protocol/src/index.ts', 'export const value = 2;');
+  const file = 'apps/cli/src/index.ts';
+  const olderTree = treeOf(older);
+  const olderPackagesStarted = Promise.withResolvers();
+  const releaseOlderPackages = Promise.withResolvers();
+  const olderCliComplete = Promise.withResolvers();
+  const firstReport = Promise.withResolvers();
+  const nextReport = Promise.withResolvers();
+  const cliRows = new Map();
+  const cliChecks = [];
+  const running = run({
+    post: entry => {
+      if (entry.includes('Rolling apps/cli CLEAN') && entry.includes(older)) olderCliComplete.resolve();
+      if (!entry.includes('Rolling new diagnostics for apps/cli')) return;
+      if (entry.includes(file + ':1:14 TS2322')) firstReport.resolve(entry);
+      if (entry.includes(file + ':1:14 TS2345')) nextReport.resolve(entry);
+    },
+    remoteForScope: scope => async (tree, dirs, side) => {
+      if (tree === olderTree && scope === 'packages') {
+        olderPackagesStarted.resolve();
+        await releaseOlderPackages.promise;
+      }
+      if (scope === 'apps/cli' && cliRows.has(tree)) {
+        cliChecks.push([tree, side]);
+        return new Map([[scope, cliRows.get(tree).map(row => ({ file, line: 1, column: 14, ...row }))]]);
+      }
+      return clean(dirs);
+    },
+  });
+  let newer;
+  let newest;
+  const reportWhileHeld = async (report, revision) => {
+    let timeout;
+    try {
+      const early = await Promise.race([
+        report.promise,
+        new Promise(resolve => { timeout = setTimeout(() => resolve(null), 3000); }),
+      ]);
+      assert.ok(early, 'the free CLI scope should report fresh rows while the older packages scope is held');
+      assert.match(early, new RegExp(revision, 'u'));
+      assert.equal(verified(), initial);
+      const ledger = await readFile(join(state, 'verdicts.log'), 'utf8');
+      assert.doesNotMatch(ledger, new RegExp(`ROLLING-HEAD status=(?:GREEN|RED).*head=${revision}`, 'u'));
+      return early;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+  try {
+    await Promise.all([olderPackagesStarted.promise, olderCliComplete.promise]);
+    newer = await commit(file, 'export const value: number = "wrong";');
+    const inherited = { code: 2322, text: 'wrong assignment' };
+    const cascade = { code: 6305, text: 'Missing declaration', missingDeclaration: 'cli/index.d.ts' };
+    cliRows.set(treeOf(newer), [{ ...inherited, declarationOutputs: ['cli'] }, cascade]);
+    const first = await reportWhileHeld(firstReport, newer);
+    assert.doesNotMatch(first, /TS6305/u);
+    assert.match(first, /1 declaration cascade/u);
+    const inserted = Array.from({ length: 6 }, (_, index) => ({
+      line: index + 1, code: 2345, text: 'wrong argument',
+    }));
+    newest = await commit(file, [...inserted.map(() => 'acceptNumber("wrong");'), 'export const value: number = "wrong";'].join('\n'));
+    cliRows.set(treeOf(newest), [{ ...inherited, line: inserted.length + 1 }, ...inserted]);
+    const report = await reportWhileHeld(nextReport, newest);
+    assert.deepEqual([...report.matchAll(/:(\d+):14 TS(\d+)/gu)].map(match => [Number(match[1]), Number(match[2])]),
+      inserted.map(row => [row.line, row.code]), 'name every new location and omit the unchanged error moved by the insertion');
+  } finally {
+    releaseOlderPackages.resolve();
+    await running;
+  }
+  assert.equal(await running, 10);
+  assert.equal(verified(), older);
+  const ledger = await readFile(join(state, 'verdicts.log'), 'utf8');
+  assert.equal(ledger.split('\n').filter(line => line.includes(`ROLLING-PACKAGE-COMPLETE head=${newest} packages=apps/cli`)).length, 1);
+  assert.deepEqual(cliChecks, [[treeOf(newer), 'head'], [treeOf(newest), 'head']],
+    'the exact verdict reuses the reported scope rows without replaying the intermediate cut');
+});
+
+test('rolling follower reports a diagnostic again after its scope reverts to the verified tree', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const file = 'apps/cli/src/index.ts';
+  const original = git('show', 'HEAD:' + file) + '\n';
+  const broken = 'export const value: number = "wrong";';
+  const clean = () => async (_tree, dirs) => new Map(dirs.map(dir => [dir, []]));
+  const options = { repo, env, post: () => {}, log: () => {} };
+  assert.equal(await runRollingHeadBatches({ ...options, remoteForScope: clean }), 0);
+  const first = await commit(file, broken);
+  const reports = [];
+  const leaf = 'packages/leaf/src/index.ts';
+  const cliStarted = Promise.withResolvers();
+  const packagesAdvanced = Promise.withResolvers();
+  const releaseCli = Promise.withResolvers();
+  let unrelated;
+  let fixed;
+  let again;
+  const running = runRollingHeadBatches({
+    ...options,
+    remoteForScope: scope => async (tree, dirs, side) => {
+      if (scope === 'packages' && fixed && tree === git('rev-parse', fixed + '^{tree}')) packagesAdvanced.resolve();
+      if (side === 'base' || scope !== 'apps/cli') return new Map(dirs.map(dir => [dir, []]));
+      if (unrelated && tree === git('rev-parse', unrelated + '^{tree}')) {
+        cliStarted.resolve();
+        await releaseCli.promise;
+      }
+      return new Map([[scope, [{ file, line: 1, column: 14, code: 2322, text: 'wrong assignment' }]]]);
+    },
+    post: entry => {
+      if (entry.includes('Rolling new diagnostics for apps/cli')) reports.push(entry);
+      if (!unrelated && entry.includes('Rolling HEAD RED') && entry.includes(first)) {
+        fs.writeFileSync(join(repo, leaf), 'export const value = 2;');
+        git('commit', '--quiet', '-m', 'unrelated package change', '--', leaf);
+        unrelated = git('rev-parse', 'HEAD');
+      }
+      if (!again && entry.includes('Rolling HEAD GREEN') && entry.includes(fixed)) {
+        fs.writeFileSync(join(repo, file), broken);
+        git('commit', '--quiet', '-m', 'reintroduce error', '--', file);
+        again = git('rev-parse', 'HEAD');
+      }
+    },
+  });
+  let timeout;
+  try {
+    await Promise.race([cliStarted.promise, running]);
+    fs.writeFileSync(join(repo, leaf), 'export const value = 3;');
+    fixed = await commit(file, original);
+    await Promise.race([
+      packagesAdvanced.promise,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('packages did not advance')), 3000); }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    releaseCli.resolve();
+    await running;
+  }
+  const status = await running;
+  assert.equal(status, 10);
+  assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), fixed);
+  assert.deepEqual(reports.map(entry => entry.match(/Exact revision: ([a-f0-9]+)/u)?.[1]), [first, again]);
+});
+
+for (const reverted of [true, false]) {
+  test(reverted
+    ? 'rolling HEAD publishes an empty exact comparison while an obsolete package turn runs'
+    : 'rolling HEAD skips a superseded waiting package turn when the worker frees', async t => {
+    const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+    const { repo, commit } = await workspace(t);
+    const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') };
+    const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+    const tree = revision => git('rev-parse', revision + '^{tree}');
+    const clean = dirs => new Map(dirs.map(dir => [dir, []]));
+    const options = { repo, env, post: () => {}, log: () => {} };
+    assert.equal(await runRollingHeadBatches({ ...options, remoteForScope: () => async (_tree, dirs) => clean(dirs) }), 0);
+    const leaf = 'packages/leaf/src/index.ts';
+    const older = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+    const cliStarted = Promise.withResolvers();
+    const releaseCli = Promise.withResolvers();
+    const packagesStarted = Promise.withResolvers();
+    const releasePackages = Promise.withResolvers();
+    const observed = Promise.withResolvers();
+    const checked = [];
+    let pending;
+    let latest;
+    const running = runRollingHeadBatches({
+      ...options,
+      log: line => {
+        if (!reverted && pending && line.includes('batch starting') && line.includes(pending)) observed.resolve();
+      },
+      post: entry => {
+        if (reverted && pending && entry.includes('Rolling HEAD GREEN') && entry.includes(pending)) observed.resolve();
+      },
+      remoteForScope: scope => async (requested, dirs) => {
+        if (scope === 'apps/cli' && requested === tree(older)) {
+          cliStarted.resolve();
+          await releaseCli.promise;
+        }
+        if (scope === 'packages') {
+          checked.push(requested);
+          packagesStarted.resolve();
+          await releasePackages.promise;
+        }
+        return clean(dirs);
+      },
+    });
+    let speculative;
+    let timeout;
+    try {
+      await cliStarted.promise;
+      speculative = await commit(leaf, 'export const value = 3;');
+      await packagesStarted.promise;
+      pending = await commit(leaf, reverted ? 'export const value = 1;\n' : 'export const value = 4;');
+      releaseCli.resolve();
+      await Promise.race([
+        observed.promise,
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('exact comparison blocked by obsolete work')), 3000); }),
+      ]);
+      if (reverted) assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), pending);
+      else latest = await commit(leaf, 'export const value = 5;');
+    } finally {
+      clearTimeout(timeout);
+      releaseCli.resolve();
+      releasePackages.resolve();
+      await running;
+    }
+    assert.equal(await running, 0);
+    assert.deepEqual(checked, reverted ? [tree(speculative)] : [tree(speculative), tree(latest)]);
+    assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), latest ?? pending);
+    if (!reverted) {
+      const ledger = await readFile(join(env.HAPPIER_COMMIT_TYPECHECK_DIR, 'verdicts.log'), 'utf8');
+      assert.ok(!ledger.split('\n').some(line => line.includes('ROLLING-HEAD status=') && line.includes('head=' + pending)));
+    }
+  });
+}
+
+test('rolling HEAD completes exact cuts while commits keep arriving between package turns', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const tree = revision => git('rev-parse', revision + '^{tree}');
+  const clean = dirs => new Map(dirs.map(dir => [dir, []]));
+  const options = { repo, env, post: () => {}, log: () => {} };
+  assert.equal(await runRollingHeadBatches({ ...options, remoteForScope: () => async (_tree, dirs) => clean(dirs) }), 0);
+  const leaf = 'packages/leaf/src/index.ts';
+  const land = (file, value) => {
+    fs.writeFileSync(join(repo, file), value);
+    git('add', '--', file);
+    git('commit', '--quiet', '-m', value);
+    return git('rev-parse', 'HEAD');
+  };
+  const older = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const cliStarted = Promise.withResolvers();
+  const releaseCli = Promise.withResolvers();
+  const packagesStarted = Promise.withResolvers();
+  const releasePackages = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const checked = [];
+  const green = [];
+  const waves = [];
+  let pending;
+  const running = runRollingHeadBatches({
+    ...options,
+    log: line => {
+      if (pending && line.includes('batch starting') && line.includes(pending)) waiting.resolve();
+    },
+    post: entry => {
+      if (entry.includes('Rolling HEAD GREEN')) green.push(git('rev-parse', 'refs/happier/verified/v0.3'));
+    },
+    remoteForScope: scope => async (requested, dirs) => {
+      if (scope === 'apps/cli' && requested === tree(older)) {
+        cliStarted.resolve();
+        await releaseCli.promise;
+      }
+      if (scope === 'packages') {
+        checked.push(requested);
+        if (checked.length === 1) {
+          packagesStarted.resolve();
+          await releasePackages.promise;
+        } else if (waves.length < 3) {
+          // A docs landing moves HEAD between dispatch and the next aggregate
+          // selection. Another package edit lands while that compiler runs.
+          land('README.md', 'docs ' + waves.length);
+          await new Promise(resolve => setImmediate(resolve));
+          waves.push(land(leaf, 'export const value = ' + (5 + waves.length) + ';'));
+        }
+      }
+      return clean(dirs);
+    },
+  });
+  let speculative;
+  try {
+    await cliStarted.promise;
+    speculative = await commit(leaf, 'export const value = 3;');
+    await packagesStarted.promise;
+    pending = await commit(leaf, 'export const value = 4;');
+    releaseCli.resolve();
+    await waiting.promise;
+    waves.push(await commit(leaf, 'export const value = 5;'));
+  } finally {
+    releaseCli.resolve();
+    releasePackages.resolve();
+    await running;
+  }
+  assert.equal(await running, 0);
+  assert.deepEqual(checked, [speculative, ...waves].map(tree), 'skip the superseded turn and avoid redundant compiler requests');
+  assert.equal(green[0], older);
+  assert.equal(green.at(-1), waves.at(-1));
+  assert.ok(waves.slice(0, -1).some(revision => green.includes(revision)),
+    'an exact comparison must finish before the stream stops');
+});
+
+for (const missing of ['head', 'base']) {
+  test(`rolling packages report each new diagnostic once with a sibling's ${missing} unavailable`, async t => {
+    const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+    const { repo, commit } = await workspace(t);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+    const state = join(repo, '.git/rolling-state');
+    const file = 'packages/leaf/src/index.ts';
+    const broken = 'export const value: number = "wrong";\n';
+    const first = await commit(file, broken);
+    const firstTree = git('rev-parse', 'HEAD^{tree}');
+    const reports = [];
+    let second;
+    const status = await runRollingHeadBatches({
+      repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, log: () => {},
+      remoteForScope: () => async (tree, dirs, side) => new Map(dirs.map(dir => {
+        if (dir === 'packages/sdk' && side === missing) return [dir, null];
+        if (side === 'base' || !['packages/leaf', 'packages/sdk'].includes(dir)) return [dir, []];
+        const rows = [{ file: dir + '/src/index.ts', line: 1, column: 14, code: 2322, text: 'wrong assignment' }];
+        if (dir === 'packages/leaf' && tree !== firstTree) rows.push({ ...rows[0], line: 2, code: 2345, text: 'wrong argument' });
+        return [dir, rows];
+      })),
+      post: entry => {
+        if (entry.includes('Rolling new diagnostics for packages')) reports.push(entry);
+        if (entry.includes('Rolling HEAD INCOMPLETE') && !second) {
+          fs.writeFileSync(join(repo, file), broken + 'acceptNumber("wrong");\n');
+          git('commit', '--quiet', '-m', 'another error', '--', file);
+          second = git('rev-parse', 'HEAD');
+        }
+      },
+    });
+    assert.equal(status, 2);
+    assert.equal(git('for-each-ref', '--format=%(objectname)', 'refs/happier/verified/v0.3'), '');
+    const ledger = await readFile(join(state, 'verdicts.log'), 'utf8');
+    assert.deepEqual([...ledger.matchAll(/ROLLING-HEAD status=INCOMPLETE .*?head=(\w+)/gu)].map(match => match[1]), [first, second]);
+    assert.deepEqual(reports.map(entry => [...entry.matchAll(/(packages\/\S+:\d+:\d+ TS\d+)/gu)].map(match => match[1])),
+      [[file + ':1:14 TS2322'], [file + ':2:14 TS2345']]);
+  });
+}
 
 test('rolling HEAD boots and advances the QA cut with inherited diagnostics', async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');

@@ -916,6 +916,11 @@ requires a matching failure against that commit's exact parent. If a probe
 cannot complete, the report names the checked HEAD and leaves the culprit open.
 
 The rolling verifier checks the current integrated HEAD and retains exact-tree verdicts for reuse.
+During a batch, each free compiler scope follows the latest relevant HEAD while other scopes finish.
+Before the next batch starts, the follower lets conflicting turns finish and selects the newest HEAD
+so continuing landings cannot starve the combined verdict. It reports new diagnostics for each
+workspace as soon as its exact comparison is available, even when a sibling comparison is incomplete.
+Only a complete green comparison across all required scopes for one exact tree advances the verified ref.
 On `v0.3`, the `--rolling-generated` verifier has its own lock and publishes
 website Action data, Plugin SDK Action DTO types, API documentation, workflow
 starters, and bundled plugin manifest assets in one follow-up commit. It renders from the newest committed

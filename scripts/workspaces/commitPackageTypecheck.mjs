@@ -18,9 +18,9 @@
 // relative to the comparison tree count (commitTypeCoherenceDiagnostics owns that comparison).
 // Rolling packages include direct changes to independently typecheckable plugins.
 //
-// The rolling verifier pins the newest landed HEAD and judges packages and apps as one batch.
-// It publishes the verified ref only after complete clean compiler evidence. Red attribution and
-// the broad post-commit reports have separate custody and cannot withhold the batch verdict.
+// Rolling compiler scopes follow landed HEAD independently. The verified ref advances only
+// after a complete green verdict for one exact tree. Attribution and broad reports have
+// separate custody.
 //
 // The commit gate (commitGateTypecheck, entry commitGateTypecheck.mjs; P03-GATE-TC 2026-11-18) reuses this owner per
 // packet: the packages/* and packages/plugins/* workspaces the packet itself touches (no dependents), its tree against
@@ -4200,18 +4200,6 @@ const ROLLING_PACKAGE_STALE_MS = 3 * 60 * 60 * 1000;
 function rollingPackageProgress({ repo, state, git, lines, lastVerdict, lastJudged }) {
   const completed = new Map();
   const alerted = new Map();
-  if (lastJudged) {
-    const tree = git(['rev-parse', `${lastJudged}^{tree}`]).trim();
-    const at = Date.parse(lastVerdict.split(' ')[0]);
-    const dirs = rollingCompilerWorkspaces(repo, tree);
-    for (const dir of dirs) {
-      try {
-        if (lstatSync(resultCachePath(state, tree, dir)).mtimeMs <= at) completed.set(dir, { head: lastJudged, at });
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-    }
-  }
   for (const line of lines) {
     const match = /^(\S+) ROLLING-PACKAGE-(COMPLETE|STALE) head=(\S+) packages=(\S+)$/u.exec(line);
     if (!match) continue;
@@ -4220,6 +4208,20 @@ function rollingPackageProgress({ repo, state, git, lines, lastVerdict, lastJudg
       if (kind === 'STALE') alerted.set(dir, head);
       else if ((completed.get(dir)?.at ?? 0) <= Date.parse(stamp)) {
         completed.set(dir, { head, at: Date.parse(stamp) });
+      }
+    }
+  }
+  // Explicit scope completion may be newer than the last all-scope verdict.
+  if (lastJudged) {
+    const tree = git(['rev-parse', `${lastJudged}^{tree}`]).trim();
+    const at = Date.parse(lastVerdict.split(' ')[0]);
+    const dirs = rollingCompilerWorkspaces(repo, tree);
+    for (const dir of dirs) {
+      if (completed.has(dir)) continue;
+      try {
+        if (lstatSync(resultCachePath(state, tree, dir)).mtimeMs <= at) completed.set(dir, { head: lastJudged, at });
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
       }
     }
   }
@@ -4248,22 +4250,24 @@ function legacyRollingBoundary(git, lines, head) {
   return history.get(packages) > history.get(apps) ? packages : apps;
 }
 
-async function judgeRollingBatch({ repo, state, env, revision, verified, baseline, log, remoteForScope, onAccepted }) {
-  const git = gitAt(repo);
-  const tree = git(['rev-parse', `${revision}^{tree}`]).trim();
-  const baselineTree = baseline === EMPTY_TREE ? EMPTY_TREE : git(['rev-parse', `${baseline}^{tree}`]).trim();
-  const sharedInputsChanged = verified && nulList(git(['diff', '--name-only', '-z', verified, revision])).some(path =>
+function rollingCompilerScopes(repo, git, baseline, tree) {
+  const sharedInputsChanged = baseline && nulList(git(['diff', '--name-only', '-z', baseline, tree])).some(path =>
     /^(?:pnpm-(?:lock|workspace)\.yaml$|package\.json$|\.npmrc$|tsconfig[^/]*\.json$|patches\/|\.github\/feature-policy\/|scripts\/workspaces\/)/u.test(path));
-  const range = { repo, base: !verified || sharedInputsChanged ? EMPTY_TREE : verified, tree };
-  const scopes = new Map([
+  const range = { repo, base: !baseline || sharedInputsChanged ? EMPTY_TREE : baseline, tree };
+  return new Map([
     ['packages', commitTypecheckPackages(range).packages],
     ...commitTypecheckApps(range).map(scope => [scope, [scope]]),
   ]);
+}
+
+function rollingBatchComparison({ repo, state, env, revision, verified, baseline, log, remoteForScope, activeWorkers }) {
+  const git = gitAt(repo);
+  const tree = git(['rev-parse', `${revision}^{tree}`]).trim();
+  const baselineTree = baseline === EMPTY_TREE ? EMPTY_TREE : git(['rev-parse', `${baseline}^{tree}`]).trim();
+  const scopes = rollingCompilerScopes(repo, git, verified, tree);
   let files;
   let lockfile;
-  const activeWorkers = new Map();
-  return Promise.all([...scopes].map(async ([scope, dirs]) => {
-    if (!dirs.length) return { scope, red: [], failures: [] };
+  const judgeScope = async (scope, dirs, onAccepted) => {
     const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers, queueFirst: true });
     const { rowsAt } = treeTypechecker({ repo, state, env, log, remote });
     let rows;
@@ -4316,14 +4320,14 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
         }
       }
     }
-    onAccepted(scope, accepted);
-    if (red.length && baselineTree !== EMPTY_TREE && !failures.length && !mismatches.size) {
+    onAccepted(accepted);
+    if (red.length && baselineTree !== EMPTY_TREE) {
       let baselineRows;
       try {
         baselineRows = await rowsAt(baselineTree, red, 'base');
       } catch (error) {
         log(`[rolling-head-typecheck] ${scope} baseline worker failed at ${baseline}: ${error.message}`);
-        return { scope, red: [], failures: [`${scope}: baseline-worker-execution-failed`], mismatches, dependencies };
+        return { scope, red: [], failures: [...failures, `${scope}: baseline-worker-execution-failed`], mismatches, dependencies };
       }
       const baselineFiles = new Set(nulList(git(['ls-tree', '-r', '-z', '--name-only', baselineTree])));
       let baselineLockfile;
@@ -4337,15 +4341,20 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
         if (invalid) baselineRows.delete(dir);
       }
       const { fresh, unavailable } = freshBetween(git, baselineTree, tree, red, baselineRows, rows);
-      const regressed = [...new Set(fresh.map(({ dir }) => dir))];
-      failures.push(...unavailable.map(dir => `${dir}: baseline-compiler-incomplete`));
-      return { scope, red: regressed, failures, mismatches, dependencies };
+      const compared = new Map(red.map(dir => [dir, []]));
+      for (const dir of unavailable) {
+        failures.push(`${dir}: baseline-compiler-incomplete`);
+        compared.delete(dir);
+      }
+      for (const { dir, row } of fresh) compared.get(dir).push(row);
+      return { scope, red: red.filter(dir => compared.get(dir)?.length), failures, mismatches, dependencies, compared };
     }
     return { scope, red, failures, mismatches, dependencies };
-  }));
+  };
+  return { revision, baseline, scopes, judgeScope };
 }
 
-/** One leased, exact HEAD batch at a time. Later commits enter the next batch. */
+/** Publish each exact batch from its own evidence while free scopes follow newer HEAD. */
 export async function runRollingHeadBatches({ repo, env = process.env, log = console.error,
   post = entry => postBoardEntry(repo, entry), remoteForScope, kickAttribution = () => {},
   follow = false, now = Date.now }) {
@@ -4370,11 +4379,65 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
   });
   let attempted;
   for (;;) {
-    const status = await withRollingLane(state, 'rolling', async () => {
+    const scopeTurns = new Map();
+    const runBatches = async () => {
       if (activeRollingScope(state)) {
         log('[rolling-head-typecheck] rolling did not start: a legacy rolling scope is still active');
         return COMMIT_GATE_EXIT.unavailable;
       }
+      const activeWorkers = new Map();
+      let onAccepted;
+      const sameTurn = (turn, { revision, baseline }, dirs) =>
+        turn?.revision === revision && turn.baseline === baseline && isDeepStrictEqual(turn.dirs, dirs);
+      const runScope = (comparison, scope, dirs) => {
+        const { revision, baseline } = comparison;
+        const previous = scopeTurns.get(scope);
+        if (sameTurn(previous, comparison, dirs)) return previous.result;
+        const reported = previous?.reported ?? new Map();
+        const turn = { revision, baseline, dirs, active: true, reported };
+        const judge = async () => {
+          const clean = [];
+          const verdict = await comparison.judgeScope(scope, dirs, accepted => {
+            for (const { dir, diagnostics } of accepted) if (!diagnostics.length) clean.push(dir);
+            onAccepted(revision, scope, accepted);
+          });
+          // Only complete comparisons change a workspace's report history.
+          // An unavailable sibling can leave different prior revisions in one scope.
+          for (const dir of reported.keys()) if (!dirs.includes(dir)) reported.delete(dir);
+          for (const dir of clean) reported.delete(dir);
+          if (verdict.compared) {
+            const newRows = [];
+            for (const [prior, packages] of Map.groupBy(verdict.red, dir => reported.get(dir)?.revision)) {
+              if (!prior) {
+                for (const dir of packages) for (const row of verdict.compared.get(dir)) newRows.push({ dir, row });
+                continue;
+              }
+              const before = new Map(packages.map(dir => [dir, reported.get(dir).rows]));
+              const { fresh } = freshBetween(git, prior, revision, packages, before, verdict.compared);
+              for (const item of fresh) newRows.push(item);
+            }
+            const details = [];
+            for (const [dir, items] of Map.groupBy(newRows, item => item.dir)) {
+              const { rows, cascades, unmatched } = rollingBoardDiagnostics(items.map(item => item.row));
+              for (const row of rows) details.push(`- ${inlineCode(dir)} — ${formatRollingDiagnostic(row)}`);
+              if (cascades) details.push(`- ${inlineCode(dir)} — ${cascades} declaration cascade row(s) omitted, ${unmatched} without a captured upstream diagnostic.`);
+            }
+            if (!newRows.length || announce('CLAIM', `Rolling new diagnostics for ${scope} at ${revision.slice(0, 11)}`,
+              [`Exact revision: ${revision}. Compared with ${baseline}. ${newRows.length} newly observed diagnostic(s).`,
+                ...details].join('\n'),
+              'TYPECHECK-TRIAGE-1214 (act)')) {
+              for (const [dir, rows] of verdict.compared) {
+                if (rows.length) reported.set(dir, { revision, rows });
+                else reported.delete(dir);
+              }
+            }
+          }
+          return { ...verdict, clean };
+        };
+        turn.result = judge().finally(() => { turn.active = false; });
+        scopeTurns.set(scope, turn);
+        return turn.result;
+      };
       for (;;) {
         attempted = head();
         const revision = attempted;
@@ -4444,23 +4507,20 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             }, Math.max(0, next - now()));
           }
         };
-        // A green comparison may still carry baseline diagnostics. Only a
-        // clean workspace can stand in for its outstanding exact reports.
-        const greenPackages = [];
-        const onAccepted = (scope, accepted) => {
-          for (const { dir, diagnostics } of accepted) if (!diagnostics.length) greenPackages.push(dir);
-          const fresh = accepted.filter(({ dir }) => completed.get(dir)?.head !== revision);
+        let refreshOnResult = true;
+        onAccepted = (checked, scope, accepted) => {
+          const fresh = accepted.filter(({ dir }) => completed.get(dir)?.head !== checked);
           if (!fresh.length) return;
-          for (const { dir } of fresh) completed.set(dir, { head: revision, at: now() });
-          append(`ROLLING-PACKAGE-COMPLETE head=${revision} packages=${fresh.map(({ dir }) => dir).join(',')}`);
+          for (const { dir } of fresh) completed.set(dir, { head: checked, at: now() });
+          append(`ROLLING-PACKAGE-COMPLETE head=${checked} packages=${fresh.map(({ dir }) => dir).join(',')}`);
           if (isAppScope(scope)) {
             const [{ diagnostics }] = fresh;
             const status = diagnostics.length ? 'RED' : 'CLEAN';
-            announce('CLAIM', `Rolling ${scope} ${status} at ${revision.slice(0, 11)}`,
-              [`Exact revision: ${revision}. ${diagnostics.length} compiler diagnostic(s).`,
+            announce('CLAIM', `Rolling ${scope} ${status} at ${checked.slice(0, 11)}`,
+              [`Exact revision: ${checked}. ${diagnostics.length} compiler diagnostic(s).`,
                 ...diagnostics.slice(0, 5).map(row => `- ${formatRollingDiagnostic(row)}`)].join('\n'));
           }
-          refreshFreshness();
+          if (refreshOnResult) refreshFreshness();
         };
         if (lastJudged === attempted) {
           if (!follow) {
@@ -4492,8 +4552,81 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           const bootstrapBase = lines.findLast(line => line.includes(' ROLLING-HEAD ') && line.includes(' diagnosticBase='))
             ?.match(/ diagnosticBase=([a-f0-9]+)/u)?.[1] ?? base;
           const diagnosticBase = verified || bootstrapBase;
-          const verdicts = await judgeRollingBatch({ repo, state, env, revision: attempted, verified,
-            baseline: diagnosticBase, log, remoteForScope, onAccepted });
+          const comparisonAt = revision => rollingBatchComparison({ repo, state, env, revision, verified,
+            baseline: diagnosticBase, log, remoteForScope, activeWorkers });
+          const comparison = comparisonAt(revision);
+          const required = [...comparison.scopes].filter(([, dirs]) => dirs.length);
+          // Admit an exact cut together. Starting more lookahead while waiting
+          // for a required worker can starve every cut under steady landings.
+          const busy = [];
+          for (const [scope, dirs] of required) {
+            const turn = scopeTurns.get(scope);
+            if (turn?.active && !sameTurn(turn, comparison, dirs)) busy.push(turn.result);
+          }
+          if (busy.length) {
+            await Promise.allSettled(busy);
+            if (head() !== revision) continue;
+          }
+          // A revert to verified inputs needs no turn. Detach the old history
+          // without changing what an in-flight turn sees when it finishes.
+          for (const [scope, turn] of scopeTurns) {
+            if (!comparison.scopes.get(scope)?.length) turn.reported = undefined;
+          }
+          const stopLookahead = new AbortController();
+          let nextRevision;
+          let nextTree;
+          let nextComparison;
+          const changedScopes = new Map();
+          const advanceFreeScopes = () => {
+            if (stopLookahead.signal.aborted || ROLLING_VERDICT_SCOPES.every(scope => scopeTurns.get(scope)?.active)) return;
+            const newest = head();
+            if (newest === revision) return;
+            if (nextRevision !== newest) {
+              if (spawnSync('git', ['merge-base', '--is-ancestor', revision, newest],
+                { cwd: repo, env: gitEnv() }).status !== 0) return;
+              nextRevision = newest;
+              nextTree = git(['rev-parse', `${newest}^{tree}`]).trim();
+              nextComparison = undefined;
+              changedScopes.clear();
+            }
+            for (const scope of ROLLING_VERDICT_SCOPES) {
+              const turn = scopeTurns.get(scope);
+              if (turn?.active || turn?.revision === newest) continue;
+              const checked = turn?.revision ?? revision;
+              if (!changedScopes.has(checked)) changedScopes.set(checked, rollingCompilerScopes(repo, git, checked, nextTree));
+              if (!changedScopes.get(checked).get(scope)?.length) continue;
+              nextComparison ??= comparisonAt(newest);
+              const dirs = nextComparison.scopes.get(scope);
+              if (dirs?.length) runScope(nextComparison, scope, dirs).then(advanceFreeScopes).catch(logLookaheadError);
+              else if (turn) turn.reported = undefined;
+            }
+          };
+          const logLookaheadError = error => log(`[rolling-head-typecheck] scope lookahead failed: ${error.message}`);
+          const watchLookahead = async () => {
+            while (!stopLookahead.signal.aborted) {
+              const observed = head();
+              advanceFreeScopes();
+              await followRollingRef(repo, head, observed, async ({ signal }) => {
+                const waiting = AbortSignal.any([signal, stopLookahead.signal]);
+                if (!waiting.aborted) await once(waiting, 'abort');
+                if (!stopLookahead.signal.aborted) signal.throwIfAborted();
+              });
+            }
+          };
+          let verdicts;
+          const exact = Promise.all(required.map(([scope, dirs]) =>
+            runScope(comparison, scope, dirs).then(verdict => {
+              try { advanceFreeScopes(); }
+              catch (error) { logLookaheadError(error); }
+              return verdict;
+            })));
+          const watcher = watchLookahead().catch(logLookaheadError);
+          try {
+            verdicts = await exact;
+          } finally {
+            stopLookahead.abort();
+            await watcher;
+          }
           const mismatches = [...new Set(verdicts.flatMap(result => [...result.mismatches ?? []]))];
           if (mismatches.length) {
             log(`[rolling-head-typecheck] withheld verdict for ${attempted}: files absent from its tree: ${mismatches.join(', ')}`);
@@ -4510,7 +4643,10 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           if (verdict === 'GREEN' && verified !== attempted) {
             git(['update-ref', '-m', 'rolling HEAD compiler verdict', VERIFIED_ROLLING_REF, attempted, verified || '0'.repeat(attempted.length)]);
           }
-          const coverage = verdict === 'GREEN' ? ` greenPackages=${greenPackages.sort().join(',') || '-'}` : '';
+          // Inherited diagnostics can produce a green comparison. Only truly clean
+          // workspace rows subsume outstanding exact reports.
+          const clean = verdicts.flatMap(result => result.clean);
+          const coverage = verdict === 'GREEN' ? ` greenPackages=${clean.sort().join(',') || '-'}` : '';
           append(`${result}${coverage} diagnosticBase=${diagnosticBase}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}${dependencies.length ? ` dependencies=${JSON.stringify(dependencies)}` : ''}`);
           if (verdict !== 'INCOMPLETE') {
             try { await retireCommitGateReports({ repo, env, log }); }
@@ -4553,8 +4689,16 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           }
           await waitForNextHead(attempted);
         } finally {
+          refreshOnResult = false;
           clearTimeout(freshnessTimer);
         }
+      }
+    };
+    const status = await withRollingLane(state, 'rolling', async () => {
+      try {
+        return await runBatches();
+      } finally {
+        await Promise.allSettled([...scopeTurns.values()].map(turn => turn.result));
       }
     });
     // A kick can see the lease held immediately before it is released.
