@@ -21,6 +21,8 @@ import {
     usePetCompanionTrayDismissals,
     type PetCompanionTrayItem,
 } from '@/components/pets/activity';
+import { useMergedPetCompanionActivityModel } from '@/components/pets/external/useMergedPetCompanionActivityModel';
+import { useOpenExternalSourceTrayItem } from '@/components/pets/external/useOpenExternalSourceTrayItem';
 import {
     type PetPointerDragMove,
     usePetPointerDragSession,
@@ -131,7 +133,8 @@ function PetAppShellCompanionRuntime(props: Readonly<{
         [petsCompanionSizeScale],
     );
     const { dismissedTrayItemKeys, dismissTrayItem } = usePetCompanionTrayDismissals();
-    const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
+    const managedActivity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
+    const activity = useMergedPetCompanionActivityModel(managedActivity, { dismissedTrayItemKeys });
     // The companion animates for a user who is watching it. The native mount has
     // always resolved both facts before driving a frame; the web mount resolved
     // neither, so its frame ticker and ambient chain ran at full cadence behind a
@@ -142,6 +145,7 @@ function PetAppShellCompanionRuntime(props: Readonly<{
     const trayItemCount = activity.trayItems.length;
     const applyLocalSettings = useApplyLocalSettings();
     const actionExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
+    const openExternal = useOpenExternalSourceTrayItem();
     React.useEffect(() => {
         setTrayOpen((current) => {
             if (trayItemCount === 0) return false;
@@ -154,8 +158,9 @@ function PetAppShellCompanionRuntime(props: Readonly<{
             item,
             executor: actionExecutor,
             showMainWindow: async () => undefined,
+            openExternal,
         });
-    }, [actionExecutor]);
+    }, [actionExecutor, openExternal]);
     const handleQuickReply = React.useCallback(async (item: PetCompanionTrayItem, message: string) => {
         await sendDesktopPetOverlayQuickReply({ item, message, executor: actionExecutor });
     }, [actionExecutor]);

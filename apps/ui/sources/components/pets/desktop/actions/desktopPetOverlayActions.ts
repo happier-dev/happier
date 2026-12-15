@@ -22,7 +22,20 @@ export async function openDesktopPetOverlayTrayItem(params: Readonly<{
         reason: 'tray-action';
         targetSessionId: string;
     }>) => void | Promise<void>;
+    openExternal?: (item: PetCompanionTrayItem) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult> {
+    if (params.item.origin === 'external') {
+        if (!params.openExternal) {
+            return {
+                ok: false,
+                errorCode: 'external_open_unavailable',
+                error: 'External source opening is not available.',
+            };
+        }
+        // External items have their own precise-jump/application fallback path;
+        // never route their native session id through managed session.open.
+        return await params.openExternal(params.item);
+    }
     const context: ActionExecutorContext = { defaultSessionId: params.item.sessionId };
     const result = await params.executor.execute(
         'session.open',

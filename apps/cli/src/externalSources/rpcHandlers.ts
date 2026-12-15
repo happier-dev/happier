@@ -22,6 +22,9 @@ export function registerExternalSourcesRpcHandlers(params: Readonly<{
     }
     return await service.getSnapshot();
   });
+  params.rpcHandlerManager.registerHandler(EXTERNAL_SOURCES_RPC_METHODS.OPEN_SESSION, async (raw: unknown) => (
+    await service.openSession(raw)
+  ));
   params.rpcHandlerManager.registerHandler(EXTERNAL_SOURCES_RPC_METHODS.MARK_READ, async (raw: unknown) => (
     await service.markRead(raw)
   ));

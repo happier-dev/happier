@@ -3,6 +3,7 @@ import { lazySchema } from './lazySchema.js';
 
 export const EXTERNAL_SOURCES_RPC_METHODS = Object.freeze({
   GET_SNAPSHOT: 'externalSources.getSnapshot',
+  OPEN_SESSION: 'externalSources.openSession',
   MARK_READ: 'externalSources.markRead',
   MANUAL_END: 'externalSources.manualEnd',
   CLEAR_MANUAL_END: 'externalSources.clearManualEnd',
@@ -104,3 +105,13 @@ export const ExternalSourceSessionActionResponseV1Schema = lazySchema(() => z.un
   }).strict(),
 ]));
 export type ExternalSourceSessionActionResponseV1 = z.infer<typeof ExternalSourceSessionActionResponseV1Schema>;
+
+export const ExternalSourceSessionOpenResponseV1Schema = lazySchema(() => z.union([
+  z.object({ ok: z.literal(true), opened: z.enum(['session', 'application']) }).strict(),
+  z.object({
+    ok: z.literal(false),
+    errorCode: z.enum(['invalid_request', 'not_found', 'launch_failed', 'unsupported', 'internal_error']),
+    error: z.string().min(1),
+  }).strict(),
+]));
+export type ExternalSourceSessionOpenResponseV1 = z.infer<typeof ExternalSourceSessionOpenResponseV1Schema>;

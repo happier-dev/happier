@@ -22,6 +22,8 @@ import {
     type PetCompanionActivityModel,
     type PetCompanionTrayItem,
 } from '@/components/pets/activity';
+import { useMergedPetCompanionActivityModel } from '@/components/pets/external/useMergedPetCompanionActivityModel';
+import { useOpenExternalSourceTrayItem } from '@/components/pets/external/useOpenExternalSourceTrayItem';
 import { DEFAULT_BUILT_IN_PET_ID } from '@/components/pets/builtIns/builtInPetRegistry';
 import {
     openDesktopPetOverlayTrayItem,
@@ -153,6 +155,7 @@ const NativePetCompanionInteractiveLayer = React.memo(function NativePetCompanio
     const rootWidth = hasTrayItems ? geometry.expandedWindowWidth : metrics.spriteWidth;
     const rootHeight = hasTrayItems ? geometry.expandedWindowHeight : metrics.spriteHeight;
     const actionExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
+    const openExternal = useOpenExternalSourceTrayItem();
 
     React.useEffect(() => {
         setTrayOpen((current) => {
@@ -207,8 +210,9 @@ const NativePetCompanionInteractiveLayer = React.memo(function NativePetCompanio
             item,
             executor: actionExecutor,
             showMainWindow: async () => undefined,
+            openExternal,
         });
-    }, [actionExecutor]);
+    }, [actionExecutor, openExternal]);
     const handleQuickReply = React.useCallback(async (item: PetCompanionTrayItem, message: string) => {
         await sendDesktopPetOverlayQuickReply({ item, message, executor: actionExecutor });
     }, [actionExecutor]);
@@ -296,7 +300,8 @@ function NativePetCompanionActivityLayer(props: Readonly<{
     source: SelectedPetPackageSource;
 }>): React.ReactElement {
     const { dismissedTrayItemKeys, dismissTrayItem } = usePetCompanionTrayDismissals();
-    const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
+    const managedActivity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
+    const activity = useMergedPetCompanionActivityModel(managedActivity, { dismissedTrayItemKeys });
     const petsCompanionPosition = useLocalSetting('petsCompanionPosition');
     const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
     const petsAnimationSpeeds = useLocalSetting('petsAnimationSpeeds');

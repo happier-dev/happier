@@ -1,9 +1,11 @@
+import { spawn } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
 
 import type {
   ExternalSourceConfigV1,
   ExternalSourceSessionActionRequestV1,
   ExternalSourceSessionActionResponseV1,
+  ExternalSourceSessionOpenResponseV1,
   ExternalSourceSessionV1,
   ExternalSourcesSnapshotResponseV1,
 } from '@happier-dev/protocol';
@@ -33,11 +35,15 @@ import {
 } from './index';
 import { importInbox } from './importInbox';
 import { NotificationLedger, type Notice } from './notifications';
+import { inspectApplication, launchCapability, resolveInstalledApplication, type LaunchProfile } from './launch';
 
 export type ExternalSourcesServiceDeps = Readonly<{
   nowMs?: () => number;
   deliverNotice?: (notice: Notice) => Promise<boolean>;
   importIntervalMs?: number;
+  openExternal?: (target: Readonly<{ url?: string; appPath?: string }>) => Promise<boolean>;
+  resolveInstalledApplication?: typeof resolveInstalledApplication;
+  inspectApplication?: typeof inspectApplication;
 }>;
 
 type PreferencesRecord = Record<string, unknown>;
@@ -50,6 +56,48 @@ function readRecord(value: unknown): Record<string, unknown> {
 
 function defaultPreferences(): PreferencesRecord {
   return {};
+}
+
+async function defaultOpenExternal(target: Readonly<{ url?: string; appPath?: string }>): Promise<boolean> {
+  const value = target.url ?? target.appPath;
+  if (!value) return false;
+  const command = process.platform === 'darwin'
+    ? { file: 'open', args: [value] }
+    : process.platform === 'win32'
+      ? { file: 'cmd.exe', args: ['/d', '/s', '/c', `start "" "${value.replaceAll('"', '""')}"`] }
+      : { file: 'xdg-open', args: [value] };
+  return await new Promise((resolve) => {
+    let settled = false;
+    let child;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    try {
+      child = spawn(command.file, command.args, {
+        shell: false,
+        detached: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } catch {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child?.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish(false);
+    }, 1500);
+    timer.unref?.();
+    child.on('error', () => finish(false));
+    child.on('close', (code) => finish(code === 0));
+  });
 }
 
 export class ExternalSourcesService {
@@ -261,11 +309,73 @@ export class ExternalSourcesService {
     )) ?? null;
   }
 
+  async openSession(raw: unknown): Promise<ExternalSourceSessionOpenResponseV1> {
+    return this.serial(async () => {
+      const parsed = validateActionRequest(raw);
+      if (!parsed) return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      await this.initialize();
+      await this.refresh(this.nowMs());
+      const session = this.findSession(parsed);
+      if (!session) return { ok: false, errorCode: 'not_found', error: 'Source session was not found.' };
+      const source = this.sources.find((candidate) => candidate.id === session.sourceId);
+      if (!source || !source.enabled) {
+        return { ok: false, errorCode: 'unsupported', error: 'Source is not enabled.' };
+      }
+      const launches = readRecord(this.preferences.launches);
+      const profileRecord = launches[source.id];
+      const profile: LaunchProfile = profileRecord && typeof profileRecord === 'object' && !Array.isArray(profileRecord)
+        ? profileRecord as LaunchProfile
+        : {};
+      const inspect = this.deps.inspectApplication ?? inspectApplication;
+      const discover = this.deps.resolveInstalledApplication ?? resolveInstalledApplication;
+      const evidence = profile.appPath
+        ? await inspect(source.adapter, profile.appPath).catch(() => undefined)
+        : await discover(source.adapter).catch(() => undefined);
+      if (!evidence || evidence.adapter !== source.adapter) {
+        return { ok: false, errorCode: 'unsupported', error: 'No verified application is configured.' };
+      }
+      const capability = launchCapability(source.adapter, session.sessionId, profile, evidence);
+      let target: Readonly<{ url?: string; appPath?: string }>;
+      let opened: ExternalSourceSessionOpenResponseV1 & { ok: true };
+      if (capability.level === 'session' && capability.url) {
+        target = { url: capability.url };
+        opened = { ok: true, opened: 'session' };
+      } else if (capability.level === 'application' && capability.path) {
+        target = { appPath: capability.path };
+        opened = { ok: true, opened: 'application' };
+      } else if (!profile.appPath && !profile.appKey) {
+        // No configured launch profile: use the verified installed host as an
+        // application-level fallback, never as a precise session jump.
+        target = { appPath: evidence.appPath };
+        opened = { ok: true, opened: 'application' };
+      } else {
+        return { ok: false, errorCode: 'unsupported', error: 'Configured application verification failed.' };
+      }
+      const open = this.deps.openExternal ?? defaultOpenExternal;
+      const success = await open(target).catch(() => false);
+      if (!success) {
+        return { ok: false, errorCode: 'launch_failed', error: 'Unable to open the external application.' };
+      }
+      // Opening succeeded: only now acknowledge unread state. A launch failure
+      // above returns without clearing the capsule's unread marker.
+      const next = withRead(this.experience, session);
+      const previous = this.experience;
+      this.experience = next;
+      this.preferences = { ...this.preferences, experience: next };
+      await this.persistPreferences().catch(() => {
+        this.experience = previous;
+        this.preferences = { ...this.preferences, experience: previous };
+      });
+      return opened;
+    });
+  }
+
   async markRead(raw: unknown): Promise<ExternalSourceSessionActionResponseV1> {
     return this.serial(async () => {
       const parsed = validateActionRequest(raw);
       if (!parsed) return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       await this.initialize();
+      await this.refresh(this.nowMs());
       const session = this.findSession(parsed);
       if (!session) return { ok: false, errorCode: 'not_found', error: 'Source session was not found.' };
       const next = withRead(this.experience, session);
@@ -288,6 +398,7 @@ export class ExternalSourcesService {
       const parsed = validateActionRequest(raw);
       if (!parsed) return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       await this.initialize();
+      await this.refresh(this.nowMs());
       const session = this.findSession(parsed);
       if (!session) return { ok: false, errorCode: 'not_found', error: 'Source session was not found.' };
       const nextMonitoring = withManualEnd(this.monitoring, session, this.nowSec());
@@ -311,6 +422,7 @@ export class ExternalSourcesService {
       const parsed = validateActionRequest(raw);
       if (!parsed) return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       await this.initialize();
+      await this.refresh(this.nowMs());
       const session = this.findSession(parsed);
       if (!session) return { ok: false, errorCode: 'not_found', error: 'Source session was not found.' };
       const nextMonitoring = withoutManualEnd(this.monitoring, session.id);

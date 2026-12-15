@@ -6,6 +6,7 @@ import {
 } from '@/components/pets/desktop/bridge/desktopPetOverlayBridge';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { useApplyLocalSettings } from '@/sync/store/settingsWriters';
+import { useOpenExternalSourceTrayItem } from '@/components/pets/external/useOpenExternalSourceTrayItem';
 
 import {
     openDesktopPetOverlayTrayItem,
@@ -21,14 +22,16 @@ export function useDesktopPetOverlayActions(): Readonly<{
 }> {
     const applyLocalSettings = useApplyLocalSettings();
     const executor = React.useMemo(() => createDefaultActionExecutor(), []);
+    const openExternal = useOpenExternalSourceTrayItem();
 
     const openTrayItem = React.useCallback(async (item: PetCompanionTrayItem) => {
         await openDesktopPetOverlayTrayItem({
             item,
             executor,
             showMainWindow: showMainWindowFromDesktopPetOverlay,
+            openExternal,
         });
-    }, [executor]);
+    }, [executor, openExternal]);
 
     const quickReply = React.useCallback(async (item: PetCompanionTrayItem, message: string) => {
         await sendDesktopPetOverlayQuickReply({ item, message, executor });

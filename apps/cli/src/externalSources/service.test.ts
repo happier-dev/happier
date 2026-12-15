@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -215,5 +216,105 @@ describe('ExternalSourcesService', () => {
       waiting: true,
     });
     expect(snapshot.sessions[0]?.kind).toBe('started');
+  });
+
+  it('opens a verified external application or exact session, clearing unread only on successful launch', async () => {
+    const { root, shared } = await fixture();
+    const launched: Array<Readonly<{ url?: string; appPath?: string }>> = [];
+    let shouldOpen = false;
+    const service = new ExternalSourcesService(root, {
+      nowMs: () => 1_700_000_000_000,
+      inspectApplication: async (adapter: string, appPath: string) => ({
+        key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        appPath,
+        adapter,
+        platform: 'darwin',
+        bundleIdentifier: 'com.openai.codex',
+      }),
+      openExternal: async (target) => {
+        launched.push(target);
+        return shouldOpen;
+      },
+    });
+    const sessionId = '11111111-2222-3333-4444-555555555555';
+    await writeSharedEvent(shared, 'start.json', makeEvent({
+      sourceId: 'codex', sessionId, runId: 'run-open', sequence: 1, kind: 'started',
+      occurredAt: 1_700_000_000, eventId: 'evt-open-start',
+    }));
+    await service.getSnapshot();
+    await writeSharedEvent(shared, 'done.json', makeEvent({
+      sourceId: 'codex', sessionId, runId: 'run-open', sequence: 2, kind: 'completed',
+      occurredAt: 1_700_000_000, eventId: 'evt-open-done',
+    }));
+    const before = await service.getSnapshot();
+    if (!before.ok) throw new Error('expected snapshot');
+    expect(before.sessions).toHaveLength(1);
+
+    // No configured launch profile: verified installed app is opened as an
+    // application-level fallback, not as a precise session URL.
+    const fallbackService = new ExternalSourcesService(root, {
+      nowMs: () => 1_700_000_000_000,
+      resolveInstalledApplication: async (adapter: string) => ({
+        key: 'installed-key',
+        appPath: '/Applications/Codex.app',
+        adapter,
+        platform: 'darwin',
+        bundleIdentifier: 'com.openai.codex',
+      }),
+      openExternal: async (target) => {
+        launched.push(target);
+        return shouldOpen;
+      },
+    });
+    await expect(fallbackService.openSession({ sourceId: 'codex', sessionId })).resolves.toEqual({
+      ok: false,
+      errorCode: 'launch_failed',
+      error: 'Unable to open the external application.',
+    });
+    expect(launched.at(-1)).toEqual({ appPath: '/Applications/Codex.app' });
+    const stillUnread = await fallbackService.getSnapshot();
+    if (!stillUnread.ok) throw new Error('expected snapshot');
+    expect(stillUnread.sessions[0]?.unread).toBe(true);
+
+    // Configure a verified profile for an exact Codex session jump.
+    const repo = new ConfigRepository(root);
+    const loaded = await repo.initialize();
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify(['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'codex', sessionId]))
+      .digest('hex');
+    await repo.savePreferences({
+      ...loaded.preferences,
+      launches: {
+        codex: {
+          appPath: '/Applications/Codex.app',
+          appKey: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          sessionKeys: { [sessionId]: fingerprint },
+        },
+      },
+    });
+    shouldOpen = true;
+    const exact = new ExternalSourcesService(root, {
+      nowMs: () => 1_700_000_000_000,
+      inspectApplication: async (adapter: string, appPath: string) => ({
+        key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        appPath,
+        adapter,
+        platform: 'darwin',
+        bundleIdentifier: 'com.openai.codex',
+      }),
+      openExternal: async (target) => {
+        launched.push(target);
+        return shouldOpen;
+      },
+    });
+    await exact.getSnapshot();
+    await expect(exact.openSession({ sourceId: 'codex', sessionId })).resolves.toEqual({
+      ok: true,
+      opened: 'session',
+    });
+    expect(launched.at(-1)).toEqual({ url: `codex://threads/${sessionId}` });
+    const cleared = await exact.getSnapshot();
+    if (!cleared.ok) throw new Error('expected snapshot');
+    expect(cleared.sessions).toEqual([]);
   });
 });
