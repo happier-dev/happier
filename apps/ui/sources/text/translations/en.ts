@@ -4854,6 +4854,8 @@ export const en = {
             large: 'Large',
             xlarge: 'Extra large',
             xxlarge: 'Extra extra large',
+            huge: 'Huge',
+            giant: 'Giant',
         },
         itemDensity: 'Item Density',
         itemDensityDescription: 'Choose how large list rows and settings items appear throughout the app',

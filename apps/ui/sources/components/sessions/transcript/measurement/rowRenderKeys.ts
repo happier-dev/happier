@@ -17,12 +17,12 @@ export function resolveInitialTranscriptRowWidthBucket(): string {
     return resolveTranscriptRowWidthBucket(Dimensions.get('window')?.width);
 }
 
-export function resolveFontScaleKey(): string {
+export function resolveFontScaleKey(uiFontScale: number): string {
     const fontScale = typeof PixelRatio.getFontScale === 'function'
         ? PixelRatio.getFontScale()
         : Dimensions.get('window')?.fontScale;
     const normalized = typeof fontScale === 'number' && Number.isFinite(fontScale)
         ? Math.max(0.5, fontScale)
         : 1;
-    return `font:${Math.round(normalized * 100)}`;
+    return `font:${Math.round(normalized * 100)}:ui:${uiFontScale}`;
 }

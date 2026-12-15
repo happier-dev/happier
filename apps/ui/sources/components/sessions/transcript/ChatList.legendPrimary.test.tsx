@@ -10,9 +10,13 @@ import {
     renderChatList,
     requireCapturedLegendListProps,
     resetLegendChatListHarness,
+    setChatListHarnessSessionScreenFocused,
     withFlashListChatListWebScrollerDom,
 } from '@/dev/testkit/harness/chatListHarness';
 import { installFlashListChatListCommonModuleMocks } from '@/dev/testkit/harness/chatListHarnessModuleMocks';
+import { storage } from '@/sync/domains/state/storageStore';
+
+import { resolveFontScaleKey } from './measurement/rowRenderKeys';
 import {
     TranscriptSameSessionHandoffProvider,
     useTranscriptSameSessionHandoffRoute,
@@ -202,6 +206,31 @@ describe('ChatList Legend-primary host axis', () => {
         expect(flashListChatListHarnessState.flashListRenderCount).toBe(0);
 
         await screen.unmount();
+    });
+
+    it('invalidates retained Legend rows when the Appearance text size changes', async () => {
+        const originalSettings = storage.getState().localSettings;
+        storage.setState({ localSettings: { ...originalSettings, uiFontScale: 1.7 } });
+        let screen: Awaited<ReturnType<typeof renderLegendPrimaryChatList>> | undefined;
+
+        try {
+            screen = await renderLegendPrimaryChatList();
+            const before = requireCapturedLegendListProps();
+            expect(before.getItemSizeVersion(before.data[0], 0)).toContain(`${resolveFontScaleKey(1.7)}|`);
+            await act(async () => setChatListHarnessSessionScreenFocused(false));
+            await act(async () => {
+                storage.setState({ localSettings: { ...originalSettings, uiFontScale: 1 } });
+                setChatListHarnessSessionScreenFocused(true);
+            });
+            const after = requireCapturedLegendListProps();
+
+            expect(after.data).toBe(before.data);
+            expect(after.getItemSizeVersion(after.data[0], 0)).toContain(`${resolveFontScaleKey(1)}|`);
+            expect(after.extraData).not.toBe(before.extraData);
+        } finally {
+            await screen?.unmount();
+            storage.setState({ localSettings: originalSettings });
+        }
     });
 
     it('keeps the existing first-paint placeholder visible while the initial transcript request has no rows', async () => {

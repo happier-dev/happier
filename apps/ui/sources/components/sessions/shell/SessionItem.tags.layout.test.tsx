@@ -3,9 +3,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { measureNativeLayout } from '@/dev/testkit/render/measureNativeLayout';
 import { createSessionItemTestRowModel, installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+let uiFontScale = 1;
 
 vi.mock('react-native-reanimated', () => ({}));
 
@@ -42,10 +44,11 @@ installSessionShellCommonModuleMocks({
         }).module;
     },
     storage: async (importOriginal) => {
-        const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+        const { createStorageModuleMock, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleMock({
             importOriginal,
             overrides: {
+                useLocalSetting: createUseLocalSettingMock({ fallback: (key) => key === 'uiFontScale' ? uiFontScale : undefined }),
                 useHasUnreadMessages: () => false,
                 useSetting: (key: string) => {
                     if (key === 'sessionListIdentityDisplay') return 'avatar';
@@ -189,7 +192,41 @@ describe('SessionItem tags (layout)', () => {
     });
 
     afterEach(() => {
+        uiFontScale = 1;
         standardCleanup();
+    });
+
+    it.each([1, 1.5, 1.7])('keeps the path and long tag inside a cozy row at %sx text', async (scale) => {
+        uiFontScale = scale;
+        const path = '~/projects/happier';
+        const tag = 'long-session-tag';
+        const screen = await renderScreen(
+            <SessionItem
+                session={{ ...createSession(), metadata: { path } }}
+                subtitleOverride={path}
+                subtitleEllipsizeMode="tail"
+                compact={true}
+                tagsEnabled={true}
+                tags={[tag]}
+                allKnownTags={[tag]}
+            />,
+        );
+
+        const row = screen.findByTestId('session-list-item-sess_1');
+        const tags = screen.findByTestId('session-item-tags-below-sess_1');
+        if (!row || !tags) throw new Error('Expected the session row with a separate tag line');
+        const pathText = row.findAll((node) => String(node.type) === 'Text' && node.props.children === path)[0];
+        expect(pathText).toBeDefined();
+        const layout = measureNativeLayout(row, 340, scale);
+        try {
+            const rowBounds = layout.rect(row);
+            const pathBounds = layout.rect(pathText);
+            const tagBounds = layout.rect(tags);
+            expect(pathBounds.top).toBeGreaterThanOrEqual(rowBounds.top);
+            expect(tagBounds.top + tagBounds.height).toBeLessThanOrEqual(rowBounds.top + rowBounds.height);
+        } finally {
+            layout.free();
+        }
     });
 
     it('does not remove the fixed row height when tags are visible', async () => {

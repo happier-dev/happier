@@ -5169,6 +5169,8 @@ export const pl: TranslationStructure = {
       large: "Duży",
       xlarge: "Bardzo duży",
       xxlarge: "Bardzo bardzo duży",
+      huge: "Ogromny",
+      giant: "Gigantyczny",
     },
     itemDensity: "Gęstość elementów",
     itemDensityDescription: "Wybierz rozmiar wierszy list i ustawień w całej aplikacji",

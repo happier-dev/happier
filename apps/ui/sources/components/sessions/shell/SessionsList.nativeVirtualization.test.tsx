@@ -507,6 +507,7 @@ installSessionShellCommonModuleMocks({
     },
     storage: async (importOriginal) => {
         const { createStorageModuleMock, createReactiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+        const storage = createReactiveStorageStoreMock({ ...storageState, localSettings: localSettingsDefaults });
         return createStorageModuleMock({
             importOriginal,
             overrides: {
@@ -545,8 +546,9 @@ installSessionShellCommonModuleMocks({
                     return [null, vi.fn()];
                 },
                 useSessionFolderAssignmentsBySessionKey: () => sessionFolderAssignmentsBySessionKey,
+                useLocalSetting: (key) => storage((state) => state.localSettings[key]),
                 useLocalSettingMutable: useLocalSettingMutableMock,
-                storage: createReactiveStorageStoreMock(storageState),
+                storage,
             },
         });
     },
@@ -1542,8 +1544,35 @@ describe('SessionsList (native virtualization)', () => {
         // never bring a stale height from a different position into view,
         // while position flips within the same height class (first↔middle)
         // do not force a remount.
-        expect(list.props.getItemType?.(visibleSessionListViewData[1], 1)).toBe('session:default:body');
-        expect(list.props.getItemType?.(visibleSessionListViewData[2], 2)).toBe('session:default:tail');
+        expect(list.props.getItemType?.(visibleSessionListViewData[1], 1)).toMatch(/^session:default:body:/);
+        expect(list.props.getItemType?.(visibleSessionListViewData[2], 2)).toMatch(/^session:default:tail:/);
+    });
+
+    it('refreshes session recycling pools when the text scale changes row height', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const screen = await renderSessionsList();
+        const list = () => expectPresent(
+            screen.root.findAll((node) => String(node.type) === 'FlashListCompat')[0],
+            'expected native FlashListCompat',
+        );
+        const data = expectPresent(mockVisibleSessionListViewData, 'expected visible session list data');
+        const headerType = list().props.getItemType(data[0], 0);
+        const bodyType = list().props.getItemType(data[1], 1);
+        const tailType = list().props.getItemType(data[2], 2);
+        const initialExtraData = list().props.extraData;
+
+        const originalSettings = storage.getState().localSettings;
+        try {
+            await act(async () => storage.setState({ localSettings: { ...originalSettings, uiFontScale: 1.7 } }));
+
+            expect(list().props.extraData).not.toBe(initialExtraData);
+            expect(list().props.getItemType(data[0], 0)).toBe(headerType);
+            expect(list().props.getItemType(data[1], 1)).not.toBe(bodyType);
+            expect(list().props.getItemType(data[2], 2)).not.toBe(tailType);
+            expect(list().props.getItemType(data[1], 1)).not.toBe(list().props.getItemType(data[2], 2));
+        } finally {
+            await act(async () => storage.setState({ localSettings: originalSettings }));
+        }
     });
 
     it('uses the shared virtualized surface for first-page-sized web lists', async () => {
@@ -1621,8 +1650,8 @@ describe('SessionsList (native virtualization)', () => {
 
         expect(screen.root.findAll((node) => String(node.type) === 'FlatList')).toHaveLength(0);
         expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[0], 0)).toBe('header:date');
-        expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[1], 1)).toBe('session:default:body');
-        expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[2], 2)).toBe('session:default:body');
+        expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[1], 1)).toMatch(/^session:default:body:/);
+        expect(flashList.props.getItemType?.(mockVisibleSessionListViewData[2], 2)).toMatch(/^session:default:body:/);
     });
 
     it('renders the full priority prefix before inactive history on large web lists', async () => {

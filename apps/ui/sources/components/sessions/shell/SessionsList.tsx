@@ -117,6 +117,7 @@ import { useSessionListHeaderFilterRetention } from './search/useSessionListHead
 import { SessionListSearchBar, type SessionListSearchOrigin } from './search/SessionListSearchBar';
 import { useSessionListSearchInset } from './search/useSessionListSearchInset';
 import { isSessionListPrimaryHeaderKind } from './sessionListPrimaryHeader';
+import { useSessionListRowLayout } from './sessionListRowDensity';
 import { useSessionListScrollRetention } from './scroll/useSessionListScrollRetention';
 import { buildSessionListRetentionKey } from './scroll/sessionListRetentionKey';
 import {
@@ -383,7 +384,7 @@ function buildReachableDisplayRecord(displayByKey: ReadonlyMap<string, Readonly<
 /**
  * FlashList recycling pools are keyed on this type. Session cell heights are
  * NOT uniform: last/single-in-group rows carry the inter-group bottom margin
- * (see SessionItem container styles) and density changes the base height, so
+ * (see SessionItem container styles), and density and text size change the base height, so
  * pooling all sessions under one type lets a recycled cell reuse a stale
  * height from a different group position — visible as a bottom gap/overlap
  * when sessions change groups. Keying the pool on the HEIGHT CLASS keeps
@@ -398,6 +399,7 @@ function resolveSessionListVirtualizedItemType(params: Readonly<{
     index: number;
     items: ReadonlyArray<SessionListViewItem>;
     density: SessionListRowPresentationSettings['density'];
+    rowHeight: number;
 }>): string {
     if (params.item.type !== 'session') {
         const headerKind = typeof params.item.headerKind === 'string' && params.item.headerKind.length > 0
@@ -407,7 +409,7 @@ function resolveSessionListVirtualizedItemType(params: Readonly<{
     }
     const adjacency = resolveSessionListRowModelAdjacency(params.items, params.index);
     const heightClass = adjacency.isLast || adjacency.isSingle ? 'tail' : 'body';
-    return `session:${params.density}:${heightClass}`;
+    return `session:${params.density}:${heightClass}:${params.rowHeight}`;
 }
 
 function stringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
@@ -999,6 +1001,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         showServerBadge,
         theme.colors.status,
     ]);
+    const { rowHeight } = useSessionListRowLayout(rowPresentationSettings.density);
     const handleVirtualizedListLayout = React.useCallback((event: LayoutChangeEvent) => {
         handleTreeListLayout(event);
         scrollRetention.handleLayout(event);
@@ -2075,6 +2078,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         pinnedKeysSignature,
         reachableDisplaySignature,
         rowLabelsSignature,
+        rowHeight,
         sessionListActiveColorMode: rowPresentationSettings.activeColorMode,
         sessionListAgentActivityCountEnabled: rowPresentationSettings.agentActivityCountEnabled,
         sessionListHideInactiveSessions: rowPresentationSettings.hideInactiveSessions,
@@ -2114,6 +2118,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         pinnedKeysSignature,
         reachableDisplaySignature,
         rowLabelsSignature,
+        rowHeight,
         rowPresentationSettings.activeColorMode,
         rowPresentationSettings.agentActivityCountEnabled,
         rowPresentationSettings.hideInactiveSessions,
@@ -2224,10 +2229,12 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
     const virtualizedItemTypeContextRef = React.useRef<Readonly<{
         items: ReadonlyArray<SessionListViewItem>;
         density: SessionListRowPresentationSettings['density'];
-    }>>({ items: EMPTY_SESSION_LIST_VIEW_ITEMS, density: 'default' });
+        rowHeight: number;
+    }>>({ items: EMPTY_SESSION_LIST_VIEW_ITEMS, density: 'default', rowHeight });
     virtualizedItemTypeContextRef.current = {
         items: renderedListItems,
         density: rowPresentationSettings.density,
+        rowHeight,
     };
     const getVirtualizedItemType = React.useCallback((item: SessionListViewItem, index: number) => {
         const context = virtualizedItemTypeContextRef.current;
@@ -2236,6 +2243,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
             index,
             items: context.items,
             density: context.density,
+            rowHeight: context.rowHeight,
         });
     }, []);
 

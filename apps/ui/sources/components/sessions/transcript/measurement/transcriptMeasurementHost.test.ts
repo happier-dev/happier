@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TranscriptRowLayoutMutation } from './TranscriptRowLayoutMutationContext';
 import type { TranscriptItemHeightValiditySignature } from './transcriptItemHeightCache';
 import { createTranscriptMeasurementHost } from './transcriptMeasurementHost';
+import { resolveFontScaleKey } from './rowRenderKeys';
 
 function signature(
     overrides: Partial<TranscriptItemHeightValiditySignature> = {},
@@ -34,6 +35,18 @@ function signatureChange(
 }
 
 describe('transcriptMeasurementHost', () => {
+    it('reuses measured rows at the same Appearance text size after reopening a session', () => {
+        const host = createTranscriptMeasurementHost();
+        const giant = signature({ itemId: 'message-giant-text', fontScaleKey: resolveFontScaleKey(1.7) });
+        const standard = signature({ itemId: giant.itemId, fontScaleKey: resolveFontScaleKey(1) });
+
+        host.reconciler.recordMeasuredHeight({ signature: giant, heightPx: 168 });
+        host.resetForSession({ sessionId: 'another-session' });
+
+        expect(host.reconciler.resolveReservation(standard)).toBeUndefined();
+        expect(host.reconciler.resolveReservation(giant)).toEqual({ kind: 'exact', minHeight: 168 });
+    });
+
     it('coalesces structural row cache clears to one effect per commit token', () => {
         const host = createTranscriptMeasurementHost();
         const mutation = signatureChange(

@@ -42,13 +42,11 @@ import type { SessionRowDensity } from '@/components/sessions/shell/row/resolveS
 import { matchesSessionListSearchQuery } from '@/components/sessions/shell/sessionListFilters';
 import {
     SESSION_LIST_ROW_CORNER_RADIUS,
-    resolveSessionListRowHeight,
     resolveSessionListRowIdentityMetrics,
     resolveSessionListRowTitleTextMetrics,
     SESSION_LIST_ROW_STATUS_TEXT_METRICS,
-    shouldUseReadableNativePhoneMinimalSessionRow,
+    useSessionListRowLayout,
 } from '@/components/sessions/shell/sessionListRowDensity';
-import { useIsTablet } from '@/utils/platform/responsive';
 import { deleteNewSessionDraftAfterConfirmation } from '@/components/sessions/drafts/deleteNewSessionDraftAfterConfirmation';
 
 export {
@@ -94,7 +92,7 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const isTablet = useIsTablet();
+    const { rowHeight, readableNativePhoneMinimal } = useSessionListRowLayout(props.density);
     const presentation = buildNewSessionDraftRowPresentation(props.draft, props.names);
     const draftId = props.draft.draftId;
     const status = presentation.statusKey ? t(presentation.statusKey) : null;
@@ -104,20 +102,6 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
         : props.density === 'minimal'
             ? 'tight'
             : 'compact';
-    const compact = props.density !== 'default';
-    const compactMinimal = props.density === 'minimal';
-    const readableNativePhoneMinimal = shouldUseReadableNativePhoneMinimalSessionRow({
-        compact,
-        compactMinimal,
-        isTablet,
-        platform: Platform.OS,
-    });
-    const rowHeight = resolveSessionListRowHeight({
-        compact,
-        compactMinimal,
-        isTablet,
-        platform: Platform.OS,
-    });
     const titleTextMetrics = resolveSessionListRowTitleTextMetrics({
         density: props.density,
         readableNativePhoneMinimal,

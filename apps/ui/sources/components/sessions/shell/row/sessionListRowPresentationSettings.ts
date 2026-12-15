@@ -34,7 +34,7 @@ export function resolveSessionListServerBadgeFlags(selection: Readonly<{
     };
 }
 
-function normalizeRowDensity(compact: boolean, compactMinimal: boolean): SessionListRowPresentationSettings['density'] {
+export function resolveSessionListRowDensity(compact?: boolean, compactMinimal?: boolean): SessionListRowPresentationSettings['density'] {
     if (compact && compactMinimal) return 'minimal';
     return compact ? 'compact' : 'default';
 }
@@ -85,7 +85,7 @@ export function buildSessionListRowPresentationSettings(
     const compactMinimal = Boolean(input.compactSessionView && input.compactSessionViewMinimal);
     return {
         currentUserId: input.currentUserId,
-        density: normalizeRowDensity(compact, compactMinimal),
+        density: resolveSessionListRowDensity(compact, compactMinimal),
         compact,
         compactMinimal,
         identityDisplay: input.identityDisplay,

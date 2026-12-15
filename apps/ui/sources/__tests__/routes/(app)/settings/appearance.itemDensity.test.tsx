@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
+import type { DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { installSessionSettingsEntryModuleMocks, resetSessionSettingsEntryState } from './sessionSettingsEntryTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -102,6 +103,7 @@ vi.mock('@/theme', async (importOriginal) => {
 afterEach(() => {
     standardCleanup();
     resetSessionSettingsEntryState();
+    shared.settingsState.uiFontScale = 1;
     shared.settingsState.uiItemDensity = 'comfortable';
 });
 
@@ -125,5 +127,31 @@ describe('Appearance settings item density', () => {
         });
 
         expect(shared.settingsState.uiItemDensity).toBe('cozy');
+    });
+});
+
+describe('Appearance settings text size', () => {
+    function findTextSizeMenu(screen: Awaited<ReturnType<typeof renderSettingsView>>) {
+        return screen.findAllByType('DropdownMenu')
+            .map((node) => node.props as DropdownMenuProps)
+            .find((props) => props.itemTrigger?.title === 'settingsAppearance.textSize');
+    }
+
+    it.each([
+        { preset: 'huge', scale: 1.5 },
+        { preset: 'giant', scale: 1.7 },
+    ])('offers $preset and recognizes its saved scale', async ({ preset, scale }) => {
+        const { default: AppearanceSettingsScreen } = await import('@/app/(app)/settings/appearance');
+        shared.settingsState.uiFontScale = 1.3;
+        const screen = await renderSettingsView(<AppearanceSettingsScreen />, { flushOptions: { cycles: 0 } });
+        const textSize = findTextSizeMenu(screen);
+
+        expect(textSize?.selectedId).toBe('xxlarge');
+        expect(textSize?.items.map((item) => item.id)).toContain(preset);
+        await act(async () => textSize?.onSelect(preset, { primaryModifier: false }));
+        expect(shared.settingsState.uiFontScale).toBe(scale);
+
+        const restored = await renderSettingsView(<AppearanceSettingsScreen />, { flushOptions: { cycles: 0 } });
+        expect(findTextSizeMenu(restored)?.selectedId).toBe(preset);
     });
 });

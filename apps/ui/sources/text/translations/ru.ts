@@ -5090,6 +5090,8 @@ export const ru: TranslationStructure = {
       large: "Большой",
       xlarge: "Очень большой",
       xxlarge: "Очень очень большой",
+      huge: "Огромный",
+      giant: "Гигантский",
     },
     itemDensity: "Плотность элементов",
     itemDensityDescription: "Выберите размер строк списков и настроек во всём приложении",
