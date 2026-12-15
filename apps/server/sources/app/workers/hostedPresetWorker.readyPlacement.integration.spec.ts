@@ -1519,7 +1519,29 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(bind(runGrant)).rejects.toMatchObject({ code: 'automation_rearm_required' });
             await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: arm } });
             expect(await db.automationRunAssignment.count({ where: { runId: queued.run.id } })).toBe(0);
-            await expect(bind(runGrant)).resolves.toEqual({ bound: true });
+            let readinessReads = 0;
+            const stopReadinessCost = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (model === 'ManagedMachine' && action === 'findUnique' && args && typeof args === 'object'
+                    && 'select' in args && args.select && typeof args.select === 'object'
+                    && 'creationState' in args.select && 'enrolledMachine' in args.select) readinessReads++;
+            } });
+            const assignmentErrors: unknown[] = [];
+            const assignmentWorker = startHostedPresetWorker({ redisEnabled: false,
+                onError: error => { assignmentErrors.push(error); },
+                onReadyPlacement: async placement => {
+                    await prepareHostedRestrictedWorkflowReadyGrant(placement);
+                    return runGrant;
+                },
+            });
+            try {
+                await assignmentWorker.settled();
+                expect(assignmentErrors).toEqual([]);
+            } finally {
+                await assignmentWorker.stop();
+                stopReadinessCost();
+            }
+            console.log('HOSTED_PERF readinessReads=' + readinessReads);
+            expect.soft(readinessReads).toBe(1);
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: queued.run.id },
                 select: { state: true, attempt: true, managedCreationId: true, assignments: true } })).toMatchObject({
                 state: 'queued', attempt: 0, managedCreationId: machine.id,
@@ -2480,6 +2502,46 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         }
     });
 
+    it('known hosted arrival reads only its Run and unknown wake retains recovery', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'stop');
+        const automation = await db.automation.create({ data: { accountId: account.id,
+            name: 'Keyed arrival', enabled: true, templateVersion: 2,
+            templateCiphertext: buildWorkflowRecipe(presetId, 2) } });
+        const errors: unknown[] = [];
+        const worker = startHostedPresetWorker({ redisEnabled: false,
+            onError: error => { errors.push(error); },
+            provisionSandbox: async () => ({ nativeResource: { vmId: 'keyed-arrival' },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey }),
+        });
+        await worker.settled();
+        const queueReads: unknown[] = [];
+        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (model === 'AutomationRun' && action === 'findMany' && args && typeof args === 'object'
+                && 'where' in args && args.where && typeof args.where === 'object'
+                && 'assignments' in args.where && 'claimedByMachineId' in args.where) queueReads.push(args.where);
+        } });
+        try {
+            const now = new Date();
+            const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+                automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
+                manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now }));
+            if (admitted.kind !== 'admitted') throw new Error('Expected admitted Run');
+            await worker.settled();
+            const broad = queueReads.filter(where => !(where && typeof where === 'object' && 'id' in where));
+            console.log('HOSTED_PERF keyedWake broadScans=' + broad.length + ' queueReads=' + queueReads.length);
+            expect.soft(broad).toHaveLength(0);
+            expect.soft(queueReads).toHaveLength(1);
+            expect(await db.managedMachine.count({ where: { admittedActionRequestId: admitted.run.id } })).toBe(1);
+            expect(errors).toEqual([]);
+            queueReads.length = 0;
+            emitHostedPresetWake();
+            await worker.settled();
+            expect(queueReads.length).toBeGreaterThanOrEqual(2);
+        } finally { stop(); await worker.stop(); }
+    });
+
     it('wakes and reuses an existing stopped hosted Machine for a new Run without provisioning a second sandbox', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
@@ -2548,6 +2610,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const wokenManagedIds: string[] = [];
         const readyPlacements: HostedReadyPlacementV1[] = [];
         const onError = vi.fn();
+        let selectionScans = 0;
+        const stopSelectionCost = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (model === 'ManagedMachine' && action === 'findMany' && args && typeof args === 'object'
+                && 'where' in args && args.where && typeof args.where === 'object'
+                && 'presetRevision' in args.where && !('id' in args.where)) selectionScans++;
+        } });
         const worker = startHostedPresetWorker({
             redisEnabled: false,
             onError,
@@ -2565,6 +2633,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             // Must wake the stopped Machine, NOT provision a new sandbox.
             expect(onError).not.toHaveBeenCalled();
             expect(provisionSandbox).not.toHaveBeenCalled();
+            console.log('HOSTED_PERF selectionScans=' + selectionScans);
+            expect.soft(selectionScans).toBe(1);
+            stopSelectionCost();
             expect(wokenManagedIds).toEqual([firstAdmitted.machine.id]);
             expect(await db.machine.count({ where: { accountId: account.id } })).toBe(1);
             expect(await db.managedMachine.count({ where: { presetId } })).toBe(1);

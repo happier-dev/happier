@@ -917,7 +917,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         payload: { errorCode: terminal.errorCode },
     } });
     if (!terminal && automation.cloudJobKind === null) {
-        if (presetTarget) await publishManagedPresetAcquisitionWakeInTx(params.tx, presetTarget);
+        if (presetTarget) await publishManagedPresetAcquisitionWakeInTx(params.tx, presetTarget, run.id);
         else if (automation.assignments.some((assignment) => (
             !("managedResource" in assignment.machine) || assignment.machine.managedResource !== null
         ))) {

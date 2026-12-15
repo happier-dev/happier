@@ -1093,25 +1093,22 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
     placement: HostedReadyPlacementV1,
 ): Promise<HostedRestrictedRunDeliveryV2 | undefined> {
     if (placement.placementMode !== 'hosted_offline') return undefined;
-    const { computeHostedPresetAcquireRequestEnvelopeDigest, readHostedPresetReadyPlacementInTx } =
+    const { computeHostedPresetAcquireRequestEnvelopeDigest } =
         await import('@/app/machines/managed/hostedPresetController');
     return await inReadSnapshot(async tx => {
         const { homeId, accountId, runId, managedId, automationId, templateVersion, machineId, installationId } = placement;
         const managed = await tx.managedMachine.findUnique({
             where: { id: managedId },
             select: { presetId: true, admittedInput: true, enrolledMachine: { select: {
-                accessClass: true, installationPublicKey: true, installationXWingPublicKey: true,
+                id: true, installationId: true, accessClass: true, installationPublicKey: true, installationXWingPublicKey: true,
             } } },
         });
         const guest = managed?.enrolledMachine;
         if (!managed || guest?.accessClass !== 'restricted') return undefined;
-        const ready = await readHostedPresetReadyPlacementInTx(tx, { homeId, managedId, runId });
-        if (!ready) return undefined;
 
         const { presetId } = managed;
-        if (!presetId || ready.accountId !== accountId || ready.automationId !== automationId
-            || ready.templateVersion !== templateVersion || placement.automationRunId !== runId
-            || ready.machineId !== machineId || ready.installationId !== installationId
+        if (!presetId || placement.automationRunId !== runId
+            || guest.id !== machineId || guest.installationId !== installationId
             || !guest.installationPublicKey || !guest.installationXWingPublicKey) {
             throw new ManagedMachineError('automation_rearm_required');
         }

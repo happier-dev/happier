@@ -1271,6 +1271,7 @@ export function startHostedPresetWorker(options: Readonly<{
     let fullLifecyclePending = true;
     let jobWakePending = true;
     const changedMachineIds = new Set<string>();
+    const changedRunIds = new Set<string>();
     let lifecycleNextAt: number | undefined;
     const nextRenewAt = new Map<string, number>();
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -1337,11 +1338,12 @@ export function startHostedPresetWorker(options: Readonly<{
         requesterAccountId: string;
         presetId: string;
         job?: HostedPresetControllerJobCapability;
+        readyPlacement?: HostedReadyPlacementV1;
         signal?: AbortSignal;
     }>): Promise<'bound' | 'not_bound'> {
         const signal = input.signal ?? controller.signal;
         if (signal.aborted) return 'not_bound';
-        const placement = await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
+        const placement = input.readyPlacement ?? await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
             homeId: input.homeId,
             managedId: input.managedId,
             runId: input.runId,
@@ -1368,22 +1370,11 @@ export function startHostedPresetWorker(options: Readonly<{
         try {
             return await inTx(async tx => {
                 if (signal.aborted) return 'not_bound' as const;
-                const current = await readHostedPresetReadyPlacementInTx(tx, {
-                    homeId: input.homeId,
-                    managedId: input.managedId,
-                    runId: input.runId,
-                });
-                if (!current) {
-                    return 'not_bound' as const;
-                }
-                if (current.machineId !== placement.machineId || current.installationId !== placement.installationId) {
-                    if (hostedRunGrant) throw new ManagedMachineError('automation_rearm_required');
-                    return 'not_bound' as const;
-                }
                 const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
                     job,
-                    managedId: current.managedId,
-                    enrolledMachineId: current.machineId,
+                    managedId: placement.managedId,
+                    enrolledMachineId: placement.machineId,
+                    expectedInstallationId: placement.installationId,
                     ...(hostedRunGrant ? { hostedRunGrant } : {}),
                 });
                 return binding.bound ? 'bound' as const : 'not_bound' as const;
@@ -1507,7 +1498,7 @@ export function startHostedPresetWorker(options: Readonly<{
     async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
         try {
-            const { job, reusableCandidate } = await inReadSnapshot(async tx => {
+            const { job, reusableCandidate, claimedReuse } = await inTx(async tx => {
                 const issuedJob = await issueHostedPresetControllerJobCapabilityInTx(tx, {
                     homeId, requesterAccountId: candidate.requesterAccountId,
                     requestId: candidate.runId, presetId: candidate.presetId,
@@ -1520,7 +1511,12 @@ export function startHostedPresetWorker(options: Readonly<{
                         runId: candidate.runId,
                         now: clockNow(),
                     });
-                return { job: issuedJob, reusableCandidate: reusable };
+                const claimedReuse = reusable && reusable.fundingSource !== 'happier_compute_pool'
+                    ? await findAndClaimStoppedHostedPresetMachineInTx(tx, {
+                        homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
+                        runId: candidate.runId, selection: reusable.selection,
+                    }) : null;
+                return { job: issuedJob, reusableCandidate: reusable, claimedReuse };
             });
             if (signal.aborted) return;
             if (reusableCandidate) {
@@ -1680,12 +1676,7 @@ export function startHostedPresetWorker(options: Readonly<{
                         return;
                     }
                 } else {
-                    const reused = await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, {
-                        homeId,
-                        requesterAccountId: candidate.requesterAccountId,
-                        presetId: candidate.presetId,
-                        runId: candidate.runId,
-                    }));
+                    const reused = claimedReuse;
                     if (reused) {
                         managedId = reused.managedId;
                         if (signal.aborted) return;
@@ -1733,11 +1724,13 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (await tryEmitReadyPlacementAndBind(binding) === 'bound') wake();
                 return;
             }
-            const resumeNativeEnrollment = job.hostedEscrowArmingGrantId && admitted.machine.enrolledMachineId
+            const readyPlacement = job.hostedEscrowArmingGrantId && admitted.machine.enrolledMachineId
                 && admitted.machine.hostedLifecycle?.state !== 'archived'
-                && !await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
+                ? await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
                     homeId, managedId: admitted.machine.id, runId: candidate.runId,
-                }));
+                })) : null;
+            const resumeNativeEnrollment = job.hostedEscrowArmingGrantId && admitted.machine.enrolledMachineId
+                && admitted.machine.hostedLifecycle?.state !== 'archived' && !readyPlacement;
             if (!admitted.machine.enrolledMachineId || resumeNativeEnrollment) {
                 let reservedLease: Readonly<{ id: string; fenceToken: string }> | undefined;
                 if (!resumeNativeEnrollment && 'presetContent' in admitted) {
@@ -1925,6 +1918,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     requesterAccountId: candidate.requesterAccountId,
                     presetId: candidate.presetId,
                     job,
+                    ...(readyPlacement ? { readyPlacement } : {}),
                     signal,
                 }) === 'bound') {
                     wake();
@@ -1953,6 +1947,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 requesterAccountId: candidate.requesterAccountId,
                 presetId: candidate.presetId,
                 job,
+                ...(readyPlacement ? { readyPlacement } : {}),
                 signal,
             }) === 'bound') {
                 wake();
@@ -1992,15 +1987,17 @@ export function startHostedPresetWorker(options: Readonly<{
         if (!homeId || controller.signal.aborted) return;
         const scanJobs = jobWakePending;
         jobWakePending = false;
+        const runIds = [...changedRunIds];
+        changedRunIds.clear();
         const machineIds = [...changedMachineIds];
         changedMachineIds.clear();
         const scanLifecycle = fullLifecyclePending || (lifecycleNextAt !== undefined && lifecycleNextAt <= Date.now());
         fullLifecyclePending = false;
-        if (scanJobs) {
-        for (const legacy of [false, true]) {
+        if (scanJobs || runIds.length > 0) {
+        for (const legacy of (scanJobs ? [false, true] : [false])) {
             let after: Awaited<ReturnType<typeof readHostedPresetAutomationRunJobsInTx>>['next'];
             do {
-                const page = await inReadSnapshot(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId, legacy, after }));
+                const page = await inReadSnapshot(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId, legacy, after, ...(scanJobs ? {} : { runIds }) }));
                 for (const candidate of page.jobs) {
                     if (controller.signal.aborted) return;
                     if (jobs.has(candidate.runId)) continue;
@@ -2060,7 +2057,8 @@ export function startHostedPresetWorker(options: Readonly<{
             }
             return;
         }
-        if (hint?.kind === 'machine') changedMachineIds.add(hint.machineId);
+        if (hint?.kind === 'run') changedRunIds.add(hint.runId);
+        else if (hint?.kind === 'machine') changedMachineIds.add(hint.machineId);
         else if (hint?.kind === 'lifecycle') fullLifecyclePending = true;
         else jobWakePending = true;
         dirty = true;

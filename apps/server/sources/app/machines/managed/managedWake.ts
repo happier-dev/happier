@@ -328,7 +328,7 @@ export type AdmittedManagedPresetTarget =
     }>;
 
 /** Publishes a census hint using the controller (or Home-owned hosted controller) admitted with the queued work. */
-export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: AdmittedManagedPresetTarget): Promise<void> {
+export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: AdmittedManagedPresetTarget, runId?: string): Promise<void> {
     if ('hostedAccountId' in target) {
         await markAccountChanged(tx, {
             accountId: target.hostedAccountId,
@@ -336,7 +336,7 @@ export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: Ad
             entityId: target.presetId,
             hint: { managedMachinePolicy: true, presetAcquisition: true },
         });
-        afterTx(tx, () => emitHostedPresetWake());
+        afterTx(tx, () => emitHostedPresetWake(runId ? { kind: 'run', runId } : undefined));
         return;
     }
     await markAccountChanged(tx, {
@@ -444,6 +444,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
     managedId: string;
     enrolledMachineId: string;
     hostedRunGrant?: unknown;
+    expectedInstallationId?: string;
 }>): Promise<Readonly<{ bound: boolean; alreadyBound?: boolean }>> {
     const run = await tx.automationRun.findUnique({
         where: { id: input.runId },
@@ -469,6 +470,10 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         managedId: input.managedId,
         enrolledMachineId: input.enrolledMachineId,
     });
+    if (input.expectedInstallationId !== undefined
+        && (guestAccess.installationId !== input.expectedInstallationId || managed.desired !== 'start')) {
+        throw new ManagedMachineError('automation_rearm_required');
+    }
     if (run.managedCreationId === input.managedId && run.assignments.some(a => a.machineId === input.enrolledMachineId)) {
         return { bound: true, alreadyBound: true };
     }

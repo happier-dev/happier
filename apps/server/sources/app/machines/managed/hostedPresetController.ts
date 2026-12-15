@@ -178,10 +178,12 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
     homeId: string;
     legacy: boolean;
     after?: HostedPresetPageCursor;
+    runIds?: readonly string[];
 }>) {
     const after = input.after;
     const rows = await tx.automationRun.findMany({
         where: {
+            ...(input.runIds ? { id: { in: [...input.runIds] } } : {}),
             state: 'queued',
             claimedByMachineId: null,
             assignments: { none: {} },
@@ -899,6 +901,7 @@ export async function readHostedPresetReadyPlacementInTx(tx: Tx, input: Readonly
 }
 
 export type HostedReusableMachineCandidate = Readonly<{
+    selection: NonNullable<Awaited<ReturnType<typeof selectReusableHostedPresetCandidatesInTx>>>;
     managedId: string;
     enrolledMachineId: string;
     installationId: string;
@@ -1030,6 +1033,7 @@ export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input
     }
     const hostedLifecycle = readManagedAdmissionState(candidate.admittedInput).hostedLifecycle;
     return {
+        selection,
         managedId: candidate.id,
         enrolledMachineId: candidate.enrolledMachineId,
         installationId: candidate.enrolledMachine.installationId,
@@ -1056,6 +1060,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     runId: string;
     managedId?: string;
     fundedLease?: Readonly<{ leaseId: string; fenceToken: string }>;
+    selection?: HostedReusableMachineCandidate['selection'];
     now?: Date;
 }>): Promise<Readonly<{
     managedId: string;
@@ -1063,7 +1068,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     installationId: string;
     previousAdmittedActionRequestId: string;
 }> | null> {
-    const selection = await selectReusableHostedPresetCandidatesInTx(tx, {
+    const selection = input.selection ?? await selectReusableHostedPresetCandidatesInTx(tx, {
         ...input,
         // When `fundedLease` is supplied, `reserveHostedSandboxLease` already enforced active non-lapsed entitlement.
         checkPlanLapse: !input.fundedLease,
@@ -1160,6 +1165,7 @@ export async function bindHostedPresetSandboxToAutomationRunInTx(tx: Tx, input: 
     managedId: string;
     enrolledMachineId: string;
     hostedRunGrant?: unknown;
+    expectedInstallationId?: string;
 }>) {
     return await bindPresetAcquiredMachineToAutomationRunInTx(tx, {
         custodianAccountId: input.job.requesterAccountId,
@@ -1168,5 +1174,6 @@ export async function bindHostedPresetSandboxToAutomationRunInTx(tx: Tx, input: 
         managedId: input.managedId,
         enrolledMachineId: input.enrolledMachineId,
         hostedRunGrant: input.hostedRunGrant,
+        expectedInstallationId: input.expectedInstallationId,
     });
 }
