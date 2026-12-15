@@ -3316,10 +3316,11 @@ jobs:
         run: yarn -s eas-build-post-install
 
       # The release build owns and saves this entry; CI only reads it.
-      - name: Read Android native cache inputs
+      - name: Read native cache inputs
         id: native_cache_inputs
-        if: matrix.platform == 'android'
-        run: bash scripts/ci/native-build-cache-inputs.sh HEAD android
+        env:
+          NATIVE_PLATFORM: ${{ matrix.platform }}
+        run: bash scripts/ci/native-build-cache-inputs.sh HEAD "$NATIVE_PLATFORM"
       - name: Restore Android native build inputs
         if: ${{ matrix.platform == 'android' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -3336,6 +3337,15 @@ jobs:
         if: ${{ matrix.platform == 'android' }}
         working-directory: apps/ui/android
         run: ./gradlew :app:assembleDebug
+
+      - name: Restore iOS native build inputs
+        if: ${{ matrix.platform == 'ios' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ios-native-v1-${{ runner.os }}-${{ steps.native_cache_inputs.outputs.digest }}
+          restore-keys: |
+            ios-native-v1-${{ runner.os }}-
 
       - name: Install iOS pods
         if: ${{ matrix.platform == 'ios' }}
