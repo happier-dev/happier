@@ -18,6 +18,7 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
 export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
+export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 = 'execution.run.ensure_or_start' as const;
 export const REPORTS_BOARD_DIGEST_ACTION_ID_V1 = 'reports.board.digest' as const;
 export const PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 = 'plugins.sessionHooks.install' as const;
@@ -938,7 +939,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'sessions.subagents.complete',
   ],
   execution_run_control: [
-    'execution.run.start',
+    EXECUTION_RUN_START_ACTION_ID_V1,
     'execution.run.list',
     'execution.run.get',
     'execution.run.send',
@@ -1427,7 +1428,7 @@ export function isMachineDeploymentEnvironmentAccessActionIdV1(value: string): b
 
 /** Roots that prepare Session facts without declaring a selector operand. */
 const SESSION_PREPARATION_ROOT_ACTION_IDS_V1: readonly string[] = [
-  'session.targets.resolve', 'action.invoke', 'execution.run.start', 'execution.run.ensure',
+  'session.targets.resolve', 'action.invoke', EXECUTION_RUN_START_ACTION_ID_V1, 'execution.run.ensure',
 ] as const satisfies readonly ActionFamilyId[];
 
 export function isSessionPreparationRootActionIdV1(value: string): boolean {
@@ -1474,7 +1475,7 @@ const RUNTIME_ACTION_ID_V1_SET: ReadonlySet<string> = new Set(RUNTIME_ACTION_IDS
 
 /** Run creation/recovery Actions that perform passive protocol preflight. */
 export function isExecutionRunStartActionIdV1(value: string): boolean {
-  return value === 'execution.run.start' || value === 'execution.run.ensure' || value === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;
+  return value === EXECUTION_RUN_START_ACTION_ID_V1 || value === 'execution.run.ensure' || value === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;
 }
 
 /** Native sign-in lifecycle roots retain only their declared terminal phases. */

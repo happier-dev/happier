@@ -1,15 +1,16 @@
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { ACTION_ID_FAMILIES_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -29,7 +30,7 @@ import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/executor/age
 import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { WorkflowTargetUnavailableReasonV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isRecord, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
@@ -1392,8 +1393,9 @@ export function createExecutionRunRpcActionExecutor(
       if (detachedRunAction && retainedRunId) {
         if (!await params.manager.getForRequest(retainedRunId, null, requesterAttribution)) return executionRunNotFound();
       }
-      const createsRun = actionId === 'execution.run.start'
-        || (actionId === 'execution.run.ensure_or_start' && !retainedRunId)
+      const startsRun = actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        || (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !retainedRunId);
+      const createsRun = startsRun
         || (actionId === 'execution.run.action' && input && typeof input === 'object'
           && 'actionId' in input && typeof input.actionId === 'string'
           && isReviewRunStartActionIdV1(input.actionId));
@@ -1433,6 +1435,26 @@ export function createExecutionRunRpcActionExecutor(
         const prepared = await prepareRoleStartContext(context, input, params.context.resolveAgentStartContext);
         if (!prepared.ok) return prepared;
         context = prepared.context;
+      }
+      if (startsRun && params.context.sessionId !== null) {
+        const sessionId = params.context.sessionId;
+        const { rpcSessionAuthorization: ownerReceipt, ...withoutOwnerReceipt } = context;
+        // Only a person's own Session RPC can supply its draft correlation.
+        // Carried requester authority has its own origin.
+        if (ownerReceipt?.kind === 'session.write' && ownerReceipt.authority === 'sessionOwner'
+          && ownerReceipt.sessionId === sessionId && resolveExecutionRunScope(input, context) === sessionId
+          && context.surface === 'rpc' && context.authority === 'present_user' && !context.agentAuthoredContent
+          && (!context.actionCaller || context.actionCaller.kind === 'host')
+          && !params.context.attachedRequesterAuthorization && !carriesNonLocalRequesterAuthority(withoutOwnerReceipt)) {
+          const startInput = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? readRecord(input) : readRecord(readRecord(input).start);
+          const origin = ExecutionRunLaunchOriginSchema.safeParse(startInput.launchOrigin);
+          context = {
+            ...context,
+            ...(!context.executionRunLaunchOrigin && origin.success && origin.data.kind === 'session'
+              && origin.data.sessionId === sessionId && origin.data.draftCorrelationId
+              ? { executionRunLaunchOrigin: origin.data } : {}),
+          };
+        }
       }
       return await executor.execute(actionId, input, context);
     },

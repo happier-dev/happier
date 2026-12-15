@@ -45,6 +45,7 @@ import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudge
 import { configuration, reloadConfiguration } from '@/configuration';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -4058,6 +4059,36 @@ describe('executionRuns session RPC handlers', () => {
     expect(second.ok).toBe(true);
     expect(second.created).toBe(false);
     expect(second.runId).toBe(first.runId);
+  });
+
+  // The request the app sent on 2026-12-15 when a Side Conversation would not start: no instructions, only its draft link.
+  it('starts the conversation the app asks for before its first message', async () => {
+    const launchOrigin = { kind: 'session', sessionId: 'sess_1', draftCorrelationId: 'side-conversation-draft' };
+    const backendTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const session = createMutableApiSessionClientFixture({ sessionId: 'sess_1', metadata: createTestMetadata({ path: process.cwd() }) });
+    const client = createEncryptedRpcTestClient({
+      scopePrefix: 'sess_1', callerAuthority: 'present_user',
+      authorization: { kind: 'session.write', authority: 'sessionOwner', sessionId: 'sess_1' },
+      registerHandlers: rpc => registerExecutionRunHandlers(rpc, {
+        sessionId: 'sess_1', cwd: process.cwd(), parentProvider: 'claude',
+        createBackend: () => createStaticBackend('reply'), sendAcp: async () => {},
+        // The running Session's own Agent and model, which runHostSessionRuntime reports; the app sent no model.
+        sessionInteractionHost: { session, machineId: 'execution-run-machine',
+          permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Side Conversation start]' }),
+          readAppliedChildSelection: async () => ({ status: 'applied', backendTarget, modelId: null, connectedServices: null }) },
+      }),
+    });
+    const started = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1, {
+      runId: null, resume: false,
+      start: {
+        intent: 'delegate', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+        backendTarget,
+        permissionMode: 'read_only', notifyParentOnCompletion: false, display: { title: 'Side conversation' }, launchOrigin,
+      },
+    });
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, created: true });
+    const { run } = await client.call<ExecutionRunGetResponse, unknown>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId });
+    expect(run).toMatchObject({ status: 'running', launchOrigin });
   });
 
   it('supports execution.run.start with resumeHandle when backend supports loadSession', async () => {

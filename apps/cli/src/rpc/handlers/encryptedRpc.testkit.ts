@@ -10,6 +10,8 @@ interface CreateEncryptedRpcTestClientOptions {
   manager?: RpcHandlerManager;
   /** Models the Home's authenticated ingress stamp, not encrypted caller input. */
   callerAuthority?: RpcRequest['callerAuthority'];
+  /** The Home's Session receipt, stamped at ingress like `callerAuthority`. */
+  authorization?: RpcRequest['authorization'];
   /** Authenticated Home transport facts, never part of the encrypted input. */
   machineAdmission?: RpcRequest['machineAdmission'];
   registerHandlers: (manager: RpcHandlerManager) => void;
@@ -60,6 +62,7 @@ export function createEncryptedRpcTestClient(
       params: encryptedParams,
       requestId: `${options.scopePrefix}:test-request:${sequence}`,
       ...(options.callerAuthority ? { callerAuthority: options.callerAuthority } : {}),
+      ...(options.authorization ? { authorization: options.authorization } : {}),
       ...(options.machineAdmission ? { machineAdmission: options.machineAdmission } : {}),
     };
     const encryptedResponse = await manager.handleRequest(rpcRequest);

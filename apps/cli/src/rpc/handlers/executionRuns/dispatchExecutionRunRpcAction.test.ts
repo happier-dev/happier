@@ -21,6 +21,8 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteResultSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import { markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
@@ -220,13 +222,16 @@ const CURRENT_AGENT_TARGET = {
   kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
 } as const;
 
-function createAgentExecutionRunStartExecutor(start: ExecutionRunHostBridgeContract['start']) {
+function createAgentExecutionRunStartExecutor(
+  start: ExecutionRunHostBridgeContract['start'],
+  attached: Pick<Parameters<typeof createExecutionRunRpcActionExecutor>[0]['context'], 'attachedRequesterAuthorization'> = {},
+) {
   return createExecutionRunRpcActionExecutor({
     manager: {
       ...createUnusedExecutionRunBridge(),
       start,
     },
-    context: { sessionId: 'sess_1', cwd: '/workspace' },
+    context: { sessionId: 'sess_1', cwd: '/workspace', ...attached },
     policy: resolveExecutionRunPolicy({
       defaults: {
         boundedTimeoutMs: null,
@@ -729,6 +734,59 @@ describe('createExecutionRunRpcActionExecutor', () => {
       ok: false,
       errorCode: 'execution_run_invalid_action_input',
       error: expect.stringContaining('review intentInput'),
+    });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  // A conversation draft starts its Run before its first message, so the draft link is what lets the start through.
+  const draftStart = (launchOrigin: Record<string, unknown>) => ({
+    ...AGENT_EXECUTION_RUN_START_REQUEST, instructions: undefined, permissionMode: 'read_only',
+    retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', launchOrigin,
+  });
+  const ownerDraft = { kind: 'session' as const, sessionId: 'sess_1', draftCorrelationId: 'owner-draft' };
+  const ownerCall = {
+    surface: 'rpc' as const, authority: 'present_user' as const, defaultSessionId: 'sess_1',
+    rpcSessionAuthorization: { kind: 'session.write' as const, authority: 'sessionOwner' as const, sessionId: 'sess_1' },
+  };
+
+  it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)('keeps the Session owner’s draft link through %s', async actionId => {
+    const start = vi.fn(async () => ({ runId: 'run_started_1', callId: 'call_started_1', sidechainId: 'sidechain_started_1' }));
+    const { sessionId, ...request } = draftStart(ownerDraft);
+    const result = await createAgentExecutionRunStartExecutor(start).execute(actionId,
+      actionId === 'execution.run.start' ? { sessionId, ...request } : { sessionId, runId: null, resume: false, start: request }, ownerCall);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin: ownerDraft }), undefined);
+  });
+
+  // Another person's work this Run host already admitted, opened by Home.
+  const attachedRequester = () => {
+    const target = { kind: 'session' as const, sessionId: 'sess_1' };
+    const requestId = 'attached-request';
+    return { attachedRequesterAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-home-root', binding: {
+      accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'plain', machineId: 'machine', installationId: 'installation', serverIdentityId: 'home',
+      actionId: 'execution.run.ensure_or_start', requestId, target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: {} }),
+    } }) };
+  };
+
+  it.each([
+    ['a Run host attached to another requester', ownerDraft, ownerCall, attachedRequester()],
+    ['a person the Session is shared with', ownerDraft,
+      { ...ownerCall, rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } }],
+    ['an owner receipt for another Session', ownerDraft,
+      { ...ownerCall, rpcSessionAuthorization: { ...ownerCall.rpcSessionAuthorization, sessionId: 'sess_2' } }],
+    ['a draft from another Session', { ...ownerDraft, sessionId: 'sess_2' }, ownerCall],
+    ['an automation on the owner’s Account', ownerDraft, { ...ownerCall, authority: 'account_automation' as const }],
+    ['an agent carried over the owner’s receipt', ownerDraft, { ...ownerCall, sessionActionOrigin: {
+      v: 1 as const, sourceTurnId: 'origin-turn', requestId: 'origin-request', callerPermissionMode: 'read-only' as const,
+      caller: { kind: 'session' as const, sessionId: 'sess_1', starterDepth: 0, turnDepth: 0 } } }],
+  ])('refuses the draft link from %s', async (_caller, launchOrigin, context, attached = {}) => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => unusedBridgeMethod());
+    const { sessionId, ...request } = draftStart(launchOrigin);
+    await expect(createAgentExecutionRunStartExecutor(start, attached).execute('execution.run.ensure_or_start',
+      { sessionId, runId: null, resume: false, start: request }, context)).resolves.toMatchObject({
+      ok: false, error: expect.stringContaining('require non-empty instructions'),
     });
     expect(start).not.toHaveBeenCalled();
   });
