@@ -60,7 +60,7 @@ import { db } from "@/storage/db";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, ManagedMachineActionIdV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
-import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -82,11 +82,12 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
     readExternalActionSessionSpawnAdmission,
     readCurrentExternalActionHandoffBindingInTx, hasCurrentExternalActionSessionSource, isExternalActionHomeRelayAccountEligible,
     isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal, readExternalActionBindingAuthority,
-    readExternalActionSessionProposalSurface, hasCurrentExternalActionWorkflowOriginInTx,
+    hasCurrentExternalActionWorkflowOriginInTx,
     verifyWorkflowExternalActionRequesterAuthorization,
     projectExternalActionMachineAdmissionRefusalCause, refuseExternalActionExecutionRequest,
     projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
 import { projectExternalActionMachineReachDeniedV1, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { readExternalActionMachineReachTargetV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
 import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/sessionAccess';
@@ -284,10 +285,16 @@ function sendExternalActionHttpError(
  * one warn with only that phase and the redacted route; never tokens, roots or Action input.
  */
 function sendExternalActionCredentialScopeRefusal(reply: FastifyReply, request: FastifyRequest,
-    authorizationRefusal: ExternalActionAuthorizationRefusalPhase, requestId?: string): FastifyReply {
+    authorizationRefusal: ExternalActionAuthorizationRefusalPhase, requestId?: string, source?: 'mint'): FastifyReply {
     refuseExternalActionExecutionRequest(authorizationRefusal, { method: request.method, path: request.url });
-    const error = projectExternalActionHttpError('credential_scope_denied', requestId);
-    return sendExternalActionJson(reply, error.statusCode, { ...error.payload, authorizationRefusal });
+    const code = 'credential_scope_denied';
+    const error = projectExternalActionHttpError(code, requestId);
+    const failureCause: ActionFailureCauseV1 | undefined = source === 'mint' ? {
+        phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}${authorizationRefusal}`,
+        errorClass: 'HttpStatusError', errorCode: code, httpStatus: error.statusCode,
+    } : undefined;
+    return sendExternalActionJson(reply, error.statusCode, { ...error.payload, authorizationRefusal,
+        ...(failureCause === undefined ? {} : { failureCause }) });
 }
 
 type RootRelayAdmission = Readonly<{
@@ -831,7 +838,8 @@ export function registerExternalActionRoutes(
                     || ('authentication' in original
                         ? !('authentication' in principal) || !sameManagedInput(original.authentication, principal.authentication)
                         : !('credentialId' in principal) || original.credentialId !== principal.credentialId)) {
-                    return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+                    return sendExternalActionCredentialScopeRefusal(reply, request, 'custody_purpose',
+                        body.data.envelope.requestId, 'mint');
                 }
                 nativeCredentialSpawnChild = { requestId: original.requestId, requestEnvelopeDigest: original.requestEnvelopeDigest };
             }
@@ -855,8 +863,11 @@ export function registerExternalActionRoutes(
                 }
                 principal = continuation?.principal ?? null;
             }
-            if (!principal) return sendExternalActionCredentialScopeRefusal(reply, request,
-                requestPrincipal ? 'principal' : 'credential_action_admission');
+            if (!principal) {
+                if (requestPrincipal) return sendExternalActionCredentialScopeRefusal(reply, request, 'principal');
+                return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission',
+                    body.success ? body.data.envelope.requestId : undefined, 'mint');
+            }
             if (!actionId.success || !body.success) return sendExternalActionHttpError(reply, "invalid_envelope");
             if (!continuation && !handoffContinuation && !handoffPreflight
                 && !await isNewDeploymentOrBotWorkEnabled(request, actionId.data, body.data.envelope)) {
@@ -886,21 +897,14 @@ export function registerExternalActionRoutes(
                         });
                 }
                 principal = installedPrincipal;
-                if (!principal) {
-                    return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
-                }
-                const publicAction = readExternalActionSessionProposalSurface(body.data) !== undefined
-                    ? SignedRootActionIdSchema.safeParse(actionId.data) : PublicActionIdSchema.safeParse(actionId.data);
-                if (!publicAction.success || !resolveCredentialActionAdmissionV1({ spec: getActionSpec(publicAction.data), authority: principal.authority,
-                    grant: null,
-                    surface: readExternalActionSessionProposalSurface(body.data) }).ok) {
-                    return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
-                }
+                if (!principal) return sendExternalActionCredentialScopeRefusal(reply, request,
+                    'source_before_principal', body.data.envelope.requestId, 'mint');
             }
             let workflowAdmission: WorkflowExternalActionAdmission | undefined;
             if (body.data.workflowActionOrigin) {
                 const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, body.data, principal);
-                if (!installedWorkflow) return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+                if (!installedWorkflow) return sendExternalActionCredentialScopeRefusal(reply, request,
+                    'workflow_run_purpose', body.data.envelope.requestId, 'mint');
                 principal = installedWorkflow.principal;
                 workflowAdmission = installedWorkflow.workflowAdmission;
             }
@@ -984,7 +988,8 @@ export function registerExternalActionRoutes(
                 if (!handoffAdmission || (!handoffContinuation && !handoffPreflight && (actionId.data !== 'session.handoff'
                     || body.data.machineId !== handoffAdmission.sourceMachineId
                     || body.data.sessionActionSource && body.data.sessionActionSource.machineId !== handoffAdmission.sourceMachineId))) {
-                    return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+                    return sendExternalActionCredentialScopeRefusal(reply, request, 'resolved_target',
+                        body.data.envelope.requestId, 'mint');
                 }
             } else if ('authentication' in principal && isOriginalAccountHandoffAction(actionId.data)) {
                 return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
@@ -1274,13 +1279,11 @@ export function registerExternalActionRoutes(
                     || error.code === "target_unavailable" || error.code === "source_changed" || error.code === "source_access_denied"
                     || error.code === "invalid_envelope" || error.code === "workflow_requester_confirmation_required"
                     || error.code === "approval_stale")) {
-                    if (error.code === 'credential_scope_denied' && error.details !== undefined) {
-                        const projected = projectExternalActionHttpError(error.code);
-                        return sendExternalActionJson(reply, projected.statusCode, { ...projected.payload,
-                            requestId: body.data.envelope.requestId,
-                            details: error.details, ...(error.failureCause ? { failureCause: error.failureCause } : {}) });
-                    }
-                    return sendExternalActionHttpError(reply, error.code, body.data.envelope.requestId);
+                    const projected = projectExternalActionHttpError(error.code, body.data.envelope.requestId,
+                        undefined, undefined, undefined, undefined, error.failureCause);
+                    const payload = error.code === 'credential_scope_denied' && error.details !== undefined
+                        ? { ...projected.payload, details: error.details } : projected.payload;
+                    return sendExternalActionJson(reply, projected.statusCode, payload);
                 }
                 throw error;
             }

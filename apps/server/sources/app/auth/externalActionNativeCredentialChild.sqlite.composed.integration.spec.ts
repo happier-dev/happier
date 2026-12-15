@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
+import { mintExternalActionExecutionAuthorization } from '../../../../cli/src/api/externalActionAuthorizationHttp';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -12,7 +13,6 @@ import { createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION } from '@
 import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativeDeliveryInTx } from '@/app/teams/credentials/sessionBinding';
 import { readSessionTeamCredentialNativeSelectionInTx } from '@/app/teams/credentials/nativeDeliveryRead';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     bindExternalActionExecutionAuthorizationHttpPathV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -77,8 +77,6 @@ describe('spawn-owned native credential child', () => {
         if (birth.kind !== 'created') throw new Error(`Unexpected birth: ${birth.kind === 'rejected' ? birth.rejection.reason : birth.kind}`);
         f.session = birth.session;
         await db.session.update({ where: { id: f.session.id }, data: { active: true } });
-        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: f.creator.id,
-            machineId: f.guest.id, sessionId: f.session.id, data: 'native-spawn-child-session-key' }))).toMatchObject({ ok: true });
         expect(await inTx(tx => stampSessionTeamCredentialNativeDeliveryInTx(tx, { sessionId: f.session.id,
             accountId: f.creator.id, response: f.sourceResponse, authentication: TEST_AUTHENTICATION }))).toMatchObject({ ok: true });
         const selected = await inTx(tx => readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: f.session.id }));
@@ -133,8 +131,6 @@ describe('spawn-owned native credential child', () => {
             if (laterSelectionBirth.kind !== 'created') throw new Error(`Unexpected birth: ${laterSelectionBirth.kind}`);
             const sessionId = laterSelectionBirth.session.id;
             await db.session.update({ where: { id: sessionId }, data: { active: true } });
-            expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: f.creator.id,
-                machineId: f.guest.id, sessionId, data: 'later-selected-session-key' }))).toMatchObject({ ok: true });
             expect(await inTx(tx => stampSessionTeamCredentialNativeDeliveryInTx(tx, { sessionId,
                 accountId: f.creator.id, response: f.sourceResponse, authentication: TEST_AUTHENTICATION }))).toMatchObject({ ok: true });
             const later = await inTx(tx => readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId }));
@@ -208,6 +204,17 @@ describe('spawn-owned native credential child', () => {
                     requestEnvelopeDigest: authorization.binding.requestEnvelopeDigest },
             });
             expect(issued.body).not.toContain(Buffer.from(keys.secretKey).toString('base64'));
+            await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: { enabled: false } });
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const refusal = await mintExternalActionExecutionAuthorization({ actionId: 'machines.managed.credentials.install',
+                serverHttpBaseUrl, pat: token, machineId: f.controller.id, envelope: childEnvelope, nativeCredentialSpawnChild: packet });
+            expect(refusal, 'Home native credential custody cause').toEqual({ ok: false, code: 'credential_scope_denied',
+                requestId, details: { error: 'credential_scope_denied', requestId, authorizationRefusal: 'custody_purpose',
+                    failureCause: { phase: 'home.authorization.custody_purpose', errorClass: 'HttpStatusError',
+                        errorCode: 'credential_scope_denied', httpStatus: 403 } }, failureCause: {
+                    phase: 'home.authorization.custody_purpose', errorClass: 'HttpStatusError',
+                    errorCode: 'credential_scope_denied', httpStatus: 403 } });
+            await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: { enabled: true } });
         } finally { await app.close(); }
         await db.machine.update({ where: { id: f.controller.id }, data: { installationId: crypto.randomUUID() } });
         expect(await verify()).toBeNull();

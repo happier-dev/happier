@@ -45,6 +45,9 @@ import { updateMachineRegistration } from '../../../../../../cli/src/daemon/mach
 import { logger as cliLogger } from '../../../../../../cli/src/ui/logger';
 import { bootstrapAccountSettingsContext } from '../../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
+import { mintExternalActionExecutionAuthorization } from '../../../../../../cli/src/api/externalActionAuthorizationHttp';
+import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
+import { projectSessionActionIssuerRefusal } from '../../../../../../cli/src/api/externalActionIssuerRefusal';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -8378,10 +8381,14 @@ describe("external Action execution authorization", () => {
         const { app, dispatchedPrincipals } = await createApp(fixture.team.id);
         const envelope = { ...fixture.envelope, input: { anchor: 'delegation.workDepthLimit' } };
         try {
-            const response = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('settings.invoke'),
-                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope } });
-            expect(response.statusCode, response.body).toBe(403);
-            expect(response.json()).toMatchObject({ authorizationRefusal: 'credential_action_admission' });
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const refusal = await mintExternalActionExecutionAuthorization({ actionId: 'settings.invoke',
+                serverHttpBaseUrl, pat: token, machineId: fixture.machine.id, envelope });
+            expect(refusal, 'Home credential ingress cause').toMatchObject({ ok: false, code: 'credential_scope_denied',
+                details: { authorizationRefusal: 'credential_action_admission' }, failureCause: {
+                    phase: 'home.authorization.credential_action_admission', errorClass: 'HttpStatusError',
+                    errorCode: 'credential_scope_denied', httpStatus: 403,
+                } });
             await app.inject({ method: 'POST', url: '/v1/actions/settings.invoke',
                 headers: { authorization: `Bearer ${token}` }, payload: envelope });
             expect(dispatchedPrincipals).toEqual([]);
@@ -11370,7 +11377,7 @@ describe("external Action execution authorization", () => {
             targetType: null, scopeSessionId: session.id, templateVersion: 1, templateCiphertext: recipe.serialized } });
         await db.automationAssignment.create({ data: { automationId: automation.id, machineId: fixture.machine.id, enabled: true } });
         const trigger = await db.automationTrigger.create({ data: { automationId: automation.id, revision: 1, enabled: true,
-            ...encodeAutomationSessionLifecycleConfiguration({ kind: 'sessionLifecycle', sourceSessionId: session.id,
+            ...await createAutomationSessionLifecycleFixtureFields({ automationId: automation.id, kind: 'sessionLifecycle', sourceSessionId: session.id,
                 events: ['sessionArchived'], policy: { kind: 'everyMatch' } }), kind: 'sessionLifecycle' } });
         const { app, dispatchedPrincipals } = await createApp(fixture.team.id);
         try {
@@ -11433,7 +11440,13 @@ describe("external Action execution authorization", () => {
             expect((await mintOrigin({ ...request, workflowActionOrigin: unassignedOrigin, installationProof: unassignedProof })).statusCode).toBe(403);
             expect((await archive('unarchive')).statusCode).toBe(200);
             expect((await verify()).statusCode).toBe(200);
-            expect((await mintOrigin()).statusCode).toBe(403);
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const refusal = await mintExternalActionExecutionAuthorization({ ...request, serverHttpBaseUrl, actionId, pat: token });
+            expect(refusal, 'Home Workflow source cause').toMatchObject({ ok: false, code: 'credential_scope_denied',
+                details: { authorizationRefusal: 'workflow_run_purpose' }, failureCause: {
+                    phase: 'home.authorization.workflow_run_purpose', errorClass: 'HttpStatusError',
+                    errorCode: 'credential_scope_denied', httpStatus: 403,
+                } });
             await db.session.update({ where: { id: session.id }, data: { archivedAt: run.causeOccurredAt } });
             expect((await mintOrigin()).statusCode).toBe(200);
             await db.account.update({ where: { id: fixture.account.id }, data: { tokenEpoch: { increment: 1 } } });
@@ -14214,6 +14227,17 @@ describe("external Action execution authorization", () => {
             expect(callback).toHaveBeenCalledWith({ ok: true, result: { type: 'not_required' } });
             expect(effect.mock.calls[0]?.[1]).toMatchObject({ machineAdmission: targetContextAdmission,
                 callerAuthority: 'account_automation', callerInputConstraints, workspaceSyncSourceWriterTargetRouting: routing });
+            if (purpose === 'target preflight') {
+                await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: source.id, sessionId: session.id } });
+                const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+                const refusal = await mintExternalActionExecutionAuthorization({ actionId: 'session.handoff',
+                    serverHttpBaseUrl, pat: pat.token, machineId: source.id, envelope });
+                expect(refusal, 'Home handoff binding cause').toMatchObject({ ok: false, code: 'credential_scope_denied',
+                    details: { authorizationRefusal: 'resolved_target' }, failureCause: {
+                        phase: 'home.authorization.resolved_target', errorClass: 'HttpStatusError',
+                        errorCode: 'credential_scope_denied', httpStatus: 403,
+                    } });
+            }
         } finally { await app.close(); }
     });
 
@@ -16709,12 +16733,21 @@ describe("external Action execution authorization", () => {
                 payload: { version: 1, accountId: ungranted.id, ...sessionActionSource,
                     externalActionOrigin: { homeId, actionId, requestId: origin.requestId,
                         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
-            const outsider = await mintRequest(outsiderToken, outsiderProof);
-            expect(outsider.statusCode).toBe(403);
-            expect(outsider.json()).toEqual({ error: 'credential_scope_denied', requestId: origin.requestId });
-            expect(withdrawn.json()).toEqual({ ...outsider.json(), failureCause: {
+            expect(withdrawn.json()).toEqual({ error: 'credential_scope_denied', requestId: origin.requestId, failureCause: {
                 phase: 'session.authorization.mint', errorClass: 'HttpStatusError', errorCode: 'access_removed', httpStatus: 403,
             } });
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const outsider = await mintExternalActionExecutionAuthorization({ ...request, installationProof: outsiderProof,
+                serverHttpBaseUrl, actionId, pat: outsiderToken });
+            const failureCause = { phase: 'home.authorization.source_before_principal', errorClass: 'HttpStatusError',
+                errorCode: 'credential_scope_denied', httpStatus: 403 };
+            expect(outsider, 'Home cross-person source cause').toEqual({ ok: false, code: 'credential_scope_denied',
+                requestId: origin.requestId, details: { error: 'credential_scope_denied', requestId: origin.requestId,
+                    authorizationRefusal: 'source_before_principal', failureCause }, failureCause });
+            if (outsider.ok) throw new Error('Expected the Home issuer to refuse the unrelated Account');
+            const failure = projectSessionActionIssuerRefusal({ ...outsider, phase: 'mint', requiredFact: 'account_authorization' });
+            expect(failure).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+                details: { authorizationRefusal: 'source_before_principal' }, failureCause });
             await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: fixture.machine.id,
                 principal: { kind: 'account', accountId: fixture.account.id }, level }));
             await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id } });
