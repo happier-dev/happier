@@ -21,6 +21,7 @@ import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organ
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { readShortRelativeTimeRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 
 const SESSION_LIST_ROW_HEIGHT_DEFAULT = HAPPIER_COLLECTION_ROW_METRICS.height.detailed;
 import { applySessionOrganizationLegacyTestSettings, buildSessionOrganizationSnapshotFromLegacyTestSettings } from './sessionOrganizationProjectionTestFixture';
@@ -1130,12 +1131,14 @@ describe('SessionsList (native virtualization)', () => {
                 await flushHookEffects({ advanceTimersMs: 1_000, cycles: 1, turns: 2 });
             }
             expect(derive.mock.calls.filter(([input]) => ['sess_a', 'sess_b'].includes(input.item.sessionId))).toHaveLength(0);
+            const createdAt = Date.now() - 59_000;
             await act(async () => { realStorage.getState().applyServerScopedSessionListRows('srv_server_a', [{
-                ...sessionA, seq: sessionA.seq + 1, updatedAt: Date.now() - 59_000, createdAt: Date.now() - 59_000,
+                ...sessionA, seq: sessionA.seq + 1, updatedAt: createdAt, createdAt,
             }], { source: 'ordinary', mode: 'append' }); });
             derive.mockClear();
             expect(screen.getTextContent()).not.toContain('1m');
-            await flushHookEffects({ advanceTimersMs: 1_000, cycles: 1, turns: 2 });
+            const boundary = expectPresent(readShortRelativeTimeRefreshAtMs(createdAt, Date.now()), 'expected the minute boundary');
+            await flushHookEffects({ advanceTimersMs: boundary - Date.now(), cycles: 1, turns: 2 });
             // The minute boundary turns only the age leaf on the shared clock; the row keeps its view model.
             expect(derive.mock.calls.filter(([input]) => input.item.sessionId === 'sess_a')).toHaveLength(0);
             expect(screen.getTextContent()).toContain('1m');
