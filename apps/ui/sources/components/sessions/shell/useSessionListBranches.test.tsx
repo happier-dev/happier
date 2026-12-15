@@ -9,6 +9,11 @@ import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/d
 import { collapsedGroupsState } from '@/sync/domains/state/disclosureUiState';
 import { storage } from '@/sync/domains/state/storageStore';
 
+import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders/assignmentKeys';
+import { applySessionFolderTreeToSessionListIndex } from '@/sync/domains/session/folders/sessionListFolders';
+import type { SessionFolderListItem } from '@/sync/domains/session/folders/types';
+import { projectSessionsLibraryRows } from '../library/sessionsLibraryRows';
+
 import { useSessionListBranches } from './useSessionListBranches';
 
 vi.mock('react-native', async () =>
@@ -48,6 +53,61 @@ describe('shared Session branch disclosure', () => {
         await act(async () => views.get(true)!.onOpenChange(nodeId, false));
         await screen.update(<Presenter collection={false} />);
         expect(views.get(false)!.collapsed[folder.groupKey]).toBe(true);
+    });
+
+    it('opens the displayed Folder and lead after another report needs attention, with two changed device keys', async () => {
+        const serverId = 'home-a';
+        const lead = item(serverId, 'lead');
+        const report = item(serverId, 'report', lead);
+        const root = { id: 'release', serverId, workspace: null, parentId: null,
+            name: 'Release', createdAt: 1, updatedAt: 1 } satisfies SessionFolderListItem;
+        const folder = { ...root, id: 'deploy', parentId: root.id, name: 'Deploy' };
+        const folders = applySessionFolderTreeToSessionListIndex({
+            source: [lead, report], folders: { v: 1, folders: [root, folder] },
+            assignmentsBySessionKey: { [buildSessionFolderAssignmentKey(serverId, lead.sessionId)]: folder.id },
+            collapsedGroupKeys: {},
+        });
+        const projection = projectSessionsLibraryRows(folders.items, () => null, false,
+            { projectHeaderViewModelByGroupKey: new Map(), projectDisplayByKey: new Map() }, folders, true);
+        const leadKey = buildSessionListIndexNodeId(lead);
+        const parentKey = projection.rowsByKey.get(leadKey)?.parentKey;
+        if (!parentKey) throw new Error('Expected the projected lead inside Deploy');
+        const accounts = new Map([[serverId, 'account-a']]);
+        let current: ReturnType<typeof useSessionListBranches>;
+        function Presenter() {
+            const branches = useSessionListBranches(folders.items, accounts, projection.rowsByKey);
+            React.useLayoutEffect(() => { current = branches; }, [branches]);
+            return null;
+        }
+        const publishAttention = (needsYou: number) => storage.getState().mergeSessionListRowsForServerScope(serverId, [
+            createSessionListRenderableSessionFixture({ id: lead.sessionId,
+                managedSessions: { total: 2, working: 0, needsYou, stalled: 0, finished: 2 - needsYou, attentionPrimary: null },
+            }),
+        ]);
+        publishAttention(1);
+        const screen = await renderScreen(<Presenter />);
+        await act(async () => {
+            current.onOpenChange(parentKey, false);
+            current.onOpenChange(leadKey, false);
+        });
+        expect(current!.open.has(parentKey)).toBe(false);
+        expect(current!.open.has(leadKey)).toBe(false);
+
+        const previous = collapsedGroupsState.readAll();
+        const commits: string[] = [];
+        const stops = Object.keys(previous).map(key => collapsedGroupsState.subscribeKey(key, () => commits.push(key)));
+        try {
+            await act(async () => { publishAttention(2); });
+            expect(current!.open.has(leadKey)).toBe(true);
+            expect(current!.open.has(parentKey)).toBe(true);
+            expect(commits.sort()).toEqual(Object.keys(previous).filter(key => previous[key] === true).sort());
+            expect(commits).toHaveLength(2);
+            await act(async () => { publishAttention(2); });
+            expect(commits).toHaveLength(2);
+        } finally {
+            stops.forEach(stop => stop());
+            await screen.unmount();
+        }
     });
 
     it('keeps a manual close across presenters and Homes until a new ask opens the branch and its ancestors', async () => {

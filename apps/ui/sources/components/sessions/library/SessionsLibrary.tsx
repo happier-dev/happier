@@ -137,7 +137,7 @@ export function SessionsLibrary() {
         projectHeaders,
         pane.folderProjection, grouped, pruneForLibraryFilters,
     );
-    const branches = useSessionListBranches(active ? items : null, filters.viewerAccountIdByServerId, active ? projection.folderBranches : undefined);
+    const branches = useSessionListBranches(active ? items : null, filters.viewerAccountIdByServerId, active ? projection.rowsByKey : undefined);
     const groups = React.useMemo(() => display.groupBy === 'none' ? undefined : {
         axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
     }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
@@ -316,7 +316,7 @@ export function SessionsLibrary() {
     }, [active, filters.corpusStorage, filters.retentionScopeKey]);
     const visibleWorkCount = projection.rows.filter(row => row.item.type !== 'header').length;
     const showEmptyFolders = grouped && !pruneForLibraryFilters && tab !== 'active'
-        && (projection.folderBranches.size > 0 || projection.groups.some(group => isSessionSectionGroupKey(group.key)));
+        && (projection.hasFolderRows || projection.groups.some(group => isSessionSectionGroupKey(group.key)));
     const base = useSessionsLibraryCoverage(active, !narrowed && tab !== 'archived' ? query?.statesByServerId : undefined);
     const { scene, showCreate } = composeSessionsLibraryScene({ tab, rows: visibleWorkCount, pending, hasNext, narrowed, base,
         incomplete: presentation?.kind !== 'ready' || !presentation.complete });

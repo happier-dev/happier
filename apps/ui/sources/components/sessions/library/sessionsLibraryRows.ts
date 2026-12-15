@@ -24,7 +24,7 @@ type SessionsLibraryProjection = Readonly<{
     rows: readonly SessionsLibraryRow[];
     rowsByKey: ReadonlyMap<string, SessionsLibraryRow>;
     groups: readonly SessionsLibraryGroup[];
-    folderBranches: ReadonlyMap<string, SessionsLibraryRow>;
+    hasFolderRows: boolean;
 }>;
 
 /** Consume the pane's canonical preorder. A matching descendant keeps its admitted ancestors. */
@@ -61,11 +61,8 @@ export function projectSessionsLibraryRows(
         const sharedGroups = retainKeyedRows(previous?.groups, [...groups.values()], group => group.key);
         const sharedRows = previous?.rows.length === visible.length && visible.every((row, index) => previous.rows[index] === row)
             ? previous.rows : visible;
-        const headers = visible.filter(row => row.item.type === 'header');
-        const lastFolders = previous?.folderBranches;
-        const folderBranches = lastFolders?.size === headers.length && headers.every(row => lastFolders.get(row.key) === row)
-            ? lastFolders : new Map(headers.map(row => [row.key, row] as const));
-        return { rows: sharedRows, rowsByKey: sharedRows === previous?.rows ? previous.rowsByKey : rowsByKey, groups: sharedGroups, folderBranches };
+        return { rows: sharedRows, rowsByKey: sharedRows === previous?.rows ? previous.rowsByKey : rowsByKey,
+            groups: sharedGroups, hasFolderRows: visible.some(row => row.item.type === 'header') };
     };
     const groups = new Map<string, { key: string; title: string }>();
     const foldersByHome = new Map<string, Map<string, SessionsLibraryRow>>();
