@@ -76,7 +76,7 @@ function runsServerSource(componentRelativeDir) {
 
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
-  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, retainGeneratedClients = false,
+  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, retainGeneratedClients = false,
   env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const install = reason => {
@@ -123,7 +123,7 @@ export async function withRemoteValidationDependencies({
     }, async () => {
       // Borrowed validation skips the install bootstrap. Server schema outputs
       // still belong to this replica, and need to exist before source imports.
-      if (runsServerSource(componentRelativeDir)) {
+      if (serverSource || runsServerSource(componentRelativeDir)) {
         const componentDir = join(repoDir, 'apps/server');
         if (workerRepoDir) {
           const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');

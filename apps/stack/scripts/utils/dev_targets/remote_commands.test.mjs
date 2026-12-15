@@ -1880,7 +1880,8 @@ test('opaque wrapper requirements use an explicit declaration while retaining ou
     assert.equal(policy.selfPublisher, '0');
     assert.equal(policy.requiredTools, '', 'the wrapper source is opaque and must not be guessed');
   }
-  const args = [...outer, '--required-tools=docker,go,docker', '--', ...payload];
+  const args = [...outer, '--required-tools=docker,go,docker', '--identity-cwd=packages/tests', '--projects=.',
+    '--identity-arg=node', '--identity-arg=--required-tools=other', '--', ...payload];
   const policy = await commandPolicy.resolvePackageCommandPolicy(args, { repoRoot: root, cwd: root });
   assert.equal(policy.heavyClass, 'validation');
   assert.equal(policy.selfPublisher, '0');

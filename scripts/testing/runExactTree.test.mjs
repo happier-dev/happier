@@ -221,6 +221,25 @@ test('exact placement combines a direct database runner with CLI Go without trea
   assert.equal(input(['node', 'other.mjs', runner]).requiredTools, 'go');
 });
 
+test('exact placement adds declared tools for opaque commands without replacing inferred tools or changing the payload', t => {
+  const { repo, baseTree } = fixture(t, { component: 'apps/server' });
+  const input = (...args) => prepareExactTreeInput(repo, ['--base', baseTree, '--component', 'apps/server', ...args]);
+  const command = ['bash', '-c', [
+    'set -eu',
+    "node --input-type=module <<'JS'",
+    'console.log("setting up DB contract")',
+    'JS',
+    'node ../../packages/protocol/scripts/generate-embedded-feature-policies.mjs',
+    'pnpm --dir ../.. run test:db-contract:postgres:docker --contract-file sources/app/discussions/discussionReadCosts.postgres.dbcontract.spec.ts',
+  ].join('\n')];
+  const request = input('--required-tools=docker', '--', ...command);
+  assert.equal(request.requiredTools, 'docker');
+  assert.deepEqual(request.command, command);
+  assert.equal(input('--required-tools=go,go', '--', 'node', '../../packages/tests/scripts/run-extended-db-docker.mjs',
+    '--db', 'postgres').requiredTools, 'docker,go');
+  assert.throws(() => input('--required-tools=docker,/bin/go', '--', ...command), { code: 'HSTACK_COMMAND_REQUIREMENTS_INVALID' });
+});
+
 test('reserves Go only for the effective core-slow config on the composed Vitest route', t => {
   const component = 'packages/tests';
   const { repo, baseTree } = fixture(t, { component });
@@ -294,6 +313,23 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
 }
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
+
+workerTest('exact worker refuses a missing declared executable before admitting a phase', t => {
+  const { repo, baseTree, git } = fixture(t);
+  const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', 'component',
+    '--required-tools=happier-fixture-missing-tool', '--', 'node', '-e', 'process.exit(99)']);
+  const scratch = mkdtempSync('/var/tmp/hstack-');
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const requestFile = join(scratch, 'request.json');
+  writeFileSync(requestFile, JSON.stringify(request));
+  const ref = git('branch', '--show-current');
+  const result = spawnSync(process.execPath, [new URL('./runExactTree.mjs', import.meta.url).pathname, '--worker', `--ref=${ref}`], {
+    encoding: 'utf8', env: { ...process.env, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch,
+      HAPPIER_GIT_WORKER_REQUEST: requestFile, HAPPIER_GIT_WORKER_REPOSITORY: repo },
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /HSTACK_COMMAND_REQUIREMENTS_MISSING.*happier-fixture-missing-tool/);
+});
 
 workerTest('exact CLI wait releases Node, streams one large request, and retains cancellation and lost-worker cleanup', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'exact-client-'));
@@ -627,6 +663,52 @@ workerTest('prepares the Server run-local Prisma clients for every tree whose te
     process.exitCode = fs.readFileSync('value').toString() === 'red\\n' ? 1 : 0;
   `], undefined, data => { output += data; });
   assert.equal(result.status, 0, output);
+});
+
+workerTest('exact UI commands prepare and reuse Server clients only when requested', async t => {
+  for (const server of [true, false]) await t.test(server ? 'real Server' : 'UI alone', async t => {
+    const { request, start } = await workerFixture(t, {
+      component: 'apps/ui',
+      inputCommand: [...(server ? ['--server-source'] : []), '--', 'sh', '-c', 'node check.mjs'],
+      setupSource(repo) {
+        // The selected checkout supplies its own UI preparation and Server generator.
+        const utils = join(repo, 'apps/stack/scripts/utils');
+        mkdirSync(join(utils, 'dev_targets'), { recursive: true });
+        mkdirSync(join(utils, 'proc'));
+        mkdirSync(join(repo, 'apps/server/prisma'), { recursive: true });
+        writeFileSync(join(repo, 'apps/server/prisma/schema.prisma'), 'fixture');
+        writeFileSync(join(utils, 'dev_targets/remote_validation_workspace.mjs'), `
+          import { writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir }) {
+            writeFileSync(join(repoDir, componentRelativeDir, 'ui-ready'), 'ready');
+          }
+        `);
+        writeFileSync(join(utils, 'proc/pm.mjs'), `
+          import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          export async function ensureServerGeneratedProviderOutputs(dir) {
+            const client = join(dir, 'generated/client');
+            mkdirSync(join(dir, 'generated'), { recursive: true });
+            writeFileSync(client, existsSync(client) ? 'reused ' + readFileSync(client, 'utf8') : readFileSync(join(dir, 'prisma/schema.prisma')));
+          }
+        `);
+        writeFileSync(join(repo, 'apps/ui/check.mjs'), `
+          import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+          const client = '../server/generated/client';
+          console.log('UI=' + readFileSync('ui-ready', 'utf8') + ' SERVER=' + (existsSync(client) ? readFileSync(client, 'utf8') : 'absent'));
+          if (existsSync(client)) writeFileSync(client, 'changed by test');
+          process.exitCode = readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
+        `);
+      },
+    });
+    let output = '';
+    const result = await start(request.command, undefined, data => { output += data; });
+    assert.equal(result.status, 0, output);
+    assert.deepEqual(output.match(/^UI=.+$/gmu), server
+      ? ['UI=ready SERVER=fixture', 'UI=ready SERVER=reused fixture']
+      : ['UI=ready SERVER=absent', 'UI=ready SERVER=absent'], output);
+  });
 });
 
 workerTest('losing the controller lifetime stream stops the worker and retires its scratch', async t => {

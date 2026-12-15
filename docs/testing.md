@@ -2308,6 +2308,18 @@ in place of `--test`. A custom command uses exit 1 for RED and exit 0 for GREEN.
 Named Vitest files must execute at least one test each, and RED must include a
 failed test. An unsuccessful preparation or collection fails the run.
 
+For a UI test that imports Server sources, such as a test using the real SQLite
+harness, add `--server-source` before `--test` or the command separator `--`.
+The runner prepares Prisma clients alongside the usual UI assets in each
+phase. Omit the flag for UI-only tests. This example runs a composed test
+with the UI integration config and a component-relative path in `$test`.
+
+```bash
+node "$coordinating_checkout/scripts/testing/runExactTree.mjs" --base "$base" --component apps/ui \
+  --server-source --patch /tmp/tests-and-fix.patch \
+  -- pnpm exec vitest run --config vitest.integration.config.ts "$test"
+```
+
 Exact UI and Voice Playwright journeys in `packages/tests` prepare host-native
 Session helpers and reserve the CLI tools declared in `apps/cli/package.json`.
 
@@ -2320,6 +2332,13 @@ with multiple steps or heavier prerequisites, specify the heaviest step's
 script runs focused tests followed by a full CLI typecheck. Keep diagnostics
 and compare them by file, line and code against the baseline. A wrapper that exits
 according to which source it sees cannot establish a RED or GREEN result.
+
+For a shell script or package command that needs a worker tool, pass
+`--required-tools=docker` before `--` on `runExactTree.mjs`. For example, use
+`--component apps/server --required-tools=docker -- pnpm --dir ../.. run test:db-contract:postgres:docker`
+for the PostgreSQL contract suite. Comma-separated executable names add to
+the tools inferred from the command. Selection checks Docker daemon access
+and each phase checks the declared executables before admission.
 
 The controller sends Git objects to an eligible Linux worker. Transfers to
 the same worker run one at a time. The transfer lock is released before

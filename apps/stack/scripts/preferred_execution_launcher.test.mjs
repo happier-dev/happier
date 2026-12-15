@@ -2621,6 +2621,7 @@ const gibKiB = gib => Math.round(gib * 1024 * 1024);
 
 test('exact tests and rolling packages rank by the admitted identity before transferring any tree', { skip: process.platform !== 'linux' }, async t => {
   const { runExactTreeValidation, workerTreeRows } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { prepareExactTreeInput } = await import('../../../scripts/testing/lib/exactTreeInput.mjs');
   const idle = placementSample({ availableKiB: gibKiB(8), unreservedKiB: gibKiB(8), ceilingKiB: gibKiB(8) });
   const fixture = await placementFleet(t, {
     linux1: idle,
@@ -2628,6 +2629,18 @@ test('exact tests and rolling packages rank by the admitted identity before tran
   }, { diskFloors: { linux1: 1, nl3: 1 }, belowDiskFloor: false });
   for (const target of fixture.config.targets) target.sshConfigFile = '/dev/null';
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
+  const controllerEnv = new Map([
+    ['HOME', process.env.HOME],
+    ['HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED', process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED],
+  ]);
+  process.env.HOME = fixture.root;
+  delete process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED;
+  t.after(() => {
+    for (const [key, value] of controllerEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
   const repo = join(fixture.root, 'repo');
   const state = join(fixture.root, 'state');
   await mkdir(join(repo, 'apps/stack/bin'), { recursive: true });
@@ -2642,7 +2655,10 @@ cd ${posixQuote(repoRoot)} && exec ${posixQuote(launcher)} "$@"
   };
   git('init', '-q');
   git('config', 'protocol.ssh.allow', 'never');
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'basis', '--allow-empty');
+  await mkdir(join(repo, 'packages/tests'), { recursive: true });
+  await writeFile(join(repo, 'packages/tests/package.json'), '{}');
+  git('add', 'packages/tests/package.json');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'basis');
   const tree = git('rev-parse', 'HEAD^{tree}');
   for (const worker of fixture.config.commandExecution.targets) {
     await writeFile(join(state, `worker-${worker}-rolling-exact-tests.tip`), git('rev-parse', 'HEAD'));
@@ -2656,6 +2672,7 @@ case "$*" in
   *getconf*)
     printf '%s\\n' "$*" >> "$FIXTURE_TRACE"
     case "$*" in
+      *linux1-host*"docker info"*) exit 127 ;;
       *HAPPIER_COMMIT_GATE_ARRIVED_AT=*1700000*HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=*--identity-arg=vitest*)
         delay=60000
         case "$*" in
@@ -2705,6 +2722,17 @@ exec "${ssh}.fixture" "$@"
     const first = (await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).split('\n', 1)[0];
     assert.match(first, new RegExp(worker + '-host'));
   }
+
+  // The cheaper worker lacks Docker. Even after a failed transfer it cannot be a fallback.
+  await writeFile(fixture.invocation.env.DISPATCHES, '');
+  const request = prepareExactTreeInput(repo, ['--base', tree, '--component', 'packages/tests', '--queue-first', '--',
+    'env', 'MODE=test', 'node', 'scripts/run-extended-db-docker.mjs', '--db', 'postgres']);
+  const database = await runExactTreeValidation({ repo, toolingTree: tree, request,
+    env: { ...fixture.invocation.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 nl3' } });
+  assert.equal(database.code, 'worker-git-push-failed');
+  const attempts = await readFile(fixture.invocation.env.DISPATCHES, 'utf8');
+  assert.match(attempts, /nl3-host/);
+  assert.doesNotMatch(attempts, /linux1-host/);
 
   // The generic compiler fits linux1 cold, but this package worker's measured peak exceeds its ceiling.
   await writeFile(fixture.invocation.env.DISPATCHES, '');

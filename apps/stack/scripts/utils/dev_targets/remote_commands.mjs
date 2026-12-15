@@ -473,6 +473,10 @@ function applyCommandRules(facts, rules, policy) {
   }
   return policy;
 }
+// Placement carries the admitted identity alongside the explicit tools. Its values are opaque, not payload argv.
+const ADMISSION_METADATA_PREFIXES = ['--admission-root=', '--machine=', '--failure-id=', '--workspace-locks=',
+  '--identity-cwd=', '--projects=', '--identity-arg='];
+const ADMISSION_FLAGS = ['--no-wait', '--exec-admitted', '--require-inherited'];
 function normalizeCommandArguments(commandArgs, cwd, repoRoot = COMMAND_REPO_ROOT) {
   let args = Array.isArray(commandArgs) ? commandArgs.map(String) : [];
   if (args[0] === '--') args = args.slice(1);
@@ -519,7 +523,7 @@ function normalizeCommandArguments(commandArgs, cwd, repoRoot = COMMAND_REPO_ROO
         if (!directory) break;
         const pathApi = /^[a-z]:[\\/]/iu.test(repoRoot) ? win32 : posix;
         payloadCwd = pathApi.resolve(repoRoot, directory.replaceAll('\\', '/'));
-      } else if (!admission || !/^(?:--(?:admission-root|machine|failure-id|workspace-locks)=|--(?:no-wait|exec-admitted|require-inherited)$)/u.test(argument)) break;
+      } else if (!admission || !(ADMISSION_FLAGS.includes(argument) || ADMISSION_METADATA_PREFIXES.some(prefix => argument.startsWith(prefix)))) break;
     }
   }
   const managerIndex = command === 'corepack' ? 1 : 0;
@@ -685,7 +689,7 @@ function normalizeCommandArguments(commandArgs, cwd, repoRoot = COMMAND_REPO_ROO
   };
 }
 
-function parseRequiredToolsDeclaration(value) {
+export function parseRequiredToolsDeclaration(value) {
   const tools = value.split(',');
   if (tools.some(tool => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(tool))) {
     const error = new Error('[command-policy] HSTACK_COMMAND_REQUIREMENTS_INVALID: --required-tools must list executable names separated by commas (for example --required-tools=docker,go)');
@@ -1663,7 +1667,7 @@ native_try_admission_payload() {
         native_wrapper_tools=\${1#--required-tools=}
         [ -n "$native_wrapper_tools" ] || { native_required_tools_error; return 64; }
         ;;
-      --admission-root=*|--machine=*|--failure-id=*|--workspace-locks=*|--no-wait|--exec-admitted|--require-inherited)
+      ${ADMISSION_METADATA_PREFIXES.map(prefix => `${prefix}*`).join('|')}|${ADMISSION_FLAGS.join('|')})
         [ -n "$native_wrapper_class" ] || return 1 ;;
       --)
         shift

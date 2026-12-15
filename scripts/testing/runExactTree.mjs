@@ -104,7 +104,8 @@ async function reportCoreSlowPreparationFailure(source, cwd, phase, env) {
 }
 
 async function runAdmittedPhase([name, tree, revision, expected, requestedAt, selection], signal) {
-  const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, command, tests } = await readWorkerRequest();
+  const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools,
+    serverSource, command, tests } = await readWorkerRequest();
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
   const source = join(scratch, name);
@@ -117,7 +118,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, se
     await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`);
     await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
-      retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env }) => {
+      serverSource, retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
       if (tests.length || cli || requestedPreparationScope || preparationComponent === 'apps/ui') {
@@ -161,7 +162,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, se
   }
 }
 
-async function runWorker({ ref, repository, scratch, component, resourceClass, red, green, command, tests, queueFirst,
+async function runWorker({ ref, repository, scratch, component, resourceClass, requiredTools, red, green, command, tests, queueFirst,
   measureCliCompilerMemory }, signal) {
   if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
@@ -199,6 +200,7 @@ async function runWorker({ ref, repository, scratch, component, resourceClass, r
     signal.throwIfAborted();
     const status = await run(join(toolingRoot, 'apps/stack/bin/hstack-exec'), [
       '--heavyweight-admission', `--class=${resourceClass}`, '--machine=worker', '--exec-admitted',
+      ...(requiredTools ? [`--required-tools=${requiredTools}`] : []),
       ...(queueFirst ? ['--queue-first'] : []),
       ...(measureCliCompilerMemory ? ['--measure-cli-compiler-memory'] : []),
       `--identity-cwd=${component}`, '--projects=.', ...command.map(arg => `--identity-arg=${arg}`),

@@ -2,13 +2,15 @@ import { execFileSync } from 'node:child_process';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
-import { resolveExactTreeRunnerPlacement } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 
 const options = {
   base: { type: 'string' },
   component: { type: 'string' },
   class: { type: 'string' },
+  'required-tools': { type: 'string', multiple: true, default: [] },
   'queue-first': { type: 'boolean' },
+  'server-source': { type: 'boolean' },
   'measure-cli-compiler-memory': { type: 'boolean' },
   patch: { type: 'string', multiple: true, default: [] },
   'red-patch': { type: 'string', multiple: true, default: [] },
@@ -38,6 +40,7 @@ export function prepareExactTreeInput(cwd, argv) {
   const separator = argv.indexOf('--');
   const { values } = parseArgs({ options, args: separator < 0 ? argv : argv.slice(0, separator) });
   const command = separator < 0 ? [] : argv.slice(separator + 1);
+  const declaredTools = values['required-tools'].flatMap(parseRequiredToolsDeclaration);
   const tests = values.test;
   if (!values.base || Boolean(command.length) === Boolean(tests.length) || !tests.every(path => relativePath(path) && !path.startsWith('-'))) {
     throw new Error('Provide --base and either component-relative --test file arguments or -- command [args]');
@@ -101,9 +104,11 @@ export function prepareExactTreeInput(cwd, argv) {
   const resourceClass = values.class ?? placement.resourceClass ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[preparationComponent] ?? 'focused-validation');
   const tools = new Set(preparationComponent === 'apps/cli' ? ['go'] : []);
   for (const tool of placement.requiredTools?.split(/\s+/u) ?? []) if (tool) tools.add(tool);
+  for (const tool of declaredTools) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
   return { repo, base, red, green, component, preparationComponent, resourceClass, requiredTools, tests,
     ...(placement.preparationScope ? { preparationScope: placement.preparationScope } : {}),
+    ...(values['server-source'] ? { serverSource: true } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),
     ...(measureCliCompilerMemory ? { measureCliCompilerMemory: true } : {}),
     command: command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests] };

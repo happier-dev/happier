@@ -850,7 +850,7 @@ native_try_admission_payload() {
         native_wrapper_tools=${1#--required-tools=}
         [ -n "$native_wrapper_tools" ] || { native_required_tools_error; return 64; }
         ;;
-      --admission-root=*|--machine=*|--failure-id=*|--workspace-locks=*|--no-wait|--exec-admitted|--require-inherited)
+      --admission-root=*|--machine=*|--failure-id=*|--workspace-locks=*|--identity-cwd=*|--projects=*|--identity-arg=*|--no-wait|--exec-admitted|--require-inherited)
         [ -n "$native_wrapper_class" ] || return 1 ;;
       --)
         shift
