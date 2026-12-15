@@ -24,8 +24,8 @@ import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
-import { renewStoredCredentialsForActiveHome, tokenExpiresSoon } from '@/auth/refreshStoredCredentials';
+import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken, sameAccountSignIn, tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
+import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
 import { join } from 'node:path';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import { parseMachinePublishedMetadataV1, parseMachinePublishedDaemonStateV1, StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -326,11 +326,7 @@ export class ApiClient {
       const current = await readStoredCredentials().catch(() => null);
       if (sameStoredCredentials(credential, current)) {
         const renewed = await renewStoredCredentialsForActiveHome().catch(() => null);
-        const signInId = readAccountSignInIdFromToken(credential.token);
-        if (renewed && signInId && readAccountSignInIdFromToken(renewed.token) === signInId
-          && readAccountIdFromToken(renewed.token) === readAccountIdFromToken(credential.token)) {
-          return new ApiClient(renewed);
-        }
+        if (renewed && sameAccountSignIn(credential.token, renewed.token)) return new ApiClient(renewed);
       }
     }
     return new ApiClient(credential);
@@ -2028,7 +2024,7 @@ export class ApiClient {
           restrictedSessionExecution: restrictedRuntime.proof });
       },
       resolveToken: async () => null,
-    } : createAccountSessionClientTransport(token);
+    } : createAccountSessionClientTransport(token, { requesterCustody: this.credential.requesterSessionCredentialScope !== undefined });
     const requesterScope = this.credential.requesterSessionCredentialScope;
     const requester = requesterScope?.requesterSession;
     const authenticatedAccountId = requester?.sessionId === session.id && requesterScope?.serverId === serverId

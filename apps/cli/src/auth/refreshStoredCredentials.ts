@@ -12,7 +12,7 @@ import {
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { configuration } from '@/configuration';
-import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken, sameAccountSignIn, tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -21,16 +21,10 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIfCurrent, type StoredCredentials } from '@/persistence';
 
-const RENEW_BEFORE_EXPIRY_SECONDS = 5 * 60;
 // Match the existing stored-bearer validation request window; refresh is best effort.
 const REFRESH_REQUEST_TIMEOUT_MS = 5_000;
 
 type RefreshResponse = Readonly<{ ok: boolean; status: number; data: unknown }>;
-
-export function tokenExpiresSoon(token: string): boolean {
-  const exp = decodeJwtPayload(token)?.exp;
-  return typeof exp === 'number' && exp <= Math.floor(Date.now() / 1000) + RENEW_BEFORE_EXPIRY_SECONDS;
-}
 
 function readPredecessorMachineClaim(claims: Record<string, unknown> | null) {
   const extras = claims?.extras;
@@ -127,4 +121,17 @@ export async function renewStoredCredentialsForActiveHome(input: Readonly<{
   timeoutMs?: number;
 }> = {}): Promise<StoredCredentials | null> {
   return await renewStoredCredentialsForServerId(configuration.activeServerId, input);
+}
+
+/**
+ * The token the Home currently accepts for the sign-in `token` names. A Session keeps its launch token as
+ * the name of its sign-in while the stored token is renewed. A signed-out, replaced or unreadable sign-in
+ * keeps the given token, so the Home refuses it and another sign-in is never borrowed.
+ */
+export async function readCurrentSignInToken(token: string): Promise<string> {
+  if (!readAccountIdFromToken(token) || !readAccountSignInIdFromToken(token)) return token;
+  const stored = await readStoredCredentialsForServerId(configuration.activeServerId).catch(() => null);
+  if (!stored || !sameAccountSignIn(token, stored.token)) return token;
+  const renewed = await renewStoredCredentialsForActiveHome().catch(() => null);
+  return renewed && sameAccountSignIn(token, renewed.token) ? renewed.token : token;
 }

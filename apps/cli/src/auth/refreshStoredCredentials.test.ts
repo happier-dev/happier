@@ -188,9 +188,14 @@ describe('stored CLI refresh credential', () => {
     const other = issue('account-b', 'sign-in-b', 0);
     await writeCredentialsTokenOnly({ token: original, refreshCredential: 'hpr1.signin.first' });
     const transport = createAccountSessionClientTransport(original);
+    // A Session started for a requester whose own sign-in this computer stores.
+    const requester = createAccountSessionClientTransport(original, { requesterCustody: true });
+    expect(requester.holdSignIn).toBeUndefined();
     await writeCredentialsTokenOnly({ token: rotated, refreshCredential: 'hpr1.signin.next' });
     await expect(transport.resolveToken?.()).resolves.toBe(rotated);
+    await expect(requester.resolveToken?.()).resolves.toBe(rotated);
     await writeCredentialsTokenOnly({ token: other, refreshCredential: 'hpr1.other' });
     await expect(transport.resolveToken?.()).resolves.toBe(original);
+    await expect(requester.resolveToken?.()).resolves.toBe(original);
   });
 });

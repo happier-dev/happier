@@ -46,6 +46,25 @@ export function readAccountSignInIdFromToken(token: string): string | null {
 }
 
 /**
+ * Whether two tokens name one Account sign-in: the same token, or a renewal that carries the same
+ * Account and sign-in IDs. A different token without both IDs never matches.
+ */
+export function sameAccountSignIn(left: string, right: string): boolean {
+    if (left === right) return true;
+    const accountId = readAccountIdFromToken(left);
+    const signInId = readAccountSignInIdFromToken(left);
+    return accountId !== null && signInId !== null
+        && readAccountIdFromToken(right) === accountId && readAccountSignInIdFromToken(right) === signInId;
+}
+
+const RENEW_BEFORE_EXPIRY_SECONDS = 5 * 60;
+
+export function tokenExpiresSoon(token: string): boolean {
+    const exp = decodeJwtPayload(token)?.exp;
+    return typeof exp === 'number' && exp <= Math.floor(Date.now() / 1000) + RENEW_BEFORE_EXPIRY_SECONDS;
+}
+
+/**
  * The Account credential epoch a Happier credential token carries (`tokenEpoch`,
  * top-level or in `extras`; absent reads as 0 like the server's legacy rule), or
  * null when the token is malformed. Non-secret: the server bumps it to retire

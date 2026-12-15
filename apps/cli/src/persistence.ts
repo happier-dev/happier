@@ -50,7 +50,7 @@ import { cleanupAtomicWriteTempFiles, cleanupAtomicWriteTempFilesSync, writeJson
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { reclaimJsonOwnerFileLockSnapshot, withJsonOwnerFileLock } from './utils/fs/jsonOwnerFileLock';
 import { readProcessRunState } from './daemon/processRunState';
-import { decodeJwtPayload } from './cloud/decodeJwtPayload';
+import { decodeJwtPayload, sameAccountSignIn } from './cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ensurePrivateDirectoryPreservingTraversal } from './utils/fs/protectedLocalState';
 import { sameFileRevision } from './utils/fs/sameFileRevision';
@@ -826,7 +826,7 @@ export async function readAccountE2eeCustodyForToken(token: string): Promise<Acc
   const serverIds = await readdir(configuration.serversDir).catch(() => [] as string[]);
   for (const serverId of new Set([configuration.activeServerId, ...serverIds, 'cloud'])) {
     const stored = await readStoredCredentialCustodyForServerId(serverId).catch(() => null);
-    if (stored?.token === token) return readAccountE2eeCustody(stored);
+    if (stored && sameAccountSignIn(stored.token, token)) return readAccountE2eeCustody(stored);
   }
   return 'absent';
 }
@@ -958,16 +958,18 @@ export function sameStoredCredentials(
 /**
  * Whether the sign-in a Session was launched with is still the stored one. The launch projection
  * (`readStoredCredentials` in plugins/runtime/runtimeCore/plugin/sessionLaunch.ts) never carries the
- * refresh credential, so its absence is no evidence that the sign-in was replaced. Every carried
- * field stays exact.
+ * refresh credential, so its absence is no evidence that the sign-in was replaced. A renewed token
+ * of the same sign-in is still that sign-in. Every other carried field stays exact.
  */
 export function sameSessionLaunchCredentials(
   launched: StoredCredentials,
   stored: StoredCredentials | null | undefined,
 ): boolean {
-  if (!stored) return false;
+  if (!stored || !sameAccountSignIn(launched.token, stored.token)) return false;
   const { refreshCredential } = launched;
-  return sameStoredCredentials(launched, preserveStoredCredentialsHostContext(stored, { ...stored, refreshCredential }));
+  const current = preserveStoredCredentialsHostContext(stored, { ...stored, refreshCredential });
+  current.token = launched.token;
+  return sameStoredCredentials(launched, current);
 }
 
 /**

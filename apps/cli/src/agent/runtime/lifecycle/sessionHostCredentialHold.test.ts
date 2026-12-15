@@ -12,10 +12,10 @@ import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
 import { createSessionHostCredentialHold, SessionHostLaunchAccountChangedError } from './sessionHostCredentialHold';
 
-function token(accountId: string, tokenEpoch: number): string {
+function token(accountId: string, tokenEpoch: number, exp?: number): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
   // A terminal sign-in bearer as the Home mints it (the signature is never checked locally).
-  return `${encode({ alg: 'none' })}.${encode({ sub: accountId, tokenEpoch, session: `terminal-${accountId}` })}.sig`;
+  return `${encode({ alg: 'none' })}.${encode({ sub: accountId, tokenEpoch, session: `terminal-${accountId}`, ...(exp === undefined ? {} : { exp }) })}.sig`;
 }
 
 async function signIn(accountId: string, tokenEpoch: number): Promise<void> {
@@ -59,5 +59,15 @@ describe('session host credential hold', () => {
     const second = await hold.resolve({ ...accountB, credentialEpoch: 4 });
     expect(first).not.toBe(second);
     expect(reads).toBe(4);
+  });
+
+  it('reads the stored sign-in again once the held token nears expiry', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    let stored = token('account-c', 0, now + 60);
+    const hold = createSessionHostCredentialHold(async () => ({ token: stored, encryption: null, credentialProvenance: 'stored_session' }));
+    const account = { accountId: 'account-c', credentialEpoch: 0, machineId: 'machine-1' };
+    expect((await hold.resolve(account)).token).toBe(stored);
+    stored = token('account-c', 0, now + 24 * 60 * 60);
+    expect((await hold.resolve(account)).token).toBe(stored);
   });
 });

@@ -1,3 +1,4 @@
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from './read';
 import { awaitWithinProviderOperation, type ProviderOperationLifetime } from '../operationLifetime';
@@ -194,7 +195,7 @@ export async function refreshDemandedActiveProviderConnectionsCatalog(input: Rea
   const catalog = getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog;
   if (catalog === undefined) return;
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   await refresh({ credentials, signal: input.signal }, 'change');
 }
 

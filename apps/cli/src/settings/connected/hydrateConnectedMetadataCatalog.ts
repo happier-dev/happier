@@ -1,3 +1,4 @@
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { $ZodError } from 'zod/v4/core';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
@@ -99,7 +100,7 @@ export async function refreshDemandedActiveConnectedMetadataCatalog(input: Reado
   if (!active?.scopeKey || active.connectedPresentationCatalog === undefined && active.connectedAcknowledgementsCatalog === undefined) return;
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   input.signal?.throwIfAborted();
   await refreshActiveConnectedMetadataCatalogAfterChange({ credentials, scopeKey: active.scopeKey, lifetimeToken,
     ...(active.connectedPresentationCatalog?.status === 'ready' && active.connectedAcknowledgementsCatalog?.status === 'ready'

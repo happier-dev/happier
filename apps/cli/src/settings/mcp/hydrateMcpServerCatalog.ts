@@ -1,3 +1,4 @@
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { $ZodError } from 'zod/v4/core';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
@@ -130,7 +131,7 @@ export async function refreshDemandedActiveMcpServerCatalog(input: Readonly<{ to
   if (!snapshot?.scopeKey || snapshot.mcpServerCatalog === undefined) return;
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   input.signal?.throwIfAborted();
   await refreshActiveMcpServerCatalogAfterChange({ credentials, scopeKey: snapshot.scopeKey, lifetimeToken });
 }

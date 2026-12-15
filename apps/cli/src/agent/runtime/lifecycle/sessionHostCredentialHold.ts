@@ -1,4 +1,4 @@
-import { readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, readCredentialEpochFromToken, tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import type { SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -47,7 +47,8 @@ export function createSessionHostCredentialHold(
       const entry = held.get(key);
       // Each Session gets its own object, as its own read would give it: per-Session custody bound
       // onto one Session's credentials never reaches another.
-      if (entry && entry.credentialEpoch === account.credentialEpoch) return { ...entry.credentials };
+      // A held token near expiry is read again: the stored sign-in carries its renewal.
+      if (entry && entry.credentialEpoch === account.credentialEpoch && !tokenExpiresSoon(entry.credentials.token)) return { ...entry.credentials };
       held.delete(key);
       const credentials = await read();
       const identity = credentials ? readStoredCredentialLaunchIdentity(credentials) : null;

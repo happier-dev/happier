@@ -34,4 +34,6 @@ export type SessionClientTransport = SessionClientServerBinding & Readonly<{
     }>;
     createAccountUpdatesSocket?: () => AccountUpdatesSocket;
     resolveToken?: () => Promise<string | null>;
+    /** Keeps this Session's Home requests on its sign-in's renewed token until the returned release. */
+    holdSignIn?: () => () => void;
 }>;

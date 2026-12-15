@@ -52,7 +52,7 @@ import { SessionInitialAccessUpdateRequiredError } from '@/api/session/sessionCr
 import type { createCliWorkflowTriggerActions } from '../actions/workflowTriggers';
 import { applyBotMemoryUpkeepDefaultV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { type RoleSourceReader } from '@/session/roles/roleSources';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { hasStoredSessionCredentialProvenance, readStoredCredentials } from '@/persistence';
 import type { createSpawnedSession, ReplaySeededSessionCreationV1 } from '@/session/services/createSpawnedSession';
 import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplaySeededSpawnRecipe';
@@ -885,7 +885,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         credentials: defaultsCredentials, snapshot: defaultsContext, serverHttpBaseUrl: machineReferenceServerUrl,
         isCurrent: async () => admittedRequester ? admittedRequester.isCurrent()
           : params.isCredentialCurrent ? params.isCredentialCurrent()
-          : (await readStoredCredentials())?.token === defaultsCredentials.token,
+          : sameAccountSignIn((await readStoredCredentials())?.token ?? '', defaultsCredentials.token),
       }) : null;
       const poolSettings = defaultsContext?.settings ?? accountSettingsParse({});
       const poolRefusal = (errorCode: string): SessionSpawnNewResultV1 => ({

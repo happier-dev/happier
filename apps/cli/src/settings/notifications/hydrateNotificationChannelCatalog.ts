@@ -1,3 +1,4 @@
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -184,7 +185,7 @@ export async function refreshDemandedActiveNotificationChannelCatalog(input: Rea
   if (!snapshot?.scopeKey || snapshot.notificationChannelCatalog === undefined) return;
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   await hydrateNotificationChannelCatalogForActiveAccount({ ...input, credentials, scopeKey: snapshot.scopeKey, lifetimeToken,
     ...((snapshot.notificationChannelCatalog.status === 'ready' || snapshot.notificationChannelCatalog.status === 'partial')
       && typeof snapshot.notificationChannelCatalog.revision === 'number'

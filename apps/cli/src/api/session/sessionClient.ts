@@ -696,6 +696,7 @@ export class ApiSessionClient extends EventEmitter {
     private localSessionRpcRetirement: Promise<(() => Promise<void>) | null> | null = null;
     /** Secrets the daemon served this Session's Agent (request-auth), held until the Session closes. */
     private readonly servedSecretReleases: Array<() => void> = [];
+    private releaseSignIn: (() => void) | null = null;
     private isLocalRpcMethodAvailable: ((method: string) => boolean) | null = null;
     private pendingWakeSeq = 0;
     private accountSettingsSyncBarrier: Promise<boolean> | null = null;
@@ -1245,6 +1246,7 @@ export class ApiSessionClient extends EventEmitter {
 	        super()
 	        this.token = token;
 	        this.transport = options.transport;
+            this.releaseSignIn = options.transport.holdSignIn?.() ?? null;
             this.machineAdmissionTransport = options.machineAdmissionTransport;
 	        this.serverBinding = Object.freeze({
                 serverId: options.transport.serverId,
@@ -5635,6 +5637,9 @@ export class ApiSessionClient extends EventEmitter {
             await this.durableMutationOutbox.close();
             this.emit('local-closed');
         } finally {
+            // Last: the closing writes above still go out on the renewed sign-in.
+            this.releaseSignIn?.();
+            this.releaseSignIn = null;
             this.deliveredExecutionRunUpdates.clear();
             closingSocket.off('disconnect', this.cancelDisconnectedCloseWrites);
         }

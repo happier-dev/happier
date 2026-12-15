@@ -5,9 +5,8 @@ import {
   AccountRefreshCredentialResponseV1Schema,
 } from '@happier-dev/protocol/auth/refreshCredential';
 
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
-import { tokenExpiresSoon } from '@/auth/refreshStoredCredentials';
 import type { CliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
 
 export type AccountServiceCredentialRenewal = Readonly<{

@@ -228,7 +228,7 @@ import {
 } from '@/session/presentation/currentSessionUiBindings';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { materializePluginSessionAttachment } from '@/session/attachments/materializePluginSessionAttachment';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { bindDaemonDesignRenderAction } from '@/daemon/browser/sidecar/designRenderRoute';
 import type { DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
@@ -4220,7 +4220,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...pluginActionExecutor,
             async readLocalObservationAccount() {
                 const credentials = await readSessionCredentials();
-                if (!credentials || credentials.token !== sessionCredentials?.token
+                if (!credentials || !sessionCredentials || !sameAccountSignIn(credentials.token, sessionCredentials.token)
                     || (!accountExecution && configuration.activeServerId !== sessionCredentialsServerId)) return null;
                 return { token: credentials.token, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
             },
@@ -5309,7 +5309,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         return configuration.activeServerId === sessionCredentialsServerId
                             && await canUseLocalRuntimeAccount({ ...approval, externalActionExecutionAuthorization: authorization, signal },
                                 notificationAccountId, sessionCredentialsServerId)
-                            && (await readSessionCredentials())?.token === sessionCredentials.token;
+                            && sameAccountSignIn((await readSessionCredentials())?.token ?? '', sessionCredentials.token);
                     },
                 } : undefined;
             return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,

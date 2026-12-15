@@ -10,6 +10,7 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
 import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
 import { cliRequestOrigin } from './requestOrigin';
+import { sessionSignInToken } from './sessionSignInToken';
 
 const privateActionProofHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER]);
 
@@ -23,6 +24,33 @@ function readLogicalJsonBody(data: unknown, headers: AxiosHeaders): unknown {
     return JSON.parse(data) as unknown;
   } catch {
     return data;
+  }
+}
+
+/** Sends an open Session's request with its sign-in's current token; every other request goes out as given. */
+function sendWithCurrentSignIn<T>(client: AxiosInstance, config: AxiosRequestConfig | undefined, url: string | undefined,
+  send: (config: AxiosRequestConfig | undefined) => Promise<T>): Promise<T> {
+  const held = Object.entries(config?.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization');
+  const token = typeof held?.[1] === 'string' && held[1].startsWith('Bearer ') ? held[1].slice('Bearer '.length) : null;
+  if (!held || token === null) return send(config);
+  const sendAs = (current: string) => send(current === token ? config
+    : { ...config, headers: { ...config?.headers, [held[0]]: `Bearer ${current}` } as AxiosRequestConfig['headers'] });
+  const current = sessionSignInToken(token, () => client.getUri({ ...config, ...(url === undefined ? {} : { url }) }));
+  return typeof current === 'string' ? sendAs(current) : untilAborted(current, token, config?.signal).then(sendAs);
+}
+
+/** A cancelled request stops waiting; the renewal it shares goes on. Axios then refuses the aborted send itself. */
+async function untilAborted(renewal: Promise<string>, token: string, signal: AxiosRequestConfig['signal']): Promise<string> {
+  if (!signal) return await renewal;
+  let stop: (() => void) | undefined;
+  try {
+    return await Promise.race([renewal, new Promise<string>(resolve => {
+      stop = () => resolve(token);
+      signal.addEventListener?.('abort', stop);
+      if (signal.aborted) stop();
+    })]);
+  } finally {
+    if (stop) signal.removeEventListener?.('abort', stop);
   }
 }
 
@@ -146,8 +174,10 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
     const config = typeof first === 'string'
       ? { ...(second as AxiosRequestConfig | undefined), url: first }
       : first as AxiosRequestConfig;
-    const scoped = scopeRequest(client, config);
-    return scoped.settle(client.request(scoped.config));
+    return sendWithCurrentSignIn(client, config, undefined, current => {
+      const scoped = scopeRequest(client, current);
+      return scoped.settle(client.request(scoped.config));
+    });
   };
   return new Proxy(client, {
     apply(_target, _receiver, args: unknown[]) { return request(args); },
@@ -161,15 +191,17 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
       else if (isAxiosMethodName(key)) {
         method = (...args: unknown[]) => {
           const configIndex = bodyMethods.has(key) ? 2 : 1;
-          const scoped = scopeRequest(client, {
-            ...(args[configIndex] as AxiosRequestConfig | undefined),
-            url: String(args[0]), method: key.replace('Form', ''),
-            ...(bodyMethods.has(key) ? { data: args[1] } : {}),
+          return sendWithCurrentSignIn(client, args[configIndex] as AxiosRequestConfig | undefined, String(args[0]), current => {
+            const scoped = scopeRequest(client, {
+              ...current,
+              url: String(args[0]), method: key.replace('Form', ''),
+              ...(bodyMethods.has(key) ? { data: args[1] } : {}),
+            });
+            args[configIndex] = scoped.config;
+            // Axios owns these public method signatures; the decorator changes only config.
+            const instance: AxiosInstance = target;
+            return scoped.settle(Reflect.apply(Reflect.get(instance, key), target, args) as Promise<AxiosResponse<unknown>>);
           });
-          args[configIndex] = scoped.config;
-          // Axios owns these public method signatures; the decorator changes only config.
-          const instance: AxiosInstance = target;
-          return scoped.settle(Reflect.apply(Reflect.get(instance, key), target, args) as Promise<AxiosResponse<unknown>>);
         };
       } else return Reflect.get(target, key, receiver);
       methods.set(key, method);

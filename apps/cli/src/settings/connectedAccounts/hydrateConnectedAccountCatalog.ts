@@ -1,3 +1,4 @@
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { $ZodError } from 'zod/v4/core';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import type { ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -130,6 +131,6 @@ export async function refreshDemandedActiveConnectedAccountCatalogs(input: Reado
   ];
   if (!snapshot || keys.length === 0) return;
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   await Promise.all(keys.map(key => refreshActiveConnectedAccountCatalog({ ...input, credentials, key, readMode: 'admitted' }, true)));
 }

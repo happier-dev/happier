@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import { readManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { bindManagedPresetAcquireOriginV1, prepareManagedWorkflowPlacementV1 } from '@happier-dev/cli-common/machines/managed/presetOrigination';

@@ -267,7 +267,8 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     throw new Error('The admitted Pi fixture must supply its tool declaration');
   }
   const profileId = 'pi-native-owner-regression';
-  const token = `e30.${Buffer.from(JSON.stringify({ sub: kind.startsWith('member') || kind.includes('child-member') ? 'pi-member' : 'pi-owner', session: 'pi-terminal' })).toString('base64url')}.fixture`;
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: kind.startsWith('member') || kind.includes('child-member') ? 'pi-member' : 'pi-owner', session: 'pi-terminal',
+    ...(kind === 'voice-child-owner-renewable' ? { sid: 'pi-sign-in' } : {}) })).toString('base64url')}.fixture`;
   const accountMachineKey = new Uint8Array(32).fill(7);
   const accountPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey;
   const renewable = kind === 'voice-child-owner-renewable';
@@ -667,8 +668,16 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
           requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false,
         });
         if (renewable) {
+          const signedInAs = (sid: string) => `e30.${Buffer.from(JSON.stringify({ sub: 'pi-owner', session: 'pi-terminal', sid,
+            generation: 1 })).toString('base64url')}.fixture`;
+          // A silent renewal rewrites the stored token and refresh credential of this same sign-in.
+          await writeStoredCredentialsForServerId(profileId, { ...storedCredentials, token: signedInAs('pi-sign-in'),
+            refreshCredential: 'renewed-refresh-credential' });
+          expect(await live.parent.resolveAccountSettingsSnapshot?.readAgentExecutionContext?.()).toMatchObject({
+            requesterIdentity: { kind: 'isolated', separationRequired: false },
+          });
           // Replacing the sign-in, even for the same Account, still withdraws the Session's execution.
-          await writeStoredCredentialsForServerId(profileId, { ...storedCredentials, token: `${token}.replaced` });
+          await writeStoredCredentialsForServerId(profileId, { ...storedCredentials, token: signedInAs('pi-later-sign-in') });
           await expect(live.parent.resolveAccountSettingsSnapshot?.readAgentExecutionContext?.())
             .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
         }

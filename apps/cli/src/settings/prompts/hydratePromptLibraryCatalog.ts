@@ -1,3 +1,4 @@
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { recordPromptPreparationFailure } from '@/agent/prompts/library/homeReadPreparationError';
 import { $ZodError } from 'zod/v4/core';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
@@ -292,7 +293,7 @@ export async function refreshDemandedActivePromptLibraryCatalog(input: Readonly<
     || readActiveMachineSkillInstallArtifactIds({ token: input.token, machineInstallDemand: input.machineInstallDemand }).length === 0))) return null;
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return null;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return null;
   input.signal?.throwIfAborted();
   return await refreshActivePromptLibraryCatalogAfterChange({ credentials, scopeKey: active.scopeKey, lifetimeToken });
 }

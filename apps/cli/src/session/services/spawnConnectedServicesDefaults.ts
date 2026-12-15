@@ -15,7 +15,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { readConnectedAccountCatalogUnavailableReason, refreshConnectedAccountCatalogForAdmission } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
@@ -191,7 +191,7 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
         // Private Session custody carries the admitted requester and Home into
         // detached work. The catalog read authenticates that requester at Home.
         isCurrent: async () => resolveServerHttpBaseUrl() === serverHttpBaseUrl
-          && (requesterHome !== undefined || (await readStoredCredentials())?.token === params.credentials.token),
+          && (requesterHome !== undefined || sameAccountSignIn((await readStoredCredentials())?.token ?? '', params.credentials.token)),
       });
       if (params.operationContext && !await operationContext.replaceAccountSettings(accountSettingsContext)) {
         throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');

@@ -11,6 +11,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, decodeServerFeaturesResponseBody } from './serverFeaturesParse';
 import { isNativeTlsErrorCode } from '@/api/client/tlsError';
+import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 
 export type CliServerFeaturesSnapshot =
   | Readonly<{
@@ -136,7 +137,7 @@ async function requestServerFeaturesSnapshot(
       const conditionalEtag = projection === 'public' ? conditionalPublic?.retained?.etag : undefined;
       const baseHeaders: Record<string, string> | undefined = authorizationHeaders
         ? { ...authorizationHeaders }
-        : token ? { Authorization: `Bearer ${token}` } : undefined;
+        : token ? { Authorization: `Bearer ${await sessionSignInToken(token, () => `${normalizeBaseUrl(params.serverUrl)}${requestPath}`)}` } : undefined;
       const requestHeaders = conditionalEtag
         ? { ...(baseHeaders ?? {}), 'If-None-Match': conditionalEtag }
         : baseHeaders;

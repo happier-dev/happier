@@ -1,3 +1,4 @@
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { $ZodError } from 'zod/v4/core';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -120,7 +121,7 @@ export async function refreshDemandedActiveAcpCatalog(input: Readonly<{ token: s
   if (!active?.scopeKey || active.acpCatalog === undefined && !daemon) return;
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   input.signal?.throwIfAborted();
   if (daemon) await refreshDaemonAcpCatalog({ credentials, signal: input.signal });
   else await refreshActiveAcpCatalogAfterChange({ credentials, scopeKey: active.scopeKey, lifetimeToken });

@@ -1,3 +1,4 @@
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { $ZodError } from 'zod/v4/core';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1, type ChangeEntry } from '@happier-dev/protocol/changes';
@@ -177,7 +178,7 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
 export async function refreshDemandedActiveProfileCatalog(input: Readonly<{ token: string; signal?: AbortSignal }>): Promise<void> {
   if (getActiveAccountSettingsSnapshot()?.profileCatalog === undefined) return;
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   await refreshCapturedProfileCatalog({ credentials, signal: input.signal }, true);
 }
 
@@ -300,7 +301,7 @@ export async function refreshDemandedActiveApprovalProfileCatalog(input: Readonl
   if (snapshot?.approvalProfileCatalog === undefined && !pendingApprovalProfiles.has(
     `${snapshot?.scopeKey}:${getActiveAccountSettingsSnapshotLifetimeToken()}`)) return;
   const credentials = await readStoredCredentials();
-  if (!credentials || credentials.token !== input.token) return;
+  if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return;
   await refreshActiveApprovalProfileCatalog({ credentials, signal: input.signal, artifactIds: input.artifactIds, reobserve: true });
 }
 

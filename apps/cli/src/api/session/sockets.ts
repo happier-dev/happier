@@ -4,6 +4,7 @@ import type { Socket } from 'socket.io-client';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { createHappierSocket } from '@happier-dev/sync-client/socket/createHappierSocket';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '../client/serverHttpBaseUrl';
+import { sessionSignInToken } from '../client/sessionSignInToken';
 import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
 import {
     buildCurrentCliClientCompatibilitySocketAuth,
@@ -23,6 +24,7 @@ export function createSessionScopedSocketConnection(opts: { token: string; sessi
     return createHappierSocket({
         endpoint: serverUrl,
         token: opts.token,
+        resolveToken: async () => await sessionSignInToken(opts.token, () => serverUrl),
         clientType: 'session-scoped',
         sessionId: opts.sessionId,
         ...(opts.machineId ? { machineId: opts.machineId } : {}),
@@ -48,7 +50,7 @@ export function createUserScopedSocketConnection(opts: { token: string; resolveT
     return createHappierSocket({
         endpoint: serverUrl,
         token: opts.token,
-        ...(opts.resolveToken ? { resolveToken: opts.resolveToken } : {}),
+        resolveToken: opts.resolveToken ?? (async () => await sessionSignInToken(opts.token, () => serverUrl)),
         clientType: 'user-scoped',
         clientPurpose: opts.clientPurpose,
         authExtras: {

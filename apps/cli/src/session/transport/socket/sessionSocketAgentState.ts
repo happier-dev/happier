@@ -1,6 +1,7 @@
 import type { Socket } from 'socket.io-client';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 
 import { createSessionScopedSocket, createSessionScopedSocketConnection, createUserScopedSocketConnection } from '@/api/session/sockets';
 import { acquireSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
@@ -414,7 +415,8 @@ export async function readLatestAgentStateSummaryViaSocket(params: Readonly<{
   timeoutMs: number;
   onAgentStateObserved?: (value: unknown, observedAtMs: number) => void;
 }>): Promise<AgentStateSummary | null> {
-  const socket = createSessionScopedSocket({ token: params.token, sessionId: params.sessionId }) as unknown as Socket;
+  const token = await sessionSignInToken(params.token, resolveServerHttpBaseUrl);
+  const socket = createSessionScopedSocket({ token, sessionId: params.sessionId }) as unknown as Socket;
   const timeoutMs = Math.max(1, Math.trunc(params.timeoutMs));
 
   const result = await new Promise<AgentStateSummary | null>((resolve, reject) => {
