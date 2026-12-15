@@ -663,6 +663,13 @@ export function HappierTextField(props: HappierTextFieldProps) {
   // A document's text, and a field given `minLines`, grows with its content instead of scrolling inside a box.
   const [documentContentHeight, setDocumentContentHeight] = useState(0);
   const growingField = props.appearance === 'field' && props.multiline === true && props.minLines !== undefined;
+  // The field's text follows the person's text scale like every other text here; the box and a multiline field's
+  // lines are minimum heights, so scaled text grows them instead of clipping.
+  const fieldTextMetrics = (input: Parameters<typeof resolveHappierFieldTextInputMetrics>[0]) => {
+    const metrics = resolveHappierFieldTextInputMetrics(input);
+    return { ...scaleTextStyleMetrics(metrics, scaleOwnership.metricScale),
+      ...(input.multiline ? { minHeight: metrics.minHeight * scaleOwnership.metricScale } : {}) };
+  };
   // A field is a well on the control surface, like the host's own inputs and
   // this package's control-appearance triggers. `border` is the outline of a
   // bounded *surface* and is transparent in the light theme, so a field that
@@ -822,15 +829,15 @@ export function HappierTextField(props: HappierTextFieldProps) {
           ...(props.multiline ? { height: Math.max(documentMinHeight, documentContentHeight) } : {}),
         } : fieldAppearance !== null
         ? {
-            ...resolveHappierFieldTextInputMetrics({ multiline: props.multiline, ...(props.minLines === undefined ? {} : { minLines: props.minLines }) }),
+            ...fieldTextMetrics({ multiline: props.multiline, ...(props.minLines === undefined ? {} : { minLines: props.minLines }) }),
             ...(growingField ? { height: Math.max(
-              resolveHappierFieldTextInputMetrics({ multiline: true, minLines: props.minLines }).minHeight, documentContentHeight) } : {}),
+              fieldTextMetrics({ multiline: true, minLines: props.minLines }).minHeight, documentContentHeight) } : {}),
             ...(bodyStyle.fontFamily === undefined ? {} : { fontFamily: bodyStyle.fontFamily }),
             // Mono reads a step larger than the field's face, so it steps half a point down (as core's fields do).
             ...(props.monospace && props.value !== '' && props.theme.typography.code.fontFamily
               ? {
                   fontFamily: props.theme.typography.code.fontFamily,
-                  fontSize: resolveHappierFieldTextInputMetrics({ multiline: props.multiline }).fontSize - 0.5,
+                  fontSize: fieldTextMetrics({ multiline: props.multiline }).fontSize - 0.5 * scaleOwnership.metricScale,
                 }
               : {}),
             color: fieldAppearance.valueColor,

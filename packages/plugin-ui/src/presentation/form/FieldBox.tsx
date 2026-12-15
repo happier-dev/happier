@@ -309,7 +309,8 @@ export type HappierFieldTextPresentation = 'field' | 'document';
  * The input's own text box inside the field box: the field's text step with no
  * padding of its own (the box pads), a multiline field `lines` tall and
  * top-aligned, and a single-line field filling the box's drawn height, so a tap
- * anywhere in the box lands in the field without the box ever growing.
+ * anywhere in the box lands in the field without a finger target growing the box (the person's text scale
+ * still does: the box height is a minimum).
  */
 export function resolveHappierFieldTextInputMetrics(input: Readonly<{
   multiline?: boolean;

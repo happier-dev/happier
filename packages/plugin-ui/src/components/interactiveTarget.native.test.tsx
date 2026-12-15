@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { resolveHappierTypeScale } from '../presentation/text/typeScale.js';
+import { resolveHappierFieldTextInputMetrics } from '../presentation/form/FieldBox.js';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -279,10 +280,13 @@ describe('public interactive families use the provider-owned native target polic
     ));
     expect(textInput).toHaveLength(1);
     expect(textInput[0]!.props.allowFontScaling).toBe(false);
-    expect(flattenStyle(textInput[0]!.props.style)).toMatchObject({
-      fontSize: resolveHappierTypeScale('meta', 'ios').fontSize * 2,
-      lineHeight: resolveHappierTypeScale('meta', 'ios').lineHeight * 2,
-    });
+    // The field's own text step (not the meta role), scaled once; its single line is a minimum height, so the
+    // taller scaled line grows the box instead of clipping.
+    const fieldText = resolveHappierFieldTextInputMetrics({});
+    const inputStyle = flattenStyle(textInput[0]!.props.style);
+    expect(inputStyle).toMatchObject({ fontSize: fieldText.fontSize * 2, lineHeight: fieldText.lineHeight * 2 });
+    expect(inputStyle.height).toBeUndefined();
+    expect(inputStyle.minHeight).toBe(fieldText.minHeight);
   });
 
   it('gives invalid field controls native issue hints and a polite live announcement', async () => {
