@@ -2066,15 +2066,17 @@ for (const scenario of ['nl3 reload', 'head resumes', 'relocatable order', 'host
   });
 }
 
-for (const resource of ['memory', 'CPU']) test(`${resource} backfills current free capacity and pledges later releases to the head`, linux, async t => {
+for (const resource of ['memory', 'CPU']) test(`${resource} backfills current free capacity only within a projected window and pledges later releases to the head`, linux, async t => {
   const reservations = [];
   const positions = [];
+  let heldCpuCores;
   const nativeWrite = Socket.prototype.write;
   t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
     if (typeof chunk === 'string' && chunk.startsWith('{')) {
       const response = JSON.parse(chunk);
       if (response.kind === 'reserved') reservations.push(response.slotAddress);
       if (response.kind === 'queued') positions.push(response.queuePosition);
+      if (response.kind === 'held') heldCpuCores = response.cpuCores;
     }
     return nativeWrite.call(this, chunk, ...args);
   });
@@ -2090,10 +2092,12 @@ for (const resource of ['memory', 'CPU']) test(`${resource} backfills current fr
     const client = await request(root, { kind: 'sample' });
     const value = await client.next(); client.socket.destroy(); return value;
   };
-  const held = await (await job(10)).admit();
+  // Only a measured window permits backfill behind an overdue CPU head.
+  const timing = p99DurationMs => memory ? {} : { durationClass: 'validation', p99DurationMs };
+  const held = await (await job(10, timing(60_000))).admit();
   const head = await job(17, { arrivedAt: Date.now() - headReservationDelayMs });
   const followers = [];
-  for (let id = 0; id < 3; id++) followers.push({ id, client: await job(2) });
+  for (let id = 0; id < 3; id++) followers.push({ id, client: await job(2, timing(1_000)) });
   const initial = await barrier();
   if (memory) {
     // P03 ORCH 2026-12-10 14:01 UTC: a fitting memory-waiting head holds all new
@@ -2117,6 +2121,7 @@ for (const resource of ['memory', 'CPU']) test(`${resource} backfills current fr
     return;
   }
   assert.equal(initial.activeCount, 4, 'all three small jobs fit in capacity free when the head arrived');
+  assert.equal(initial.backfillCount, 3);
   assert.equal(initial.waitingCount, 1);
   assert.equal(initial.head.reservationKiB, 0);
   const small = [];
@@ -2129,7 +2134,8 @@ for (const resource of ['memory', 'CPU']) test(`${resource} backfills current fr
   assert.equal(released.activeCount, 3, 'later jobs cannot take the released holder capacity');
   assert.equal(released.waitingCount, 2);
   assert.deepEqual(positions, [1, 2], 'the head stays first and the late job queues second');
-  assert.equal(released.unreservedCpuCores, 4);
+  assert.equal(heldCpuCores, 10, 'the head retains the released holder’s entire CPU grant');
+  assert.equal(released.unreservedCpuCores, 0, 'untimed probes cannot borrow the protected head’s cores');
   const check = await request(root, { kind: 'check', floorKiB: 1, className: 'compilation', cpuCost: 5 });
   assert.equal((await check.next()).kind, 'refused', 'read-only checks use the same pledge'); check.socket.destroy();
   await small[0].release();
@@ -2155,9 +2161,7 @@ for (const resource of ['memory', 'CPU']) test(`recovered slots pledge ${resourc
   await replacement.start();
   t.after(() => replacement.close());
   const head = await job(70, { arrivedAt: Date.now() - headReservationDelayMs });
-  // P03 ORCH 2026-12-10 14:01 UTC: a fitting memory-waiting head holds free
-  // capacity immediately rather than admitting a smaller job ahead of it.
-  const small = memory ? null : await (await job(20)).admit();
+  const small = await job(20);
   const barrier = async () => {
     const client = await request(root, { kind: 'sample' });
     const result = await client.next(); client.socket.destroy(); return result;
@@ -2166,6 +2170,7 @@ for (const resource of ['memory', 'CPU']) test(`recovered slots pledge ${resourc
   // Drive the existing recovery boundary deterministically after the socket closes.
   await clock.tick();
   const snapshot = await barrier();
+  assert.equal(snapshot.waitingCount, 2, 'untimed recovered slots give the follower no backfill window');
   assert.equal(memory ? snapshot.head.reservationKiB : snapshot.unreservedCpuCores,
     memory ? 70 : 0, 'a recovered holder release belongs to the waiting head');
   for (let index = 0; index < 3; index++) {
@@ -2174,8 +2179,9 @@ for (const resource of ['memory', 'CPU']) test(`recovered slots pledge ${resourc
   }
   await second.release();
   await head.admit();
+  const runningSmall = await small.admit();
   assert.equal((await barrier()).waitingCount, 0, 'the old head runs after enough recovered holders finish');
-  await small?.release();
+  await runningSmall.release();
 });
 
 test('closing the waiting head clears its released-memory pledge', linux, async t => {
