@@ -642,8 +642,9 @@ export function createAdmissionBroker({ root,
   };
 
   function remainingSlotTimeMs(slot, now) {
-    return slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)
-      ? slot.admittedAt + slot.p99DurationMs - now : undefined;
+    const { p99DurationMs } = projectedDuration(slot);
+    return p99DurationMs > 0 && Number.isFinite(slot.admittedAt)
+      ? slot.admittedAt + p99DurationMs - now : undefined;
   }
   // Full PSI counts time when every non-idle task is stalled on memory.
   // Hold new grants when that stall consumed at least half the last 10 seconds.
@@ -1398,7 +1399,8 @@ export function createAdmissionBroker({ root,
         // A release can clear a host floor only if the running slots hold enough resident memory.
         hostRequest: hostMemoryFloorAchievable(item) ? item : undefined,
         cores: minimumCpuCores(item), runMs: projectedDuration(item).p99DurationMs }));
-    const recorded = [...[...slots.values()].filter(slot => slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)).map(slot => slot.p99DurationMs),
+    const recorded = [...[...slots.values()].filter(slot => Number.isFinite(slot.admittedAt))
+      .map(slot => projectedDuration(slot).p99DurationMs).filter(duration => duration > 0),
       ...queued.filter(entry => entry.runMs !== undefined).map(entry => entry.runMs)];
     const work = slots.size + queued.length;
     if (!(sample.achievableMemoryKiB > 0) || (work && !recorded.length)) return work ? null : 0;

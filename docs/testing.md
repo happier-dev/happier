@@ -820,8 +820,10 @@ preparation can launch with fewer workers when that makes their request fit.
 
 On succession, the broker adopts live slot charges before offering capacity to
 reconnecting waiters. A zero or absent legacy charge uses the largest cold class
-cost until the retained client provides a known class identity. The launcher
-does not restart a live broker, stack or daemon.
+cost until the retained client provides a known class identity. The recovered
+slot keeps its original start time. If the client supplied no duration, both
+placement and backfill use that slot's recorded identity duration. The
+launcher does not restart a live broker, stack or daemon.
 
 In current 0.3 development, the Linux broker protects a waiter's turn once it
 has waited 22m24s. That bound is the nearest-rank p95 of 63,482 successful

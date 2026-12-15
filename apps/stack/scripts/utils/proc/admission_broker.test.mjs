@@ -5526,6 +5526,55 @@ for (const queueFirst of [false, true]) test(`the ${queueFirst ? 'recent queue-f
   await (await head.admit()).release();
 });
 
+test('a recovered exact duration still bounds both placement and backfill', { ...linux, timeout: 6000 }, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root, broker, sampleResources } = await fixture(t);
+  const entry = 'node learned-holder.mjs';
+  const identity = JSON.stringify(['validation', '.', entry, []]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [identity]: [800, 1_000] }));
+  const admitted = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const holder = runAdmittedTask({ root, className: 'validation', floorKiB: 70, cpuCost: 1,
+    component: '.', entry, repoDir: root, env: {} }, async () => {
+    admitted.resolve();
+    await finish.promise;
+    return 0;
+  });
+  holder.catch(admitted.reject);
+  let successor;
+  try {
+    await admitted.promise;
+    await broker.close();
+    now += 100;
+    successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+      sampleResources, readCpuCapacity: () => 128 });
+    await successor.start();
+    const placement = await requestAdmissionSample(root, { kind: 'sample',
+      identity: { resourceClass: 'validation', component: '.', entry: 'node next-job.mjs', projects: [], floorKiB: 80 } });
+    assert.equal(placement.durationHistoryUnavailableCount, 0, 'the successor loaded the exact holder history');
+    assert.equal(placement.expectedStartMs, 900, 'the shared start projection uses recovered holder history');
+
+    const head = await acquire(root, 80, t, { className: 'validation', cpuCost: 1, queueFirst: true });
+    const follower = p99DurationMs => acquire(root, 10, t,
+      { durationClass: 'validation', p99DurationMs, cpuCost: 1, noWait: true });
+    assert.equal((await (await follower(901)).next()).reason, 'HSTACK_MEMORY_BUSY');
+    const backfill = await (await follower(500)).admit();
+    assert.equal(backfill.reserved.backfill.headStartInMs, 900);
+    await backfill.release();
+    now += 901;
+    assert.equal((await (await follower(100)).next()).reason, 'HSTACK_MEMORY_BUSY',
+      'an elapsed holder duration does not invent a fresh backfill window');
+    finish.resolve();
+    await holder;
+    await (await head.admit()).release();
+  } finally {
+    finish.resolve();
+    await holder;
+    await successor?.close();
+  }
+});
+
 test('a host memory floor above physical RAM is a capacity refusal', linux, async t => {
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 45, totalMemoryKiB: 50,
