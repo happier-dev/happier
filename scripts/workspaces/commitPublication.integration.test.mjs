@@ -609,6 +609,48 @@ for (const [indirect, staleCopy] of [[false, false], [true, false], [false, true
   });
 }
 
+test('a UI translation change shares quick preparation only for the standalone Settings projection', async t => {
+  const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
+  const locale = 'apps/ui/sources/text/translations/en.ts';
+  const page = 'apps/ui/sources/components/reviews/Review.tsx';
+  const font = 'apps/ui/sources/assets/fonts/Inter-Regular.ttf';
+  const { repo, git, base } = fixture(t, {
+    'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts': 'export {};',
+    'apps/server/scripts/generatePublicProfileFontCoverage.mjs': 'export {};',
+  });
+  const tree = git('rev-parse', base + '^{tree}');
+  const scope = paths => publicationRenderScope({ repo, base, tree, paths });
+  assert.equal(await scope([page, locale]), 'scoped');
+  assert.equal(await scope([page]), 'none');
+  assert.equal(await scope([locale, font]), 'full');
+  assert.equal(await scope(['apps/ui/sources/.gitattributes']), 'full');
+  assert.equal(await scope([locale, 'packages/plugins/design/src/view.ts']), 'full');
+});
+
+test('a newly available font generator returns the borrowed Settings seat before generation', async t => {
+  allowFixtureCapture(t);
+  const { publicationRenderScope, renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const output = 'packages/protocol/src/actions/settings/settingsDiscoveryEnglish.generated.ts';
+  const { repo, git, base, commit } = fixture(t, {
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    [output]: 'before',
+    'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts':
+      `import { writeFileSync } from 'node:fs'; writeFileSync('${output}', 'after');`,
+  });
+  const paths = ['apps/ui/sources/text/translations/en.ts', 'apps/ui/sources/assets/fonts/Inter-Regular.ttf'];
+  assert.equal(await publicationRenderScope({ repo, base, tree: base, paths }), 'scoped');
+  const render = head => renderRuntimeGeneratedOutputs({
+    repo, base, tree: git('rev-parse', head + '^{tree}'), paths, env: process.env, scopedOnly: true,
+  });
+  assert.deepEqual((await render(base)).files, [[output, 'after']]);
+  const head = commit('apps/server/scripts/generatePublicProfileFontCoverage.mjs',
+    'throw new Error("unexpected font generation");');
+  assert.equal((await render(head)).requiresFullPreparation, true);
+});
+
 test('only a single bundled plugin source change can share quick preparation capacity', async t => {
   const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
   const source = 'packages/plugins/design/src/view.ts';

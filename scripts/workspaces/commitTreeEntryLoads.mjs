@@ -1281,18 +1281,32 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
   };
 }
 
-export function runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs, git = gitAt(repo), conservative }) {
-  const selected = runtimeGeneratedSelection(repo, git, base, tree, paths, conservative);
-  return Object.values(selected).some(Boolean) || recordedGeneratedInputsChanged(inputs, paths)
-    || selectStandaloneProductProjections(git, tree, paths).length > 0;
+function runtimeGenerationScope(selected, standalone, paths) {
+  if (Object.values(selected).some(Boolean)) return 'full';
+  if (!standalone.length) return 'none';
+  // A page and its locale strings need only the English Settings projection.
+  return standalone.length === 1 && standalone[0].entry === settingsEnglishEntry
+    && paths.every(path => path.startsWith('apps/ui/sources/')) ? 'scoped' : 'full';
 }
 
-export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true }) {
+function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(repo), conservative }) {
+  if (recordedGeneratedInputsChanged(inputs, paths)) return 'full';
+  return runtimeGenerationScope(runtimeGeneratedSelection(repo, git, base, tree, paths, conservative),
+    selectStandaloneProductProjections(git, tree, paths), paths);
+}
+
+export function runtimeGeneratedInputsChanged(options) {
+  return runtimeInputScope(options) !== 'none';
+}
+
+export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true, scopedOnly }) {
   const git = gitAt(repo);
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths);
   if (!translations) selected.translations = false;
   const standalone = selectStandaloneProductProjections(git, tree, paths);
-  if (!Object.values(selected).some(Boolean) && !standalone.length) return { files: [], inputs: [], verified: () => false };
+  const scope = runtimeGenerationScope(selected, standalone, paths);
+  if (scope === 'none') return { files: [], inputs: [], verified: () => false };
+  if (scopedOnly && scope === 'full') return { requiresFullPreparation: true };
 
   const workspaces = standalone.flatMap(({ workspaceInputs = [] }) => workspaceInputs);
   const inputs = [...new Set([...generatedOutputInputs(git, tree, { ...selected, workspaces }),
@@ -1404,9 +1418,8 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
   }
   if (!defersSharedBundledPluginRender(paths)
     && (selected.size || sharedRoots.size || generatorChanged || paths.some(isBundledProductEntry))) return 'full';
-  if (runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs: [] })) return 'full';
   const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths);
-  return dto || protocolExports ? 'full' : 'none';
+  return dto || protocolExports ? 'full' : runtimeInputScope({ repo, base, tree, paths, git });
 }
 
 export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly }) {

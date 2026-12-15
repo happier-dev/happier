@@ -458,8 +458,10 @@ async function finalizeAdmittedCommit({
           const bundledTree = replaceOutputs(tree, bundleEntries, env);
           const inline = await renderRuntimeGeneratedOutputs({
             ...options, tree: bundledTree, translations: !bundled?.translations,
+            scopedOnly: scopedOnly && !bundled,
             paths: [...new Set([...changedPaths, ...bundleEntries.map(([path]) => path)])],
           });
+          if (inline.requiresFullPreparation) return inline;
           const inlineEntries = inline.files.map(([path, content]) => [path, {
             mode: '100644', blob: git(['hash-object', '-w', '--stdin'], { input: content }).trim(),
           }]);
