@@ -51,6 +51,13 @@ describe('runtime authentication recovery', () => {
     expect(projectProviderSessionFailureCause({ failureCause }, 'turn', { code: 'overloaded_error', httpStatus: 503 }))
       .toEqual(failureCause);
   });
+  it('names a decoded HTTP 429 as a rate limit and keeps a known refusal', () => {
+    // Pi and OpenCode decode the status at their wire boundary; a 429 is the provider limiting requests.
+    expect(projectProviderSessionFailureCause({ status: 429 }, 'turn', { code: null, httpStatus: 429, retryable: true }))
+      .toMatchObject({ phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 });
+    const usageLimit = { phase: 'turn' as const, failureReason: 'usage_limit' as const };
+    expect(projectProviderSessionFailureCause({ failureCause: usageLimit }, 'turn', { httpStatus: 429 })).toEqual(usageLimit);
+  });
   it.each(['session_launch_material_missing', 'managed_binary_missing', 'session_mcp_context_missing'] as const)(
     'retains only closed native launch operands (%s) at the runtime cause owner', code => {
       const source = { code: 'agent_isolation_unavailable', details: { cause: code, phase: 'native_execution_preparation',

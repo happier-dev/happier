@@ -134,6 +134,9 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
       const outcome = readRecord(result.outcome);
       const text = readString(outcome.text) ?? readString(outcome.partialText);
       if (outcome.kind !== 'answer' || text === null) console.log(`Reply outcome: ${outcome.kind}`);
+      // The turn's classified issue carries the person-facing reason (a rate limit, a sign-in, …).
+      const reason = readString(readRecord(outcome.runtimeIssueV1).sanitizedPreview);
+      if (outcome.kind !== 'answer' && reason !== null) console.log(reason);
       if (text !== null) console.log(text);
     }
     return true;

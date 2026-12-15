@@ -87,6 +87,31 @@ describe('happier session send (action executor)', () => {
     }
   });
 
+  it('says why a waited reply failed, from the turn runtime issue', async () => {
+    const { classifyPrimarySessionRuntimeIssue } = await import('@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue');
+    const { projectProviderSessionFailureCause } = await import('@happier-dev/protocol/sessions/control/runtimeIssueV1');
+    const runtimeIssueV1 = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt: 100, error: {
+      code: 'pi_provider_session_error', severity: 'error', message: 'Provider returned error', details: { source: 'agent_session_error',
+        failureCause: projectProviderSessionFailureCause({ status: 429 }, 'turn', { code: null, httpStatus: 429, retryable: true }) } } });
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'replied', localId: 'local-1', outcome: { kind: 'failed', runtimeIssueV1 } } });
+
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const output = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello'], {
+        readCredentialsFn: async () => ({
+          token: 'token_test',
+          encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+        }),
+      });
+
+      expect(output.text()).toContain('Reply outcome: failed');
+      expect(output.text()).toMatch(/rate limited/i);
+    } finally {
+      output.restore();
+    }
+  });
+
   it('accepts --message and preserves model and wait flags', async () => {
     execute.mockResolvedValueOnce({
       ok: true,

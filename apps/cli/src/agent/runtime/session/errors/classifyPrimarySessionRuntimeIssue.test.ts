@@ -9,7 +9,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
-import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectProviderSessionFailureCause, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { StructuredInputComposerAttachmentResolutionError, StructuredInputComposerAttachmentUnavailableError } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
@@ -24,6 +24,15 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     } });
   });
 
+  it.each(['pi_provider_session_error', 'opencode_provider_session_error'])('names a native provider HTTP 429 as the Provider rate limit for %s', code => {
+    // The native adapter's own projection of its decoded wire facts, as Pi publishes a failed turn.
+    const failureCause = projectProviderSessionFailureCause({ code: null, status: 429 }, 'turn', { code: null, httpStatus: 429, retryable: true });
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt: 100, error: { code, severity: 'error',
+      message: 'Provider returned error', details: { source: 'agent_session_error', failureCause } } });
+    expect(issue).toMatchObject({ code: 'provider_endpoint_rate_limited',
+      failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } });
+    expect(issue.sanitizedPreview).toMatch(/rate limit/i);
+  });
   it.each(['pi_provider_session_error', 'opencode_provider_session_error'])('retains native turn failure provenance for %s', code => {
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt: 100,
       error: { code, severity: 'error', message: 'terminated', details: { source: 'agent_session_error' } } });

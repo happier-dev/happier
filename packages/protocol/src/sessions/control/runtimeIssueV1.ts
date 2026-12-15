@@ -633,6 +633,8 @@ export function projectProviderSessionFailureCause(
       ...(codeAuthenticationFailure && classificationCode ? { providerErrorCode: classificationCode } : {}),
       ...(facts.httpStatus == null ? {} : { httpStatus: facts.httpStatus }) };
   }
+  // HTTP 429 is the provider limiting requests; say so instead of an unknown failure.
+  if (facts.httpStatus === 429 && projected) return { ...projected, failureReason: 'rate_limit' };
   return projected;
 }
 

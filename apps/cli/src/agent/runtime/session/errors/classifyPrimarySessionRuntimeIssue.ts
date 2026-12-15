@@ -647,9 +647,13 @@ export function classifyPrimarySessionRuntimeIssue(
         ? readNativeConstructionFailure(input.error) : null
     : null;
   // Reconstruct only the closed code's policy; binding context and upstream prose stay private.
+  // A native turn whose decoded cause is the provider limiting requests is the Provider rate limit.
+  const nativeRateLimit = input.cause === 'session_error' && !teamCredentialDenial && failureCause.success
+    && failureCause.data.failureReason === 'rate_limit';
   const providerFailure = providerCode?.success ? createProviderErrorV1(providerCode.data)
     : nativeConstructionFailure?.code === 'provider_endpoint_auth_required'
-      ? createProviderErrorV1(nativeConstructionFailure.code) : null;
+      ? createProviderErrorV1(nativeConstructionFailure.code)
+      : nativeRateLimit ? createProviderErrorV1('provider_endpoint_rate_limited') : null;
   const startupFailureCode = (!teamCredentialDenial && input.cause === 'session_error'
     && errorCode.kind === 'string' ? readAgentStartupFailureCode(errorCode.value) : null)
     ?? (nativeConstructionFailure?.code === 'agent_startup_model_reconciliation_failed' ? nativeConstructionFailure.code : null);
