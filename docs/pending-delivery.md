@@ -54,8 +54,10 @@ foreground turn through the shared transcript lifecycle classifier. This release
 a waiting **Send now** prompt through the existing arbiter; the interruption
 itself does not establish provider acceptance of that follow-up.
 
-For the remote Claude Agent SDK, a Send Now replacement waits for the selected
-foreground turn to settle before applying the replacement's live SDK settings.
+For the remote Claude Agent SDK, Send Now resolves and validates the replacement's
+input context before requesting interruption. A rejected prompt leaves the foreground
+turn running. A valid replacement waits for the selected foreground turn to settle
+before applying its live SDK settings.
 If Claude rejects the interrupt, the replacement leaves those settings alone.
 If a setting is rejected after the interruption, Pending records the replacement
 as rejected before submission.

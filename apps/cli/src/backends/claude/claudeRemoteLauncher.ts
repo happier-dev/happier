@@ -74,7 +74,7 @@ import type { PendingInputSelection } from '@/agent/runtime/sessionInput/types';
 import { createClaudePendingAwareInputConsumer } from './createClaudePendingAwareInputConsumer';
 import type { MessageBatch } from '@/agent/runtime/sessionInput/types';
 import { readDaemonInitialGoalFromEnv } from '@/agent/runtime/sessionInitialGoal';
-import { resolveClaudeQueuedPromptForDispatch } from '@/backends/claude/runtime/resolveClaudeQueuedPromptForDispatch';
+import { prepareClaudeQueuedPromptForDispatch } from '@/backends/claude/runtime/resolveClaudeQueuedPromptForDispatch';
 import { createProviderPromptAcceptanceSettlement } from '@/agent/runtime/prompt/createProviderPromptAcceptanceSettlement';
 import { cleanupStdinAfterInk } from '@/ui/ink/cleanupStdinAfterInk';
 import { restoreStdinBestEffort } from '@/ui/ink/restoreStdinBestEffort';
@@ -1296,7 +1296,10 @@ export async function claudeRemoteLauncher(
     });
 
     try {
-        let pending: MessageBatch<EnhancedMode, string> | null = null;
+        let pending: Readonly<{
+            batch: MessageBatch<EnhancedMode, string>;
+            finalize?: Awaited<ReturnType<typeof prepareClaudeQueuedPromptForDispatch>>;
+        }> | null = null;
         let activeRuntimeModeKind: NormalizedClaudeRemoteModeKind | null = options.initialMode
             ? normalizeClaudeRemoteMode(options.initialMode).kind
             : null;
@@ -1578,7 +1581,7 @@ export async function claudeRemoteLauncher(
                         // Leave the input wait to the launch-finished abort instead of cancelling it here:
                         // a batch it already took becomes the next launch's first prompt.
                         void next.then((batch) => {
-                            if (batch) pending = batch;
+                            if (batch) pending = { batch };
                         }, (error: unknown) => {
                             logger.infoFile('[remote]: input wait failed after idle provider exit', { error: String(error) });
                         });
@@ -1599,18 +1602,14 @@ export async function claudeRemoteLauncher(
 
                 const resolveQueuedPromptForProvider = async (
                     batch: MessageBatch<EnhancedMode, string>,
+                    finalize: Awaited<ReturnType<typeof prepareClaudeQueuedPromptForDispatch>>,
                     signal?: AbortSignal,
                 ): Promise<string> => {
                     // Complete acceptance-triggered metadata settlement before reading the next
                     // seed snapshot, then bind this exact prompt even when it carries no seed.
                     await replaySeedRetirement.drain();
                     signal?.throwIfAborted();
-                    const resolution = await resolveClaudeQueuedPromptForDispatch({
-                        sessionClient: session.client,
-                        sessionDirectory: session.path,
-                        batch,
-                        didBootstrap: didReplaySeedBootstrap,
-                    });
+                    const resolution = await finalize(didReplaySeedBootstrap);
                     signal?.throwIfAborted();
                     didReplaySeedBootstrap = resolution.didBootstrap;
                     replaySeedRetirement.register(
@@ -1639,7 +1638,7 @@ export async function claudeRemoteLauncher(
                         waitForMessageBeforeNextLaunch = true;
                         continue;
                     }
-                    pending = msg;
+                    pending = { batch: msg };
                 }
 
                 const readyHandler = createClaudeReadyHandler({
@@ -1648,7 +1647,7 @@ export async function claudeRemoteLauncher(
                     waitingForCommandLabel: 'Claude',
                     logPrefix: '[remote]',
                     assistantPreviewTracker: turnAssistantPreviewTracker,
-                    getPending: () => pending,
+                    getPending: () => pending?.batch ?? null,
                     getQueueSize: () => session.queue.size(),
                     hasOnlyBlockedPendingWork: () => session.client.hasOnlyBlockedPendingWork?.() === true,
                     accountSettings: session.accountSettings ?? null,
@@ -1768,19 +1767,22 @@ export async function claudeRemoteLauncher(
                     },
                     nextMessage: async (selection?: PendingInputSelection) => {
                         await session.connectedServiceAuthGroupRequestFence?.waitUntilAvailable(controller.signal);
-                        const fromPending = pending !== null;
-                        const msg = pending ?? await waitForNextBatchOrIdleExit(selection);
+                        const saved = pending;
+                        const msg = saved?.batch ?? await waitForNextBatchOrIdleExit(selection);
                         if (!msg) return null;
-                        if (fromPending) pending = null;
+                        if (saved) pending = null;
 
-                        const prepareForProvider = async (signal?: AbortSignal) => {
+                        const finalizeForProvider = async (
+                            finalize: Awaited<ReturnType<typeof prepareClaudeQueuedPromptForDispatch>>,
+                            signal?: AbortSignal,
+                        ) => {
                             signal?.throwIfAborted();
                             // Check if mode has changed
                             const hashChanged = mode !== null
                                 && hashClaudeEnhancedModeForLaunch(msg.mode) !== hashClaudeEnhancedModeForLaunch(mode);
-                            if (!fromPending && shouldTreatModeChangeAsRelaunchBoundary(mode, msg.mode, hashChanged, msg.isolate)) {
+                            if (!saved && shouldTreatModeChangeAsRelaunchBoundary(mode, msg.mode, hashChanged, msg.isolate)) {
                                 logger.debug('[remote]: mode has changed, pending message');
-                                pending = msg;
+                                pending = { batch: msg, finalize };
                                 return null;
                             }
                             const nextUnifiedTerminalLaunchOptionsHash = msg.mode.claudeUnifiedTerminalEnabled === true
@@ -1791,7 +1793,7 @@ export async function claudeRemoteLauncher(
                                 && nextUnifiedTerminalLaunchOptionsHash
                                 && nextUnifiedTerminalLaunchOptionsHash !== unifiedTerminalLaunchOptionsHash,
                             );
-                            if (!fromPending && shouldSurfaceUnifiedTerminalRestartOnlyOptionsNotice(mode, msg.mode, unifiedTerminalLaunchOptionsChanged)) {
+                            if (!saved && shouldSurfaceUnifiedTerminalRestartOnlyOptionsNotice(mode, msg.mode, unifiedTerminalLaunchOptionsChanged)) {
                                 surfaceUnifiedTerminalRestartOnlyOptionsNotice(mode, msg.mode, nextUnifiedTerminalLaunchOptionsHash ?? msg.hash);
                             }
                             const nextMode = msg.mode;
@@ -1799,7 +1801,7 @@ export async function claudeRemoteLauncher(
                             unifiedTerminalLaunchOptionsHash = nextUnifiedTerminalLaunchOptionsHash;
                             const startsAtSdkSubmission = selection && msg.pendingProviderAction !== 'steer';
                             if (!startsAtSdkSubmission) permissionHandler.admitPromptPermissionMode(nextMode.permissionMode);
-                            const providerMessage = await resolveQueuedPromptForProvider(msg, signal);
+                            const providerMessage = await resolveQueuedPromptForProvider(msg, finalize, signal);
                             signal?.throwIfAborted();
                             if (!startsAtSdkSubmission) {
                                 if (msg.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(nextMode)) {
@@ -1816,7 +1818,19 @@ export async function claudeRemoteLauncher(
                                 ...takeBatchDeliveryAttributionForProvider(msg),
                             };
                         };
-                        if (!selection) return await prepareForProvider();
+                        const prepareForProvider = async (signal?: AbortSignal) => {
+                            signal?.throwIfAborted();
+                            const finalize = saved?.finalize ?? await prepareClaudeQueuedPromptForDispatch({
+                                sessionClient: session.client,
+                                sessionDirectory: session.path,
+                                batch: msg,
+                            });
+                            return () => finalizeForProvider(finalize, signal);
+                        };
+                        if (!selection) {
+                            const finalize = await prepareForProvider();
+                            return await finalize();
+                        }
                         return {
                             message: msg.message,
                             mode: msg.mode,

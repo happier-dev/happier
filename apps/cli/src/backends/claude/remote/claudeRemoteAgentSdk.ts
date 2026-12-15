@@ -69,6 +69,7 @@ import {
     reconcileClaudeRuntimeActivity,
     type ClaudeRuntimeActivityEvidence,
 } from './runtimeActivityEvidence';
+import { ResolvedMentionContextTooLargeError } from '@/agent/runtime/prompt/resolveProviderPromptForDispatch';
 import type { PendingInputSelection } from '@/agent/runtime/sessionInput/types';
 import type { ClaudeRemoteProviderInput } from './providerPromptAcceptance';
 import { isClaudeRequestInterruptedMessage, isClaudeRequestInterruptedText } from '../utils/readClaudeUserMessageText';
@@ -1492,6 +1493,21 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             });
 
         const inputAborted = waitForAbort(abortSignal);
+        const PREPARATION_REJECTED = Symbol('preparation rejected');
+        const prepareInput = async <Result>(
+            selected: ClaudeRemoteProviderInput,
+            prepare: () => Promise<Result>,
+        ) => {
+            try {
+                return await Promise.race([prepare(), inputAborted]);
+            } catch (error) {
+                if (abortSignal.aborted) return ABORTED;
+                const reason = error instanceof ResolvedMentionContextTooLargeError ? 'payload_too_large' : undefined;
+                logger.warnFile('[claudeRemoteAgentSdk] Prompt preparation failed before submission', error);
+                promptSettlements.rejectBeforeEffect(selected, reason);
+                return PREPARATION_REJECTED;
+            }
+        };
         const endProviderInput = () => {
             messages.end();
             try {
@@ -1622,28 +1638,39 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             promptSettlements.rejectBeforeEffect(selected, 'steering_unavailable');
                             continue;
                         }
-                        if (activeTurn && action !== 'steer') {
+                        const prepare = selected.prepareForProvider;
+                        const finalize = prepare
+                            ? await prepareInput(selected, () => prepare(abortSignal))
+                            : null;
+                        if (finalize === ABORTED || abortSignal.aborted) return;
+                        if (finalize === PREPARATION_REJECTED) continue;
+
+                        if (action === 'interrupt_and_send' && activeTurn && foregroundTurn === activeTurn
+                            && (!waitingForTurn || waitingForTurn === activeTurn)) {
                             const release = waitForForegroundRelease(activeTurn);
-                            if (action === 'interrupt_and_send' && (!waitingForTurn || waitingForTurn === activeTurn)) {
-                                // The SDK setters change the live query, so the replacement's
-                                // settings are applied only after this foreground has settled.
-                                const requested = await Promise.race([
-                                    requestForegroundInterrupt(activeTurn, 'pending-interrupt-and-send'),
-                                    release,
-                                ]);
-                                if (requested === false && !activeTurn.closing) {
-                                    promptSettlements.rejectBeforeEffect(selected);
-                                    continue;
-                                }
+                            const requested = await Promise.race([
+                                requestForegroundInterrupt(activeTurn, 'pending-interrupt-and-send'),
+                                release,
+                            ]);
+                            if (requested === false && !activeTurn.closing) {
+                                promptSettlements.rejectBeforeEffect(selected);
+                                continue;
                             }
                             await release;
                         }
+                        // Replay-seed finalization and live SDK settings belong to the replacement.
+                        while (action !== 'steer' && foregroundTurn && !abortSignal.aborted) {
+                            await waitForForegroundRelease(foregroundTurn);
+                        }
                         if (abortSignal.aborted) return;
+                        if (action === 'steer' && steerTargetIsUnavailable()) {
+                            promptSettlements.rejectBeforeEffect(selected, 'steering_unavailable');
+                            continue;
+                        }
 
-                        const next = selected.prepareForProvider
-                            ? await Promise.race([selected.prepareForProvider(abortSignal), inputAborted])
-                            : selected;
+                        const next = finalize ? await prepareInput(selected, finalize) : selected;
                         if (next === ABORTED || abortSignal.aborted) return;
+                        if (next === PREPARATION_REJECTED) continue;
                         promptSettlements.replaceUnsubmitted(selected, next);
                         if (!next) {
                             endProviderInput();

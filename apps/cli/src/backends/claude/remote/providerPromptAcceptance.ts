@@ -23,7 +23,7 @@ export type ClaudeRemoteProviderAcceptedPrompt<Mode = EnhancedMode> = Readonly<{
 
 /** A dequeued prompt still in launcher custody until the SDK admits its provider action. */
 export type ClaudeRemoteProviderInput = ClaudeRemoteProviderAcceptedPrompt & Readonly<{
-    prepareForProvider?: (signal: AbortSignal) => Promise<ClaudeRemoteProviderAcceptedPrompt | null>;
+    prepareForProvider?: (signal: AbortSignal) => Promise<() => Promise<ClaudeRemoteProviderAcceptedPrompt | null>>;
 }>;
 
 export type ClaudeRemoteProviderPromptAttribution = Readonly<{

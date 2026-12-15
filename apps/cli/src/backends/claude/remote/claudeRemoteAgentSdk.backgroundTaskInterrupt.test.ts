@@ -349,7 +349,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
                     return { message: 'ordinary', mode, pendingProviderAction: 'send', prepareForProvider: async () => {
                         preparationEntered.resolve();
                         await finishPreparation.promise;
-                        return { message: 'ordinary', mode, pendingProviderAction: 'send' };
+                        return async () => ({ message: 'ordinary', mode, pendingProviderAction: 'send' });
                     } };
                 }
                 if (selection?.signal && !selection.signal.aborted) {

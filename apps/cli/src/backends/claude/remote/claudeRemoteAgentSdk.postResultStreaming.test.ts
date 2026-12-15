@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { ResolvedMentionContextTooLargeError } from '@/agent/runtime/prompt/resolveProviderPromptForDispatch';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import type { SessionTurnMutationV1 } from '@/api/session/mutations/sessionMutationTypes';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
@@ -11,6 +12,67 @@ import { makeMode } from './claudeRemoteAgentSdk.testkit';
 type CreateQuery = NonNullable<Parameters<typeof claudeRemoteAgentSdk>[0]['createQuery']>;
 
 describe('claudeRemoteAgentSdk post-result streaming', () => {
+    it('rejects invalid Send Now content without interrupting or stopping the input pump', async () => {
+        const finishForeground = createDeferred<void>();
+        const validPromptReceived = vi.fn();
+        const closed = createDeferred<void>();
+        const controller = new AbortController();
+        // Let the old ordering advance far enough to reproduce the loss of the active turn.
+        const interrupt = vi.fn(async () => { finishForeground.resolve(); });
+        const transportFailure = vi.fn(() => { finishForeground.resolve(); });
+        const onReady = vi.fn();
+        const createQuery = (({ prompt }: Parameters<CreateQuery>[0]) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (prompt as AsyncIterable<import('@anthropic-ai/claude-agent-sdk').SDKUserMessage>)[Symbol.asyncIterator]();
+                const first = await input.next();
+                if (first.done) throw new Error('Expected initial prompt');
+                await finishForeground.promise;
+                yield { type: 'result', subtype: 'success', user_message_uuid: first.value.uuid };
+                const next = await Promise.race([input.next(), closed.promise]);
+                if (next && !next.done) validPromptReceived(next.value.message.content);
+                await closed.promise;
+            },
+            interrupt,
+            close() { closed.resolve(); },
+        })) as unknown as CreateQuery;
+        let reads = 0;
+        const runner = claudeRemoteAgentSdk({
+            sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+            signal: controller.signal,
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }), isAborted: () => false,
+            nextMessage: async (selection) => {
+                if (reads++ === 0) return { message: 'initial', mode: makeMode() };
+                if (reads === 2) return {
+                    message: 'over budget', mode: makeMode(), pendingProviderAction: 'interrupt_and_send',
+                    userMessageLocalIds: ['invalid'],
+                    prepareForProvider: async () => { throw new ResolvedMentionContextTooLargeError(101, 100); },
+                };
+                if (selection?.accepts('send')) return { message: 'next valid prompt', mode: makeMode() };
+                if (selection && !selection.signal.aborted) {
+                    await new Promise<void>(resolve => selection.signal.addEventListener('abort', () => resolve(), { once: true }));
+                }
+                return null;
+            },
+            onReady, onSessionFound() {}, onMessage() {}, onPromptTransportFailure: transportFailure, createQuery,
+        });
+        try {
+            await vi.waitFor(() => expect(interrupt.mock.calls.length + transportFailure.mock.calls.length).toBeGreaterThan(0));
+            expect(interrupt).not.toHaveBeenCalled();
+            expect(transportFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                kind: 'rejected_before_effect', reason: 'payload_too_large', userMessageLocalIds: ['invalid'],
+            }));
+            await vi.waitFor(() => expect(validPromptReceived).toHaveBeenCalledExactlyOnceWith([
+                { type: 'text', text: 'next valid prompt' },
+            ]));
+            expect(onReady).toHaveBeenCalledExactlyOnceWith();
+        } finally {
+            finishForeground.resolve();
+            controller.abort();
+            closed.resolve();
+            await runner;
+        }
+    });
+
     it('does not classify a successful steer as interrupted by the preceding prompt result', async () => {
         const closed = createDeferred<void>();
         const onReady = vi.fn();
@@ -91,7 +153,7 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                     prepareForProvider: async () => {
                         preparing.resolve();
                         await finishPreparation.promise;
-                        return prompt;
+                        return async () => prompt;
                     },
                 };
             },
@@ -212,7 +274,7 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                     prepareForProvider: async (signal: AbortSignal) => {
                         preparing.resolve(signal);
                         await releasePreparation.promise;
-                        return prompt;
+                        return async () => prompt;
                     },
                 };
             },
