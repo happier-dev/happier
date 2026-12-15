@@ -26,6 +26,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { isConcurrentOrdinarySessionListHome, startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -75,12 +76,13 @@ import { admitExecutionRunLaunchTarget } from './executionRunLaunchAdmission';
 import { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
 
 type RpcRequest = Readonly<{ method: string; payload: unknown; serverId: string; serverUrl: string;
-    token: string | undefined; machineId?: string; sessionId?: string }>;
+    token: string | undefined; requestId?: string; machineId?: string; sessionId?: string }>;
 const boundary = vi.hoisted(() => ({
     rpc: vi.fn<(input: RpcRequest) => Promise<unknown>>(),
     sessionRpc: vi.fn<(input: RpcRequest) => Promise<unknown>>(),
     accountId: 'launch-account',
     frames: [] as Array<Readonly<{ event: string; payload: unknown }>>,
+    httpPaths: [] as string[],
 }));
 let restoreExecutorModuleLoader: (() => void) | undefined;
 let homeHarness: ReturnType<typeof createHomeGovernanceHarness> | undefined;
@@ -89,33 +91,34 @@ let mountedConcurrentHome = false;
 
 // Secure persistence, Home HTTP/RPC and native styling are replaced boundaries.
 // Admission, exact scope retirement, credential policy, Action execution and resume are real.
-vi.mock('socket.io-client', async () => {
-    const { createSocketIoBoundaryStub } = await import('@/dev/testkit/mocks/socketIo');
-    return { io: (serverUrl: string, options: { auth?: { token?: string } }) => {
-        const { socket } = createSocketIoBoundaryStub();
-        socket.emit = vi.fn((event: string, payload?: unknown) => { boundary.frames.push({ event, payload }); });
-        socket.emitWithAck = vi.fn(async (event: string, raw?: unknown): Promise<unknown> => {
-            if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
-            if (!raw || typeof raw !== 'object' || !('method' in raw) || typeof raw.method !== 'string' || !('params' in raw)) {
-                throw new Error('Malformed Socket RPC boundary request');
-            }
-            const separator = raw.method.indexOf(':');
-            const targetId = raw.method.slice(0, separator);
-            const method = raw.method.slice(separator + 1);
-            const { listServerProfiles, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-            const profile = listServerProfiles().find(candidate => candidate.serverUrl === serverUrl);
-            if (!profile) throw new Error('RPC peer has no saved Home');
-            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
-                return { ok: true, result: { protocolVersion: 1, projection: reviewAgentProjection } };
-            }
-            const request: RpcRequest = { method, payload: raw.params, serverId: resolveServerProfileScopeIdForIdentifier(profile.id),
-                serverUrl, token: options.auth?.token,
-                ...(targetId === 'rejoined-session' ? { sessionId: targetId } : { machineId: targetId }) };
-            return { ok: true, result: await (request.sessionId ? boundary.sessionRpc(request) : boundary.rpc(request)) };
-        });
-        socket.timeout = vi.fn((_timeoutMs: number) => ({ emitWithAck: socket.emitWithAck }));
+installDisconnectedServerSocketBoundary((socket, serverUrl) => {
+    configureConnectedServerSocketBoundary(socket);
+    socket.emit = vi.fn((event: string, payload?: unknown) => {
+        boundary.frames.push({ event, payload });
         return socket;
-    } };
+    });
+    socket.emitWithAck = vi.fn(async (event: string, raw?: unknown): Promise<unknown> => {
+        if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
+        if (!raw || typeof raw !== 'object' || !('method' in raw) || typeof raw.method !== 'string' || !('params' in raw)) {
+            throw new Error('Malformed Socket RPC boundary request');
+        }
+        const separator = raw.method.indexOf(':');
+        const targetId = raw.method.slice(0, separator);
+        const method = raw.method.slice(separator + 1);
+        const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
+        const profile = listServerProfiles().find(candidate => candidate.serverUrl === serverUrl);
+        if (!profile || !serverUrl) throw new Error('RPC peer has no saved Home');
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { ok: true, result: { protocolVersion: 1, projection: reviewAgentProjection } };
+        }
+        const auth = socket.auth;
+        const token = typeof auth === 'object' && typeof auth.token === 'string' ? auth.token : undefined;
+        const request: RpcRequest = { method, payload: raw.params, serverId: resolveServerProfileScopeIdForIdentifier(profile.id),
+            serverUrl, token,
+            ...('requestId' in raw && typeof raw.requestId === 'string' ? { requestId: raw.requestId } : {}),
+            ...(targetId === 'rejoined-session' ? { sessionId: targetId } : { machineId: targetId }) };
+        return { ok: true, result: await (request.sessionId ? boundary.sessionRpc(request) : boundary.rpc(request)) };
+    });
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -166,6 +169,7 @@ const supportedDescribeCapabilities = describeCapabilityResponse({ secretReferen
 function installLaunchHomeHttpBoundary(request?: RuntimeFetch) {
     const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     setRuntimeFetch(createSessionReadBatchFetchBoundary(async (url, init) => {
+        boundary.httpPaths.push(new URL(String(url)).pathname);
         const handled = await request?.(url, init);
         if (handled && handled.status !== 404) return handled;
         const inventoryResponse = await reviewInventoryBoundary?.handle(new URL(String(url)), init);
@@ -174,6 +178,11 @@ function installLaunchHomeHttpBoundary(request?: RuntimeFetch) {
         if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (path === managedMachineActionEndpointPathV1('machines.managed.list')) {
             return Response.json(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }));
+        }
+        if (path === '/v1/features' || path === '/v1/features/authenticated') {
+            return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_launch_admission' } },
+            }));
         }
         const machine = reviewInventoryBoundary?.machine ?? createPlainMachineRowFixture({ id: 'launch-machine', accountId: boundary.accountId });
         if (path === '/v1/machines') return Response.json([machine]);
@@ -310,6 +319,7 @@ beforeEach(() => {
     boundary.rpc.mockReset();
     boundary.sessionRpc.mockReset();
     boundary.frames.length = 0;
+    boundary.httpPaths.length = 0;
     storage.setState(storage.getInitialState(), true);
     resetServerFeaturesClientForTests();
     resetTeamsDirectoryEngineForTests();
@@ -942,6 +952,23 @@ describe('real execution Run launch admission', () => {
             ]));
         expect(boundary.rpc.mock.calls.some(([request]) => request.method.includes('action.invoke'))).toBe(false);
     });
+    function observeLaunchAdmission(admission: ReturnType<typeof admitExecutionRunLaunchTarget>) {
+        let outcome: { status: 'admitted' } | { status: 'refused'; error: unknown } | undefined;
+        void admission.then(() => { outcome = { status: 'admitted' }; },
+            (error: unknown) => { outcome = { status: 'refused', error }; });
+        return {
+            async waitForMachineRequest(method: string) {
+                await vi.waitFor(() => {
+                    const requests = boundary.rpc.mock.calls.map(([request]) => request.method);
+                    const result = outcome?.status === 'refused' && outcome.error instanceof Error
+                        ? { status: outcome.status, name: outcome.error.name, message: outcome.error.message } : outcome;
+                    expect({ waitingFor: method, requests, outcome: result, httpPaths: [...new Set(boundary.httpPaths)] })
+                        .toMatchObject({ requests: expect.arrayContaining([method]), outcome: undefined });
+                }, { timeout: 5000 });
+            },
+        };
+    }
+
     it('preflights Secret and Team on the exact Machine and waits for stopped rejoined Session readiness', async () => {
         const { input, home } = await launchFixture();
         const readiness = createDeferred<unknown>();
@@ -953,11 +980,8 @@ describe('real execution Run launch admission', () => {
             if (request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE) return readiness.promise;
             throw new Error(`Unexpected network method: ${request.method}`);
         });
-        let settled = false;
-        const admission = admitExecutionRunLaunchTarget(input).then(() => { settled = true; });
-        await vi.waitFor(() => expect(boundary.rpc.mock.calls.some(([request]) =>
-            request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE)).toBe(true));
-        expect(settled).toBe(false);
+        const admission = admitExecutionRunLaunchTarget(input);
+        await observeLaunchAdmission(admission).waitForMachineRequest(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE);
         const requests = boundary.rpc.mock.calls.map(([request]) => request);
         expect(requests.map((request) => request.method)).toEqual([
             RPC_METHODS.CAPABILITIES_DESCRIBE, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
@@ -968,9 +992,9 @@ describe('real execution Run launch admission', () => {
         expect(requests[1]).toMatchObject({ token: createAccountTokenForTests('launch-account', { currentAccount: true }), serverUrl: home.serverUrl,
             payload: { type: 'resume-session', sessionId: input.sessionId, directory: '/work/rejoined',
                 resume: 'retained-vendor-session', spawnNonce: 'execution-run-host-review-selection' } });
+        expect(requests[2].payload).toMatchObject({ spawnNonce: 'execution-run-host-review-selection' });
         readiness.resolve({ status: 'success', sessionId: input.sessionId });
-        await admission;
-        expect(settled).toBe(true);
+        await expect(admission).resolves.toBeUndefined();
     });
 
     it.each([
@@ -988,7 +1012,7 @@ describe('real execution Run launch admission', () => {
         const capability = createDeferred<unknown>();
         boundary.rpc.mockReturnValue(capability.promise);
         const admission = admitExecutionRunLaunchTarget(input);
-        await vi.waitFor(() => expect(boundary.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.CAPABILITIES_DESCRIBE)).toBe(true));
+        await observeLaunchAdmission(admission).waitForMachineRequest(RPC_METHODS.CAPABILITIES_DESCRIBE);
         const replacement = createMachineFixture({ ...machine, id: 'replacement-machine' });
         storage.setState({
             sessions: { [session.id]: { ...session, metadata: { ...session.metadata!, machineId: replacement.id } } },
@@ -1018,16 +1042,18 @@ describe('real execution Run launch admission', () => {
             throw new Error(`Unexpected network method: ${request.method}`);
         });
         const admission = admitExecutionRunLaunchTarget(input);
-        const rejection = expect(admission).rejects.toThrow();
-        await vi.waitFor(() => expect(boundary.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toBe(true));
+        await observeLaunchAdmission(admission).waitForMachineRequest(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
         await act(async () => {
             await homeHarness!.switchAccount(home.profileId, 'replacement-account', { currentAccount: true });
         });
         expect(input.accountLifetime.isCurrent()).toBe(false);
         expect(bindingHook.getCurrent().get(home.id)?.accountId).toBe('replacement-account');
-        expect(boundary.frames).toContainEqual({ event: SOCKET_RPC_EVENTS.CANCEL, payload: { requestId: expect.any(String) } });
+        const spawnRequestId = boundary.rpc.mock.calls.find(([request]) =>
+            request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)?.[0].requestId;
+        expect(spawnRequestId).toEqual(expect.any(String));
+        expect(boundary.frames).toContainEqual({ event: SOCKET_RPC_EVENTS.CANCEL, payload: { requestId: spawnRequestId } });
         spawn.resolve({ type: 'success', sessionId: input.sessionId });
-        await rejection;
+        await expect(admission).rejects.toThrow();
     });
 
     it('ends stopped Session readiness when its mounted caller retires', async () => {
@@ -1046,17 +1072,18 @@ describe('real execution Run launch admission', () => {
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
         const hook = await renderHook(() => useMountedActionExecution(input.accountLifetime.scope));
         const start = admitExecutionRunLaunchTarget({ ...input, signal: hook.getCurrent().getSignal() });
-        let outcome: unknown;
-        const settled = start.then(result => (outcome = { result }), (cause: unknown) => (outcome = { cause }));
+        const observed = observeLaunchAdmission(start);
         try {
-            await vi.waitFor(() => expect({ outcome, methods: boundary.rpc.mock.calls.map(([request]) => request.method) })
-                .toMatchObject({ methods: expect.arrayContaining([RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE]) }));
+            await observed.waitForMachineRequest(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE);
             await act(async () => hook.getCurrent().cancel());
-            expect(boundary.frames).toContainEqual({ event: SOCKET_RPC_EVENTS.CANCEL, payload: { requestId: expect.any(String) } });
-            expect(await settled).toMatchObject({ cause: { name: 'AbortError' } });
+            const readinessRequestId = boundary.rpc.mock.calls.find(([request]) =>
+                request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE)?.[0].requestId;
+            expect(readinessRequestId).toEqual(expect.any(String));
+            expect(boundary.frames).toContainEqual({ event: SOCKET_RPC_EVENTS.CANCEL, payload: { requestId: readinessRequestId } });
+            await expect(start).rejects.toMatchObject({ name: 'AbortError' });
         } finally {
             readiness.resolve({ status: 'success', sessionId: session.id });
-            await settled;
+            await start.catch(() => undefined);
         }
         expect(boundary.sessionRpc).not.toHaveBeenCalled();
     });

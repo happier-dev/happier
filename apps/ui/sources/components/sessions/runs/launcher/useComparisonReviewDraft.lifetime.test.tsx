@@ -2,8 +2,10 @@ import * as React from 'react';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { ExecutionRunStartResponseSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -15,8 +17,9 @@ import { createSessionSystemRecordHttpFixture } from '@/dev/testkit/harness/serv
 import { createCompactSessionListFetchBoundary, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { SessionExecutionRunStartResult } from '@/sync/ops/sessionExecutionRuns';
@@ -36,14 +39,23 @@ let machineSequence = 0;
 const COMPARISON_ID = 'a'.repeat(64);
 const SELECTED_COMPARISON_ID = 'b'.repeat(64);
 const CAPTURED_COMPARISON_ID = '1'.padStart(64, '0');
-afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
+const reviewStartPath = `/v1/actions/${REVIEW_START_ACTION_ID_V1}`;
+const reviewStartMintPath = bindExternalActionExecutionAuthorizationHttpPathV1(REVIEW_START_ACTION_ID_V1);
+const reviewStartPaths = new Set([reviewStartPath, reviewStartMintPath,
+    bindExternalActionExecutionAuthorizationVerifyHttpPathV1(REVIEW_START_ACTION_ID_V1)]);
+type ReviewStartRequest = Readonly<{ input: ReviewStartInput; signal?: AbortSignal | null }>;
+const reviewStarts: ReviewStartRequest[] = [];
+const reviewHttpPaths: string[] = [];
+afterEach(async () => {
+    standardCleanup();
+    await fixture?.dispose();
+    reviewStarts.length = 0;
+    reviewHttpPaths.length = 0;
+});
 
 const reviewHome = {
     settings: { experiments: true, featureToggles: { 'execution.runs': true } },
 } satisfies Parameters<typeof createSessionFilesViewFixture>[0];
-
-const isStart = (request: FileViewRpcRequest) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-    || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1;
 
 // Daemon ACKs are the boundary. Exercise the real Machine Agent projection and readiness owner.
 const agentProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
@@ -131,18 +143,54 @@ async function submit(controller: Controller, input?: Record<string, unknown>) {
         const current = controller.getCurrent();
         pending = current.comparison.submit({ start: current.launcher.startAction,
             input: input ?? current.actionInput, instructions: 'Inspect these changes', operationId: 'review-operation' });
-        // Cancellation may settle before the assertion waiting on its transport; observe it immediately.
+        // Cancellation or a refusal may settle before the request observation.
         void pending.catch(() => undefined);
     });
-    return { pending };
+    let outcome: unknown;
+    void pending.then(result => { outcome = result.actionResult ?? result.comparison; },
+        (error: unknown) => { outcome = error instanceof Error ? { name: error.name, message: error.message } : error; });
+    async function waitForRequest(expected: { starts?: number; mintRequests?: number }) {
+        await vi.waitFor(() => {
+            expect({ starts: reviewStarts.length,
+                mintRequests: reviewHttpPaths.filter(path => path === reviewStartMintPath).length,
+                outcome, httpPaths: [...new Set(reviewHttpPaths)] }).toMatchObject({ ...expected, outcome: undefined });
+        }, { timeout: 5000 });
+    }
+    return { pending, waitForStart: () => waitForRequest({ starts: 1 }),
+        waitForMint: () => waitForRequest({ starts: 0, mintRequests: 1 }) };
 }
 async function setup(options: Readonly<{ signedIn?: boolean; reviewer?: 'configured' | 'external'; missingReadiness?: boolean;
     inventoryRead?: () => unknown | Promise<unknown>; comparisonId?: string | null;
     inventoryReadiness?: () => 'ready' | 'needsSignIn' | 'unknown' | 'notInstalled';
-    capture?: () => unknown; start?: (request: FileViewRpcRequest) => unknown }> = {}) {
+    capture?: () => unknown; start?: () => SessionExecutionRunStartResult; holdMint?: boolean }> = {}) {
     const reviewer = options.reviewer ? reviewerFixture(options.reviewer) : undefined;
     const machineId = `review-machine-${++machineSequence}`;
     const admission = createDeferred<SessionExecutionRunStartResult>();
+    const releaseMint = createDeferred<void>();
+    let mintSignal: AbortSignal | null | undefined;
+    const serverUrl = 'https://session-file-views.test';
+    const serverIdentityId = 'srv_review_lifetime';
+    const accountId = 'alice';
+    const installationId = 'test-installation';
+    const startBoundary = await createExternalActionAccountHttpBoundary({
+        serverUrl, serverIdentityId, accountId, machineId, installationId, tokenEpoch: 0,
+        sessionId: 's1', actionId: REVIEW_START_ACTION_ID_V1, requesterInvocation: 'required',
+        async execute(input, context) {
+            const request = ReviewStartInputSchema.parse(input);
+            expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user' });
+            expect(context.authorization.binding).toMatchObject({ accountId, machineId, installationId });
+            expect(request.sessionId).toBe('s1');
+            reviewStarts.push({ input: request, signal: context.signal });
+            // The installed daemon owns reviewer fan-out. The UI receives its
+            // real wire receipt, keyed by the exact reviewers it admitted.
+            const reply = options.start ? options.start() : await admission.promise;
+            const results = reviewReviewerIdsForStartV1(request).map(key => 'ok' in reply && reply.ok === false
+                ? { ...reply, key, details: withExecutionRunStartFailureDetails(reply.details, 'noRunCreated') }
+                : { key, ok: true, result: ExecutionRunStartResponseSchema.parse(reply) });
+            return { intent: 'review', sessionId: request.sessionId, results,
+                reviewRound: { reviewId: 'review-round', roundOrdinal: 1 } };
+        },
+    });
     const retainedComparisons = new Map<string, ReturnType<typeof ScmComparisonCaptureOutputSchema.parse>>();
     const initialComparisonId = options.comparisonId === undefined ? COMPARISON_ID : options.comparisonId;
     if (initialComparisonId) retainedComparisons.set(initialComparisonId, ScmComparisonCaptureOutputSchema.parse({
@@ -168,17 +216,26 @@ async function setup(options: Readonly<{ signedIn?: boolean; reviewer?: 'configu
     const sessionReads = createCompactSessionListFetchBoundary(createSessionReadBatchFetchBoundary(async (url, init) => {
         return metadataHttp.handle(url, init) ?? sessionHttp.request(url, init);
     }));
-    fixture = await createSessionFilesViewFixture({ ...reviewHome, rootPath: '/repo', machineId,
-        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, serverIdentityId: 'srv_review_lifetime',
+    fixture = await createSessionFilesViewFixture({ ...reviewHome, rootPath: '/repo', machineId, serverUrl, serverIdentityId,
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
         machine: createMachineFixture({ id: machineId, kind: 'persistent', storageMode: 'plain', revokedAt: null, replacedByMachineId: null,
-            installationId: 'test-installation', access: createPlainMachineRowFixture({ id: machineId, accountId: 'alice' }).access }),
+            installationId, access: createPlainMachineRowFixture({ id: machineId, accountId }).access }),
         rpc: request => {
             if (request.method === 'scm.status.snapshot') return { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) };
             if (request.method === 'scm.diffSummary.capture') return capture(request.payload);
-            if (isStart(request)) return options.start ? options.start(request) : admission.promise;
             return readinessResponse(request, options.signedIn ?? true, reviewer, options.missingReadiness);
         }, request: async (url, init) => {
-            const path = new URL(String(url)).pathname;
+            const address = new URL(String(url));
+            const path = address.pathname;
+            reviewHttpPaths.push(path);
+            if (reviewStartPaths.has(path)) {
+                if (options.holdMint && path === reviewStartMintPath) {
+                    mintSignal = init?.signal;
+                    const response = releaseMint.promise.then(() => startBoundary.handle(address, init));
+                    return await waitForNetworkResponseForTests(response, mintSignal);
+                }
+                return await waitForNetworkResponseForTests(startBoundary.handle(address, init), init?.signal);
+            }
             const observed = path === '/v1/actions/review.engines.list' ? await options.inventoryRead?.() : undefined;
             const refused = Boolean(observed && typeof observed === 'object' && 'ok' in observed && observed.ok === false);
             const readiness = options.inventoryReadiness?.()
@@ -189,7 +246,7 @@ async function setup(options: Readonly<{ signedIn?: boolean; reviewer?: 'configu
         },
     });
     const controller = await mountController(machineId, reviewer?.engineId, options.comparisonId);
-    return { controller, admission, engineId: reviewer?.engineId ?? 'claude', machineId };
+    return { controller, admission, releaseMint, readMintSignal: () => mintSignal, engineId: reviewer?.engineId ?? 'claude', machineId };
 }
 async function ready(controller: Controller) {
     await vi.waitFor(() => {
@@ -225,12 +282,10 @@ describe('comparison review controller — real readiness and admission lifetime
         const retry = await submit(controller);
         expect((await retry.pending).comparison.ok).toBe(false);
         expect(captures).toBe(1);
-        const requests = fixture.requests.filter(isStart);
+        const requests = reviewStarts;
         expect(requests).toHaveLength(2);
         for (const request of requests) {
-            const start = expect.objectContaining({ intentInput: expect.objectContaining({ comparisonId: CAPTURED_COMPARISON_ID }) });
-            expect(request.payload).toEqual(request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-                ? start : expect.objectContaining({ start }));
+            expect(request.input.comparisonId).toBe(CAPTURED_COMPARISON_ID);
         }
     });
     it('starts the selected comparison without capturing or reading another comparison', async () => {
@@ -239,23 +294,21 @@ describe('comparison review controller — real readiness and admission lifetime
             capture: () => { captures += 1; throw new Error('Selected comparison must not recapture the working tree'); },
             start: () => ({ runId: 'selected-review', callId: 'selected-review-call', sidechainId: 'selected-review-call' }) });
         await ready(controller);
-        expect(fixture.requests.filter(isStart)).toHaveLength(0);
+        expect(reviewStarts).toHaveLength(0);
         const { pending } = await submit(controller);
         const result = await pending;
         expect(result.comparison, JSON.stringify({ actionResult: result.actionResult, requests: fixture.requests })).toMatchObject({ ok: true, reviewRunIds: ['selected-review'] });
         expect(captures).toBe(0);
-        const requests = fixture.requests.filter(isStart);
+        const requests = reviewStarts;
         expect(requests).toHaveLength(1);
-        const start = expect.objectContaining({ intentInput: expect.objectContaining({ comparisonId: SELECTED_COMPARISON_ID }) });
-        expect(requests[0]?.payload).toEqual(requests[0]?.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-            ? start : expect.objectContaining({ start }));
+        expect(requests[0]?.input.comparisonId).toBe(SELECTED_COMPARISON_ID);
     });
     it('keeps a selected reviewer unavailable while the Machine inventory is unanswered', async () => {
         const inventory = createDeferred<unknown>();
         const { controller } = await setup({ inventoryRead: () => inventory.promise });
         try {
             expect(controller.getCurrent().comparison.plan.canStart).toBe(false);
-            expect(fixture.requests.filter(isStart)).toHaveLength(0);
+            expect(reviewStarts).toHaveLength(0);
         } finally {
             await act(async () => inventory.resolve({ protocolVersion: 1, projection: agentProjection }));
         }
@@ -282,7 +335,7 @@ describe('comparison review controller — real readiness and admission lifetime
         failed = false;
         await act(async () => controller.getCurrent().inventory.refresh());
         await ready(controller);
-        expect(fixture.requests.filter(isStart)).toHaveLength(0);
+        expect(reviewStarts).toHaveLength(0);
     });
     it('renews a mounted reviewer after Machine setup without reads for another Machine, idle renders or a retired Account', async () => {
         let installed = false;
@@ -306,7 +359,7 @@ describe('comparison review controller — real readiness and admission lifetime
         await ready(controller);
         expect(reads).toBe(initialReads + 1);
         expect(controller.getCurrent().comparison.plan.selected.map(engine => engine.engineId)).toEqual(['claude']);
-        expect(fixture.requests.filter(isStart)).toHaveLength(0);
+        expect(reviewStarts).toHaveLength(0);
 
         await act(async () => {
             expect(await TokenStorage.removeCredentialsForServerUrl(fixture.home.serverUrl, { serverId: fixture.home.id })).toBe(true);
@@ -320,14 +373,11 @@ describe('comparison review controller — real readiness and admission lifetime
     it.each(['configured', 'external'] as const)('admits a ready %s reviewer with its original target identity', async reviewer => {
         const { controller, engineId, admission } = await setup({ reviewer });
         await ready(controller);
-        const { pending } = await submit(controller, { reviewers: [{ kind: 'engine', engineId, modelId: 'chosen-review-model' }] });
-        let outcome: unknown;
-        void pending.then(value => { outcome = value; }, error => { outcome = error; });
-        await vi.waitFor(() => expect(fixture.requests.filter(isStart), JSON.stringify(outcome)).toHaveLength(1));
-        const request = fixture.requests.find(isStart)!;
-        const expectedStart = expect.objectContaining({ modelId: 'chosen-review-model' });
-        expect(request.payload).toEqual(request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-            ? expectedStart : expect.objectContaining({ start: expectedStart }));
+        const { pending, waitForStart } = await submit(controller, { reviewers: [{ kind: 'engine', engineId, modelId: 'chosen-review-model' }] });
+        await waitForStart();
+        expect(reviewStarts[0]?.input).toMatchObject({ comparisonId: COMPARISON_ID, reviewers: [
+            { kind: 'engine', engineId, modelId: 'chosen-review-model' },
+        ] });
         await act(async () => admission.resolve({ runId: 'review-run', callId: 'review-call', sidechainId: 'review-call' }));
         const result = await pending;
         expect(result.comparison).toMatchObject({ ok: true, reviewRunIds: ['review-run'], comparisonId: COMPARISON_ID });
@@ -339,45 +389,67 @@ describe('comparison review controller — real readiness and admission lifetime
             await vi.waitFor(() => expect(controller.getCurrent().inventory.status).toBe('ready'));
             await flushHookEffects();
             expect(controller.getCurrent().comparison.plan.canStart).toBe(false);
-            expect(fixture.requests.filter(isStart)).toHaveLength(0);
+            expect(reviewStarts).toHaveLength(0);
         });
     it('preserves a typed Run admission refusal for the shared form', async () => {
         const { controller, admission } = await setup();
         await ready(controller);
-        const { pending } = await submit(controller);
-        await vi.waitFor(() => expect(fixture.requests.filter(isStart)).toHaveLength(1));
+        const { pending, waitForStart } = await submit(controller);
+        await waitForStart();
         const code = 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING';
-        await act(async () => admission.resolve({ ok: false, error: code, errorCode: code }));
+        const refusal = { ok: false as const, error: code, errorCode: code,
+            details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+        await act(async () => admission.resolve(refusal));
         const result = await pending;
-        expect(result.comparison.ok).toBe(false);
-        expect(result.actionResult).toMatchObject({ ok: true, result: { results: [
-            { ok: false, errorCode: code },
-        ] } });
+        expect(result.actionResult).toMatchObject({ ok: true, result: { results: [refusal] } });
+        expect(readReviewStartActionResultV1(result.actionResult, reviewStarts[0]!.input))
+            .toMatchObject({ kind: 'native', runs: [], failed: [{ errorCode: code, runCreation: 'noRunCreated' }] });
+        expect(result.comparison).toMatchObject(refusal);
     });
-    it.each(['cancel', 'unmount', 'account retirement'] as const)('cancels pending admission on %s and ignores a late acknowledgement without replay', async departure => {
+    it.each(['cancel', 'unmount'] as const)('cancels pending admission on %s and ignores a late acknowledgement without replay', async departure => {
+        const { controller, releaseMint, readMintSignal } = await setup({ holdMint: true });
+        await ready(controller);
+        const { pending, waitForMint } = await submit(controller);
+        try {
+            // Before the Home mints authorization, the mounted caller can withdraw admission.
+            // An issued write's receipt belongs to the Account instead.
+            await waitForMint();
+            if (departure === 'cancel') await act(async () => controller.getCurrent().launcher.cancelStart());
+            else await controller.unmount();
+            expect(readMintSignal()?.aborted, JSON.stringify(reviewHttpPaths)).toBe(true);
+        } finally {
+            await act(async () => releaseMint.resolve(undefined));
+        }
+        expect((await pending).comparison.ok).toBe(false);
+        expect(reviewStarts).toHaveLength(0);
+        expect(reviewHttpPaths.filter(path => path === reviewStartMintPath)).toHaveLength(1);
+    });
+    it('cancels pending admission on account retirement and ignores a late acknowledgement without replay', async () => {
         const { controller, admission } = await setup();
         await ready(controller);
-        const { pending } = await submit(controller);
-        await vi.waitFor(() => expect(fixture.requests.filter(isStart)).toHaveLength(1));
-        if (departure === 'cancel') await act(async () => controller.getCurrent().launcher.cancelStart());
-        else if (departure === 'account retirement') await act(async () => {
-            expect(await TokenStorage.removeCredentialsForServerUrl(fixture.home.serverUrl, { serverId: fixture.home.id })).toBe(true);
-        });
-        else await controller.unmount();
-        await vi.waitFor(() => expect(fixture.emissions.filter(item => item.event === SOCKET_RPC_EVENTS.CANCEL)).toHaveLength(1));
-        await act(async () => admission.resolve({ runId: 'late-review', callId: 'late-call', sidechainId: 'late-call' }));
+        const { pending, waitForStart } = await submit(controller);
+        try {
+            await waitForStart();
+            await act(async () => {
+                expect(await TokenStorage.removeCredentialsForServerUrl(fixture.home.serverUrl, { serverId: fixture.home.id })).toBe(true);
+            });
+            await vi.waitFor(() => expect({ aborted: reviewStarts[0]?.signal?.aborted, paths: reviewHttpPaths })
+                .toMatchObject({ aborted: true }), { timeout: 5000 });
+        } finally {
+            await act(async () => admission.resolve({ runId: 'late-review', callId: 'late-call', sidechainId: 'late-call' }));
+        }
         expect((await pending).comparison.ok).toBe(false);
-        expect(fixture.requests.filter(isStart)).toHaveLength(1);
+        expect(reviewStarts).toHaveLength(1);
     });
     it('accepts a delayed valid admission once while its controller is mounted', async () => {
         const { controller, admission } = await setup();
         await ready(controller);
-        const { pending } = await submit(controller);
-        await vi.waitFor(() => expect(fixture.requests.filter(isStart)).toHaveLength(1));
+        const { pending, waitForStart } = await submit(controller);
+        await waitForStart();
         await act(async () => admission.resolve({ runId: 'review-run', callId: 'review-call', sidechainId: 'review-call' }));
         expect((await pending).comparison).toMatchObject({ ok: true, reviewRunIds: ['review-run'] });
-        expect(fixture.requests.filter(isStart)).toHaveLength(1);
-        expect(fixture.emissions.filter(item => item.event === SOCKET_RPC_EVENTS.CANCEL)).toHaveLength(0);
+        expect(reviewStarts).toHaveLength(1);
+        expect(reviewStarts[0]?.signal?.aborted).toBe(false);
     });
     it.each(['cancel', 'unmount'] as const)('cancels foreign Session resume HTTP on %s before Run admission without replay', async departure => {
         const response = createDeferred<Response>();
@@ -394,6 +466,7 @@ describe('comparison review controller — real readiness and admission lifetime
                 const inventory = reviewInventoryResponse(url, init, true);
                 if (inventory) return inventory;
                 const path = new URL(String(url)).pathname;
+                reviewHttpPaths.push(path);
                 if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
                     status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
                 }));
@@ -429,7 +502,7 @@ describe('comparison review controller — real readiness and admission lifetime
         await flushHookEffects();
         await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
         expect(resumeRequests).toBe(1);
-        expect(fixture.requests.filter(isStart)).toHaveLength(0);
+        expect(reviewHttpPaths.filter(path => reviewStartPaths.has(path))).toEqual([]);
     });
 
 });

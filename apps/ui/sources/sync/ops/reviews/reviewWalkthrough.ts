@@ -7,7 +7,7 @@ import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/spe
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
 import { scmComparisonSourceOf, scmReviewComparisonOfCaptured, type ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
 import {
@@ -166,7 +166,7 @@ export async function startReviewOfComparison(params: Readonly<{
     const reviewRunIds = reviewStart.runs.map(run => run.runId);
     // The canonical binding also identifies accepted human-only Reviews, which create no agent Runs.
     if (reviewRunIds.length === 0 && (!reviewStart.reviewRound || reviewStart.failed.length > 0)) {
-        return failure(result, 'review_start_failed');
+        return failure(readActionExecutionFailureRecord(result) ?? result, 'review_start_failed');
     }
     return {
         ok: true,
