@@ -2,7 +2,7 @@ import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import type { DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
-import { admitProjectSourceSelectionV1, ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { admitProjectSourceSelectionV1, ProjectSourcesReadOutputV1Schema, ProjectSourceV1StoredSchema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -28,12 +28,33 @@ import { GIT_PLUGIN } from '../../../../packages/plugins/scm-git/src/manifest';
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { createHostScmCommandRunner, runWithRequesterScmCommandRunner, type ScmCommandRunner } from '@/scm/runtime';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+// Match Home's stored Source projection and HTTP response at the network boundary.
+function repositorySourceRead(id: string, revision: number, options: Readonly<{
+    nameWithOwner?: string; baseUrl?: string; cloneUrl?: string; defaultRef?: string; subdir?: string;
+}> = {}) {
+    const source = ProjectSourceV1StoredSchema.parse({
+        id, revision, name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [],
+        createdByAccountId: 'owner', createdAt: 1, attachments: [],
+        ...(options.defaultRef ? { defaultRef: options.defaultRef } : {}),
+        ...(options.subdir ? { subdir: options.subdir } : {}),
+        repository: {
+            protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub',
+                baseUrl: options.baseUrl ?? 'https://github.com' },
+            repository: { nameWithOwner: options.nameWithOwner ?? 'example/app',
+                cloneUrl: options.cloneUrl ?? 'https://github.com/example/app.git' },
+        },
+    } satisfies ProjectSourceV1);
+    return ProjectSourcesReadOutputV1Schema.parse({
+        ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true,
+    });
+}
 
 afterEach(() => { withdrawActiveProjectAccountRowsSnapshot(); vi.restoreAllMocks(); });
 
@@ -59,7 +80,7 @@ it.each(['dirty', 'unpushed', 'raw-commit-ref', 'published', 'published-with-new
             machineId: 'controller', rootPath: checkout, createdAtMs: 1, source: { sourceId, revision: 1 } })]);
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({
             ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'App', audience: [],
-                createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
+                owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
                     displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: {
                     nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } },
         }) });
@@ -126,7 +147,7 @@ it.each(['remote preview', 'local-only', 'pull request only', 'pushed commit'] a
         mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'workspace', serverId: 'home',
             machineId: 'controller', rootPath: checkout, createdAtMs: 1, source: { sourceId, revision: 1 } })]);
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({ ok: true,
-            canManage: true, source: { id: sourceId, revision: 1, name: 'App', audience: [], createdByAccountId: 'owner',
+            canManage: true, source: { id: sourceId, revision: 1, name: 'App', audience: [], owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner',
                 repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'happier-dev/triage-qa-sandbox', cloneUrl } } } }) });
         const selected = await readDeploymentSourceIntentForHost({ request: { environment, context: {}, requireWorkspace: true,
@@ -227,7 +248,7 @@ it('reads restore workspace rows under the signed public root while reading the 
         source: { sourceId: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision } })]);
     vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({ ok: true,
         canManage: true, source: { id: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision, name: 'App', audience: [],
-            createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub',
+            owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub',
                 baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } }) });
     const context = { authority: 'present_user' as const, externalActionExecutionAuthorization: authorization,
         machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'controller',
@@ -300,7 +321,7 @@ it.each([
                 sourceId: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision } })]);
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({ ok: true,
             canManage: true, source: { id: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision, name: 'App',
-                audience: [], createdByAccountId: 'owner', repository: { protocol: 'https', provider: {
+                audience: [], owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: {
                     id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: {
                     nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } }) });
         const context = { authority: 'present_user' as const, signal: new AbortController().signal,
@@ -354,7 +375,7 @@ it.each([true, false])('captures an admitted exact provider Git commit without a
     }
     const source = ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: {
         id: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision, name: 'App', audience: [],
-        createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub',
+        owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub',
             baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } },
     } });
     const workspaceReads = mockProjectAccountRowsHttpBoundary([]);
@@ -441,7 +462,7 @@ it.each([
         createdAtMs: 1, source: { sourceId: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision },
     })] : []);
     const source = ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: {
-        id: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision, name: 'App', audience: [], createdByAccountId: 'owner',
+        id: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision, name: 'App', audience: [], owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner',
         defaultRef: 'main', subdir: 'workers/site',
         repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
             repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } },
@@ -530,7 +551,7 @@ it.each([
             ]);
             vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({
                 ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'App', audience: [],
-                    createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
+                    owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
                         displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: {
                         nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } },
             }) });
@@ -605,22 +626,7 @@ it.each(["unpinned", "pinned"] as const)("runs admitted daemon workspace Git rea
         })]);
         vi.spyOn(axios, "request").mockResolvedValue({
             status: 200,
-            data: ProjectSourcesReadOutputV1Schema.parse({
-                ok: true,
-                canManage: true,
-                source: {
-                    id: sourceId,
-                    revision: 1,
-                    name: "App",
-                    audience: [],
-                    createdByAccountId: "owner",
-                    repository: {
-                        protocol: "https",
-                        provider: { id: "github", kind: "github", displayName: "GitHub", baseUrl: "https://github.com" },
-                        repository: { nameWithOwner: "example/app", cloneUrl: "https://github.com/example/app.git" },
-                    },
-                },
-            }),
+            data: repositorySourceRead(sourceId, 1),
         });
         const resolveRepositoryRef = vi.fn(async () => sha);
         const selected = await readDeploymentSourceIntentForHost({
@@ -704,7 +710,8 @@ it("exports an admitted own-server repository commit without agentIsolation when
     });
 });
 
-it.each(['branch acquisition', 'pull request materialization'] as const)('does not use the Machine owner’s Git sign-in for a member’s %s', async mode => {
+it.each(['branch acquisition', 'pull request materialization', 'partial checkout acquisition', 'partial checkout export'] as const)(
+    'keeps Machine Git custody for a member’s %s', async mode => {
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
         runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
     onTestFinished(() => runtime.dispose());
@@ -727,11 +734,20 @@ it.each(['branch acquisition', 'pull request materialization'] as const)('does n
     const sourceId = environment.environment.projectSourceId;
     vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({
         ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'App', audience: [],
-            createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
+            owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
                 displayName: 'GitHub', baseUrl: 'https://deploy-test.invalid' }, repository: { nameWithOwner: 'example/app', cloneUrl } } },
     }) });
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: forge.sourceRepositoryPath, encoding: 'utf8' }).trim();
     const pullRequest = mode === 'pull request materialization';
+    const partial = mode === 'partial checkout acquisition' || mode === 'partial checkout export';
+    const missingCommit = mode === 'partial checkout acquisition';
+    const missingObject = missingCommit ? sha : execFileSync('git', ['rev-parse', `${sha}:sentinel.txt`],
+        { cwd: forge.sourceRepositoryPath, encoding: 'utf8' }).trim();
+    if (partial) execFileSync('git', ['config', 'uploadpack.allowFilter', 'true'], { cwd: forge.bareRepositoryPath });
+    const objectIsLocal = (checkout: string) => spawnSync('git', ['cat-file', '-e', missingObject], {
+        cwd: checkout, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }, stdio: 'pipe',
+    }).status === 0;
+
     if (pullRequest) {
         execFileSync('git', ['update-ref', 'refs/pull/42/head', sha], { cwd: forge.bareRepositoryPath });
         const repository = { kind: 'github' as const, deployment: 'https://deploy-test.invalid', repository: 'example/app' };
@@ -755,20 +771,29 @@ it.each(['branch acquisition', 'pull request materialization'] as const)('does n
         const checkout = join(forge.rootDirectory, actorAccountId);
         await mkdir(checkout);
         const git = (args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' });
-        git(['init', '--quiet']);
-        git(['remote', 'add', 'origin', cloneUrl]);
-        git(['config', 'url.' + forge.url + '.insteadOf', cloneUrl]);
-        git(['config', 'http.proxy', '']);
-        git(['config', 'http.extraHeader', 'Authorization: ' + ownerAuthorization]);
+        if (partial) {
+            // Use a file transport with no credentials. Each caller gets a fresh partial checkout.
+            git(['clone', '--quiet', '--single-branch', '--branch', missingCommit ? 'main' : forge.branch,
+                '--filter=blob:none', '--no-checkout', pathToFileURL(forge.bareRepositoryPath).href, '.']);
+            expect(objectIsLocal(checkout), 'fixture must initially have only a promise for the object').toBe(false);
+        } else {
+            git(['init', '--quiet']);
+            git(['remote', 'add', 'origin', cloneUrl]);
+            git(['config', 'url.' + forge.url + '.insteadOf', cloneUrl]);
+            git(['config', 'http.proxy', '']);
+            git(['config', 'http.extraHeader', 'Authorization: ' + ownerAuthorization]);
+        }
         mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'workspace', serverId: 'home',
             machineId: 'controller', rootPath: checkout, createdAtMs: 1, source: { sourceId, revision: 1 } })]);
         return runWithRequesterScmCommandRunner(runGit, async () => {
             const captured = await readDeploymentSourceIntentForHost({ host, request: { environment, actionId: 'deployments.deploy',
+                ...(missingCommit ? { sha } : {}),
                 context: { authority: 'present_user', machineAdmission: { actorAccountId, custodianAccountId: 'owner',
                     machineId: 'controller', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
                     verifyMachineAdmissionCurrent: async () => true } } });
-            if (pullRequest) {
-                expect(captured.sourceIntent).toMatchObject({ kind: 'repository', sha, pullRequestHead: { number: 42 } });
+            if (pullRequest || mode === 'partial checkout export') {
+                expect(captured.sourceIntent).toMatchObject({ kind: 'repository', sha,
+                    ...(pullRequest ? { pullRequestHead: { number: 42 } } : {}) });
                 const deploymentRoot = join(forge.rootDirectory, `deployment-${actorAccountId}`);
                 await mkdir(deploymentRoot);
                 const request = { environmentId: environment.environment.id, deploymentId: actorAccountId };
@@ -794,6 +819,12 @@ it.each(['branch acquisition', 'pull request materialization'] as const)('does n
         throw new Error(JSON.stringify({ fetches, requests: forge.requests }), { cause: error });
     });
     expect(owner).toMatchObject({ sourceIntent: { kind: 'repository', sha } });
+    if (partial) {
+        expect(objectIsLocal(join(forge.rootDirectory, 'owner'))).toBe(true);
+        await expect(read('member')).rejects.toMatchObject({ code: 'deployment_source_unavailable' });
+        expect(objectIsLocal(join(forge.rootDirectory, 'member'))).toBe(false);
+        return;
+    }
     const successfulOwnerRequests = forge.requests.filter(request => request.status === 200).length;
     expect(successfulOwnerRequests).toBeGreaterThan(0);
     await expect(read('member')).rejects.toMatchObject({ code: 'deployment_source_unavailable' });

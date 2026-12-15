@@ -171,8 +171,8 @@ export function selectDeploymentSourceMaterializationForHost(captured: Deploymen
     if (intent.kind === 'stored') return { definition: intent };
     if (intent.kind === 'folder' && folderExport) return { folderExport };
     if (intent.kind === 'repository' && workspace) return { sourcePath: workspace.rootPath, commitSha: intent.sha,
-        ...(intent.pullRequestHead ? { pullRequestHead: intent.pullRequestHead, repository: sourceRepository,
-            ...(withRepositoryCredentials ? { withRepositoryCredentials } : {}) } : {}) };
+        ...(withRepositoryCredentials ? { withRepositoryCredentials } : {}),
+        ...(intent.pullRequestHead ? { pullRequestHead: intent.pullRequestHead, repository: sourceRepository } : {}) };
     throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'deployment_source_unavailable' });
 }
 
@@ -253,9 +253,12 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                     await assertCurrent();
                     targetPath = resolveDeploymentSourcePathForHost(admitted);
                     await input.onProgress?.('export');
-                    const runAdmittedScm = <T>(run: () => Promise<T>): Promise<T> => input.registry || isRequesterScmCommandRunnerSelected()
-                        ? run()
-                        : runWithRequesterScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => !options?.signal?.aborted }), run);
+                    const withRepositoryCredentials = admitted.sourcePath ? admitted.withRepositoryCredentials : undefined;
+                    const runAdmittedScm = <T>(run: () => Promise<T>): Promise<T> => {
+                        const runGit = () => input.registry || isRequesterScmCommandRunnerSelected() ? run()
+                            : runWithRequesterScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => !options?.signal?.aborted }), run);
+                        return withRepositoryCredentials ? withRepositoryCredentials(runGit) : runGit();
+                    };
                     if (admitted.pullRequestHead) {
                         const number = admitted.pullRequestHead.number;
                         const repository = admitted.repository;
@@ -263,10 +266,9 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                         if (!Number.isSafeInteger(number) || number <= 0 || !cloneUrl) {
                             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Base repository source is unavailable' });
                         }
-                        const fetch = () => runAdmittedScm(() => fetchWorkspaceCommitRef({ sourcePath: admitted.sourcePath, cloneUrl,
+                        await runAdmittedScm(() => fetchWorkspaceCommitRef({ sourcePath: admitted.sourcePath, cloneUrl,
                             ref: `refs/pull/${number}/head`, expectedCommitSha: admitted.commitSha,
-                            registry: input.registry, signal: options?.signal }));
-                        await (admitted.withRepositoryCredentials ? admitted.withRepositoryCredentials(fetch) : fetch())
+                            registry: input.registry, signal: options?.signal }))
                             .catch(error => rethrowDeploymentSourceAcquisitionFailure(error, 'pullRequestHead'));
                         await assertCurrent();
                     }

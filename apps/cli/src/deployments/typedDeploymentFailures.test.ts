@@ -66,7 +66,7 @@ it('retains service forward acquisition failures and their cause', () => {
     expect(JSON.stringify(receipt)).not.toContain('connection refused');
 });
 
-it.each(['git_selection_unavailable', 'not_found'])('retains source acquisition translation and its cause for %s', code => {
+it.each(['git_selection_unavailable', 'blob_unavailable', 'not_found'])('retains source acquisition translation and its cause for %s', code => {
     let caught: unknown;
     try { rethrowDeploymentSourceAcquisitionFailure(Object.assign(new Error('selection unavailable'), { code })); }
     catch (error) { caught = error; }

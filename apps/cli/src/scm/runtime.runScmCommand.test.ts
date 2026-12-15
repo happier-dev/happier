@@ -486,7 +486,7 @@ describe('workingDirectoryMissing error-code gating', () => {
 
 
 describe.each(['global', 'local'] as const)('requester Git credential custody (%s config)', scope => {
-    it.each(['URL-scoped header', 'URL rewrite', 'cookie file', 'authenticated proxy'] as const)(
+    it.each(['URL-scoped header', 'URL rewrite', 'cookie file', 'authenticated proxy', 'partial checkout'] as const)(
         'keeps the Machine owner’s %s off a different requester’s fetch', async form => {
             const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-requester-auth-'));
             const markers: boolean[] = [];
@@ -507,7 +507,14 @@ describe.each(['global', 'local'] as const)('requester Git credential custody (%
                 const globalConfig = join(cwd, 'fixture.gitconfig');
                 const configure = (key: string, value: string) => execFileSync('git', ['config',
                     ...(scope === 'global' ? ['--file', globalConfig] : ['--local']), key, value], { cwd, stdio: 'pipe' });
-                if (form === 'URL-scoped header') {
+                const partial = form === 'partial checkout';
+                if (partial) {
+                    for (const [key, value] of [['core.repositoryFormatVersion', '1'], ['extensions.partialClone', 'origin'],
+                        ['remote.origin.url', url], ['remote.origin.promisor', 'true']]) {
+                        execFileSync('git', ['config', '--local', key!, value!], { cwd, stdio: 'pipe' });
+                    }
+                }
+                if (form === 'URL-scoped header' || partial) {
                     configure(`http.${url}.extraHeader`, 'Authorization: Basic fixture-owner');
                 } else if (form === 'URL rewrite') {
                     const authenticated = new URL(url);
@@ -522,7 +529,8 @@ describe.each(['global', 'local'] as const)('requester Git credential custody (%
                     configure('http.proxy', `http://fixture-owner:fixture-only@127.0.0.1:${address.port}`);
                     configure('http.proxyAuthMethod', 'basic');
                 }
-                const command = { bin: 'git', cwd, args: ['ls-remote', url], env: {
+                // A local read of an object the partial checkout lacks makes Git fetch it.
+                const command = { bin: 'git', cwd, args: partial ? ['cat-file', '-e', 'f'.repeat(40)] : ['ls-remote', url], env: {
                     GIT_CONFIG_GLOBAL: scope === 'global' ? globalConfig : devNull, GIT_CONFIG_NOSYSTEM: '1',
                     GIT_CONFIG_COUNT: '0', GIT_CONFIG_PARAMETERS: undefined, GIT_TERMINAL_PROMPT: '0',
                     HTTP_PROXY: undefined, HTTPS_PROXY: undefined, ALL_PROXY: undefined, NO_PROXY: '',

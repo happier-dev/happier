@@ -429,6 +429,8 @@ function withEmptySafeDirectory(input: ScmCommandInput, requester: ReturnType<ty
         GIT_ASKPASS: '', SSH_ASKPASS: '', GIT_TERMINAL_PROMPT: '0',
         // Without the relay Git can only read repositories on disk. HTTP inside the relay goes to the local helper.
         GIT_ALLOW_PROTOCOL: requester.repositoryRelay ? 'http:file' : 'file',
+        // A partial checkout would otherwise fetch a missing object during a local read. The relay fetches as the requester.
+        ...(requester.repositoryRelay ? {} : { GIT_NO_LAZY_FETCH: '1' }),
         NO_PROXY: '*', no_proxy: '*',
     } : {}) } };
 }

@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
@@ -8,7 +10,7 @@ import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { runWithAdmittedScmRequesterCredentials } from './accountScope';
 import { runAuthenticatedScmRepositoryCommand } from './repositoryTransport';
-import { createHostScmCommandRunner, runWithScmCommandRunner } from './runtime';
+import { createHostScmCommandRunner, runScmCommand, runWithScmCommandRunner } from './runtime';
 
 describe('host authenticated Git transport', () => {
   it('clones binary smart HTTP while no credential crosses the target process boundary', async () => {
@@ -82,6 +84,28 @@ describe('host authenticated Git transport', () => {
       }));
       expect(result).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED });
       expect(forge.requests).toHaveLength(0);
+    } finally { await forge.close(); }
+  });
+
+  it('fetches a partial checkout’s missing file through the requester’s own relay', async () => {
+    const authorizationHeader = 'Basic fixture-requester';
+    const forge = await startGitSmartHttpFixture({ authorization: authorizationHeader });
+    try {
+      const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+      git(forge.bareRepositoryPath, ['config', 'uploadpack.allowFilter', 'true']);
+      const checkout = join(forge.rootDirectory, 'partial');
+      git(forge.rootDirectory, ['clone', '--quiet', '--filter=blob:none', '--no-checkout', pathToFileURL(forge.bareRepositoryPath).href, checkout]);
+      git(checkout, ['remote', 'set-url', 'origin', forge.url]);
+      const blob = git(forge.sourceRepositoryPath, ['rev-parse', 'HEAD:sentinel.txt']);
+      const read = { bin: 'git', cwd: checkout, args: ['cat-file', 'blob', blob] };
+      const withoutRelay = await runWithAdmittedScmRequesterCredentials(null, () => runScmCommand(read));
+      expect(withoutRelay.success).toBe(false);
+      expect(forge.requests).toHaveLength(0);
+      const result = await runWithAdmittedScmRequesterCredentials(null, () => runAuthenticatedScmRepositoryCommand({
+        repositories: [{ url: forge.url, authorizationHeader }], command: read,
+      }));
+      expect(result.success, result.stderr).toBe(true);
+      expect(result.stdout).toBe('selected branch\n');
     } finally { await forge.close(); }
   });
 

@@ -169,10 +169,8 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             ?? request.context.externalActionExecutionAuthorization }, true) : undefined;
     const withRepositoryCredentials = custody?.kind === 'another_account' ? <T>(effect: () => T): T =>
         readScmRequesterCredentials() === undefined ? runWithAdmittedScmRequesterCredentials(null, effect) : effect() : undefined;
-    const fetchRepositoryCommit = (input: Parameters<typeof fetchWorkspaceCommitRef>[0]) => {
-        const fetch = () => fetchWorkspaceCommitRef(input);
-        return withRepositoryCredentials ? withRepositoryCredentials(fetch) : fetch();
-    };
+    // Local reads need the scope too: in a partial checkout Git fetches a missing object on demand.
+    const runRepositoryGit = <T>(effect: () => T): T => withRepositoryCredentials ? withRepositoryCredentials(effect) : effect();
     const sourceId = intent?.kind === 'repository' ? intent.projectSourceId : environment.environment.projectSourceId;
     let sourceRevision = intent?.kind === 'repository' ? intent.sourceRevision : undefined;
     let sourceRepository: ProjectSourceRepositorySelectorV1 | undefined;
@@ -282,15 +280,15 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             try {
                 if (publishedGitProviders) {
                     // Read only the Git status. Ignored build output does not change the reviewed app.
-                    const status = await runScmCommand({ bin: 'git', cwd: checkout.rootPath, signal, args: [
+                    const status = await runRepositoryGit(() => runScmCommand({ bin: 'git', cwd: checkout.rootPath, signal, args: [
                         '--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=normal', '--ignore-submodules=none',
-                    ] });
+                    ] }));
                     signal?.throwIfAborted();
                     if (status.workingDirectoryMissing) continue;
                     if (!status.success) {
                         // Status also fails for an unreadable repository. The SCM owner distinguishes absence.
                         if (!status.executableMissing && !status.timedOut && !status.signal && !status.aborted) {
-                            await requireWorkspaceCommitRepository(checkout.rootPath, signal);
+                            await runRepositoryGit(() => requireWorkspaceCommitRepository(checkout.rootPath, signal));
                         }
                         return refuse('deployment_source_unavailable');
                     }
@@ -298,7 +296,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                 }
                 if (!intent && !sha && definition.kind === 'repository') {
                     try {
-                        sha = await resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath, ref: definition.ref, signal });
+                        sha = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath, ref: definition.ref, signal }));
                     } catch (error) {
                         if (publishedGitProviders || !(error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND)
                             || !sourceRepository || !host.resolveRepositoryRef) throw error;
@@ -306,18 +304,18 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                         const cloneUrl = sourceRepository.protocol === 'ssh'
                             ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
                         if (!cloneUrl) return refuse('deployment_source_unavailable');
-                        await fetchRepositoryCommit({ sourcePath: checkout.rootPath, cloneUrl,
+                        await runRepositoryGit(() => fetchWorkspaceCommitRef({ sourcePath: checkout.rootPath, cloneUrl,
                             ref: definition.ref.startsWith('refs/') ? definition.ref : `refs/heads/${definition.ref}`,
-                            expectedCommitSha: resolvedSha, signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
+                            expectedCommitSha: resolvedSha, signal })).catch(rethrowDeploymentSourceAcquisitionFailure);
                         sha = resolvedSha;
                     }
                 } else if (pullRequestHead && !publishedGitProviders) {
                     // Materialization fetches the approved exact PR head into this repository.
-                    await requireWorkspaceCommitRepository(checkout.rootPath, signal);
+                    await runRepositoryGit(() => requireWorkspaceCommitRepository(checkout.rootPath, signal));
                 } else if (!publishedGitProviders && pinnedSha) {
                     // Upload must choose a checkout containing the reviewed object.
                     try {
-                        const resolved = await resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath, ref: pinnedSha, signal });
+                        const resolved = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath, ref: pinnedSha, signal }));
                         if (resolved !== pinnedSha) return refuse('deployment_conflict');
                     } catch (error) {
                         if (error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND) {
@@ -342,8 +340,10 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                 ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
             if (!cloneUrl) return refuse('deployment_source_unavailable');
             try {
-                await fetchRepositoryCommit({ sourcePath: checkoutMissingCommit.rootPath, cloneUrl,
-                    ref: request.sha, expectedCommitSha: request.sha, signal });
+                const { rootPath: sourcePath } = checkoutMissingCommit;
+                const commitSha = request.sha;
+                await runRepositoryGit(() => fetchWorkspaceCommitRef({ sourcePath, cloneUrl,
+                    ref: commitSha, expectedCommitSha: commitSha, signal }));
                 workspace = checkoutMissingCommit;
             } catch (error) {
                 if (!(error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND)) {
@@ -388,16 +388,16 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         if (publishedSha !== reviewedSha) {
             await runWithAdmittedDaemonScmRunner(signal, async () => {
                 // A repository's commit endpoint can resolve objects outside the selected branch.
-                const compare = () => runScmCommand({ bin: 'git', cwd: workspace!.rootPath, signal,
-                    args: ['--no-replace-objects', 'merge-base', '--is-ancestor', reviewedSha, publishedSha] });
+                const compare = () => runRepositoryGit(() => runScmCommand({ bin: 'git', cwd: workspace!.rootPath, signal,
+                    args: ['--no-replace-objects', 'merge-base', '--is-ancestor', reviewedSha, publishedSha] }));
                 let ancestry = await compare();
                 signal?.throwIfAborted();
                 if (!ancestry.success && ancestry.exitCode !== 1) {
                     const cloneUrl = sourceRepository!.protocol === 'ssh' ? sourceRepository!.repository.sshUrl : sourceRepository!.repository.cloneUrl;
                     if (!cloneUrl) return refuse('deployment_source_unavailable');
-                    await fetchRepositoryCommit({ sourcePath: workspace!.rootPath, cloneUrl,
+                    await runRepositoryGit(() => fetchWorkspaceCommitRef({ sourcePath: workspace!.rootPath, cloneUrl,
                         ref: branch,
-                        expectedCommitSha: publishedSha, signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
+                        expectedCommitSha: publishedSha, signal })).catch(rethrowDeploymentSourceAcquisitionFailure);
                     ancestry = await compare();
                     signal?.throwIfAborted();
                 }
