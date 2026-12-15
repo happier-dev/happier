@@ -590,7 +590,8 @@ describe('Project Open RPC', () => {
     try {
       expect(await handler(input, context)).toMatchObject({ kind: 'opened', directory: root });
       expect(admissionReads).toBe(1); // One admission for this finite Open, before effects.
-      expect(writes).toEqual([['workspace-ref', 'relationship-graph'], ['project-organization']]);
+      // The checkout and its Project listing are accepted in one atomic save.
+      expect(writes).toEqual([['workspace-ref', 'relationship-graph', 'project-organization']]);
       post.mockClear();
       expect(await handler(input, context)).toEqual({ kind: 'refused', code: 'machine_access_denied', effectAttempted: false });
       expect(admissionReads).toBe(2);
@@ -679,7 +680,7 @@ describe('Project Open RPC', () => {
     const scope = createEnvKeyScope(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']);
     const provider = { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' };
     const source = { id: 'cmv06f8oh0002tm6db61h8svg', revision: 2, name: 'Q1 Round 4 Source',
-      createdByAccountId: 'account', audience: [], defaultRef: 'master', subdir: '.',
+      owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [], defaultRef: 'master', subdir: '.',
       repository: { provider, repository: { nameWithOwner: 'octocat/Hello-World',
         webUrl: 'https://github.com/octocat/Hello-World', cloneUrl: 'https://github.com/octocat/Hello-World' }, protocol: 'https' } } satisfies ProjectSourceV1;
     // GitHub HTTP and Git's remote are the system boundaries; discovery, dispatch,
@@ -917,7 +918,7 @@ describe('Project Open RPC', () => {
     const provenance = AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account', session: 'OPEN-TESTS-terminal', provenance })).toString('base64url')}.signature`;
     const source = { id: 'cmv06f8oh0002tm6db61h8svg', revision: 2,
-      name: 'Q1 Round 4 Source', createdByAccountId: 'account', audience: [], defaultRef: 'master', subdir: '.',
+      name: 'Q1 Round 4 Source', owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [], defaultRef: 'master', subdir: '.',
       repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'octocat/Hello-World', cloneUrl: 'https://github.com/octocat/Hello-World', webUrl: 'https://github.com/octocat/Hello-World' }, protocol: 'https' } } satisfies ProjectSourceV1;
     const rows: ProjectAccountRowV1[] = [];
@@ -1146,7 +1147,7 @@ describe('Project Open RPC', () => {
     const workspace = { id: key.id, serverId: homeId,
       machineId: fault === 'remote_source_ack' || fault === 'remote_source_refusal' ? 'remote-source' : 'machine', rootPath: root, createdAtMs: 1 };
     const rows: ProjectAccountRowV1[] = fault === 'folder_attach' ? [] : [{ key, revision: 0, content: cipher.seal({ key, value: workspace }) }];
-    const source = { id: 'bob-source', revision: 1, name: 'Bob Source', createdByAccountId: 'bob', audience: [],
+    const source = { id: 'bob-source', revision: 1, name: 'Bob Source', owner: { kind: 'account' as const, accountId: 'bob' }, createdByAccountId: 'bob', audience: [],
       repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.example' },
         repository: { nameWithOwner: 'group/repo' }, protocol: 'https' } } satisfies ProjectSourceV1;
     let current = true;
@@ -1411,7 +1412,7 @@ describe('Project Open RPC', () => {
       expect(post).not.toHaveBeenCalled();
       expect(nativeBoundary.runAsUsers).toEqual([]);
       if (!syncing && mode === 'plain' && !cloneSource) {
-        const sharedSource = { ...source, createdByAccountId: 'requester', audience: [{ principal: { kind: 'team' as const, teamId: 'team-source' }, level: 'view' as const }] };
+        const sharedSource = { ...source, owner: { kind: 'account' as const, accountId: 'requester' }, createdByAccountId: 'requester', audience: [{ principal: { kind: 'team' as const, teamId: 'team-source' }, level: 'view' as const }] };
         vi.mocked(axios.request).mockImplementation(async request => {
           assertBobHeaders(request.headers);
           return { status: 200, data: { ok: true, source: sharedSource, canManage: false } };
@@ -1707,13 +1708,11 @@ describe('Project Open RPC', () => {
       }, context);
       expect(result).toMatchObject({ kind: 'opened', directory: root,
         workspace: { serverId: 'srv_test_home', machineId: 'machine', rootPath: root } });
-      expect(writes).toHaveLength(2);
+      expect(writes).toHaveLength(1);
       expect(ProjectAccountRowMutationRequestV1Schema.parse(writes[0]).mutations).toEqual([
         expect.objectContaining({ key: expect.objectContaining({ kind: 'workspace-ref', serverId: 'srv_test_home' }) }),
         { key: { kind: 'relationship-graph' }, expectedRevision: 'absent',
           content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships: [] } } } },
-      ]);
-      expect(ProjectAccountRowMutationRequestV1Schema.parse(writes[1]).mutations).toEqual([
         expect.objectContaining({
           key: expect.objectContaining({ kind: 'project-organization', serverId: 'srv_test_home' }),
           content: expect.objectContaining({ t: 'plain', v: expect.objectContaining({ value: { hidden: false } }) }),
@@ -1843,7 +1842,7 @@ describe('Project Open RPC', () => {
   it.each(['metadata', 'override', 'selector', 'revoked', 'repository_removed', 'adopted', 'adopted_revoked'] as const)('admits a captured Source before checkout effects (%s)', async change => {
     const root = await mkdtemp(join(tmpdir(), 'happier-source-open-'));
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
-    const source = { id: 'source', revision: 1, name: 'Original', createdByAccountId: 'account', audience: [],
+    const source = { id: 'source', revision: 1, name: 'Original', owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [],
       repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.example' },
         repository: { nameWithOwner: 'group/repo', cloneUrl: 'https://forge.example/group/repo.git' }, protocol: 'https' }, subdir: 'packages/app' } satisfies ProjectSourceV1;
     const { repository: _repository, ...withoutRepository } = source;
@@ -2095,7 +2094,7 @@ describe('Project Open RPC', () => {
       controller: { machineId: workspace.machineId, installationId: 'installation' } };
     const managedRowKey = { ...key, id: managedAddress.workspaceId };
     const { workspaceId: managedIdInRows, ...managedLocator } = managedAddress;
-    const source = { id: 'source', revision: 9, name: 'Repository', createdByAccountId: 'account', audience: [],
+    const source = { id: 'source', revision: 9, name: 'Repository', owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [],
       repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.example' },
         repository: { nameWithOwner: 'group/repo' }, protocol: 'https' } } satisfies ProjectSourceV1;
     let current = true;
