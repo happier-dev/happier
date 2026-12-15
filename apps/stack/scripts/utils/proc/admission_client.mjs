@@ -483,7 +483,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
         for await (const response of brokerResponses(control, request, cancellation.signal)) {
           answered = true;
           if (response.kind === 'refused') throw new AdmissionRefusal(response.reason, response.cause);
-          if (response.kind === 'queued') wasQueued = true;
+          if (response.kind === 'queued') {
+            wasQueued = true;
+            // Keep the first broker's order for waiters sharing an arrival millisecond.
+            if (Number.isSafeInteger(response.queueOrder) && response.queueOrder > 0) request.queueOrder ??= response.queueOrder;
+          }
           if (response.kind === 'queued' && (response.queuePosition ?? null) !== lastQueuePosition) {
             lastQueuePosition = response.queuePosition ?? null;
             const position = lastQueuePosition === null ? ''

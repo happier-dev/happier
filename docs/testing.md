@@ -863,19 +863,19 @@ In current 0.3 development, the Linux broker protects a waiter's turn once it
 has waited 22m24s. That bound is the nearest-rank p95 of 63,482 successful
 targeted-validation wrapper durations measured on 2026-11-13, including both
 preparation and admission. Overdue waiters are served in arrival order across
-classes, after named queue-first submissions. When an overdue or queue-first
-head waits for CPU or memory from running slots, a later job can backfill if it
-fits current capacity and its recorded duration fits before the head's projected start.
-The broker projects that start using when running slots are expected to release
-their CPU, slice reservations, and any resident pages needed for the host memory floor. A slot with an unknown or elapsed estimate contributes no
-backfill time. Shared producer heads keep exclusive reservations.
+classes, after named queue-first submissions. When a head waits for its
+physical host memory floor, or a protected non-producer head waits for a slot
+release, a later job can backfill if it fits current capacity and its recorded
+duration fits before the head's projected start. The broker projects that start
+using when running slots are expected to release CPU, slice reservations and
+resident pages. An unknown or elapsed release estimate contributes no backfill
+time.
 
-A waiter above achievable capacity keeps its queue age while capacity recovers.
-An overdue shared producer can still reserve its turn while it waits for the
-host memory floor. While a head waits on a workspace lock, other eligible
-requests can use available capacity. Once eligible, a head retains its place
-through the admission handshake. Requests larger than the host's capacity are
-refused.
+Every class above achievable capacity keeps its queue age and waits for
+capacity to recover. It pledges no capacity in that interval. While a head
+waits on a workspace lock, other eligible requests can use available capacity.
+Once eligible, a head retains its place through the admission handshake.
+Requests larger than the host's capacity are refused.
 
 A run carries one arrival through every admission it takes: a commit packet's
 original arrival, else its Git worker or remote dispatch time, else its first
@@ -888,9 +888,9 @@ compile.
 
 The broker considers achievable capacity when choosing which waiter can
 reserve. Subsequent slot releases contribute to the head's pledge.
-The waiting client sends its arrival time and held capacity when it reconnects
-to a successor broker. Status and read-only admission checks apply the same
-overdue rule. The sample exposes head age, `reservationDelayMs`,
+The waiting client sends its arrival time, acknowledged order within that
+millisecond and held capacity when it reconnects to a successor broker. Status
+and read-only admission checks apply the same overdue rule. The sample exposes head age, `reservationDelayMs`,
 `reservationActive` and `reservationKiB`.
 
 On Linux, the exact-tree entry-load subprocess and its descendants run in a
@@ -1083,16 +1083,13 @@ twice the longest successful duration recorded for that command identity on
 the host. Queue time is excluded. A stall logs measured elapsed and CPU values and any
 recorded duration and peak, releases the admitted job and returns typed
 incomplete to the report.
-Priority waiters keep arrival order within their rank. A priority head
-pledges releases at once instead of after the 22m24s bound, and ordinary source
-bundles cannot borrow its pledge. A shared-producer head (rank 2) holds its whole
-floor, free or released, so nothing backfills past it and it lends nothing to EASY
-backfills (Systemic 2026-11-16 18:35Z: repo-dev's server bundle sat at position 1
-while smaller jobs took memory that was already free). A stack's Expo dev-startup web UI
-build runs the same producer script as class `validation` and also ranks 2, because every
-borrowed-UI lane waits on it (Systemic 2026-11-16 21:15Z). Floors and capacity checks are
-unchanged. Waiting clients survive a broker succession: each reconnects with its
-original arrival and the successor admits it in that order. Focused test runs (the `focusedTest` classes in `command_resources.mjs`:
+Priority waiters keep arrival order within their rank. An eligible priority
+head pledges releases immediately. While a shared producer waits for its
+physical host floor, a fitting job can backfill within the projected wait.
+The Expo dev-startup web UI build also ranks as a shared producer because
+borrowed-UI lanes wait on its output. Waiting clients reconnect to a successor
+with their original arrival and first acknowledged order within that
+millisecond. Focused test runs (the `focusedTest` classes in `command_resources.mjs`:
 an explicit selection of up to ten existing test files, owner ruling 2026-11-16) rank
 between the producers and the commit gate compiler, so a routed focused run starts at the
 next free slot. A preparation step (`native-custody`, `package-dist`, `source-asset`,
@@ -1719,15 +1716,16 @@ Remote Stack retirement in current 0.3 development uses the canonical trusted-pr
 In current 0.3 development, runtime builds use native AUTO to select and synchronize an eligible worker from the command pool. Daemon builds prefer eligible native OS/architecture workers over supported cross builders; server/web placement keeps load-based ranking. A capacity wait retains the selected worker's native queue position without spawning alternative launchers. The launcher forwards `--control-stdin` directly: the admitted worker emits READY before the controller sends its build request, and a started worker's result never triggers payload replay. Explicit local placement and unavailable-target local fallback use the same native admission owner.
 
 In current 0.3 development, `admission_broker.mjs` is the Linux queue owner.
-Repo-local source reloads lead the service order. Requests past their learned
-class duration come next in arrival order, followed by requests past the
-22m24s wait bound in arrival order, then by class rank with arrival as the
-tiebreaker. Preparation priority and head eligibility can change while a
-request waits. A memory-blocked eligible head holds capacity as soon as its
-minimum floor fits achievable memory. It keeps its pledge while that memory
-remains achievable, even if running jobs exceed their predicted durations.
-A waiter retains its age and becomes eligible when capacity recovers. Once its
-floor fits available capacity, the head receives it first.
+Queue-first waiters lead, followed by waiters past the 22m24s bound. Each tier
+uses arrival order. Within the ordinary tier, source reloads precede class
+rank. Learned runtimes inform placement and backfill estimates. Preparation
+priority and head eligibility can change while a request waits. An eligible
+head receives the first grant it can use. While a running slot must release
+to meet the head's host floor, a fitting job whose recorded duration fits
+within that wait may backfill. A waiter above achievable capacity keeps its
+arrival and becomes eligible when capacity recovers. If a fresh request and a
+reconnecting waiter carry the same arrival millisecond across a broker restart,
+the fresh request can run first. Both requests retain their queue entries.
 When resubmitting a native-routed Linux command, carry its original
 `HAPPIER_COMMIT_GATE_ARRIVED_AT` in the launcher's environment, or supply it
 with the existing explicit-target `--env` option. The worker applies it to

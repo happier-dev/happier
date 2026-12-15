@@ -599,7 +599,7 @@ export function createAdmissionBroker({ root,
     }
   }
 
-  // The hard wait bound precedes reload, learned duration and rank. Serve overdue
+  // The hard wait bound precedes reload and rank. Serve overdue
   // requests in arrival order so newer short jobs cannot keep taking their release.
   const overdue = (item, now) => now - item.arrivedAt >= HEAD_RESERVATION_DELAY_MS;
   const protectedTurn = (item, now) => item.queueFirst || overdue(item, now);
@@ -612,17 +612,16 @@ export function createAdmissionBroker({ root,
       || (resourceClass === 'source-bundle' && item.ownPriority === PRODUCER_RANK
         && item.preparesClass === SOURCE_RELOAD_ADMISSION_CLASS);
   };
-  const pastLearnedDuration = (item, now) => now - item.arrivedAt >
-    (collectLearnedClassMaximums().get(item.resourceClass ?? item.className) ?? Infinity);
-  const compareArrival = (left, right) => left.arrivedAt - right.arrivedAt || left.arrivalOrder - right.arrivalOrder;
+  const compareArrival = (left, right) => left.arrivedAt - right.arrivedAt
+    || (left.queueOrder ?? left.arrivalOrder) - (right.queueOrder ?? right.arrivalOrder)
+    || left.arrivalOrder - right.arrivalOrder;
   const compareService = now => (left, right) => {
     if (left.queueFirst || right.queueFirst) return Number(right.queueFirst) - Number(left.queueFirst) || compareArrival(left, right);
     const leftOverdue = overdue(left, now);
     const rightOverdue = overdue(right, now);
     if (leftOverdue || rightOverdue) return Number(rightOverdue) - Number(leftOverdue) || compareArrival(left, right);
     return Number(reload(right)) - Number(reload(left))
-      || Number(pastLearnedDuration(right, now)) - Number(pastLearnedDuration(left, now))
-      || (pastLearnedDuration(left, now) ? 0 : right.headPriority - left.headPriority)
+      || right.headPriority - left.headPriority
       || compareArrival(left, right);
   };
   // Order is a function of time and of who waits on a shared step; re-derive it
@@ -801,15 +800,14 @@ export function createAdmissionBroker({ root,
   function slotMemoryAchievable(item) {
     return minimumFloor(item) <= (sample.achievableMemoryKiB ?? sample.availableMemoryKiB);
   }
-  function canHoldHead(item, now) {
+  function canHoldHead(item) {
     return canEnterServiceOrder(item) && memoryCapacityFits(item)
       && minimumCpuCores(item) <= totalCpuCores && slotMemoryAchievable(item)
-      // An existing offer retains its turn through the ready handshake. Shared
-      // producers retain priority while they wait for outside host pressure.
-      && (item.slot || (item.headPriority >= PRODUCER_RANK && protectedTurn(item, now)) || hostMemoryFloorAchievable(item));
+      // An existing offer retains its turn through the ready handshake.
+      && (item.slot || hostMemoryFloorAchievable(item));
   }
   function canReserveHead(item, pressure, now) {
-    return !item.slot && canHoldHead(item, now)
+    return !item.slot && canHoldHead(item)
       && (protectedTurn(item, now) || minimumCpuCores(item) <= totalCpuCores - pressure);
   }
   function selectServiceHead(pressure, now) {
@@ -832,7 +830,7 @@ export function createAdmissionBroker({ root,
   function protectedWaiter(now) {
     // Keep ownership through the client's ready handshake. A workspace block
     // pauses that ownership while preserving the original arrival time.
-    return waiting.find(item => protectedTurn(item, now) && canHoldHead(item, now));
+    return waiting.find(item => protectedTurn(item, now) && canHoldHead(item));
   }
   function headWaitDetail(item, observation) {
     const reason = item?.waitReason;
@@ -1087,7 +1085,8 @@ export function createAdmissionBroker({ root,
       // its waiters instead of rescanning the queue for every notice.
       snapshot ??= status();
       // Name the floor this broker reserves (identity peak), not the client's class floor.
-      send(item.socket, { kind: 'queued', queuePosition, countAhead: index, floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB }, snapshot);
+      send(item.socket, { kind: 'queued', queuePosition, countAhead: index, queueOrder: item.queueOrder ?? item.arrivalOrder,
+        floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB }, snapshot);
     }
   }
   let sampledResidentByRoot;
@@ -1459,11 +1458,9 @@ export function createAdmissionBroker({ root,
     if (hostMemoryStalled()) return null;
     if (arrival) orderWaiting();
     const serviceComparison = compareService(now);
-    const queued = waiting.filter(item => !item.slot && canEnterServiceOrder(item)
+    const queued = waiting.filter(item => !item.slot && canHoldHead(item)
       && (!arrival || serviceComparison(item, arrival) < 0))
-      .map(item => ({ floorKiB: minimumFloor(item),
-        // A release can clear a host floor only if the running slots hold enough resident memory.
-        hostRequest: hostMemoryFloorAchievable(item) ? item : undefined,
+      .map(item => ({ floorKiB: minimumFloor(item), item,
         cores: minimumCpuCores(item), runMs: projectedDuration(item).p99DurationMs }));
     const recorded = [...[...slots.values()].filter(slot => Number.isFinite(slot.admittedAt))
       .map(slot => projectedDuration(slot).p99DurationMs).filter(duration => duration > 0),
@@ -1472,7 +1469,7 @@ export function createAdmissionBroker({ root,
     if (!(sample.achievableMemoryKiB > 0) || (work && !recorded.length)) return work ? null : 0;
     const meanMs = recorded.reduce((sum, ms) => sum + ms, 0) / recorded.length;
     const startAt = simulateServiceOrder(now, meanMs);
-    for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs, entry.cores, entry.hostRequest);
+    for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs, entry.cores, entry.item);
     return Math.ceil(startAt(arrival?.floorKiB ?? (queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1),
       undefined, arrival?.cores ?? 0, arrival && hostMemoryFloorAchievable(arrival) ? arrival : undefined));
   }
@@ -1582,15 +1579,18 @@ export function createAdmissionBroker({ root,
       ...regularItems.filter(item => !isCommitEntry(item)),
       ...regularItems.filter(item => isCommitEntry(item) && item !== commitEntry && item !== gateHead),
     ];
-    const assignHead = item => {
+    const assignHead = (item, waitingForHostFloor = false) => {
       head = item;
       reserveHead(head);
       const reservation = headReservation(head, availableMemoryKiB);
-      if (protectedTurn(head, now) && head.headPriority < PRODUCER_RANK) {
+      const protectedHead = protectedTurn(head, now) && head.headPriority < PRODUCER_RANK;
+      if (waitingForHostFloor || protectedHead) {
         headStartAt = projectedHeadStartAt(head, now);
-        // Keep the physical budget for followers that can finish before the
-        // head, or whose whole grant can coexist with it after the release.
+        // Leave the physical budget available to jobs that can finish before
+        // the head. It is still tried first whenever a grant can fit.
         if (headStartAt > now) return;
+      }
+      if (protectedHead) {
         headSurplus = surplusAfterHead(head, now);
         if (headSurplus) return;
       }
@@ -1621,7 +1621,7 @@ export function createAdmissionBroker({ root,
       }
       const { durationClass, p99DurationMs } = projectedDuration(item);
       const followsProtected = firstProtected && serviceComparison(item, firstProtected) > 0;
-      const behindHead = followsProtected && firstProtected === head;
+      const behindHead = head && (!followsProtected || firstProtected === head);
       const surplus = behindHead ? headSurplus : undefined;
       const timedBackfill = behindHead && headStartAt !== undefined
         && p99DurationMs > 0 && Date.now() + p99DurationMs <= headStartAt;
@@ -1647,7 +1647,7 @@ export function createAdmissionBroker({ root,
             item.publicationBlocked = true;
             item.resourceSnapshot = resources.snapshot;
           } else if (!head && canReserveHead(item, cpu.pressure, now)) {
-            assignHead(item);
+            assignHead(item, true);
             backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
           }
         }
@@ -1705,7 +1705,7 @@ export function createAdmissionBroker({ root,
           } else if (canReserveHead(item, cpu.pressure, now)) {
             if (!foundCapacityWaiter) {
               foundCapacityWaiter = true;
-              if (protectedTurn(item, now) || pastLearnedDuration(item, now)) {
+              if (protectedTurn(item, now)) {
                 backfillBlockedBy = item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY';
               }
             }
@@ -2131,6 +2131,7 @@ export function createAdmissionBroker({ root,
         || (request.compilerMemoryMeasurement !== undefined && (request.compilerMemoryMeasurement !== true
           || !isTypeScriptCompilationClass(request.resourceClass ?? request.className)))
         || !validQueuePosition(request)
+        || (request.queueOrder !== undefined && (!Number.isSafeInteger(request.queueOrder) || request.queueOrder <= 0))
         || !validHostMemoryFloor(request)
         || (request.minimumFreeBytes !== undefined
           && (!Number.isSafeInteger(request.minimumFreeBytes) || request.minimumFreeBytes < 0))

@@ -101,30 +101,25 @@ test('retained legacy CPU requests take the class bound in original queue order'
   ]);
 });
 
-test('a head past its class learned duration stops focused backfill until it can start', { ...linux, timeout: 6000 }, async t => {
-  // P03 ORCH 2026-12-10 14:01 UTC: once a fitting head waits, smaller admissions
-  // hold immediately (no timeout) until the head is granted.
+test('a head past its learned runtime still admits a fitting job before protected FIFO starts', { ...linux, timeout: 6000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  const clock = captureRecoveryClock(t);
-  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => 0 });
+  const { root } = await fixture(t, { cpuCores: 8, readCpuPressure: () => 0 });
   const className = 'validation';
   const history = JSON.stringify([className, '.', 'node prior-validation.mjs', []]);
   await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [500, 1000] }));
-  const blocker = await (await acquire(root, 70, t, { className: 'native-source-test' })).admit();
-  const head = await acquire(root, 80, t, { className, arrivedAt: now });
-  now += 1000;
-  const early = await acquire(root, 1, t, { className: 'focused-validation', arrivedAt: now });
-  now += 1;
-  const late = await acquire(root, 1, t, { className: 'focused-validation', arrivedAt: now });
-  await clock.tick();
-  const blocked = await requestAdmissionSample(root);
-  assert.equal(blocked.waitingCount, 3, 'smaller focused jobs must wait behind the fitting head');
-  assert.equal(blocked.activeCount, 1);
+  const blocker = await (await acquire(root, 20, t, { cpuCost: 5 })).admit();
+  const head = await acquire(root, 20, t, { className, cpuCost: 4, arrivedAt: now });
+  now += 1001;
+  const follower = await acquire(root, 20, t, { className: 'focused-validation', cpuCost: 1, arrivedAt: now });
+  const sample = await requestAdmissionSample(root);
+  assert.equal(sample.waitingCount, 1, 'learned job duration cannot start protected FIFO early');
+  assert.equal(sample.activeCount, 2);
+  const short = await follower.admit();
   await blocker.release();
-  await head.admit();
-  await early.admit();
-  await late.admit();
+  const leading = await head.admit();
+  await short.release();
+  await leading.release();
 });
 
 test('a producer past its learned duration beyond achievable memory does not serialize fitting validation jobs', { ...linux, timeout: 6000 }, async t => {
@@ -157,40 +152,32 @@ test('a producer past its learned duration beyond achievable memory does not ser
   await producerSlot.release();
 });
 
-test('an overdue web export holds newer jobs even when its host floor is not yet achievable', { ...linux, timeout: 6000 }, async t => {
-  const clock = captureRecoveryClock(t);
+test('an overdue web export keeps its turn when its host floor becomes achievable', { ...linux, timeout: 6000 }, async t => {
   const gib = 1024 * 1024;
   let hostAvailableMemoryKiB = 60 * gib;
-  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => 0,
+  const { root } = await fixture(t, { cpuCores: 2, readCpuPressure: () => 0,
     readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib,
       hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * gib }) });
   const webExport = await acquire(root, 32 * gib, t, { className: 'source-web-export', cpuCost: 2,
     entry: 'node apps/stack/scripts/build/build_source_web_ui.mjs',
     autoHostMemoryFloorKiB: 70 * gib, arrivedAt: Date.now() - headReservationDelayMs });
-  assert.equal((await requestAdmissionSample(root)).head?.className, 'source-web-export');
-  const newer = await acquire(root, 10 * gib, t, { className: 'validation', cpuCost: 2 });
-  const noWait = await acquire(root, 10 * gib, t, { className: 'package-dist', cpuCost: 2, noWait: true });
+  assert.equal((await requestAdmissionSample(root)).head, null, 'the producer cannot gain capacity by draining');
 
-  assert.equal((await noWait.next()).reason, 'HSTACK_MEMORY_BUSY');
-  const held = await requestAdmissionSample(root);
-  assert.equal(held.activeCount, 0);
-  assert.equal(held.waitingCount, 2);
-  assert.equal(held.head?.className, 'source-web-export');
+  const running = await (await acquire(root, 10 * gib, t, { className: 'validation', cpuCost: 2 })).admit();
+  const newer = await acquire(root, 10 * gib, t, { className: 'validation', cpuCost: 2 });
+  const waiting = await requestAdmissionSample(root);
+  assert.equal(waiting.activeCount, 1, 'fitting work can run below the producer threshold');
+  assert.equal(waiting.waitingCount, 2);
 
   hostAvailableMemoryKiB = 70 * gib;
-  await clock.tick();
-  const released = await requestAdmissionSample(root);
-  assert.equal(released.hostAvailableMemoryKiB, 70 * gib);
-  assert.equal(released.activeCount, 1, 'recovered host capacity must produce an export offer');
+  await running.release();
   const exportSlot = await webExport.admit(async () => {
     const pending = await requestAdmissionSample(root);
-    assert.equal(pending.waitingCount, 1, 'a newer job cannot be offered before the export confirms readiness');
-    const late = await acquire(root, 10 * gib, t, { className: 'focused-validation', cpuCost: 2, noWait: true });
-    assert.equal((await late.next()).reason, 'HSTACK_CPU_BUSY');
+    assert.equal(pending.hostAvailableMemoryKiB, 70 * gib);
+    assert.equal(pending.waitingCount, 1, 'the overdue producer takes the first offer after recovery');
   });
-  const newerSlot = await newer.admit();
-  await newerSlot.release();
   await exportSlot.release();
+  await (await newer.admit()).release();
 });
 
 test('a queue-first submission takes the next safe grant ahead of overdue work', { ...linux, timeout: 6000 }, async t => {
@@ -1916,7 +1903,7 @@ test('a newer QA reload cannot pass a waiter past the reservation bound', linux,
   await reload.admit();
 });
 
-for (const reloadFirst of [true, false]) test(`learned-duration ordering: ${reloadFirst ? 'repo-dev reload precedes aged validation' : 'aged validation precedes ordinary producer rank'}`, linux, async t => {
+for (const reloadFirst of [true, false]) test(`an elapsed learned runtime leaves ${reloadFirst ? 'repo-dev reload' : 'ordinary producer rank'} ahead of ordinary validation`, linux, async t => {
   const { root } = await fixture(t);
   const history = JSON.stringify(['validation', '.', 'node prior-validation.mjs', []]);
   await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [1000] }));
@@ -1925,13 +1912,12 @@ for (const reloadFirst of [true, false]) test(`learned-duration ordering: ${relo
   const producer = await acquire(root, 60, t, { ...priorityIdentity(root, 'producer'),
     ...(reloadFirst ? { preparesClass: 'source-reload' } : {}) });
   const sample = await requestAdmissionSample(root);
-  assert.equal(sample.head.className, reloadFirst ? 'source-bundle' : 'validation');
+  assert.equal(sample.head.className, 'source-bundle');
   await holder.release();
-  const [first, second] = reloadFirst ? [producer, aged] : [aged, producer];
-  const started = await first.admit();
+  const started = await producer.admit();
   assert.equal((await requestAdmissionSample(root)).waitingCount, 1, 'only one waiter fits in the released capacity');
   await started.release();
-  await second.admit();
+  await aged.admit();
 });
 
 test('a job past its own learned duration does not overtake one that is overdue for longer', linux, async t => {
@@ -3068,6 +3054,88 @@ test('broker replacement orders reconnecting waiters by their original arrival',
   ]);
   assert.equal(first.response.kind, 'reserved');
   assert.equal(first.waiter, 'older');
+});
+
+test('broker succession keeps FIFO for real clients that arrived in the same millisecond', linux, async t => {
+  let availableMemoryKiB = 0;
+  const { root, broker, sampleResources } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }),
+  });
+  const queued = [Promise.withResolvers(), Promise.withResolvers()];
+  let notices = 0;
+  const log = console.error;
+  t.mock.method(console, 'error', (message, ...args) => {
+    if (typeof message === 'string' && message.includes('waiting for admission')) queued[notices++]?.resolve();
+    return log(message, ...args);
+  });
+  const arrivals = [];
+  const firstStarted = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const control = new AbortController();
+  const arrivedAt = String(Date.now());
+  const waiter = (name, entry) => runAdmittedTask({ root, className: 'validation', floorKiB: 60,
+    repoDir: root, component: '.', entry, queueFirst: true, signal: control.signal,
+    // These clients use the fixture's 100 KiB host, not the runner's cgroup.
+    readJobPeakKiB: () => null,
+    env: { HAPPIER_COMMIT_GATE_ARRIVED_AT: arrivedAt } }, async () => {
+    arrivals.push(name);
+    firstStarted.resolve(name);
+    await finish.promise;
+    return 0;
+  });
+  const clients = [];
+  t.after(async () => {
+    control.abort();
+    finish.resolve();
+    await Promise.allSettled(clients);
+  });
+  const olderEntry = 'node original-older.test.mjs';
+  const youngerEntry = 'node original-younger.test.mjs';
+  clients.push(waiter('older', olderEntry));
+  clients[0].catch(queued[0].reject);
+  await queued[0].promise;
+  clients.push(waiter('younger', youngerEntry));
+  clients[1].catch(queued[1].reject);
+  await queued[1].promise;
+
+  // Deliver the younger acquire first at the socket boundary, then replay
+  // the older request after the successor has put the younger in its queue.
+  const nativeWrite = Socket.prototype.write;
+  let unblockOlder;
+  let youngerQueued = false;
+  const reconnected = Promise.withResolvers();
+  t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+    if (typeof chunk !== 'string' || !chunk.startsWith('{')) return nativeWrite.call(this, chunk, ...args);
+    const message = JSON.parse(chunk);
+    if (!youngerQueued && message.kind === 'acquire' && message.entry === olderEntry) {
+      unblockOlder = () => nativeWrite.call(this, chunk, ...args);
+      return true;
+    }
+    const result = nativeWrite.call(this, chunk, ...args);
+    if (message.kind === 'queued') {
+      if (message.waitingCount === 1) {
+        youngerQueued = true;
+        unblockOlder?.();
+      } else if (message.waitingCount === 2) reconnected.resolve();
+    }
+    return result;
+  });
+
+  const lockFd = openSync(join(root, 'broker-start.lock'), 'a', 0o600);
+  assert.equal(spawnSync('flock', ['--exclusive', '3'], { stdio: ['ignore', 'ignore', 'ignore', lockFd] }).status, 0);
+  await broker.close();
+  const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+    sampleResources, startupLockFd: lockFd, readCpuCapacity: () => 128 });
+  t.after(() => successor.close());
+  await successor.start();
+  await reconnected.promise;
+  availableMemoryKiB = 70;
+  const sample = await requestAdmissionSample(root);
+  assert.equal(sample.activeCount + sample.waitingCount, 2, 'both queued clients survived replacement');
+  assert.equal(await firstStarted.promise, 'older', 'first enqueue wins a timestamp tie after reverse reconnect');
+  finish.resolve();
+  assert.deepEqual(await Promise.all(clients), [0, 0]);
+  assert.deepEqual(arrivals, ['older', 'younger']);
 });
 
 test('a late reconnect holds capacity when it becomes the waiting head', linux, async t => {
@@ -5656,7 +5724,9 @@ test('AUTO placement charges each queued full comparison until its projected rel
   await (await second.admit()).release();
 });
 
-for (const queueFirst of [false, true]) test(`the ${queueFirst ? 'recent queue-first' : 'overdue ordinary'} compiler backfills until resident memory can meet its host floor`, { ...linux, timeout: 10_000 }, async t => {
+for (const [tier, queueFirst, aged] of [
+  ['overdue ordinary', false, true], ['recent queue-first', true, false], ['recent ordinary', false, false],
+]) test(`the ${tier} compiler backfills until resident memory can meet its host floor`, { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -5673,7 +5743,7 @@ for (const queueFirst of [false, true]) test(`the ${queueFirst ? 'recent queue-f
   residentKiB = 18 * gib;
   await requestAdmissionSample(root);
   const head = await acquire(root, 3 * gib, t, { className: 'compilation', cpuCost: 2,
-    autoHostMemoryFloorKiB: 42 * gib, queueFirst, arrivedAt: queueFirst ? now : now - headReservationDelayMs });
+    autoHostMemoryFloorKiB: 42 * gib, queueFirst, arrivedAt: aged ? now - headReservationDelayMs : now - 1 });
   const placement = await requestAdmissionSample(root, { kind: 'sample',
     identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: gib } });
   assert.equal(placement.expectedStartMs, 1_000,
@@ -5894,8 +5964,9 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable ho
   assert.equal(initial.waitingCount, 1);
   assert.equal(initial.head, null, 'compiler head above achievable host memory must not hold head reservation');
   const placement = await requestAdmissionSample(root, { kind: 'sample',
-    identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: 2 * gib } });
-  assert.equal(placement.expectedStartMs, 0, 'placement must not wait for a release that cannot satisfy the host floor');
+    identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: 27 * gib } });
+  assert.equal(placement.expectedStartMs, 0,
+    'the runnable 27 GiB arrival must not wait behind the 36 GiB job whose 61 GiB threshold is unreachable');
 
   const probe = await requestAdmissionSample(root, { kind: 'check', className: 'validation', floorKiB: 2 * gib, cpuCost: 1 });
   assert.equal(probe.kind, 'admitted', 'unachievable compiler head must not block check probes');
