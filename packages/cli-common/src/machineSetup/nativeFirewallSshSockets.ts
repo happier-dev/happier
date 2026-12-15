@@ -6,7 +6,7 @@ import { assertProtectedNativeTarget } from './nativeFileSafety.js';
 
 type NativeOutput = (executable: string, args: readonly string[]) => Promise<string>;
 export type NativeTcpListener = Readonly<{
-    hostAddress: string; port: number; family: 4 | 6; ssh: boolean | null; interfaceName?: string;
+    hostAddress: string; port: number; family: 4 | 6; ssh: boolean | null; interfaceName?: string; protocol?: 'tcp' | 'udp'; name?: string;
 }>;
 
 export function parseNativeListenerAddress(value: string, family: 4 | 6, allowScope = false) {
@@ -27,6 +27,8 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
     readExecutable?: (pid: number) => Promise<string>;
     assertExecutable?: (path: string) => Promise<unknown>;
     scope?: 'listeners' | 'identity' | 'strict-ssh';
+    includeNonSsh?: boolean;
+    includeUdp?: boolean;
     identifyAddress?: (hostAddress: string) => boolean;
 }> = {}): Promise<NativeTcpListener[]> {
     const identify = options.scope !== 'listeners';
@@ -48,14 +50,15 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
         }
         return pending;
     };
-    const families = await Promise.all(([4, 6] as const).map(async (family) => {
-        const sockets = await output('ss', [`-${family}`, '-H', identify ? '-ltnp' : '-ltn']);
+    const queries = ([4, 6] as const).flatMap(family => (options.includeUdp ? ['tcp', 'udp'] as const : ['tcp'] as const).map(protocol => ({ family, protocol })));
+    const families = await Promise.all(queries.map(async ({ family, protocol }) => {
+        const sockets = await output('ss', [`-${family}`, '-H', protocol === 'udp' ? identify ? '-lunp' : '-lun' : identify ? '-ltnp' : '-ltn']);
         return Promise.all(sockets.split('\n').filter(value => value.trim()).map(async line => {
             const columns = line.trim().split(/\s+/);
-            if (columns[0] !== 'LISTEN' || columns.length < 5) throw new MachineSetupEffectError('required_fact_unavailable');
+            if (columns[0] !== (protocol === 'udp' ? 'UNCONN' : 'LISTEN') || columns.length < 5) throw new MachineSetupEffectError('required_fact_unavailable');
             const local = columns[3]!;
             const address = strictIdentity ? undefined : parseNativeListenerAddress(local, family, true);
-            const owners = identify && (!address || options.identifyAddress?.(address.hostAddress) !== false)
+            const owners = protocol === 'tcp' && identify && (!address || options.identifyAddress?.(address.hostAddress) !== false)
                 ? [...line.matchAll(/\("[^"]+",pid=(\d+),fd=\d+\)/g)].map(match => Number(match[1])) : [];
             const identities = await Promise.all(owners.map(async pid => {
                 try {
@@ -66,9 +69,10 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
                     return null;
                 }
             }));
-            const ssh = identities.includes(true) ? true : !identities.length || identities.includes(null) ? null : false;
+            const ssh = protocol === 'udp' ? false : identities.includes(true) ? true : !identities.length || identities.includes(null) ? null : false;
             if (strictIdentity && ssh === null) throw new MachineSetupEffectError('required_fact_unavailable');
-            return strictIdentity && !ssh ? null : { ...(address ?? parseNativeListenerAddress(local, family)), family, ssh };
+            return strictIdentity && !ssh && !options.includeNonSsh ? null
+                : { ...(address ?? parseNativeListenerAddress(local, family, !ssh)), family, ssh, ...(options.includeUdp ? { protocol, ...(line.match(/users:\(\("([^"]+)"/)?.[1] ? { name: line.match(/users:\(\("([^"]+)"/)![1] } : {}) } : {}) };
         }));
     }));
     return families.flat().filter(listener => listener !== null);

@@ -1,5 +1,33 @@
 # Compatibility and version skew
 
+## Firewall closure review and opened-port retention (unreleased 0.3)
+
+`machines.reachability.inspect` accepts an optional `plannedShare` transition
+intent and returns `firewallClosureReview` without applying a firewall. The
+protected CHECK disables administrator prompts for this read. J1 returns
+`{ status: 'noChange' }` only for an existing firewall with no observed closure.
+Otherwise a known review is `{ status: 'closes', turnsOn, staysOpen, closes }`,
+including an empty `closes` when turning the firewall on. Endpoints carry TCP or
+UDP, address, port, kind and a process name when known. Loopback listeners are
+excluded. Planned Domain 80/443 bindings participate in the same final renderer;
+they are not replaced by the current Caddy observation. Listener evidence is
+review-only and never enters the SSH plan digest or published daemon state. Unavailable facts
+produce `unknown`; unrepresented native permits produce
+`{ status: 'refused', code: 'unmanaged_firewall_permits', permits }`.
+
+The Firewall recipe records its opened-port declaration in its root-owned
+`rules.nft`. Private sharing and Domain transitions retain that declaration,
+including source ranges and TCP/UDP permits, through the existing renderer.
+Saved/effective agreement and the native carryability check still apply.
+Earlier rules without a declaration are not inferred to be declared permits;
+unrepresented permits require operator reconciliation before transition.
+
+Use matching 0.3 Protocol readers and Machine CLI builds for the enriched Inspect
+and native-fact shapes. Current readers accept previous facts without listener
+or opened-port fields; missing listener evidence yields `unknown`. Earlier strict
+development readers reject the additional fields. No database migration or
+released 0.2 format change is involved.
+
 ## Browser Active Session capture (unreleased 0.3)
 
 The companion extension’s Active Session capture uses the paired CLI and UI

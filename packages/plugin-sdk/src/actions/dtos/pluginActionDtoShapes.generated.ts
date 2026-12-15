@@ -2264,6 +2264,9 @@ export type ActionDtoShape_088d3a4cf12186c9 = [
         createdByPlugin?: ActionDtoShape_e4e55d236ba095ff;
     }
 ][0];
+export type ActionDtoShape_089669c0f356d3f5 = [
+    undefined | ActionDtoShape_2a179a23f573ea11[]
+][0];
 export type ActionDtoShape_089973c9c2955a4c = [
     {
         group: ActionDtoShape_210d410bac087fbf;
@@ -5453,6 +5456,9 @@ export type ActionDtoShape_15d1cb7d9d573dc4 = [
         indexNowKey?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_15ddd027dd69b617 = [
+    undefined | ActionDtoShape_c5720a2bae9c7ad8 | ActionDtoShape_c23807ca2c58144d
+][0];
 export type ActionDtoShape_15e92b5d9f10dde6 = [
     {
         [x: string]: unknown;
@@ -6813,22 +6819,6 @@ export type ActionDtoShape_1b75c48a279349a1 = [
 ][0];
 export type ActionDtoShape_1b7c83b243f58898 = [
     (ActionDtoShape_df3434ae2b23af81)[] | undefined
-][0];
-export type ActionDtoShape_1b8b78c1fa903a92 = [
-    {
-        machineId: string;
-        installationId: string;
-        currentPostureRevision: null | number;
-        currentSelections: ActionDtoShape_750cf237ff38eaeb[];
-        change: ActionDtoShape_54299786fabf0ef5;
-        occurrences: ActionDtoShape_a969417d8b3960a4[];
-        recipePlans: ActionDtoShape_26ef42ab79d23a0c[];
-        homeRelay?: ActionDtoShape_1136278eab27b65a;
-        nativeFirewall?: ActionDtoShape_5e1607cfef1ad1be;
-        firewallTransition?: ActionDtoShape_7fb1a0c93e79d2cf;
-        nativeProfiles?: ActionDtoShape_5c7538ddda8ef585;
-        credentialFileReview?: ActionDtoShape_dafd66f7a2a79cd9;
-    }
 ][0];
 export type ActionDtoShape_1b91f037e93dfab2 = [
     undefined | ActionDtoShape_6daa805cfd80056e | ActionDtoShape_2bb4e41ab3f6ae69 | ActionDtoShape_0525a3a41a1a7a37
@@ -10280,6 +10270,15 @@ export type ActionDtoShape_2a0c7f01e406a0d4 = [
         workspace?: ActionDtoShape_7539b2446ccfdfd4;
     }
 ][0];
+export type ActionDtoShape_2a179a23f573ea11 = [
+    {
+        hostAddress: string;
+        port: number;
+        family: 4 | 6;
+        ssh: boolean | null;
+        interfaceName?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_2a217f3e033596d5 = [
     (ActionDtoShape_ed3cc8a5710158b8)[] | undefined
 ][0];
@@ -12846,18 +12845,6 @@ export type ActionDtoShape_351ce3ab5a77f6ea = [
         input: ActionDtoShape_1cd782eb72bb7696;
     }
 ][0];
-export type ActionDtoShape_3522d26521dde07a = [
-    {
-        status: 'available';
-        ownedTable: 'absent' | 'present';
-        externalInterfaces: string[];
-        privateInterfaces: ActionDtoShape_0459e56764fbdcfc[];
-        retainedSshEndpoints: ActionDtoShape_20e32044125418d3[];
-        openedPorts?: ActionDtoShape_8de248ec7262bfb2;
-        privateWorkloadBindings?: ActionDtoShape_65e511078ee96579;
-        caddy?: ActionDtoShape_9be5ae78546fe4f3;
-    }
-][0];
 export type ActionDtoShape_352fdb662af48132 = [
     ActionDtoShape_ddaf479886766200 | ActionDtoShape_aaf25a0e0607c1e9
 ][0];
@@ -12898,6 +12885,9 @@ export type ActionDtoShape_355c69ddaa612bff = [
         rootPath: string;
         kind?: undefined;
     }
+][0];
+export type ActionDtoShape_356273c5c91332a8 = [
+    undefined | ActionDtoShape_a8af88b8debd6678[]
 ][0];
 export type ActionDtoShape_3566268c8569b37b = [
     {
@@ -22364,9 +22354,6 @@ export type ActionDtoShape_5e0171ae7986a884 = [
         diskHash: string;
     }
 ][0];
-export type ActionDtoShape_5e1607cfef1ad1be = [
-    undefined | ActionDtoShape_3522d26521dde07a | ActionDtoShape_eb3a5e1b110dbb32
-][0];
 export type ActionDtoShape_5e1891df11ba07b0 = [
     null | ActionDtoShape_963e8b7513cc321a
 ][0];
@@ -24082,18 +24069,11 @@ export type ActionDtoShape_65d3b258f05c0471 = [
         attachedVolumes: boolean;
     }
 ][0];
-export type ActionDtoShape_65d712f821505309 = [
-    {
-        revision: number;
-        management: ActionDtoShape_3a3a8eb9ae1a40d5;
-        privateNetworks: ActionDtoShape_78c5a5013e9490f7[];
-        ingress: ActionDtoShape_619911a47c7af733[];
-        nativeFirewall?: ActionDtoShape_5e1607cfef1ad1be;
-        recovery?: ActionDtoShape_bfeeb24c1de9871f;
-    }
-][0];
 export type ActionDtoShape_65e511078ee96579 = [
     undefined | ActionDtoShape_00d39daf52831812[]
+][0];
+export type ActionDtoShape_65ecc8f96ea6ec14 = [
+    undefined | ActionDtoShape_831afcf9ccc9212b[]
 ][0];
 export type ActionDtoShape_65f81aa6705bdc33 = [
     ActionDtoShape_024dfc672fa3205d | ActionDtoShape_96c5f6ecf9e4d188 | ActionDtoShape_224ecc09295e441a | ActionDtoShape_d20a3ed426d49855
@@ -24417,6 +24397,22 @@ export type ActionDtoShape_671c104ae894c7b3 = [
         reasons: (ActionDtoShape_b10c5a1c215bf516)[];
     }
 ][0];
+export type ActionDtoShape_67209a8c36fee2ce = [
+    {
+        machineId: string;
+        installationId: string;
+        currentPostureRevision: null | number;
+        currentSelections: ActionDtoShape_750cf237ff38eaeb[];
+        change: ActionDtoShape_54299786fabf0ef5;
+        occurrences: ActionDtoShape_a969417d8b3960a4[];
+        recipePlans: ActionDtoShape_26ef42ab79d23a0c[];
+        homeRelay?: ActionDtoShape_1136278eab27b65a;
+        nativeFirewall?: ActionDtoShape_15ddd027dd69b617;
+        firewallTransition?: ActionDtoShape_7fb1a0c93e79d2cf;
+        nativeProfiles?: ActionDtoShape_5c7538ddda8ef585;
+        credentialFileReview?: ActionDtoShape_dafd66f7a2a79cd9;
+    }
+][0];
 export type ActionDtoShape_6723199576223ff9 = [
     {
         environmentId: string;
@@ -24429,6 +24425,16 @@ export type ActionDtoShape_6730b72c763fdb54 = [
     {
         jails: Record<string, ActionDtoShape_c047b4ef6eb6c123>;
         kind: 'fail2ban';
+    }
+][0];
+export type ActionDtoShape_673b03075c608386 = [
+    {
+        revision: number;
+        management: ActionDtoShape_3a3a8eb9ae1a40d5;
+        privateNetworks: ActionDtoShape_78c5a5013e9490f7[];
+        ingress: ActionDtoShape_619911a47c7af733[];
+        nativeFirewall?: ActionDtoShape_15ddd027dd69b617;
+        recovery?: ActionDtoShape_bfeeb24c1de9871f;
     }
 ][0];
 export type ActionDtoShape_673fef6fd83d40b8 = [
@@ -31190,6 +31196,15 @@ export type ActionDtoShape_8300b9a71b35c331 = [
 ][0];
 export type ActionDtoShape_8317651afc5c6be9 = [
     'archive' | 'document' | 'facts' | ActionDtoShape_c866d09783dc31f1
+][0];
+export type ActionDtoShape_831afcf9ccc9212b = [
+    {
+        protocol: 'tcp' | 'udp';
+        hostAddress: string;
+        port: number;
+        kind: 'caddy' | 'container' | 'hostService' | 'openedPort' | 'privateWorkload' | 'ssh';
+        name?: string | undefined;
+    }
 ][0];
 export type ActionDtoShape_83236c6ceedd91f5 = [
     undefined | ActionDtoShape_3e68836139077e51
@@ -39862,6 +39877,17 @@ export type ActionDtoShape_a8ac2af893e94771 = [
         providerConnectionId: string;
     }
 ][0];
+export type ActionDtoShape_a8af88b8debd6678 = [
+    {
+        hostAddress: string;
+        port: number;
+        family: 4 | 6;
+        ssh: boolean | null;
+        protocol: 'tcp' | 'udp';
+        interfaceName?: string | undefined;
+        name?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_a8bbd057217e9b0c = [
     {
         status: 'defaultKept';
@@ -45819,6 +45845,15 @@ export type ActionDtoShape_c2374ea9b16d7129 = [
         candidates: ActionDtoShape_b6368054ccf2951e[];
     }
 ][0];
+export type ActionDtoShape_c23807ca2c58144d = [
+    {
+        status: 'unavailable';
+        requiredFact: string;
+        remedy?: string | undefined;
+        unrepresentedPermits?: ActionDtoShape_65ecc8f96ea6ec14;
+        caddy?: ActionDtoShape_9be5ae78546fe4f3;
+    }
+][0];
 export type ActionDtoShape_c239e48a80b7cbd3 = [
     {
         machineId: string;
@@ -46478,6 +46513,20 @@ export type ActionDtoShape_c56b4345b747f1e3 = [
 ][0];
 export type ActionDtoShape_c570e720a7cd858f = [
     undefined | ActionDtoShape_45e36d2800ee33a2
+][0];
+export type ActionDtoShape_c5720a2bae9c7ad8 = [
+    {
+        status: 'available';
+        ownedTable: 'absent' | 'present';
+        externalInterfaces: string[];
+        privateInterfaces: ActionDtoShape_0459e56764fbdcfc[];
+        retainedSshEndpoints: ActionDtoShape_20e32044125418d3[];
+        openedPorts?: ActionDtoShape_8de248ec7262bfb2;
+        tcpListeners?: ActionDtoShape_089669c0f356d3f5;
+        listeners?: ActionDtoShape_356273c5c91332a8;
+        privateWorkloadBindings?: ActionDtoShape_65e511078ee96579;
+        caddy?: ActionDtoShape_9be5ae78546fe4f3;
+    }
 ][0];
 export type ActionDtoShape_c5762e9898975fd1 = [
     {
@@ -54905,14 +54954,6 @@ export type ActionDtoShape_eb2d1e1484969538 = [
 ][0];
 export type ActionDtoShape_eb34be5345cf224a = [
     ActionDtoShape_2fa1b73bf6d2473e | ActionDtoShape_84ba32ea45fa178a | ActionDtoShape_a996694cf5cc36ac
-][0];
-export type ActionDtoShape_eb3a5e1b110dbb32 = [
-    {
-        status: 'unavailable';
-        requiredFact: string;
-        remedy?: string | undefined;
-        caddy?: ActionDtoShape_9be5ae78546fe4f3;
-    }
 ][0];
 export type ActionDtoShape_eb3b582542c26f49 = [
     {

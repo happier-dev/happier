@@ -6,8 +6,8 @@ import { networkInterfaces } from 'node:os';
 import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineSetupEffectError, type MachineRecipeStepV1, type MachineSetupStepObservationV1, type MachineSetupNativeStageV1 } from './index.js';
 import type { NativeRun } from './nativeSystemBackend.js';
-import { readNativeTcpListeners } from './nativeFirewallSshSockets.js';
-import { nativeCaddyProfile, observeNativeCaddyFirewallBindings, readCaddyContainerFirewallExposures } from './nativeCaddy.js';
+import { readNativeTcpListeners, type NativeTcpListener } from './nativeFirewallSshSockets.js';
+import { observeNativeCaddyFirewallBindings, readCaddyContainerFirewallExposures } from './nativeCaddy.js';
 import { nativeFirewallTransitionObservationStepId, nativeFirewallTransitionStepId, readNativeFirewallCaddyBindings, readNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
 import { createMachineFirewallTransitionObservationStepV1, renderNativeFirewallTransitionStep } from './nativeFirewallTransition.js';
 import type { MachineFirewallPrivateWorkloadBindingsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
@@ -98,7 +98,7 @@ function equivalentTable(left: string, right: string) {
 /** Conservative comparison of nft's line-oriented symbolic listing with rules
  * produced by our renderer. Unknown chains/rules cannot be silently discarded.
  * This is carryability evidence, not a second firewall policy renderer. */
-function nativeFirewallRulesCarried(table: string, declarations: readonly string[]): boolean {
+function nativeFirewallUncarriedRules(table: string, declarations: readonly string[]): string[] | null {
     const rules = (value: string): string[] | null => {
         const result: string[] = [];
         let chain: string | undefined;
@@ -116,7 +116,10 @@ function nativeFirewallRulesCarried(table: string, declarations: readonly string
     };
     const existing = rules(table);
     const carried = new Set(declarations.flatMap(value => rules(value) ?? []).map(nativeFirewallTableTokens));
-    return existing !== null && existing.every(rule => carried.has(nativeFirewallTableTokens(rule)));
+    return existing?.filter(rule => !carried.has(nativeFirewallTableTokens(rule))) ?? null;
+}
+function nativeFirewallRulesCarried(table: string, declarations: readonly string[]): boolean {
+    return nativeFirewallUncarriedRules(table, declarations)?.length === 0;
 }
 type Boot = Readonly<{ present: boolean; enabled: boolean; running: boolean }>;
 type Snapshot = Readonly<{ rules: NativeFileState; unit: NativeFileState; table: string | null; boot: Boot }>;
@@ -141,7 +144,8 @@ export type MachineSetupFirewallTransitionFactsV1 = Readonly<{
     status: 'available'; externalInterfaces: string[]; privateInterfaces: PrivateInterface[]; retainedSshEndpoints: SshEndpoint[];
     privateWorkloadBindings?: MachineFirewallPrivateWorkloadBindingsV1[];
     openedPorts?: MachineFirewallOpenPortsV1;
-}> | Readonly<{ status: 'unavailable'; requiredFact: string }>;
+    listeners?: (NativeTcpListener & { protocol: 'tcp' | 'udp' })[];
+}> | Readonly<{ status: 'unavailable'; requiredFact: string; unrepresentedPermits?: Extract<import('@happier-dev/protocol/machines/setup/machineFirewallV1').MachineFirewallTransitionFactsV1, { status: 'unavailable' }>['unrepresentedPermits'] }>;
 type RestoreStep = Readonly<
     { kind: 'file'; path: string; state: NativeFileState; mode: number }
     | { kind: 'command'; executable: string; args: string[]; when?: 'unitCreated' | 'tablePresent'; input?: string }
@@ -244,7 +248,7 @@ export function readNativeFirewallInputPosture(value: unknown): 'effective' | 'i
 /** Only the native owner's supported input-policy vocabulary is proved here.
  * Unknown expressions/jumps are unavailable, never a guessed inverse policy.
  * Source-restricted deny/subtraction is intentionally not approximated. */
-export function readNativeFirewallSshSources(value: unknown, endpoint: Omit<SshEndpoint, 'sourceCidrs'>): string[] | null {
+export function readNativeFirewallSshSources(value: unknown, endpoint: Omit<SshEndpoint, 'sourceCidrs'>, protocol: 'tcp' | 'udp' = 'tcp'): string[] | null {
     const items = record(value)?.nftables;
     if (!Array.isArray(items)) return null;
     const chains = nativeInputChains(items);
@@ -274,10 +278,9 @@ export function readNativeFirewallSshSources(value: unknown, endpoint: Omit<SshE
             let matched: boolean | null = null;
             if (meta?.key === 'iifname') matched = matches(endpoint.interfaceName, match.right);
             else if (meta?.key === 'nfproto') matched = matches(family === 4 ? 'ipv4' : 'ipv6', match.right);
-            else if (meta?.key === 'l4proto') matched = matches('tcp', match.right);
+            else if (meta?.key === 'l4proto') matched = matches(protocol, match.right);
             else if (ct?.key === 'state') matched = matches('new', match.right);
-            else if (payload?.protocol === 'tcp' && payload.field === 'dport') matched = matches(endpoint.port, match.right);
-            else if (payload?.protocol === 'udp' && payload.field === 'dport') matched = false;
+            else if (['tcp', 'udp'].includes(String(payload?.protocol)) && payload?.field === 'dport') matched = payload.protocol === protocol && matches(endpoint.port, match.right);
             else if (['ip', 'ip6'].includes(String(payload?.protocol)) && ['saddr', 'daddr'].includes(String(payload?.field))) {
                 if ((payload!.protocol === 'ip' ? 4 : 6) !== family) matched = false;
                 else if (payload!.field === 'saddr') {
@@ -365,9 +368,17 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
                 throw new MachineSetupEffectError('foreign_effect_conflict');
             }
         }
-        if (step.operation === 'remove' && (rules.kind === 'file'
-            ? rules.bytes!.toString('utf8') !== step.rules
-            : definition.kind !== 'absent' || service.present)) throw new MachineSetupEffectError('foreign_effect_conflict');
+        if (step.operation === 'remove') {
+            const declared = readMachineFirewallOpenedPortsV1(step.rules);
+            const saved = rules.kind === 'file' ? rules.bytes!.toString('utf8') : undefined;
+            const installed = saved === undefined ? undefined : readMachineFirewallOpenedPortsV1(saved);
+            // Composed SSH and service permits do not change the recipe's
+            // declaration. Live/saved agreement is still required above.
+            if (saved !== undefined ? declared && installed
+                ? renderMachineFirewallOpenPortsV1(declared).rules !== renderMachineFirewallOpenPortsV1(installed).rules
+                : saved !== step.rules
+                : definition.kind !== 'absent' || service.present) throw new MachineSetupEffectError('foreign_effect_conflict');
+        }
         return { rules, unit: definition, table: nativeTable, boot: service };
     };
     const available = async () => {
@@ -440,14 +451,15 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
             privateScopeAvailable = true;
             requiredFact = 'sshListeners';
             const retainedSshEndpoints: SshEndpoint[] = [];
-            const listeners = await readNativeTcpListeners(output, { scope: 'strict-ssh',
+            const observeClosure = step.id === nativeFirewallTransitionObservationStepId;
+            const listeners = await readNativeTcpListeners(output, { scope: 'strict-ssh', includeNonSsh: observeClosure, includeUdp: observeClosure,
                 assertExecutable: async executable => {
                     requiredFact = 'sshExecutableIdentity';
                     await assertProtectedNativeTarget(executable, 0, true);
                     requiredFact = 'sshListeners';
                 },
             });
-            for (const { hostAddress, port, family } of listeners) {
+            for (const { hostAddress, port, family } of listeners.filter(listener => listener.ssh)) {
                 const wildcard = hostAddress === '0.0.0.0' || hostAddress === '::';
                 const boundInterfaces = wildcard ? Object.entries(interfaces).filter(([, entries]) =>
                     entries?.some(entry => !entry.internal && isIP(entry.address) === family)).map(([name]) => name)
@@ -462,8 +474,9 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
                     }
                 }
             }
+            let closureListeners: NativeTcpListener[] | undefined = observeClosure ? listeners : undefined;
             const obsoleteSshEndpoints: SshEndpoint[] = [];
-            if (state.table !== null && retainedSshEndpoints.length) {
+            if (state.table !== null && listeners.length) {
                 requiredFact = 'retainedSshPolicy';
                 const policy: unknown = JSON.parse(await output(nft, ['-j', 'list', 'table', 'inet', 'happier']));
                 for (const endpoint of retainedSshEndpoints) {
@@ -478,12 +491,28 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
                     .map(match => String(JSON.parse(match[1]!))));
                 for (const interfaceName of oldInterfaces) {
                     if (interfaces[interfaceName]?.length) continue;
-                    for (const listener of listeners.filter(item => item.hostAddress === '0.0.0.0' || item.hostAddress === '::')) {
+                    for (const listener of listeners.filter(item => item.ssh
+                        && (item.hostAddress === '0.0.0.0' || item.hostAddress === '::'))) {
                         const endpoint = { interfaceName, hostAddress: listener.hostAddress, port: listener.port };
                         const sourceCidrs = readNativeFirewallSshSources(policy, endpoint);
                         if (sourceCidrs !== null) obsoleteSshEndpoints.push({ ...endpoint, sourceCidrs });
                     }
                 }
+                const reachable: NativeTcpListener[] = [];
+                for (const listener of listeners) {
+                    const names = listener.interfaceName ? [listener.interfaceName] : Object.entries(interfaces)
+                        .filter(([, entries]) => entries?.some(entry => !entry.internal && isIP(entry.address) === listener.family
+                            && (listener.hostAddress === '0.0.0.0' || listener.hostAddress === '::'
+                                || normalizedIp(entry.address) === normalizedIp(listener.hostAddress)))).map(([name]) => name);
+                    let permitted = false;
+                    for (const interfaceName of names) {
+                        const sources = readNativeFirewallSshSources(policy, { interfaceName, hostAddress: listener.hostAddress, port: listener.port }, listener.protocol);
+                        if (sources === null) { closureListeners = undefined; break; }
+                        permitted ||= sources.length > 0;
+                    }
+                    if (permitted) reachable.push(listener);
+                }
+                if (closureListeners) closureListeners = reachable;
             }
             if (state.table !== null && (step.id === nativeFirewallTransitionObservationStepId || step.id === nativeFirewallTransitionStepId)) {
                 requiredFact = 'unrepresentedFirewallPermits';
@@ -496,16 +525,22 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
                 // without an interface selector. Recognize that writer's
                 // shape using the same port/source policy read from nft.
                 const recipeSsh = legacyRecipeSshRules(retainedSshEndpoints);
-                const publicCaddy = step.caddyObservation ? renderNativeFirewallTransitionStep({
-                    publicBindings: nativeCaddyProfile.publicPortRequirements.flatMap(({ id: requirementId, ...exposure }) =>
-                        ['0.0.0.0', '::'].map(hostAddress => ({ ...exposure, requirementId, hostAddress }))),
-                }, [], []).rules : undefined;
-                if (!nativeFirewallRulesCarried(state.table, [step.rules, carried.rules, ...recipeSsh,
-                    ...(publicCaddy ? [publicCaddy] : [])]))
-                    throw new MachineSetupEffectError('required_fact_unavailable');
+                const uncarried = nativeFirewallUncarriedRules(state.table, [step.rules, carried.rules, ...recipeSsh]);
+                if (uncarried === null || uncarried.length) {
+                    const unrepresentedPermits = (uncarried ?? []).flatMap(rule => {
+                        const match = /([^\n]*?)\b(tcp|udp) dport (\d+) accept/.exec(rule);
+                        if (!match) return [];
+                        const destination = /ip6? daddr ([0-9a-fA-F:.]+)/.exec(match[1]!)?.[1];
+                        const addresses = destination ? [destination] : /ip6 |ipv6/.test(match[1]!) ? ['::']
+                            : /\bip |ipv4/.test(match[1]!) ? ['0.0.0.0'] : ['0.0.0.0', '::'];
+                        return addresses.map(hostAddress => ({ protocol: match[2] as 'tcp' | 'udp',
+                            port: Number(match[3]), hostAddress, kind: 'hostService' as const }));
+                    });
+                    return { fact: { status: 'unavailable', requiredFact, unrepresentedPermits }, privateScopeAvailable };
+                }
             }
             return { fact: { status: 'available', externalInterfaces, privateInterfaces, retainedSshEndpoints,
-                ...(openedPorts ? { openedPorts } : {}),
+                ...(closureListeners ? { listeners: closureListeners.map(listener => ({ ...listener, protocol: listener.protocol ?? 'tcp' as const })) } : {}), ...(openedPorts ? { openedPorts } : {}),
                 ...(privateWorkloadBindings.length ? { privateWorkloadBindings } : {}) }, privateScopeAvailable };
         } catch (error) {
             if (signal?.aborted) throw error;
@@ -588,6 +623,9 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
         candidateRules(step.rules);
         if (!await available()) throw new MachineSetupEffectError('required_fact_unavailable');
         const previous = await inspect(step);
+        if (step.operation === 'remove' && previous.rules.kind === 'file') {
+            step = { ...step, rules: previous.rules.bytes!.toString('utf8') };
+        }
         if (!step.operation && step.id !== nativeFirewallTransitionStepId && step.id !== nativeFirewallTransitionObservationStepId
             && readMachineFirewallOpenedPortsV1(step.rules)) {
             step = await recipeCandidate(step, previous, await transitionFacts(step, previous));

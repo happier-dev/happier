@@ -744,8 +744,8 @@ export async function installGenericRootFileSystemBoundary(directory: string) {
       && ['happier-setup-key-', 'happier-admitted-plugin-runtime-', 'happier-authored-plugin-runtime-'].some(prefix => basename.startsWith(prefix))) {
       return join(root, basename);
     }
-    if (privilegedRoots.some(base => inside(base, resolved))) return join(rootfs, resolved);
     if (!writing && inside(resolve(repo), resolved)) return resolved;
+    if (privilegedRoots.some(base => inside(base, resolved))) return join(rootfs, resolved);
     return refused();
   };
   for (const path of ['etc/apt/sources.list.d', 'etc/systemd/system', 'run', 'usr/share/keyrings', 'var/lib']) {
@@ -774,6 +774,7 @@ export async function installGenericRootFileSystemBoundary(directory: string) {
     // Exact procfs/OS facts only. The production local-engine binding parser,
     // socket correlation and explicit Engine API probe remain untouched.
     if (sshProcessAvailable && method === 'readlink' && input === '/proc/412/exe') return '/usr/sbin/sshd';
+    if (sshProcessAvailable && method === 'readlink' && input === '/proc/413/exe') return '/usr/bin/dev-server';
     if (sshProcessAvailable && method === 'readlink' && input === '/proc/1/exe') return '/usr/lib/systemd/systemd';
     if (dockerProcessAvailable) {
       const links: Readonly<Record<string, string>> = { '/proc/42/exe': '/usr/bin/dockerd', '/proc/42/root': '/',
@@ -1197,7 +1198,29 @@ export function createGenericHostNativeBoundary(params: Readonly<{
   const engineId = 'fixture-observed-engine';
   let nativeSshPort: number | null | undefined;
   let socketActivatedSsh = false;
+  let nativeServicePort: number | undefined;
   let firewallTable: string | undefined;
+  // nft's JSON readback is distinct from its textual table readback. Follow
+  // the SSH permits installed by the real writer through stage A and FINAL.
+  const firewallPolicy = () => ({ nftables: [
+    { chain: { family: 'inet', table: 'happier', name: 'input', type: 'filter', hook: 'input', policy: 'accept' } },
+    ...(firewallTable ?? '').split('\n').flatMap(line => {
+      const ssh = /^\s*iifname "([^"]+)" (?:(ip6?) daddr ([\da-fA-F:.]+) )?(ip6?) saddr ([\da-fA-F:./]+) tcp dport (\d+) accept\s*$/.exec(line);
+      if (!ssh) return [];
+      const [, device, destinationProtocol, destination, protocol, source, port] = ssh;
+      const [addr, length] = source!.split('/');
+      return [{ rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+        { match: { op: '==', left: { meta: { key: 'iifname' } }, right: device } },
+        ...(destination ? [{ match: { op: '==', left: { payload: { protocol: destinationProtocol, field: 'daddr' } }, right: destination } }] : []),
+        { match: { op: '==', left: { payload: { protocol, field: 'saddr' } }, right: { prefix: { addr, len: Number(length) } } } },
+        { match: { op: '==', left: { payload: { protocol: 'tcp', field: 'dport' } }, right: Number(port) } },
+        { accept: null },
+      ] } }];
+    }),
+    { rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+      { match: { op: '==', left: { ct: { key: 'state' } }, right: 'new' } }, { drop: null },
+    ] } },
+  ] });
   let firewallActive = false, firewallEnabled = false;
   const firewallStages: string[] = [];
   let onFirewallMutation: (() => void | Promise<void>) | undefined;
@@ -1215,7 +1238,8 @@ export function createGenericHostNativeBoundary(params: Readonly<{
         if (args.includes('-c')) return ok();
         if (args.includes('tables')) return ok(JSON.stringify({ nftables: firewallTable
           ? [{ table: { family: 'inet', name: 'happier' } }] : [] }));
-        if (args.includes('list')) return { code: firewallTable ? 0 : 1, stdout: firewallTable ?? '', stderr: '' };
+        if (args.includes('list')) return { code: firewallTable ? 0 : 1,
+          stdout: firewallTable ? args.includes('-j') ? JSON.stringify(firewallPolicy()) : firewallTable : '', stderr: '' };
         if (args.includes('-f')) {
           firewallTable = await readFile(args[args.indexOf('-f') + 1]!, 'utf8');
           firewallStages.push(firewallTable);
@@ -1230,10 +1254,12 @@ export function createGenericHostNativeBoundary(params: Readonly<{
         return ok(JSON.stringify([{ dst: 'default', dev: externalInterface }]));
       }
       if (command.executable === 'ss') {
+        if (args.includes('-lunp')) return ok(nativeServicePort && args[0] === '-4' ? `UNCONN 0 0 0.0.0.0:${nativeServicePort} *:*\n` : '');
         expect(args).toEqual([expect.stringMatching(/^-([46])$/u), '-H', '-ltnp']);
         if (nativeSshPort === null) return ok();
         const address = args[0] === '-4' ? '0.0.0.0' : '[::]';
-        return ok(`LISTEN 0 128 ${address}:${nativeSshPort} *:* users(("${socketActivatedSsh ? 'systemd' : 'sshd'}",pid=${socketActivatedSsh ? 1 : 412},fd=3))\n`);
+        return ok(`LISTEN 0 128 ${address}:${nativeSshPort} *:* users(("${socketActivatedSsh ? 'systemd' : 'sshd'}",pid=${socketActivatedSsh ? 1 : 412},fd=3))\n`
+          + (nativeServicePort && args[0] === '-4' ? `LISTEN 0 128 0.0.0.0:${nativeServicePort} *:* users:(("dev-server",pid=413,fd=3))\n` : ''));
       }
       if (command.executable === 'systemctl' && args[0] === 'list-sockets') return ok(
         `0.0.0.0:${nativeSshPort} remote-login.socket remote-login.service\n[::]:${nativeSshPort} remote-login.socket remote-login.service\n`);
@@ -1370,6 +1396,7 @@ export function createGenericHostNativeBoundary(params: Readonly<{
     throw new Error(`Unexpected P20 native process ${command.executable}`);
   };
   return { calls, runNative, installed, engineId, dockerUnitMutations, firewallStages,
+    setNativeServicePort(port: number) { nativeServicePort = port; },
     setOnFirewallMutation(callback: () => void | Promise<void>) { onFirewallMutation = callback; },
     async setNativeSshPort(port: number | null, socketActivated = false) {
       if (!externalInterface) throw new Error('The OS fixture requires an external interface');

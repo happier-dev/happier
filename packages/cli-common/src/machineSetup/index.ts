@@ -39,7 +39,7 @@ export function machineSetupStepChangesDaemonGroupsV1(step: MachineRecipeStepV1,
         : step.kind === 'user' && step.username === daemonUsername && step.supplementaryGroups !== undefined;
 }
 export { createMachineFirewallTransitionObservationStepV1, readMachineFirewallTransitionFactsV1,
-    materializeMachineFirewallTransitionV1, type MachineFirewallTransitionFactsV1,
+    materializeMachineFirewallTransitionV1, reviewMachineFirewallClosureV1, type MachineFirewallTransitionFactsV1,
     type MachineFirewallTransitionMaterializationV1 } from './nativeFirewallTransition.js';
 export { nativeCaddyProfile, createNativeCaddySetupInput, createCaddyContainerSetupSteps, ensureNativeCaddyContainer, readCaddyContainerFirewallExposures, nativeCaddyImage, nativeCaddyTelemetryNetwork,
     checkNativeCaddyPortAvailability,

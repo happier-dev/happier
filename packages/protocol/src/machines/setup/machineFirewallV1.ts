@@ -98,10 +98,12 @@ export const MachineFirewallTransitionFactsV1Schema = lazyZodSchema(() => {
       privateInterfaces: z.array(z.object({ providerId: name, networkIdentity: name, hostAddress: address, interfaceName: name }).strict()),
       retainedSshEndpoints: z.array(endpoint),
       openedPorts: MachineFirewallOpenPortsV1Schema.optional(),
+      tcpListeners: z.array(firewallTcpListener()).optional(),
+      listeners: z.array(firewallTcpListener().extend({ protocol: z.enum(['tcp', 'udp']), name: z.string().optional() })).optional(),
       privateWorkloadBindings: z.array(MachineFirewallPrivateWorkloadBindingsV1Schema).optional(),
       caddy: MachineCaddyFirewallObservationV1Schema.optional(),
     }).strict(),
-    z.object({ status: z.literal('unavailable'), requiredFact: name, remedy: name.optional(),
+    z.object({ status: z.literal('unavailable'), requiredFact: name, remedy: name.optional(), unrepresentedPermits: z.array(firewallEndpoint()).optional(),
       caddy: MachineCaddyFirewallObservationV1Schema.optional() }).strict(),
   ]);
 });
@@ -148,6 +150,21 @@ export function renderMachineFirewallOpenPortsV1(value: unknown): Readonly<{ rul
   };
 }
 
+const firewallTcpListener = () => z.object({ hostAddress: z.union([z.ipv4(), z.ipv6()]),
+    port: z.number().int().min(1).max(65535), family: z.union([z.literal(4), z.literal(6)]),
+    ssh: z.boolean().nullable(), interfaceName: z.string().min(1).optional() }).strict();
+
+const firewallEndpoint = () => z.object({ protocol: z.enum(['tcp', 'udp']), hostAddress: z.union([z.ipv4(), z.ipv6()]),
+  port: z.number().int().min(1).max(65535), kind: z.enum(['ssh', 'caddy', 'privateWorkload', 'openedPort', 'hostService', 'container']), name: z.string().optional() }).strict();
+/** Review-only evidence from the native transition owner; never an effect authorization. */
+export const MachineFirewallClosureReviewV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.object({ status: z.literal('noChange') }).strict(),
+  z.object({ status: z.literal('closes'), turnsOn: z.boolean(), staysOpen: z.array(firewallEndpoint()), closes: z.array(firewallEndpoint()) }).strict(),
+  z.object({ status: z.literal('unknown'), requiredFact: z.string().min(1) }).strict(),
+  z.object({ status: z.literal('refused'), code: z.literal('unmanaged_firewall_permits'), permits: z.array(firewallEndpoint()) }).strict(),
+]));
+export type MachineFirewallClosureReviewV1 = z.infer<typeof MachineFirewallClosureReviewV1Schema>;
+
 /** Both the recipe and transition render these exact permits. */
 export function renderMachineFirewallOpenPortPermitsV1(open: MachineFirewallOpenPortsV1) {
   const sorted = (ports: readonly string[] | undefined) => [...new Set((ports ?? []).map(Number))].sort((a, b) => a - b);
@@ -157,21 +174,22 @@ export function renderMachineFirewallOpenPortPermitsV1(open: MachineFirewallOpen
   const host: string[] = [];
   const forward: string[] = [];
   const tcpPermits: { hostAddress: string; port: number }[] = [];
+  const udpPermits: { hostAddress: string; port: number }[] = [];
   for (const { protocol, port } of opened) {
     if (sources.length === 0) for (const family of ['ipv4', 'ipv6']) {
-      if (protocol === 'tcp') tcpPermits.push({ hostAddress: family === 'ipv4' ? '0.0.0.0' : '::', port });
+      (protocol === 'tcp' ? tcpPermits : udpPermits).push({ hostAddress: family === 'ipv4' ? '0.0.0.0' : '::', port });
       host.push(`meta nfproto ${family} ${protocol} dport ${port} accept`);
       forward.push(`meta l4proto ${protocol} meta nfproto ${family} ct original proto-dst ${port} accept`);
     }
     // The source expression already selects the family; nft drops a redundant nfproto selector.
     for (const source of sources) {
       const ip = source.includes(':') ? 'ip6' : 'ip';
-      if (protocol === 'tcp') tcpPermits.push({ hostAddress: ip === 'ip' ? '0.0.0.0' : '::', port });
+      (protocol === 'tcp' ? tcpPermits : udpPermits).push({ hostAddress: ip === 'ip' ? '0.0.0.0' : '::', port });
       host.push(`${ip} saddr ${source} ${protocol} dport ${port} accept`);
       forward.push(`${ip} saddr ${source} meta l4proto ${protocol} ct original proto-dst ${port} accept`);
     }
   }
-  return { host, forward, opened, tcpPermits };
+  return { host, forward, opened, tcpPermits, udpPermits };
 }
 const openedPortsMarker = '  # happier-opened-ports ';
 export function renderNativeFirewallOpenedPortsV1(open: MachineFirewallOpenPortsV1 | undefined): string {

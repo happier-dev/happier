@@ -11,7 +11,7 @@ import { nativeCaddyImage, nativeCaddyProfile, type MachineSetupNativeCommandRes
 import type { AccessProviderSelectionV1 } from '@happier-dev/plugin-sdk/access-providers';
 import { relayAccessProviderDescriptors } from '@happier-dev/cli-common/relayAccess/catalog';
 import { MachineReachabilityPostureV1Schema } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
-import { MachineReachabilityConfigureResultV1Schema, type MachineReachabilityInspectInputV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MachineReachabilityInspectInputV1Schema, MachineReachabilityConfigureResultV1Schema, type MachineReachabilityInspectInputV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 
@@ -34,6 +34,15 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     return { f, api, selected };
   }
 
+  it('reads a planned-share closure through the Inspect contract without applying a firewall', async () => {
+    const f = await journey('external', [], { authoredProvider: createDockerNetworkAuthoredProvider(false, true) });
+    const input = MachineReachabilityInspectInputV1Schema.parse({ serverId: 'generic-home', machineId,
+      plannedShare: { v: 1, kind: 'preserveSsh', caddy: {}, publicSsh: { kind: 'closed' } } });
+    const result = parseReachabilityInspectResult(await inspectMachineReachability(input, f.dependencies(f.context())));
+    expect(result).toHaveProperty('firewallClosureReview.status');
+    expect(f.hostNative.firewallStages).toEqual([]);
+  });
+
   it.each([false, true])('saves a restricted first SSH posture and returns the firewall apply step (lost reply: %s)', async lostReply => {
     const f = await journey('external', [], {
       authoredProvider: createDockerNetworkAuthoredProvider(false, true),
@@ -53,6 +62,10 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     }, f.dependencies(f.context())));
 
     const configureInput = f.configureInput(review);
+    // A non-SSH service arriving after review must not invalidate the SSH plan.
+    f.hostNative.setNativeServicePort(27015);
+    expect(review.observation.nativeFirewall).not.toHaveProperty('listeners');
+    expect(review.observation.nativeFirewall).not.toHaveProperty('tcpListeners');
     if (!lostReply) {
       const before = f.metadata.read();
       const unreviewed = await executeMachineReachabilityTransition({
@@ -533,7 +546,9 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       expect(review).toMatchObject({ posture: null, plan: { basis: { currentPostureRevision: null } },
         observation: { management: { publicSsh: 'open' }, nativeFirewall: { status: 'available',
           retainedSshEndpoints: expect.arrayContaining([expect.objectContaining({ port: 22, sourceCidrs: ['0.0.0.0/0'] })]) } } });
-      expect(review.plan?.basis).toMatchObject({ nativeFirewall: review.observation.nativeFirewall });
+      const { caddy: _caddy, ...sshFacts } = review.observation.nativeFirewall!;
+      expect(review.plan?.basis).toMatchObject({ nativeFirewall: sshFacts });
+      expect(review.plan?.basis.nativeFirewall).not.toHaveProperty('caddy');
       const before = api.client.getMachineMetadataSnapshot();
       const stale = await executeReviewedReachabilityConfigure(f, api, review, {
         async beforeDecision() { await f.hostNative.setNativeSshPort(2205, socketActivated); },

@@ -5,7 +5,7 @@ import { MachineRecipeStepV1Schema, MachineRecipeFirewallStepV1Schema, MachineFi
 import { MachineReachabilityInspectResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { applyMachineSetupEffectPlan, applyMachineSetupEffectPlans, checkMachineSetupEffectPlan,
     createMachineFirewallTransitionObservationStepV1, readMachineFirewallTransitionFactsV1,
-    materializeMachineFirewallTransitionV1, readMachineSetupInitialPresenceV1, type MachineSetupStepObservationV1 } from './index.js';
+    materializeMachineFirewallTransitionV1, reviewMachineFirewallClosureV1, readMachineSetupInitialPresenceV1, type MachineSetupStepObservationV1 } from './index.js';
 import { MachineFirewallRecoveryV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineEffectInternalRecordSchema } from './effectInternalProtocol.js';
 import { createMachineSetupNativeBackend, type MachineSetupNativeCommand } from './nativeBackend.js';
@@ -93,6 +93,34 @@ it('removes the reviewed Firewall table, rules and boot unit through the native 
     expect((await checkMachineSetupEffectPlan({ basis, steps: [removal], backend: f.backend })).nativeFacts[0]?.status).toBe('satisfied');
 });
 
+it('removes a recipe after its installed rules compose retained SSH permits', async () => {
+    const f = await fixture();
+    await f.listenSsh('LISTEN 0 128 0.0.0.0:2205 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n');
+    const recipe = { ...f.step, id: 'owned-firewall', ...renderMachineFirewallOpenPortsV1({ tcp: ['443'] }) };
+    await f.backend.apply(recipe);
+    expect(f.readEffectiveTable()).toContain('tcp dport 2205 accept');
+    const removal = { ...recipe, operation: 'remove' as const };
+    const plan = await checkMachineSetupEffectPlan({ basis, steps: [removal], backend: f.backend });
+    expect(await applyMachineSetupEffectPlans({ plans: [{ plan }], backend: f.backend })).toMatchObject({ status: 'applied' });
+    expect(f.readEffectiveTable()).toBeUndefined();
+});
+
+it('refuses undeclared public Caddy permits when observation finds no bindings', async () => {
+    const f = await fixture();
+    f.emptyCaddyInventory();
+    const { renderNativeFirewallTransitionStep } = await import('./nativeFirewallTransition.js');
+    const installed = renderNativeFirewallTransitionStep({ publicBindings: [80, 443].map(hostPort => ({
+        requirementId: `foreign-${hostPort}`, protocol: 'tcp' as const, hostAddress: '0.0.0.0', hostPort, exposure: 'public' as const,
+    })) }, [], []);
+    // A pre-declaration table has no persisted Caddy ownership evidence.
+    const unknownRules = installed.rules.split('\n').filter(line => !line.trimStart().startsWith('# happier-caddy')).join('\n');
+    await f.backend.apply({ ...f.step, rules: unknownRules });
+    const step = createMachineFirewallTransitionObservationStepV1({ caddy: {}, caddyObservation: { privateNetworks: [] } });
+    const observed = await f.backend.observe(step);
+    expect(readMachineFirewallTransitionFactsV1(observed)).toMatchObject({ status: 'unavailable', requiredFact: 'unrepresentedFirewallPermits' });
+    expect(f.readEffectiveTable()).toBe(unknownRules);
+});
+
 it('refuses removal when the installed Firewall no longer matches the recipe', async () => {
     const f = await fixture();
     const newer = f.step.rules.replace('    iifname "lo" accept', '    iifname "lo" accept\n    tcp dport 443 accept');
@@ -129,6 +157,7 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
     let nftAvailable = true, validate = true, bootVerification = true, active = false, enabled = false, table: string | undefined;
     let routes4: unknown = [{ dst: 'default', dev: 'ens18', gateway: '10.10.0.1' }], routes6: unknown = [];
     os.interfaces = { ens18: [nativeInterface('10.10.0.4')], tun42: [nativeInterface('100.96.0.4')] };
+    let udp4 = '', udp6 = '';
     let listeners4 = '', listeners6 = '', networkReadable = true, nativePolicy: unknown;
     // Model nft JSON readback of generated SSH rules after each staged write.
     // Explicit native-policy fixtures below still supply unsupported/set forms.
@@ -154,16 +183,20 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
         ] } },
     ] });
     let socketUnits = '', socketServiceExecutable = '/usr/sbin/sshd', socketUnitsReadable = true;
+    let emptyCaddyInventory = false;
     const calls: MachineSetupNativeCommand[] = [];
     const backend = createMachineSetupNativeBackend({ run: async command => {
         calls.push(command);
         const args = command.args;
+        if (emptyCaddyInventory && command.executable === 'docker' && args[0] === 'container' && args[1] === 'ls') {
+            return { code: 0, stdout: '', stderr: '' };
+        }
         if (command.executable === 'getent') return { code: 0, stdout: args.includes('passwd') ? 'root:x:0:0::/root:/bin/sh\n' : 'root:x:0:\n', stderr: '' };
         if (command.executable === 'ip' || command.executable === 'ss') {
             if (!networkReadable) return { code: 1, stdout: '', stderr: 'kernel observation unavailable' };
             if (command.executable === 'ip') return { code: 0,
                 stdout: JSON.stringify(args.includes('-6') ? routes6 : routes4), stderr: '' };
-            return { code: 0, stdout: args.includes('-6') ? listeners6 : listeners4, stderr: '' };
+            return { code: 0, stdout: args.some(arg => arg.includes('lun')) ? args.includes('-6') ? udp6 : udp4 : args.includes('-6') ? listeners6 : listeners4, stderr: '' };
         }
         if (command.executable === '/usr/sbin/nft') {
             if (!nftAvailable) return { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
@@ -229,6 +262,8 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
             listeners6 = `LISTEN 0 4096 [::]:${port} [::]:* users:(("systemd",pid=1,fd=79))\n`;
             socketUnits = `0.0.0.0:${port} remote-login.socket remote-login.service\n[::]:${port} remote-login.socket remote-login.service\n`;
         },
+        setUdp(ipv4: string, ipv6 = '') { udp4 = ipv4; udp6 = ipv6; },
+        emptyCaddyInventory() { emptyCaddyInventory = true; },
         setNativePolicy(value: unknown) { nativePolicy = value; },
         unreadableNetwork() { networkReadable = false; },
         missingNft() { nftAvailable = false; }, rejectValidation() { validate = false; },
@@ -1157,6 +1192,8 @@ describe('native firewall bounded transition owner', () => {
     const intent = boundedTransitionIntent({ kind: 'closed' });
     const native = readMachineFirewallTransitionFactsV1(await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent)));
     expect(native).toMatchObject({ status: 'available', retainedSshEndpoints: [] });
+    expect(reviewMachineFirewallClosureV1(intent, native)).toMatchObject({ status: 'closes', closes: [expect.objectContaining({ port: 9090 }), expect.objectContaining({ port: 19090 })] });
+    expect(f.calls.filter(call => call.executable === 'ss')).toHaveLength(4);
     const materialized = materializeMachineFirewallTransitionV1(intent, native);
     if (materialized.status !== 'ready') throw new Error(`Unexpected materialization ${materialized.reason}`);
     const plans = await Promise.all(materialized.steps.map(async step => ({ plan: await checkMachineSetupEffectPlan({ basis, steps: [step], backend: f.backend }) })));
@@ -1439,4 +1476,27 @@ describe('native firewall bounded transition owner', () => {
     expect(f.readEffectiveTable()).toBeUndefined();
     expect(f.calls.some(call => call.args.includes('-f') || call.executable === 'systemctl' && call.args[0] !== 'show')).toBe(false);
   });
+});
+
+it('J1 protected CHECK reports TCP and UDP closure and keeps retained SSH strictly SSH-only', async () => {
+ const f = await fixture();
+ await f.listenNonSsh('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("service-proxy",pid=413,fd=3))\n');
+ f.setUdp('UNCONN 0 0 0.0.0.0:27015 0.0.0.0:*\n');
+ const intent = boundedTransitionIntent({ kind: 'closed' });
+ const facts = readMachineFirewallTransitionFactsV1(await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent)));
+ expect(facts).toMatchObject({ status: 'available', retainedSshEndpoints: [] });
+ expect(reviewMachineFirewallClosureV1(intent, facts)).toMatchObject({ status: 'closes', turnsOn: true, closes: [expect.objectContaining({ protocol: 'tcp', port: 8080 }), expect.objectContaining({ protocol: 'udp', port: 27015 })] });
+ expect(f.readEffectiveTable()).toBeUndefined();
+});
+
+it('J1 reports native unrepresented permit endpoints without changing the table', async () => {
+ const f = await fixture();
+ await f.backend.apply(f.step);
+ const unmanaged = f.readEffectiveTable()!.replace('    iifname "lo" accept', '    iifname "lo" accept\n    udp dport 27015 accept');
+ await f.backend.apply({ ...f.step, rules: unmanaged });
+ const intent = boundedTransitionIntent({ kind: 'closed' });
+ const observation = await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent));
+ const facts = readMachineFirewallTransitionFactsV1(observation);
+ expect(reviewMachineFirewallClosureV1(intent, facts), JSON.stringify(observation.facts)).toEqual({ status: 'refused', code: 'unmanaged_firewall_permits', permits: [{ protocol: 'udp', hostAddress: '0.0.0.0', port: 27015, kind: 'hostService' }, { protocol: 'udp', hostAddress: '::', port: 27015, kind: 'hostService' }] });
+ expect(f.readEffectiveTable()).toBe(unmanaged);
 });

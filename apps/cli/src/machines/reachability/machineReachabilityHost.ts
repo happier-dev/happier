@@ -18,7 +18,7 @@ import { MachineRecipeSelectionV1Schema, type MachineRecipeStepV1 } from '@happi
 import { machineSetupRecipeInputsAcceptedV1 } from '@happier-dev/protocol/machines/setup/machineSetupPreparationV1';
 import { buildMachineReachabilityConfigureInput, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
-import { checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
+import { reviewMachineFirewallClosureV1, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
   type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -330,13 +330,18 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
     let dockerEngineIds: string[] = [];
     const native = await inspectMachineReachabilityNativeFirewall({ machineId: deps.target.machineId, requestId,
       signal: deps.context.signal, caddy: bindings,
-      ...(reviewFirewall ? { caddyObservation: { privateNetworks: observation.privateNetworks } } : {}),
+      // Current/first-save reviews also encounter Caddy's existing permits.
+      // Read their owner in the same protected CHECK instead of classifying
+      // those Happier-written rules as unmanaged.
+      caddyObservation: { privateNetworks: observation.privateNetworks },
       basis: { kind: 'setup', machineId: deps.target.machineId, desiredRevision: setup.policy.revision } },
     { ...deps.elevation, verifyCurrent: deps.isCurrent });
     if (!native.ok) return native;
-    const facts = native.facts;
+    // Listener census belongs to closure review, never the SSH digest or daemon state.
+    const { listeners: _listeners, tcpListeners: _tcpListeners, ...facts } = native.facts.status === 'available'
+      ? native.facts : { ...native.facts, listeners: undefined, tcpListeners: undefined };
+    if (facts.caddy?.status === 'ready') bindings = facts.caddy.bindings;
     if (reviewFirewall && facts.caddy?.status === 'ready') {
-      bindings = facts.caddy.bindings;
       dockerEngineIds = [...(await readNativeDockerEffectEngines({ io: deps.nativeEffects.environmentIo,
         command: 'docker', prefix: [], cwd: deps.nativeEffects.userHomeDirectory,
         env: Object.fromEntries(Object.entries(deps.nativeEffects.hostEnvironment ?? process.env)
@@ -438,6 +443,22 @@ export async function inspectMachineReachability(input: MachineReachabilityInspe
   }
   const prepared = await prepare(input, deps, 'machines.reachability.inspect');
   if ('ok' in prepared) return prepared;
+  if (input.plannedShare) {
+    const requestId = deps.context.actionRequestId;
+    if (!requestId) return refuse('admission_unavailable');
+    const setup = await getMachineSetupDesiredV1(deps.port);
+    if (setup.status !== 'ready') return refuse(`machine_setup_content_${setup.status}`);
+    const intent = { ...input.plannedShare, caddyObservation: input.plannedShare.caddyObservation
+      ?? { privateNetworks: prepared.observation.privateNetworks } };
+    const native = await inspectMachineReachabilityNativeFirewall({ machineId: deps.target.machineId, requestId,
+      signal: deps.context.signal, allowPrompt: false, caddy: intent.caddy,
+      privateWorkloadBindings: intent.privateWorkloadBindings, caddyObservation: intent.caddyObservation,
+      basis: { kind: 'setup', machineId: deps.target.machineId, desiredRevision: setup.policy.revision } },
+    { ...deps.elevation, verifyCurrent: deps.isCurrent });
+    return { machineId: deps.target.machineId, ...prepared.state, observation: prepared.observation,
+      firewallClosureReview: native.ok ? reviewMachineFirewallClosureV1(intent, native.facts)
+        : { status: 'unknown' as const, requiredFact: native.errorCode } };
+  }
   const observation = await deps.publish(prepared.observation);
   return { machineId: deps.target.machineId, ...prepared.state, observation,
     ...(prepared.initialPostureReview ? { initialPostureReview: {

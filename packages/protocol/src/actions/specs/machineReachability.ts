@@ -24,7 +24,7 @@ function projectConfigureObservationInput(value: unknown): unknown {
 
 function createMachineReachabilityActionSpecsV1() {
   return [
-  { id: 'machines.reachability.inspect', title: 'Inspect Machine reachability',
+  { id: 'machines.reachability.inspect', returnsContent: 'none', title: 'Inspect Machine reachability',
     description: 'Read Machine network facts without changing them. With no saved posture, initialPostureReview can return the exact Configure input to save the observed posture through normal approval.',
     approval: { result: 'required' }, approvalScope: 'machine', safety: 'safe', sideEffectClass: 'read',
     executionPlacement: 'machine', placements: [], originalExecution: { daemonIngressSurfaces: ['ui', 'cli'] }, surfaces,
@@ -32,7 +32,7 @@ function createMachineReachabilityActionSpecsV1() {
     bindings: { mcpToolName: 'machines_reachability_inspect', voiceClientToolName: 'machines_reachability_inspect', rpcMethod: RPC_METHODS.MACHINES_REACHABILITY_INSPECT },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'reachability', 'inspect'], visibility: 'canonical' }] },
     inputSchema: MachineReachabilityInspectInputV1Schema, outputSchema: MachineReachabilityInspectResultV1Schema,
-    inputHints: { fields: [...fields, { path: 'change', title: 'Proposed change', widget: 'json', required: false }] },
+    inputHints: { fields: [...fields, { path: 'change', title: 'Proposed change', widget: 'json', required: false }, { path: 'plannedShare', title: 'Planned firewall transition (share or Domain)', widget: 'json', required: false }] },
   },
   { id: 'machines.reachability.configure', title: 'Configure Machine reachability',
     description: 'Apply the exact reviewed reachability change on this Machine.',

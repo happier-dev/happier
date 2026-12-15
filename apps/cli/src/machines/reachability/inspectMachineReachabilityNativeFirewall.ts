@@ -6,14 +6,17 @@ import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/p
 import { readProtectedMachineFirewall } from '../setup/readProtectedMachineFirewall';
 
 /** Read the native owner's protected facts through its existing root CHECK.
- * No posture, APPLY frame or native admission is needed; Ask uses the elevation owner’s password prompt. */
+ * No posture, APPLY frame or native admission is needed; closure review disables administrator prompts with allowPrompt: false. */
 export async function inspectMachineReachabilityNativeFirewall(input: Readonly<{
   machineId: string; requestId: string; signal?: AbortSignal;
   basis: MachineSetupEffectPlanV1['basis'];
   caddy?: MachineFirewallTransitionIntentV1['caddy'];
+  privateWorkloadBindings?: MachineFirewallTransitionIntentV1['privateWorkloadBindings'];
+  allowPrompt?: false;
   caddyObservation?: Readonly<{ privateNetworks: readonly MachinePrivateNetworkObservationV1[] }>;
 }>, elevation: MachineElevationDependencies): Promise<ActionExecuteFailure | Readonly<{ ok: true; facts: MachineFirewallTransitionFactsV1 }>> {
   const step = createMachineFirewallTransitionObservationStepV1({ caddy: input.caddy ?? {},
+    ...(input.privateWorkloadBindings ? { privateWorkloadBindings: input.privateWorkloadBindings } : {}),
     ...(input.caddyObservation ? { caddyObservation: { privateNetworks: [...input.caddyObservation.privateNetworks] } } : {}) });
   const result = await readProtectedMachineFirewall({ ...input, step }, elevation);
   if (result.outcome !== 'checked') {

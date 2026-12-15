@@ -5,7 +5,7 @@ import { RelayAccessTaskSnapshotV1Schema } from '../../system/tasks/relayAccessC
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { MachineSetupRecipePlanV1Schema } from '../setup/machineSetupSourcesV1.js';
-import { MachineFirewallTransitionFactsV1Schema, MachineFirewallTransitionIntentV1Schema } from '../setup/machineFirewallV1.js';
+import { MachineFirewallClosureReviewV1Schema, MachineFirewallTransitionFactsV1Schema, MachineFirewallTransitionIntentV1Schema } from '../setup/machineFirewallV1.js';
 import { MachineReachabilityPostureV1Schema, MachineReachabilityObservationV1Schema } from './machineReachabilityPostureV1.js';
 import { ActionOperationIdentifierV1Schema } from '../../actions/operations/identifierV1.js';
 import { MachineReachabilityNativeFailureDetailsV1Schema } from './nativeFailureV1.js';
@@ -29,8 +29,10 @@ export const MachineReachabilityChangeV1Schema = lazyZodSchema(() => z.discrimin
 export type MachineReachabilityChangeV1 = z.infer<typeof MachineReachabilityChangeV1Schema>;
 export const MachineReachabilityInspectInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...target(), change: z.optional(MachineReachabilityChangeV1Schema), homeRelay: z.optional(MachineHomeRelayTargetV1Schema),
-  reviewCurrentPosture: z.optional(z.literal(true)),
-}).check(z.refine(input => !input.homeRelay || !input.change,
+  reviewCurrentPosture: z.optional(z.literal(true)), plannedShare: z.optional(MachineFirewallTransitionIntentV1Schema),
+}).check(z.refine(input => !input.plannedShare || !input.homeRelay && !input.change && !input.reviewCurrentPosture,
+  { message: 'A planned-share read cannot be combined with a reachability change.' }),
+  z.refine(input => !input.homeRelay || !input.change,
   { message: 'Select either the Relay status read or a reviewed reachability change.' }),
   z.refine(input => !input.reviewCurrentPosture || !input.homeRelay && !input.change,
     { message: 'A review of the current posture cannot be combined with a proposed change or a Relay status read.' })));
@@ -84,6 +86,7 @@ export const MachineReachabilityInspectResultV1Schema = lazyZodSchema(() => z.st
     kind: z.literal('required'),
     configureInput: z.optional(MachineReachabilityConfigureInputV1Schema),
   })),
+  firewallClosureReview: z.optional(MachineFirewallClosureReviewV1Schema),
   relayAccess: z.optional(RelayAccessTaskSnapshotV1Schema),
 }));
 export type MachineReachabilityInspectResultV1 = z.infer<typeof MachineReachabilityInspectResultV1Schema>;

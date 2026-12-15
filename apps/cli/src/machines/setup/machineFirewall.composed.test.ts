@@ -3,7 +3,7 @@ import { tmpdir, type NetworkInterfaceInfo } from 'node:os';
 import { PassThrough, Writable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkMachineSetupEffectPlan, createMachineSetupNativeBackend,
+import { checkMachineSetupEffectPlan, createMachineSetupNativeBackend, reviewMachineFirewallClosureV1,
     type MachineSetupEffectPlanV1, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import type { MachineAdminAccessObservationV1, MachineRecipeStepV1 } from '@happier-dev/protocol';
 import { MachineElevatedResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
@@ -74,7 +74,7 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
     await fs.writeFile(disk('/usr/sbin/nft'), 'system executable OS fixture', { mode: 0o755 });
     let table: string | undefined, enabled = false, active = false;
     let routes4: unknown = [{ dst: 'default', dev: 'ens18', gateway: '10.10.0.1' }], routes6: unknown = [];
-    let ssh4 = '', ssh6 = '';
+    let ssh4 = '', ssh6 = '', udp4 = '';
     let nativePolicy: unknown;
     // OS readback follows the SSH rules actually installed by the root writer.
     // Explicit policy fixtures still exercise unsupported/native failure cases.
@@ -108,7 +108,7 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         if (command.executable === 'ip') {
             if (args.includes('route')) return { code: 0, stdout: JSON.stringify(args.includes('-4') ? routes4 : routes6), stderr: '' };
         }
-        if (command.executable === 'ss') return { code: 0, stdout: args.includes('-4') ? ssh4 : ssh6, stderr: '' };
+        if (command.executable === 'ss') return { code: 0, stdout: args.some(arg => arg.includes('lun')) ? args.includes('-4') ? udp4 : '' : args.includes('-4') ? ssh4 : ssh6, stderr: '' };
         if (command.executable === 'getent') {
             const account = args.at(-1)!, uid = account === 'root' ? 0 : 1001;
             return { code: 0, stdout: args.includes('passwd') ? `${account}:x:${uid}:${uid}::/home/test:/bin/sh\n` : `${account}:x:${uid}:\n`, stderr: '' };
@@ -186,6 +186,7 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
         observe: async () => observation, verifyCurrent, prompt, spawn } satisfies MachineElevationDependencies;
     return { fs, disk, backend, calls, events, launches, frames, authentication, boundaryFailures, verifyCurrent, prompt, deps, readTable: () => table,
         setEffectiveTable(value: string) { table = value; },
+        setUdp(value: string) { udp4 = value; },
         setNativePolicy(value: unknown) { nativePolicy = value; },
         setDocker(run: NonNullable<typeof docker>) { docker = run; },
         holdFirewallProbe(run: NonNullable<typeof beforeFirewallProbe>) { beforeFirewallProbe = run; },
@@ -557,6 +558,7 @@ describe('firewall through the same P10 installed root invocation', () => {
             basis: { kind: 'setup', machineId: 'machine', desiredRevision: 0 } }, f.deps)).toEqual({ ok: true, facts: {
             status: 'available', ownedTable: 'absent', externalInterfaces: ['ens18'], privateInterfaces: [],
             retainedSshEndpoints: [{ interfaceName: 'ens18', hostAddress: '0.0.0.0', port: 2205, sourceCidrs: ['0.0.0.0/0'] }],
+            listeners: [{ protocol: 'tcp', name: 'sshd', family: 4, hostAddress: '0.0.0.0', port: 2205, ssh: true }],
         } });
         expect(f.launches).toEqual([expect.objectContaining({ executable: 'sudo', args: expect.arrayContaining([mode === 'ask' ? '-S' : '-n', '-u', 'root']) })]);
         expect(f.frames).toEqual([expect.objectContaining({ mode: 'check' })]);
@@ -826,4 +828,26 @@ table inet happier {
         expect(f.launches).toHaveLength(1);
         expect(f.verifyCurrent).toHaveBeenCalledTimes(1);
     });
+});
+
+it('J1 inspect crosses protected CHECK for a planned share and Domain, with UDP and no write', async () => {
+ const f = await fixture('preauthorized');
+ await f.setFirewallFacts({ interfaces: {
+  ens18: [{ address: '10.10.0.4', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:01', internal: false, cidr: '10.10.0.4/24' }],
+  tun42: [{ address: '100.96.0.4', netmask: '255.255.0.0', family: 'IPv4', mac: '00:00:00:00:00:02', internal: false, cidr: '100.96.0.4/16' }],
+ }, ssh4: 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n' });
+ f.setUdp('UNCONN 0 0 0.0.0.0:27015 0.0.0.0:*\n');
+ const intent = MachineFirewallTransitionIntentV1Schema.parse({ v: 1, kind: 'preserveSsh', publicSsh: { kind: 'closed' },
+  caddy: { publicBindings: [80,443].map(port => ({ requirementId: `domain-${port}`, exposure: 'public', protocol: 'tcp', hostAddress: '0.0.0.0', hostPort: port })) },
+  privateWorkloadBindings: { environmentId: 'environment', bindings: [{ exposure: { requirementId: 'postgres', exposure: 'privateNetwork', providerId: 'provider', networkIdentity: 'network', protocol: 'tcp', hostAddress: '100.96.0.4', hostPort: 25432 }, interfaceName: 'tun42', sourceRanges: ['100.96.0.0/16'] }] } });
+ const read = await inspectMachineReachabilityNativeFirewall({ machineId: 'machine', requestId: 'closure-review', allowPrompt: false,
+  basis: { kind: 'setup', machineId: 'machine', desiredRevision: 0 }, caddy: intent.caddy, privateWorkloadBindings: intent.privateWorkloadBindings }, f.deps);
+ expect(read).toMatchObject({ ok: true, facts: { status: 'available', privateInterfaces: [expect.objectContaining({ interfaceName: 'tun42' })], retainedSshEndpoints: expect.arrayContaining([expect.objectContaining({ port: 22 })]) } });
+ if (!read.ok) throw new Error(read.errorCode);
+ if (read.facts.status !== 'available') throw new Error(read.facts.requiredFact);
+ expect(read.facts.retainedSshEndpoints.every(endpoint => endpoint.port === 22)).toBe(true);
+ expect(reviewMachineFirewallClosureV1(intent, read.facts)).toMatchObject({ status: 'closes', turnsOn: true, closes: [expect.objectContaining({ protocol: 'udp', port: 27015 })], staysOpen: expect.arrayContaining([expect.objectContaining({ port: 22, kind: 'ssh' }), expect.objectContaining({ port: 80, kind: 'caddy' }), expect.objectContaining({ port: 443, kind: 'caddy' })]) });
+ expect(f.prompt).not.toHaveBeenCalled();
+ expect(f.readTable()).toBeUndefined();
+ expect(f.calls.some(call => call.executable === '/usr/sbin/nft' && call.args.includes('-f'))).toBe(false);
 });
