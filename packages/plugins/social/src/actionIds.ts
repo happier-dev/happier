@@ -21,6 +21,7 @@ export const SOCIAL_ACTIONS = {
     repliesInbox: 'replies/inbox',
     reply: 'post-reply',
     scheduledList: 'scheduled-list',
+    nextSlot: 'scheduled-next-slot',
     scheduledCancel: 'scheduled-cancel',
     scheduledUpdate: 'scheduled-update',
     scheduledReconcile: 'scheduled-reconcile',

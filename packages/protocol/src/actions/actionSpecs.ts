@@ -353,7 +353,7 @@ import type { PRESENT_USER_TEAM_CREDENTIAL_ACTION_ID } from './specs/teams.js';
 import type { UnbackedRuntimeActionId } from './surfaces.js';
 import { EXECUTION_RUN_ACTION_SPECS } from './specs/executionRuns.js';
 import { createReviewCommentActionSpec } from './specs/reviewComments.js';
-import { createAutomationEventActionSpec, createAutomationConversationActionSpec } from './specs/automation.js';
+import { AUTOMATION_PREFERRED_SLOT_ACTION_SPECS, createAutomationEventActionSpec, createAutomationConversationActionSpec } from './specs/automation.js';
 import { AUTOMATION_OCCURRENCE_ACTION_SPECS } from './specs/occurrences.js';
 import { AutomationOccurrenceInputSchemas, AutomationOccurrenceOutputSchemas, type AutomationOccurrenceActionId } from '../automations/occurrenceActions.js';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
@@ -743,6 +743,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionS
   ReturnType<typeof createAutomationConversationActionSpec>[],
   ReturnType<typeof createReviewCommentActionSpec>[],
   readonly PreNormalizedActionSpec[],
+  typeof AUTOMATION_PREFERRED_SLOT_ACTION_SPECS,
 ]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
   ...(ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_OPENING satisfies readonly PreNormalizedActionSpec[]),
   ...(ACTION_POLICY_SPECS satisfies readonly PreNormalizedActionSpec[]),
@@ -765,6 +766,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionS
   // Runtime rows' exact carriers are projected from their family schema maps
   // below. Avoid serializing that complete union again inside this tuple.
   ...((RUNTIME_ACTION_SPECS as readonly PreNormalizedActionSpec[]) satisfies readonly PreNormalizedActionSpec[]),
+  ...AUTOMATION_PREFERRED_SLOT_ACTION_SPECS,
 ] as const)));
 
 const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_OPENING: ReturnType<typeof defineActionSpecs<ActionSpecArrayConcat<readonly [
@@ -1537,6 +1539,7 @@ export type CanonicalActionSpecDefinition =
   | (typeof SESSION_TOOLS_ACTION_SPECS_V1)[number]
   | (typeof SKILL_ACTION_SPECS_V1)[number]
   | (typeof ACCOUNT_LIFECYCLE_ACTION_SPECS)[number]
+  | (typeof AUTOMATION_PREFERRED_SLOT_ACTION_SPECS)[number]
   | (typeof MEMORY_DOCUMENT_ACTION_SPECS_V1)[number]
   | { [Id in PluginExecutionOriginActionId]: CanonicalActionSchemaDefinition<Id,
       (typeof PluginExecutionOriginActionInputSchemas)[Id], (typeof PluginExecutionOriginActionOutputSchemas)[Id], never, 'account_automation'>

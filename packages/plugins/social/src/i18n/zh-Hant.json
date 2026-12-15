@@ -21,6 +21,7 @@
   "plugins.social.edit.date": "日期",
   "plugins.social.edit.clockTime": "時間",
   "plugins.social.edit.future": "請選擇未來的時間。",
+  "plugins.social.edit.nextSlot": "下一個可用時段",
   "plugins.social.edit.text": "第 {part} 則的文字",
   "plugins.social.edit.path": "附件 {file} 的工作區路徑",
   "plugins.social.edit.remove": "移除",

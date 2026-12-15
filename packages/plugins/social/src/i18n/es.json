@@ -21,6 +21,7 @@
   "plugins.social.edit.date": "Fecha",
   "plugins.social.edit.clockTime": "Hora",
   "plugins.social.edit.future": "Elige una hora futura.",
+  "plugins.social.edit.nextSlot": "Siguiente horario disponible",
   "plugins.social.edit.text": "Texto de la parte {part}",
   "plugins.social.edit.path": "Ruta en el espacio de trabajo del adjunto {file}",
   "plugins.social.edit.remove": "Quitar",

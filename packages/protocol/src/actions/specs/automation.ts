@@ -1,6 +1,23 @@
 import type { PreNormalizedActionSpec } from './definition.js';
 import { AutomationConversationActionInputSchemasV1, AutomationConversationActionOutputSchemasV1, type AutomationConversationActionIdV1, AutomationEventActionInputSchemasV1, AutomationEventActionOutputSchemasV1, type AutomationEventActionIdV1 } from '../../automations/automationActionSpecsV1.js';
+import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 } from '../actionIds.js';
+import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AutomationPreferredSlotRequestV1Schema,
+  AutomationSchedulePreviewResultSchema } from '../../automations/automationSchedule.js';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { homeDomainActionRow } from './homeDomainRow.js';
 
+export const AUTOMATION_PREFERRED_SLOT_ACTION_SPECS = lazyActionSpecArray(() => [{
+  ...homeDomainActionRow({
+    id: AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
+    title: 'Find a preferred Automation slot',
+    description: 'Resolve a preferred local time using the saved Automation schedule rules.',
+    safety: 'safe', sideEffectClass: 'read', approval: { result: 'none' },
+    cliPath: ['automation', 'schedule', 'preferred-slot'],
+    path: AUTOMATION_PREFERRED_SLOT_PATH_V1,
+    inputSchema: AutomationPreferredSlotRequestV1Schema, outputSchema: AutomationSchedulePreviewResultSchema,
+  }),
+  surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+}] as const satisfies readonly PreNormalizedActionSpec[]);
 
 export const AUTOMATION_EVENT_ACTION_TITLES: Readonly<Record<AutomationEventActionIdV1, string>> = Object.freeze({
   'automation.event.sources.list': 'List Automation Event sources',

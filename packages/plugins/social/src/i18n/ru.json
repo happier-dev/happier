@@ -21,6 +21,7 @@
   "plugins.social.edit.date": "Дата",
   "plugins.social.edit.clockTime": "Время",
   "plugins.social.edit.future": "Выберите время в будущем.",
+  "plugins.social.edit.nextSlot": "Ближайшее свободное время",
   "plugins.social.edit.text": "Текст части {part}",
   "plugins.social.edit.path": "Путь к вложению {file} в рабочем пространстве",
   "plugins.social.edit.remove": "Удалить",

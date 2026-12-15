@@ -1487,6 +1487,9 @@ export type GeneratedActions = Readonly<{
         readonly redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.result.redeliver">>;
       }> ;
     }> ;
+    readonly schedule: Readonly<{
+      readonly preferredSlot: (input: PublicActionInputById["automation.schedule.preferred_slot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.schedule.preferred_slot">>;
+    }> ;
   }> ;
   readonly billing: Readonly<{
     readonly alwaysOn: Readonly<{
@@ -5050,6 +5053,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           result: {
             redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => execute("automation.run.result.redeliver", input, options),
           },
+        },
+        schedule: {
+          preferredSlot: (input: PublicActionInputById["automation.schedule.preferred_slot"], options?: ActionExecutionOptions) => execute("automation.schedule.preferred_slot", input, options),
         },
       }) as GeneratedActions["automation"];
     },

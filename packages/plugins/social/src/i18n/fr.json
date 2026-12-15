@@ -21,6 +21,7 @@
   "plugins.social.edit.date": "Date",
   "plugins.social.edit.clockTime": "Heure",
   "plugins.social.edit.future": "Choisis une heure à venir.",
+  "plugins.social.edit.nextSlot": "Prochain créneau disponible",
   "plugins.social.edit.text": "Texte de la partie {part}",
   "plugins.social.edit.path": "Chemin dans l’espace de travail de la pièce jointe {file}",
   "plugins.social.edit.remove": "Retirer",

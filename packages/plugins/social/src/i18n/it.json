@@ -21,6 +21,7 @@
   "plugins.social.edit.date": "Data",
   "plugins.social.edit.clockTime": "Ora",
   "plugins.social.edit.future": "Scegli un orario futuro.",
+  "plugins.social.edit.nextSlot": "Prossimo orario disponibile",
   "plugins.social.edit.text": "Testo per la parte {part}",
   "plugins.social.edit.path": "Percorso nel workspace dell’allegato {file}",
   "plugins.social.edit.remove": "Rimuovi",

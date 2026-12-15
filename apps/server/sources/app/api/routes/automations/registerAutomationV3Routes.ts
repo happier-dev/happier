@@ -5,8 +5,9 @@ import { AutomationRunNowSocialTargetSchema, AutomationTriggerEventDeclarationsR
 import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
 import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
 import { z } from "zod/mini";
-import { AutomationSchedulePreviewRequestSchema } from '@happier-dev/protocol/automations/automationSchedule';
-import { previewAutomationSchedule } from '@/app/automations/automationSchedulePreview';
+import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AutomationPreferredSlotRequestV1Schema,
+    AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
+import { previewAutomationSchedule, previewPreferredAutomationSlot } from '@/app/automations/automationSchedulePreview';
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -362,6 +363,11 @@ export function registerAutomationV3Routes(
         schema: { body: AutomationDefinitionQueryRequestSchema },
     }, async (request, reply) => readDefinitions(request.userId, request.body, reply,
         readTeamOperationAuthenticationFromRequest(request)));
+
+    app.post(AUTOMATION_PREFERRED_SLOT_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { body: AutomationPreferredSlotRequestV1Schema, response: { 200: AutomationSchedulePreviewResultSchema } },
+    }, async request => previewPreferredAutomationSlot(request.body));
 
     app.get("/v3/automations/settings", {
         preHandler: [app.authenticate, requirePresentUser],

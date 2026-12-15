@@ -4261,6 +4261,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.date": "日期",
   "plugins.social.edit.future": "請選擇未來的時間。",
   "plugins.social.edit.mediaReview": "此專案中的代理程式可以準備附件以供核准。",
+  "plugins.social.edit.nextSlot": "下一個可用時段",
   "plugins.social.edit.parts": "編輯貼文",
   "plugins.social.edit.path": "附件 {file} 的工作區路徑",
   "plugins.social.edit.remove": "移除",

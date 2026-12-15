@@ -21,6 +21,7 @@
   "plugins.social.edit.date": "日付",
   "plugins.social.edit.clockTime": "時刻",
   "plugins.social.edit.future": "未来の時刻を選択してください。",
+  "plugins.social.edit.nextSlot": "次の空き時間",
   "plugins.social.edit.text": "パート {part} のテキスト",
   "plugins.social.edit.path": "添付ファイル {file} のワークスペースパス",
   "plugins.social.edit.remove": "削除",

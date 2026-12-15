@@ -18,6 +18,7 @@ export type { ArtifactsActionInputById, ArtifactsActionResultById } from './arti
 export type { AutomationConversationActionInputById, AutomationConversationActionResultById } from './automationConversationActionDtos.generated.js';
 export type { AutomationEventsActionInputById, AutomationEventsActionResultById } from './automationEventsActionDtos.generated.js';
 export type { AutomationOccurrencesActionInputById, AutomationOccurrencesActionResultById } from './automationOccurrencesActionDtos.generated.js';
+export type { AutomationScheduleActionInputById, AutomationScheduleActionResultById } from './automationScheduleActionDtos.generated.js';
 export type { BoardsActionInputById, BoardsActionResultById } from './boardsActionDtos.generated.js';
 export type { BotTemplatesActionInputById, BotTemplatesActionResultById } from './botTemplatesActionDtos.generated.js';
 export type { BrowserAutomationActionInputById, BrowserAutomationActionResultById } from './browserAutomationActionDtos.generated.js';

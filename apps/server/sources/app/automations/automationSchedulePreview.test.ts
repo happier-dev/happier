@@ -26,4 +26,12 @@ describe('proposed schedule occurrence', () => {
         expect(previewAutomationSchedule({ kind: 'once', scheduledAt: now.getTime() + 120_000 }, now))
             .toEqual({ status: 'ready', nextRunAt: now.getTime() + 120_000 });
     });
+
+    it('skips a booked daily occurrence using the saved scheduler across a daylight-saving transition', () => {
+        const now = new Date('2026-03-07T12:00:00Z');
+        const daily = { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'America/New_York' };
+        expect(previewAutomationSchedule(daily, now, new Set([Date.parse('2026-03-07T14:00:00Z')]))).toEqual({
+            status: 'ready', nextRunAt: Date.parse('2026-03-08T13:00:00Z'),
+        });
+    });
 });

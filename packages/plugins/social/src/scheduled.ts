@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { JsonValue, PluginInvocationContext, PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, isPluginActionApprovalRequestCreated,
+    SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { input } from '@happier-dev/plugin-sdk/automations';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -15,7 +16,7 @@ import {
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
 import { provider, publish as publishImmediate, publishCompose, selectedAccount } from './posting.js';
-import { composeTarget, exactComposeAccount, publishComposeInput } from './composePublication.js';
+import { composeAccount, composeTarget, exactComposeAccount, publishComposeInput } from './composePublication.js';
 import { hashParts, localParts, requireMediaDigest, snapshotParts } from './media.js';
 import { publishThread, resumeRetainedPublication, validateParts, type PublishOutcome } from './providers.js';
 import { asObject, refusal, type Adapter, type Part, type Post } from './providers/contract.js';
@@ -42,6 +43,11 @@ const scheduledTargetsSchema = defineProtocolArray(composeTarget({ scheduledPost
 type ScheduledTargets = ReturnType<typeof scheduledTargetsSchema.parse>;
 const composeFireInput = defineProtocolObject({ targets: scheduledTargetsSchema }, closed);
 export const fireInput = defineProtocolUnion([singleFireInput, composeFireInput]);
+
+export const nextSlotInput = defineProtocolObject({
+    targets: defineProtocolArray(composeAccount, { minItems: 1 }), timeZone: text,
+    preferredTimes: defineProtocolArray(text, { minItems: 1 }), excludeScheduledPostId: text.optional(),
+}, closed);
 export const updateInput = defineProtocolObject({
     scheduledPostId: text, ...providerOperand, parts: parts.optional(), ...draftOverrideFields,
     expectedRevision: timestamp.optional(),
@@ -736,6 +742,40 @@ export async function listScheduled({ cursor, campaign, summary }: {
         ...value, revision, parts: draftInput(value.parts), automation: value.automationId === null ? null : automations.get(value.automationId) ?? null,
     }));
     return jsonValue.parse({ items, nextCursor });
+}
+
+export async function nextSlot(request: ReturnType<typeof nextSlotInput.parse>, context: PluginInvocationContext) {
+    const accounts = request.targets.map(exactComposeAccount);
+    const { services, signal, invokedAtMs } = context;
+    const active = await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal });
+    if (isPluginActionApprovalRequestCreated(active)) return active;
+    const occupied = new Set<number>();
+    for (const set of active.sets) {
+        if (!set.enabled || !set.context?.inlineDefinition?.blocks.some(block =>
+            block.kind === 'action' && block.actionId === socialActionId(SOCIAL_ACTIONS.scheduledPublish))) continue;
+        const operands = asObject(set.context.inputs);
+        const targets = Array.isArray(operands.targets) ? operands.targets : [operands];
+        const sameAccount = targets.some(target => {
+            const { scheduledPostId, account, contributedAccount } = asObject(target);
+            if (typeof scheduledPostId !== 'string' || request.excludeScheduledPostId === scheduledPostId) return false;
+            const selected = composeAccount.safeParse(account === undefined ? { contributedAccount } : { account });
+            if (!selected.success) return false;
+            const scheduledAccount = exactComposeAccount(selected.data);
+            return accounts.some(account => sameQualifiedConnectedAccountRef(account, scheduledAccount));
+        });
+        if (!sameAccount) continue;
+        for (const trigger of set.triggers) {
+            if (trigger.enabled && trigger.kind === 'schedule' && trigger.nextRunAt !== null && trigger.nextRunAt > invokedAtMs) {
+                occupied.add(trigger.nextRunAt);
+            }
+        }
+    }
+    const preview = await services.actions.execute(AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, {
+        timeZone: request.timeZone, preferredTimes: request.preferredTimes, occupied: [...occupied],
+    }, { signal });
+    if (isPluginActionApprovalRequestCreated(preview)) return preview;
+    if (preview.status !== 'ready') throw refusal('invalid_schedule');
+    return { scheduledAt: preview.nextRunAt };
 }
 
 async function readSchedule(automationId: string, context: PluginInvocationContext) {

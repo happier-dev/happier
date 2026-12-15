@@ -4261,6 +4261,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.date": "Data",
   "plugins.social.edit.future": "Tria una hora futura.",
   "plugins.social.edit.mediaReview": "Un agent d’aquest projecte pot preparar l’adjunt perquè l’aprovis.",
+  "plugins.social.edit.nextSlot": "Franja disponible següent",
   "plugins.social.edit.parts": "Edita la publicació",
   "plugins.social.edit.path": "Ruta de l’adjunt {file} a l’espai de treball",
   "plugins.social.edit.remove": "Elimina",

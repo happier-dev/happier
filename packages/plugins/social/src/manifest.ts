@@ -10,7 +10,7 @@ import { draftOverrideFields } from './postDraft.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
 import { LINKEDIN_API } from './providers/linkedin.js';
 import { X_API } from './providers/x.js';
-import { cancelScheduled, fire, fireInput, listScheduled, PUBLISH_SCHEDULED, publish, publishInput, publishScheduled, reconcile, reconcileInput, schedule, scheduleInput, updateInput, updateScheduled } from './scheduled.js';
+import { cancelScheduled, fire, fireInput, listScheduled, nextSlot, nextSlotInput, PUBLISH_SCHEDULED, publish, publishInput, publishScheduled, reconcile, reconcileInput, schedule, scheduleInput, updateInput, updateScheduled } from './scheduled.js';
 
 import { registerSocialProviderPoint } from './contributedProviders.js';
 import { nativeProviders } from './providerRegistry.js';
@@ -52,6 +52,9 @@ const closed = { policy: 'closed' } as const;
 export const actions = {
     [ids.providersList]: {
         ...safe, title: 'List Social providers', inputSchema: defineProtocolObject({}, closed), run: listProviders,
+    },
+    [ids.nextSlot]: {
+        ...safe, title: 'Find the next available Social slot', inputSchema: nextSlotInput, run: nextSlot,
     },
     [ids.preview]: {
         ...safe, title: 'Preview tracked links in a social draft',

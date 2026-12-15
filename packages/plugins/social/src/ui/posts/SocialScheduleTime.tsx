@@ -1,0 +1,44 @@
+import { useState } from 'react';
+import { Button, LocalDateTimeField, Stack, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { resolveHappierFutureLocalDateTime, toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/components';
+
+export function useSocialScheduleTime(initialInstant: number) {
+  type Draft = { fields: ReturnType<typeof toHappierLocalDateTimeDraft>; suggestedInstant?: number };
+  const [draft, setDraft] = useState<Draft>(() => ({ fields: toHappierLocalDateTimeDraft(new Date(initialInstant)) }));
+  const [finding, setFinding] = useState(false);
+  const now = Date.now();
+  const instant = draft.suggestedInstant === undefined ? resolveHappierFutureLocalDateTime(draft.fields, now)
+    : draft.suggestedInstant > now ? draft.suggestedInstant : null;
+  return {
+    fields: draft.fields,
+    instant,
+    finding,
+    edit: (fields: Draft['fields']) => setDraft({ fields }),
+    async suggest(read: (localTime: string) => Promise<number | null>) {
+      setFinding(true);
+      try {
+        const suggestedInstant = await read(draft.fields.time);
+        if (suggestedInstant !== null) {
+          setDraft(current => current === draft
+            ? { fields: toHappierLocalDateTimeDraft(new Date(suggestedInstant)), suggestedInstant }
+            : current);
+        }
+      } finally { setFinding(false); }
+    },
+  };
+}
+
+export function SocialScheduleTime({ draft, nextSlot, testIDPrefix }: {
+  draft: ReturnType<typeof useSocialScheduleTime>;
+  nextSlot?: (localTime: string) => Promise<number | null>;
+  testIDPrefix: string;
+}) {
+  const t = usePluginTranslation();
+  return <Stack gap="small">
+    <LocalDateTimeField value={draft.fields} onChange={draft.edit} nowMs={Date.now()} testIDPrefix={testIDPrefix}
+      labels={{ date: t('plugins.social.edit.date', 'Date'), time: t('plugins.social.edit.clockTime', 'Time'),
+        pastInstant: t('plugins.social.edit.future', 'Choose a future time.') }} />
+    {nextSlot ? <Button title={t('plugins.social.edit.nextSlot', 'Next available slot')} variant="secondary"
+      busy={draft.finding} onPress={() => draft.suggest(nextSlot)} /> : null}
+  </Stack>;
+}

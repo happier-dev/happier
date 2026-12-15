@@ -21,6 +21,7 @@
   "plugins.social.edit.date": "Date",
   "plugins.social.edit.clockTime": "Time",
   "plugins.social.edit.future": "Choose a future time.",
+  "plugins.social.edit.nextSlot": "Next available slot",
   "plugins.social.edit.text": "Text for part {part}",
   "plugins.social.edit.path": "Attachment {file} workspace path",
   "plugins.social.edit.remove": "Remove",

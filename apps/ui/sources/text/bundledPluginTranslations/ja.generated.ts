@@ -4261,6 +4261,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.date": "日付",
   "plugins.social.edit.future": "未来の時刻を選択してください。",
   "plugins.social.edit.mediaReview": "このプロジェクトのエージェントが、承認用に添付ファイルを準備できます。",
+  "plugins.social.edit.nextSlot": "次の空き時間",
   "plugins.social.edit.parts": "投稿を編集",
   "plugins.social.edit.path": "添付ファイル {file} のワークスペースパス",
   "plugins.social.edit.remove": "削除",

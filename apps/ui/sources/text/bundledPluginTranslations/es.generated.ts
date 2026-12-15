@@ -4261,6 +4261,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.date": "Fecha",
   "plugins.social.edit.future": "Elige una hora futura.",
   "plugins.social.edit.mediaReview": "Un agente de este proyecto puede preparar el adjunto para su aprobación.",
+  "plugins.social.edit.nextSlot": "Siguiente horario disponible",
   "plugins.social.edit.parts": "Editar publicación",
   "plugins.social.edit.path": "Ruta en el espacio de trabajo del adjunto {file}",
   "plugins.social.edit.remove": "Quitar",

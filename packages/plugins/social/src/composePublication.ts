@@ -1,7 +1,7 @@
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_PLUGIN_ID } from './actionIds.js';
-import { campaignFields, closed, jsonValue, parts, sha256, text } from './postRecords.js';
+import { campaignFields, closed, jsonValue, parts, sha256, text, timestamp } from './postRecords.js';
 import { refusal } from './providers/contract.js';
 
 const account = QualifiedConnectedAccountRefSchema;
@@ -28,6 +28,7 @@ export const publishComposeInput = defineProtocolObject({
     targets: composeTargets, ...campaignFields,
 }, closed);
 export type PublishComposeInput = ReturnType<typeof publishComposeInput.parse>;
+export const nextSlotResult = defineProtocolObject({ scheduledAt: timestamp }, closed);
 
 const retainReceipt = { policy: 'additive-open/preserve' } as const;
 const cause = defineProtocolObject({ code: text, details: jsonValue.optional() }, closed);

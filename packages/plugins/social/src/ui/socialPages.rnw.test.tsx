@@ -866,6 +866,21 @@ async function buttonNamed(page: PluginUiTestkit, part: string) {
 }
 
 describe('Growth → Social → Calendar', () => {
+  it('previews one slot for the selected post and saves only on confirmation', async () => {
+    const suggested = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const nextSlot = vi.fn<NonNullable<SocialPostIntents['nextSlot']>>(async () => suggested);
+    const saveScheduled = vi.fn(async () => true);
+    const { page } = await postsPage({ tab: 'calendar', extraIntents: { nextSlot, saveScheduled } });
+    await page.press(await buttonNamed(page, 'Lumen 1.42 is out'));
+    await page.press(await page.getByRole('button', { name: 'Reschedule…' }));
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    expect(nextSlot).toHaveBeenCalledOnce();
+    expect(nextSlot.mock.calls[0]?.[0]).toMatchObject({ id: 'launch-thread' });
+    expect(saveScheduled).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(saveScheduled).toHaveBeenCalledWith(expect.objectContaining({ id: 'launch-thread' }), { scheduledAt: suggested });
+  });
+
   it('lays the month out with each post on its day and opens a pressed post in the same detail as the queue', async () => {
     const { page } = await postsPage({ tab: 'calendar' });
     expect(byTestId('social.calendar.month')).not.toBeNull();
@@ -925,6 +940,22 @@ describe('Growth → Social → Campaigns', () => {
 });
 
 describe('Growth → Social → New post', () => {
+  it('asks the registered slot read once and leaves the post unscheduled until confirmation', async () => {
+    const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const slot = vi.fn(() => ({ scheduledAt }));
+    const schedule = vi.fn();
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      [SOCIAL_ACTIONS.nextSlot]: slot,
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    expect(slot).toHaveBeenCalledOnce();
+    expect(slot).toHaveBeenCalledWith({ targets: [{ account: accountFor('x') }],
+      timeZone: expect.any(String), preferredTimes: [expect.stringMatching(/^\d{2}:\d{2}$/)] });
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
   const accountFor = (network: string) => ({
     accountId: network, service: { pluginId: 'happier.social', localId: network },
   });

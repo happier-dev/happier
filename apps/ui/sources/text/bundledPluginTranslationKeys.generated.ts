@@ -4259,6 +4259,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.edit.date'
     | 'plugins.social.edit.future'
     | 'plugins.social.edit.mediaReview'
+    | 'plugins.social.edit.nextSlot'
     | 'plugins.social.edit.parts'
     | 'plugins.social.edit.path'
     | 'plugins.social.edit.remove'
@@ -10176,6 +10177,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.edit.date",
   "plugins.social.edit.future",
   "plugins.social.edit.mediaReview",
+  "plugins.social.edit.nextSlot",
   "plugins.social.edit.parts",
   "plugins.social.edit.path",
   "plugins.social.edit.remove",

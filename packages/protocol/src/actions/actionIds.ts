@@ -24,6 +24,7 @@ export const PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 = 'plugins.sessionHooks.in
 export const MANAGED_SESSION_HOOKS_ACTION_ID_V1 = 'session.hooks.manage' as const;
 export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent.get' as const;
 export const SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 = 'session.handoff.prepare_target' as const;
+export const AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 = 'automation.schedule.preferred_slot' as const;
 export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spawn.connected_services.list' as const;
 export const SECRET_REQUEST_ACTION_ID_V1 = 'secrets.request' as const;
 export const GITHUB_STAR_STATUS_ACTION_ID_V1 = 'github.star.status' as const;
@@ -1310,6 +1311,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'automation.conversation.target.verify',
     'automation.conversation.admit',
   ],
+  automation_schedule: [AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1],
   scm_git: [
     'scm.file.read',
     'scm.backend.describe',

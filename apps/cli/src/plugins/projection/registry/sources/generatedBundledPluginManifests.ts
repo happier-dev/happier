@@ -2356,7 +2356,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "automation": {
     "hasRootCommand": false,
     "secondWords": [
-      "run"
+      "run",
+      "schedule"
     ]
   },
   "billing": {

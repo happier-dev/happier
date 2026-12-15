@@ -4261,6 +4261,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.date": "Datum",
   "plugins.social.edit.future": "Wähle einen Zeitpunkt in der Zukunft.",
   "plugins.social.edit.mediaReview": "Ein Agent in diesem Projekt kann den Anhang zur Freigabe vorbereiten.",
+  "plugins.social.edit.nextSlot": "Nächster freier Termin",
   "plugins.social.edit.parts": "Post bearbeiten",
   "plugins.social.edit.path": "Arbeitsbereichspfad für Anhang {file}",
   "plugins.social.edit.remove": "Entfernen",

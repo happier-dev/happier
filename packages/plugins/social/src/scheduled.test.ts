@@ -4,7 +4,7 @@ import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collect
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
-import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/plugin-sdk/actions';
+import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/plugin-sdk/actions';
 import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
 import * as social from './manifest.js';
 import { openNativeProvider } from './providers.js';
@@ -45,14 +45,14 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
     const calls: HttpRequest[] = [];
     const cloudPosts = new Map<string, { value: ReturnType<typeof scheduledPosts.schema.parse>; revision: number }>();
     const automations = new Map<string, { automationId: string; revision: number; enabled: boolean; inputs: unknown;
-        context: { inputs: unknown };
+        context: { inputs: unknown; inlineDefinition?: unknown };
         triggers: { id: string; revision: number; [key: string]: unknown }[] }>();
     const workflows = new Map<string, string>();
     let bytes = Uint8Array.of(1, 2, 3);
     let artifactAvailable = false;
     let activeCloudRun = false;
     const artifactRevision = { headerVersion: 1, bodyVersion: 1 };
-    const trigger = vi.fn(async (id: 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.update' | 'workflow.trigger.run_now' | 'artifact.publish_from_file' | 'artifact.get' | 'artifact.create' | { pluginId: string; localId: string }, raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
+    const trigger = vi.fn(async (id: typeof AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.update' | 'workflow.trigger.run_now' | 'artifact.publish_from_file' | 'artifact.get' | 'artifact.create' | { pluginId: string; localId: string }, raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
         if (typeof id !== 'string') {
             if (id.localId === SOCIAL_ACTIONS.publish) return {
                 kind: 'approval_request_created', artifactId: 'approved-draft', actionId: 'happier.social/actions/post-publish',
@@ -111,6 +111,10 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
             const input = getActionSpec(id).inputSchema.parse(raw);
             return { sets: [...automations.values()].filter(set => !('automationId' in input) || set.automationId === input.automationId) };
         }
+        if (id === AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1) {
+            expect(raw).toEqual({ timeZone: 'America/New_York', preferredTimes: ['09:00'], occupied: [Date.parse('2026-03-07T14:00:00Z')] });
+            return { status: 'ready', nextRunAt: Date.parse('2026-03-08T13:00:00Z') };
+        }
         if (id === 'workflow.trigger.update') {
             const input = getActionSpec(id).inputSchema.parse(raw);
             const current = automations.get(input.automationId);
@@ -139,8 +143,11 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
         const automationId = (workflow && workflows.get(workflow)) || 'automation-' + (automations.size + 1);
         if (workflow) workflows.set(workflow, automationId);
         const inputs = 'inputs' in input ? input.inputs : undefined;
-        const set = { automationId, revision: 1, enabled: true, inputs, context: { inputs },
-            ...('cloudGrowth' in input ? {} : { project: input.project }), triggers: [{ ...input.trigger, id: 'schedule-trigger', revision: 0 }] };
+        const context = { inputs, inlineDefinition: input.target?.kind === 'inline' ? input.target.definition : undefined };
+        const nextRunAt = input.trigger.kind === 'schedule' && input.trigger.schedule.kind === 'once'
+            ? input.trigger.schedule.scheduledAt : null;
+        const set = { automationId, revision: 1, enabled: true, inputs, context,
+            ...('cloudGrowth' in input ? {} : { project: input.project }), triggers: [{ ...input.trigger, id: 'schedule-trigger', revision: 0, nextRunAt }] };
         automations.set(automationId, set);
         return { set };
     });
@@ -332,6 +339,28 @@ it('keeps an admitted posting profile when a different account is refused', asyn
 });
 
 describe('Social scheduled publication', () => {
+    it('uses one Automation projection to skip a booked local time and preserve the preference across daylight saving', async () => {
+        const fixture = harness();
+        const now = Date.parse('2026-03-07T12:00:00Z');
+        const booked = Date.parse('2026-03-07T14:00:00Z');
+        const host = await fixture.actionHost();
+        const context = fixture.context(now);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+                account, project, parts: [{ text: 'Already scheduled' }], scheduledAt: booked,
+            }, context);
+
+            fixture.trigger.mockClear();
+            await expect(host.invokeAction(SOCIAL_ACTIONS.nextSlot, {
+                targets: [{ account }], timeZone: 'America/New_York', preferredTimes: ['09:00'],
+            }, context)).resolves.toEqual({ scheduledAt: Date.parse('2026-03-08T13:00:00Z') });
+            expect(fixture.trigger.mock.calls.filter(([id]) => id === 'workflow.trigger.list')).toHaveLength(1);
+            expect(fixture.trigger.mock.calls.filter(([id]) => id === AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1)).toHaveLength(1);
+            expect(fixture.calls).toHaveLength(0);
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
     it('returns only the attention count for both Machine and Home history in one Action', async () => {
         const fixture = harness();
         await fixture.store.put({

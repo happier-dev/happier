@@ -323,6 +323,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"localServices.actions.stopManaged","path":["services","stop"],"visibility":"canonical","pattern":["services","stop"]},
   {"actionId":"localServices.actions.restartManaged","path":["services","restart"],"visibility":"canonical","pattern":["services","restart"]},
   {"actionId":"localServices.actions.terminateDetected","path":["services","terminate"],"visibility":"canonical","pattern":["services","terminate"]},
+  {"actionId":"automation.schedule.preferred_slot","path":["automation","schedule","preferred-slot"],"visibility":"canonical","pattern":["automation","schedule","preferred-slot"]},
   {"actionId":"plugins.execution_origin.list","path":["plugins","execution-origin","list"],"visibility":"canonical","pattern":["plugins","execution-origin","list"]},
   {"actionId":"plugins.execution_origin.set","path":["plugins","execution-origin","set"],"visibility":"canonical","pattern":["plugins","execution-origin","set"]},
   {"actionId":"plugins.execution_origin.clear","path":["plugins","execution-origin","clear"],"visibility":"canonical","pattern":["plugins","execution-origin","clear"]},

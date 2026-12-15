@@ -7,7 +7,6 @@ import {
   Heading,
   Item,
   ItemGroup,
-  LocalDateTimeField,
   Row,
   Select,
   Stack,
@@ -16,10 +15,6 @@ import {
   Toggle,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
-import {
-  resolveHappierFutureLocalDateTime,
-  toHappierLocalDateTimeDraft,
-} from '@happier-dev/plugin-ui/components';
 import {
   accountKey,
   socialDraftTargets,
@@ -35,6 +30,7 @@ import type { SocialComposeMedia } from '../../composeLaunch.js';
 import type { StoredAttachment } from '../../postRecords.js';
 import type { HostedCredentialChoice } from '../surfaceData.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
+import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
 import {
   accountTitle,
   formatLocalizedNumber,
@@ -100,6 +96,7 @@ export type SocialComposerIntents = Readonly<{
   /** Submit through the Social Actions under the person's Approval settings. */
   submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
   requestCloudCredentials?: () => void;
+  nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], localTime: string) => Promise<number | null>;
   /** Open Happier Design to make this post's image; its Send to Social opens a new post with the image attached. */
   designVisual: (draft: SocialComposerDraft) => void;
   /** Choose already-rendered image Artifacts to attach; absent, the Composer offers no attach control. */
@@ -232,9 +229,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   useEffect(() => () => previewRequest.current?.abort(), []);
   const [campaign, setCampaign] = useState('');
   const [when, setWhen] = useState<'now' | 'schedule'>('now');
-  const [at, setAt] = useState(() =>
-    toHappierLocalDateTimeDraft(new Date(clock.now + 3_600_000)),
-  );
+  const scheduleTime = useSocialScheduleTime(clock.now + 3_600_000);
   const [busy, setBusy] = useState(false);
   const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
   const [handedOff, setHandedOff] = useState(false);
@@ -284,6 +279,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   }
   const networks = [...new Set(chosen.map((target) => target.account.network))];
   const sentOverrides = networkOverrides(overrideDrafts, networks);
+  const { nextSlot } = props.intents;
   const linkNeeded = chosen.some((target) => target.needsPublicMediaLink);
   const over = chosen.filter((target) => target.state === 'over');
   const missingRequirement = chosen.some((target) => target.requirement !== null);
@@ -294,10 +290,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const tag = campaign.trim();
   const known = props.campaigns.find((entry) => entry.tag === tag);
-  const scheduledAt =
-    when === 'schedule'
-      ? resolveHappierFutureLocalDateTime(at, Date.now())
-      : null;
+  const scheduledAt = when === 'schedule' ? scheduleTime.instant : null;
   const draft: SocialComposerDraft = {
     text: text.trim(),
     accounts: chosen.map((target) => targetAccount(target.account)),
@@ -758,20 +751,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           testID="social.compose.when"
         />
         {when === 'schedule' ? (
-          <LocalDateTimeField
-            value={at}
-            onChange={setAt}
-            nowMs={Date.now()}
-            testIDPrefix="social.compose.scheduledAt"
-            labels={{
-              date: t('plugins.social.edit.date', 'Date'),
-              time: t('plugins.social.edit.clockTime', 'Time'),
-              pastInstant: t(
-                'plugins.social.edit.future',
-                'Choose a future time.',
-              ),
-            }}
-          />
+          <SocialScheduleTime draft={scheduleTime} testIDPrefix="social.compose.scheduledAt"
+            {...(draft.accounts.length > 0 && nextSlot ? {
+              nextSlot: localTime => nextSlot(draft.accounts, localTime),
+            } : {})} />
         ) : null}
         {when === 'schedule' && props.sites?.length ? (
           <Select

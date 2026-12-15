@@ -4261,6 +4261,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.edit.date": "Дата",
   "plugins.social.edit.future": "Выберите время в будущем.",
   "plugins.social.edit.mediaReview": "Агент в этом проекте может подготовить вложение для подтверждения.",
+  "plugins.social.edit.nextSlot": "Ближайшее свободное время",
   "plugins.social.edit.parts": "Изменить публикацию",
   "plugins.social.edit.path": "Путь к вложению {file} в рабочем пространстве",
   "plugins.social.edit.remove": "Удалить",

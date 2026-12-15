@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia, resolveDraft } from '../postDraft.js';
-import { publishComposeResult, scheduleComposeResult } from '../composePublication.js';
+import { nextSlotResult, publishComposeResult, scheduleComposeResult } from '../composePublication.js';
 import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
@@ -178,12 +178,22 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const publish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerSchedule = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.schedule));
+  const slot = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.nextSlot));
   const prepare = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.mediaPrepare));
   const autoPlug = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.autoPlug));
   const cancel = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledCancel));
   const reconcile = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledReconcile));
   const update = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledUpdate));
   const evergreen = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.evergreen));
+
+  async function readNextSlot(accounts: readonly HistoryRow['account'][],
+    localTime: string, excludeScheduledPostId?: string) {
+    const result = await slot.execute({ targets: accounts.map(providerOperand), timeZone, preferredTimes: [localTime],
+      ...(excludeScheduledPostId === undefined ? {} : { excludeScheduledPostId }) });
+    if (result.status !== 'success') return null;
+    const parsed = nextSlotResult.safeParse(result.result);
+    return parsed.success ? parsed.data.scheduledAt : null;
+  }
 
   // A page has no Machine or workspace, so work that needs a project (scheduling, follow-ups, files) runs in a
   // Session placed at the post's saved project when there is one.
@@ -344,6 +354,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       ...(resolvedHandoff.text ? { initialComposeText: resolvedHandoff.text } : {}) } : {})}
     composer={{
       submit: submitDraft,
+      nextSlot: readNextSlot,
       requestCloudCredentials: () => setCloudCredentialsRequested(true),
       prepareMedia,
       previewImage: async (target, signal) => {
@@ -360,7 +371,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         composerSchedule.execution].map((execution, index) =>
         execution.status === 'error' || execution.status === 'outcomeUnknown'
           ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
-      {[composerPublish.execution, prepare.execution].map((execution, index) => execution.status === 'error'
+      {[composerPublish.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
         ? <ErrorState key={`composer:${index}`} layout="line" title={execution.message} details={execution.code} /> : null)}
       {resolvedHandoff && resolvedHandoff.refused > 0
         ? <Text tone="warning" testID="social.compose.handoffRefused" value={t('plugins.social.compose.handoffRefused',
@@ -385,6 +396,10 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           });
       },
       relinkFile: post => openAgent('Help me relink the missing attachment for this post.', post),
+      nextSlot: (post, localTime) => {
+        const row = rowsById.get(post.id);
+        return row ? readNextSlot([row.account], localTime, row.id) : Promise.resolve(null);
+      },
       saveScheduled: async (post, patch) => {
         const row = rowsById.get(post.id);
         if (!row) return false;
