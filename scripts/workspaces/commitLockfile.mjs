@@ -1,7 +1,7 @@
 // Commit check: when a packet changes a dependency input (a package.json, the lockfile, pnpm-workspace.yaml, .npmrc,
 // patches/, .pnpmfile.cjs), the candidate's lockfile must satisfy its manifests by pnpm's own frozen check (overrides,
-// patch hashes, multi-document lockfiles), run offline on the candidate's Git objects only (~2-3 s, no install). Only
-// drift the base did not already have refuses (DBW-UNBLOCK 2026-11-17 09:58Z; c7a55bbde64).
+// patch hashes, multi-document lockfiles), run on the candidate's Git objects only (no install). The check is
+// offline unless pnpm needs to refill registry metadata. Only newly introduced drift refuses the packet.
 // pnpm can silently ignore a missing importer manifest, so verify it from the same Git tree.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -41,8 +41,16 @@ function frozen(repo, rev, scratchRoot = tmpdir()) {
   const dir = mkdtempSync(join(scratchRoot, 'happier-commit-lockfile-'));
   try {
     execFileSync('tar', ['-x', '-C', dir], { input: git('archive', '--format=tar', rev, '--', ...files), maxBuffer: 2 ** 31 });
-    const run = spawnSync('pnpm', ['install', '--frozen-lockfile', '--lockfile-only', '--ignore-scripts', '--offline'],
+    const args = ['install', '--frozen-lockfile', '--lockfile-only', '--ignore-scripts'];
+    const check = extra => spawnSync('pnpm', [...args, ...extra],
       { cwd: dir, encoding: 'utf8', env: { ...process.env, CI: '1' }, maxBuffer: 1 << 28 });
+    let run = check(['--offline']);
+    const offlineDiagnostic = `${run.stdout}${run.stderr}`;
+    if (!run.error && run.status !== 0 && /\bERR_PNPM_NO_OFFLINE_META\b/u.test(offlineDiagnostic)
+      && !DRIFT.some(code => offlineDiagnostic.includes(code))) {
+      const refill = check([]);
+      run = refill.status === 0 ? check(['--offline']) : refill;
+    }
     if (run.error?.code === 'ENOENT') return { status: 'unavailable', detail: 'pnpm not on PATH' };
     if (run.error) throw run.error;
     if (run.status === 0) return { status: 'ok' };

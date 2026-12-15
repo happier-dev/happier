@@ -2276,7 +2276,9 @@ according to which source it sees cannot establish a RED or GREEN result.
 
 The controller sends Git objects to an eligible Linux worker. It builds patched
 trees in a private index from the named base. The worker checks the named files
-and verifies the frozen lockfile from Git before asking for a test slot. Once
+and verifies the frozen lockfile from Git before asking for a test slot. If
+pnpm reports missing offline registry metadata, the check refills it once with
+scripts disabled and the lockfile frozen, then verifies offline again. Once
 admitted, it checks out one phase, mounts the dependencies, generates Protocol
 policies and prepares native helpers as needed. It removes that checkout before
 requesting a slot for the next phase. Output includes the worker, tree IDs and
