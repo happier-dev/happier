@@ -526,8 +526,9 @@ for (const { id, environment, product, version, rollingTag, opaquePayload } of [
   mkdirSync(control);
   execFileSync('git', ['archive', '--output', archive, 'HEAD', 'package.json', 'yarn.lock', 'scripts',
     '.github/actions/bootstrap-minisign', 'apps/stack/scripts', 'apps/ui/package.json',
-    'apps/ui/eas.json', 'apps/ui/appVariantConfig.cjs', 'apps/cli/package.json', 'apps/server/package.json', 'packages/agents', 'packages/protocol',
-    'packages/cli-common', 'packages/release-runtime'], { cwd: repoRoot });
+    'apps/ui/eas.json', 'apps/ui/appVariantConfig.cjs', 'apps/cli/package.json', 'apps/server/package.json',
+    // The installer selects its dependency closure from these manifests.
+    'packages'], { cwd: repoRoot });
   execFileSync('tar', ['-xf', archive, '-C', control]);
   writeFileSync(join(control, 'scripts/release/installers/happier-release.pub'), signingKey.pubkeyFile);
   // Only the signing command is substituted. The verifier still checks the exact checksum bytes and signature.
