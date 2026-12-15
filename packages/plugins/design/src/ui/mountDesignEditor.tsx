@@ -12,7 +12,7 @@ import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from 
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
@@ -147,6 +147,7 @@ export type DesignEditorMountInput = Readonly<{
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
     & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version'>>;
+  libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraftText?: string;
   signal: AbortSignal;
   serverId: string;
@@ -177,6 +178,12 @@ export type DesignEditorMountInput = Readonly<{
   watchDiscussion?(
     discussionId: string,
     onInvalidated: (messageSeqs?: readonly number[]) => void,
+    options: { signal: AbortSignal },
+  ): Promise<{ dispose(): void | Promise<void> }>;
+  /** Follow the revision of a System referenced by this Work. */
+  watchLibrary?(
+    systemId: string,
+    onRevision: (event: 'invalidated' | 'unavailable') => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
   /** Subscribe to live progress phases of an admitted Action operation (e.g. background removal). */
@@ -1094,11 +1101,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /**
-   * Library updates: each System the Work places blocks from is read once (`system/blocks/list`), when a placement from
-   * it first appears. Studio applies its own Save receipts to that snapshot; edits made elsewhere show on the next open.
+   * Read each placed System through the Library Action and refresh it when the host signals a revision change.
+   * Keep the observation scoped to the current Work's placements.
    */
   const libraries = new Map<string, DesignLibrarySnapshot>();
   const libraryReads = new Map<string, Promise<DesignLibrarySnapshot>>();
+  const libraryWatches = new Map<string, AbortController>();
   let libraryBasis: DesignWorkV1 | undefined;
   let libraryPlacements: readonly DesignLibraryPlacement[] = [];
   let libraryBehind: readonly DesignLibraryPlacement[] = [];
@@ -1198,8 +1206,50 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function observeLibraries() {
-    const unread = designLibrarySystemIds(work).filter(id => !libraryReads.has(id));
-    if (unread.length) void readLibraries(unread);
+    const systemIds = designLibrarySystemIds(work);
+    const watch = input.frozenPreview ? undefined : input.watchLibrary;
+    if (!watch) {
+      const unread = systemIds.filter(id => !libraryReads.has(id));
+      if (unread.length) void readLibraries(unread);
+      return;
+    }
+    const active = new Set(systemIds);
+    for (const [id, lifetime] of libraryWatches) {
+      if (active.has(id)) continue;
+      lifetime.abort();
+      libraryWatches.delete(id);
+      libraryReads.delete(id);
+      libraries.delete(id);
+    }
+    for (const id of active) {
+      if (libraryWatches.has(id)) continue;
+      const lifetime = new AbortController();
+      const signal = AbortSignal.any([observationSignal, lifetime.signal]);
+      libraryWatches.set(id, lifetime);
+      const readIfNeeded = () => {
+        if (!signal.aborted && !libraryReads.has(id)) void readLibraries([id]);
+      };
+      void watch(id, event => {
+        if (signal.aborted) return;
+        libraryReads.delete(id);
+        if (event === 'invalidated') {
+          void readLibraries([id]);
+          return;
+        }
+        lifetime.abort();
+        libraries.delete(id);
+        libraryBasis = undefined;
+        if (writes === 0) render();
+      }, { signal }).then(subscription => {
+        const release = () => { void Promise.resolve().then(() => subscription.dispose()).catch(() => undefined); };
+        if (signal.aborted) release();
+        else signal.addEventListener('abort', release, { once: true });
+        if (!signal.aborted) {
+          libraryReads.delete(id);
+          void readLibraries([id]);
+        }
+      }, readIfNeeded);
+    }
   }
 
   function readLibraryBlock(value: unknown): DesignLibrarySnapshot['blocks'][number] | undefined {
@@ -1219,13 +1269,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const read = input.executeAction(DESIGN_BLOCK_ACTION_IDS.list, {
       ref: { serverId: input.serverId, artifactId }, includeLayerTrees: false,
     }, options).then(result => {
-      if (!isRecord(result) || !Array.isArray(result.blocks)) throw new Error('The library could not be opened.');
-      const snapshot: DesignLibrarySnapshot = { blocks: result.blocks.flatMap((block: unknown) =>
-        isRecord(block) && typeof block.id === 'string' && typeof block.title === 'string' && typeof block.revision === 'number'
-          ? [{ id: block.id, title: block.title, revision: block.revision, ...(typeof block.category === 'string' ? { category: block.category } : {}) }]
-          : []) };
-      libraries.set(artifactId, snapshot);
-      return snapshot;
+      const snapshot = readLibrarySnapshot(result);
+      if (libraryReads.get(artifactId) === read) libraries.set(artifactId, snapshot);
+      return libraries.get(artifactId) ?? snapshot;
+    }).catch(error => {
+      if (libraryReads.get(artifactId) === read) libraryReads.delete(artifactId);
+      throw error;
     });
     libraryReads.set(artifactId, read);
     return read;
@@ -1279,8 +1328,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       entry ? { label: 'Undo', run: async () => { await replay('undo', entry); } } : undefined);
   }
 
-  /** The Design systems a block can be saved to, every page of them. */
-  async function libraryDestinations(signal: AbortSignal) {
+  /** Every page of readable Systems, ordered with the attached Project and personal library first. */
+  async function libraryCatalog(signal: AbortSignal) {
     const rows: DesignCatalogRow[] = [];
     let cursor: string | undefined;
     do {
@@ -1289,17 +1338,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       rows.push(...page.rows);
       cursor = page.cursor;
     } while (cursor);
-    const newPersonalLibrary: DesignLibraryDestination = { title: PERSONAL_DESIGN_LIBRARY_TITLE };
-    const toDestination = (row: DesignCatalogRow): DesignLibraryDestination => ({ artifactId: row.id, title: row.title });
-    if (!input.readProjectLibrary) return rows.length ? rows.map(toDestination) : [newPersonalLibrary];
-    const projectSystemId = await input.readProjectLibrary(signal);
+    const projectSystemId = await input.readProjectLibrary?.(signal);
     const attached = rows.find(row => row.id === projectSystemId);
     const personal = rows.find(row => row.personalLibrary);
-    const destinations = rows.filter(row => row !== attached && row !== personal).map(toDestination);
-    if (!personal) destinations.unshift(newPersonalLibrary);
-    else if (personal !== attached) destinations.unshift(toDestination(personal));
-    if (attached) destinations.unshift({ ...toDestination(attached), context: 'Project library' });
-    return destinations;
+    const toEntry = (row: DesignCatalogRow) => ({
+      destination: {
+        artifactId: row.id,
+        title: row.title,
+        ...(row === attached ? { context: 'Project library' }
+          : row.team ? { context: 'Shared with Team' } : row.projectKey ? { context: 'Linked to a Project' } : {}),
+      },
+      writable: row.writable,
+      personal: row.personalLibrary,
+      attached: row === attached,
+    });
+    const catalog = rows.filter(row => row !== attached && row !== personal).map(toEntry);
+    if (personal && personal !== attached) catalog.unshift(toEntry(personal));
+    if (attached) catalog.unshift(toEntry(attached));
+    return catalog;
   }
 
   /** Save to library reads the saved Work, so it runs after this Work's pending writes. */
@@ -1312,7 +1368,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const blocks = systemRef ? readLibrarySnapshot(listed).blocks : [];
     const destination: Record<string, JsonValue> = systemRef ? {
       ref: systemRef, expectedRevision: readRevision(listed),
-    } : { createSystem: { title: libraryTitle } };
+    } : { createSystem: {
+      title: libraryTitle,
+      ...(request.forkFromId ? { forkFrom: { serverId: input.serverId, artifactId: request.forkFromId } } : {}),
+    } };
+
     const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.put, {
       ...destination, blockId: globalThis.crypto.randomUUID(), title: request.title,
       ...(request.category ? { category: request.category } : {}),
@@ -1325,7 +1385,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (isRecord(result)) {
       const libraryId = artifactId ?? (typeof result.artifactId === 'string' ? result.artifactId : undefined);
       const block = readLibraryBlock(result.block);
-      if (libraryId && block) {
+      if (libraryId && block && !request.forkFromId) {
         const snapshot = { blocks: [...blocks, block] };
         libraryReads.set(libraryId, Promise.resolve(snapshot));
         libraries.set(libraryId, snapshot);
@@ -1346,7 +1406,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   const libraryInsert = {
     async destinations(signal: AbortSignal) {
-      return (await libraryDestinations(signal)).filter(row => row.artifactId !== undefined);
+      return (await libraryCatalog(signal)).map(row => row.destination);
     },
     async blocks(destination: DesignLibraryDestination) {
       return destination.artifactId ? (await readLibrary(destination.artifactId)).blocks : [];
@@ -1372,7 +1432,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return landed;
     },
   };
-  const librarySave = { destinations: libraryDestinations, onSave: saveToLibrary };
+  const librarySave = input.libraryPresentation && {
+    presentation: input.libraryPresentation,
+    async catalog(signal: AbortSignal) {
+      const catalog = await libraryCatalog(signal);
+      const writable = catalog.filter(row => row.writable);
+      const destinations: DesignLibraryDestination[] = writable.map(row => row.destination);
+      if (!writable.some(row => row.personal) && (input.readProjectLibrary || destinations.length === 0)) {
+        const index = writable[0]?.attached ? 1 : 0;
+        destinations.splice(index, 0, { title: PERSONAL_DESIGN_LIBRARY_TITLE });
+      }
+      return { destinations, forkSources: catalog.map(row => row.destination) };
+    },
+    onSave: saveToLibrary,
+  };
 
   /** Other Works this person can open: this Project's first, then their own that belong to no Project. */
   async function listTemplates(signal: AbortSignal): Promise<readonly DesignInsertTemplate[]> {
@@ -1811,7 +1884,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                   refreshLibraryPlacement(placement, 'swap', target),
                 swapTargets: swapTargetsForSystem,
                 readBlockPreviews,
-                save: librarySave,
+                ...(librarySave ? { save: librarySave } : {}),
                 insert: libraryInsert,
               },
             } : {})}

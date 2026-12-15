@@ -40,6 +40,7 @@ import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignCheckoutPicker, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
+import { DesignSystemLibrary } from './DesignSystemLibrary.js';
 import {
   blendDesignReferences,
   readDesignSourceEvidence,
@@ -110,6 +111,7 @@ function SavedSystem({
   appearance,
   binary,
   artifactId,
+  systemTab,
   onBack,
   onShare,
   signedInLink,
@@ -121,6 +123,7 @@ function SavedSystem({
   Readonly<{
     binary?: DesignArtifactBinary;
     artifactId: string;
+    systemTab?: 'components';
   }> & SavedSystemActions) {
   const { phone, mode } = useDesignAppearance(appearance);
   const [opened, setOpened] = useState<{
@@ -137,7 +140,7 @@ function SavedSystem({
       executeAction,
       binary,
       artifactId,
-      {},
+      { includeAssets: true },
       { signal },
     )
       .then(document => {
@@ -167,6 +170,8 @@ function SavedSystem({
         signal={signal}
         phone={phone}
         initialMode={mode}
+        initialTab={systemTab}
+        renderComponents={appearanceMode => <DesignSystemLibrary document={opened.document} mode={appearanceMode} />}
         saveLabel="Save design system"
         onBack={onBack}
         {...(opened.owned && onShare ? { onShare } : {})}
@@ -511,6 +516,7 @@ export type DesignStudioView =
   | Readonly<{
       kind: 'system';
       artifactId: string;
+      systemTab?: 'components';
       binary?: DesignArtifactBinary;
       onBack(): void;
     }> & SavedSystemActions

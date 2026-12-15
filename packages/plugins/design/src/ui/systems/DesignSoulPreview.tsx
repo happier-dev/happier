@@ -26,7 +26,8 @@ export type DesignSoulPreviewProps = Readonly<{
     phone: boolean;
     /** The host's current colour scheme: the preview opens in it and switches when the host does. */
     initialMode: 'light' | 'dark';
-    initialTab?: 'tokens' | 'soul' | 'source';
+    initialTab?: 'tokens' | 'soul' | 'source' | 'components';
+    renderComponents?(mode: 'light' | 'dark'): React.ReactNode;
     /** Opens a swap menu at rest (the specimen states only). */
     initialMenu?: DesignAspectV1;
     saveLabel: string;
@@ -87,7 +88,9 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         setHostMode(props.initialMode);
         setMode(props.initialMode);
     }
-    const [tab, setTab] = useState<'specimens' | 'tokens' | 'soul' | 'source'>(phone ? 'specimens' : props.initialTab ?? 'soul');
+    const [tab, setTab] = useState<'specimens' | 'tokens' | 'soul' | 'source' | 'components'>(
+        props.initialTab === 'components' ? 'components' : phone ? 'specimens' : props.initialTab ?? 'soul',
+    );
     const [menu, setMenu] = useState<DesignAspectV1 | null>(props.initialMenu ?? null);
     const [busy, setBusy] = useState(false);
     const [duplicating, setDuplicating] = useState(false);
@@ -137,8 +140,12 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             {phone ? null : <><i>·</i><span>today</span></>}
         </span>
     );
-    const tabs = (phone ? ['specimens', 'tokens', 'soul', 'source'] as const : ['tokens', 'soul', 'source'] as const);
-    const tabLabel = { specimens: 'Specimens', tokens: 'Tokens', soul: 'Soul', source: 'Source' } as const;
+    const tabs = [
+        ...(phone ? ['specimens'] as const : []),
+        'tokens', 'soul', 'source',
+        ...(props.renderComponents ? ['components'] as const : []),
+    ] as const;
+    const tabLabel = { specimens: 'Specimens', tokens: 'Tokens', soul: 'Soul', source: 'Source', components: 'Components' } as const;
 
     const planBody = plan.length ? (
         <section className="dss-bplan">
@@ -178,7 +185,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             <div className="dss-board"><div className="bl"><b>Colour and contrast</b></div><div className="bd"><SpecimenLadder palette={palette} /></div></div>
         </section>
     );
-    const panelBody = tab === 'tokens' ? (
+    const panelBody = tab === 'components' ? props.renderComponents?.(mode) : tab === 'tokens' ? (
         <div className="dss-tok">
             {Object.entries(modeTokens).filter(([, value]) => /^#|^rgb|^hsl|^oklch/iu.test(value)).map(([name, value]) => (
                 <span key={name}><i style={{ background: value }} /><span className="n mono">{name.replace(/^--sc-/u, '')}</span><span className="v mono">{value}</span></span>
@@ -257,7 +264,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                     {specimenGrid}
                 </div> : null}
                 <aside className="dss-pnl">
-                    <div className="dce-seg" role="tablist" aria-label="Inspector">
+                    <div className="dce-seg" role="tablist" aria-label="Inspector" style={{ overflowX: 'auto', flexShrink: 0 }}>
                         {tabs.map(value => (
                             <button key={value} type="button" role="tab" aria-selected={tab === value} className={tab === value ? 'on' : ''} onClick={() => setTab(value)}>
                                 {tabLabel[value]}{value === 'soul' && !phone ? <span className="mono">DESIGN.md</span> : null}

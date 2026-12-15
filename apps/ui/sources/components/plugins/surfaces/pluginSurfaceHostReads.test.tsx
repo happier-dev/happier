@@ -659,6 +659,58 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
 
+    it('observes authoritative Artifact revisions without disclosing inaccessible Artifacts', async () => {
+        const artifactId = 'shared-design-system';
+        let bodyVersion = 2;
+        let admitted = true;
+        const { controller, lifetime, native } = await mount(request => {
+            if (request.url.pathname !== '/v1/artifacts/read') return undefined;
+            const artifact = createPlainArtifactHttpFixture({ id: artifactId, title: 'Private Design System',
+                isDecrypted: true, headerVersion: 1, bodyVersion, seq: bodyVersion,
+                createdAt: 1, updatedAt: bodyVersion, rawHeader: { kind: 'design_system.v1', title: 'Private Design System' },
+                body: 'Private system body' }, 'account-a');
+            return createArtifactReadBatchHttpResponse(request.body, id => id === artifactId && admitted
+                ? { ok: true, artifactId: id, artifact }
+                : { ok: false, artifactId: id, error: 'artifact_not_found', status: 404, retryable: false });
+        });
+        const frame = hosted(controller);
+        const resource = { hostRead: 'artifact.get', input: { artifactId } };
+        const publish = (id: string) => publishHomeAccountChange(lifetime.scope.serverId, [id], { changeKinds: ['artifact'] });
+        const events = () => frame.pushes.flatMap(value => {
+            if (!value || typeof value !== 'object' || !('payload' in value)) return [];
+            const wire = PluginUiHostApiWireEnvelopeV1Schema.safeParse(value.payload);
+            if (!wire.success || wire.data.kind !== 'subscription' || wire.data.subscriptionId !== 'artifact-watch') return [];
+            return [PluginUiResourceSubscriptionEventV1Schema.parse(wire.data.event)];
+        });
+        try {
+            await frame.send({ kind: 'negotiate', apiRange: '*' });
+            const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'artifact-revision', payload: { resource } });
+            expect(read.payload, JSON.stringify(read.payload)).toMatchObject({ kind: 'result' });
+            const content = read.payload as { result: { bytesBase64: string } };
+            expect(JSON.parse(new TextDecoder().decode(decodeBase64(content.result.bytesBase64)))).toEqual({ headerVersion: 1, bodyVersion: 2 });
+            expect((await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'artifact-watch',
+                subscriptionId: 'artifact-watch', payload: { resource } })).payload).toMatchObject({ kind: 'result' });
+            const reads = () => home!.requests.filter(request => request.url.pathname === '/v1/artifacts/read').length;
+            const baselineReads = reads();
+            publish('another-artifact');
+            await flushHookEffects();
+            expect(reads()).toBe(baselineReads);
+            expect(events()).toEqual([]);
+            bodyVersion = 3;
+            publish(artifactId);
+            await expect.poll(events).toMatchObject([{ kind: 'invalidated' }]);
+            expect((await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'denied',
+                subscriptionId: 'denied', payload: { resource: { hostRead: 'artifact.get', input: { artifactId: 'private-artifact' } } } })).payload)
+                .toMatchObject({ kind: 'error', error: { code: 'plugin_resource_not_found' } });
+            admitted = false;
+            publish(artifactId);
+            await expect.poll(events).toMatchObject([
+                { kind: 'invalidated' },
+                { kind: 'error', code: 'denied', diagnostics: ['plugin_resource_not_found'] },
+            ]);
+        } finally { frame.dispose(); native.dispose(); }
+    });
+
     it('publishes one content-free Discussion invalidation to both SDK transports, with no unrelated work and no out-of-scope read', async () => {
         const resource = { hostRead: 'discussion.get', input: { discussionId: 'discussion-a' } } as const;
         let readable = true;

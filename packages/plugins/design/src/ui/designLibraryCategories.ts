@@ -13,3 +13,7 @@ export function designLibraryCategories<Block extends Readonly<{ category?: stri
   }
   return categories;
 }
+
+export function designLibraryBlockDetail(revision: number, parameters: number) {
+  return `v${revision} · ${parameters} editable ${parameters === 1 ? 'parameter' : 'parameters'}`;
+}

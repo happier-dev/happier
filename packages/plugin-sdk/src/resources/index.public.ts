@@ -1,4 +1,5 @@
 export { projectArtifactFolderTreeV1 } from '../resources.js';
+export { hasResourceAccessLevelV1 } from './artifacts.js';
 export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
 export {
     ANALYTICS_VIEW_ACTION_IDS,

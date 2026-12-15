@@ -317,7 +317,7 @@ describe('Design Home (native)', () => {
                 DESIGN_SYSTEM_ARTIFACT_KIND_V1,
                 'Northstar',
               ),
-              sharedWithTeamScope: { teamId: 'team' },
+              sharedWithTeamScope: 'team',
             },
           ]);
     if (id === 'projects.list')
@@ -921,7 +921,8 @@ describe('Project Design tab (native)', () => {
         ? artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', {
             ...system,
             blocks: [
-              { id: 'cta', title: 'Primary action', revision: 3, category: 'Buttons', layerTree },
+              { id: 'cta', title: 'Primary action', revision: 3, category: 'Buttons', layerTree,
+                parameters: [{ key: 'label', kind: 'text', label: 'Label' }] },
               { id: 'hero', title: 'Feature banner', revision: 2, category: 'Cards', layerTree },
             ],
           })
@@ -931,6 +932,7 @@ describe('Project Design tab (native)', () => {
     const library = document.querySelector('[data-testid="design.project.components"]');
     expect(library?.textContent).toContain('Buttons');
     expect(library?.textContent).toContain('Primary action');
+    expect(library?.textContent).toContain('v3 · 1 editable parameter');
     expect(library?.textContent).toContain('Cards');
     expect(library?.textContent).toContain('Feature banner');
     expect(testIds('design.project.components.cta.cover.frame')).toHaveLength(1);
@@ -938,7 +940,7 @@ describe('Project Design tab (native)', () => {
     expect(view.calls.filter(call => call.id === 'artifact.get'
       && (call.input as { artifactId: string }).artifactId === 'northstar')).toHaveLength(1);
     await view.press('Open component library in Studio');
-    expect(view.opened).toEqual([studio('system/northstar', LAUNCH)]);
+    expect(view.opened).toEqual([studio('system/northstar', { ...LAUNCH, systemTab: 'components' })]);
   });
 
   it('marks each breakpoint with its device and draws a linked Work with its cover and frame count', async () => {

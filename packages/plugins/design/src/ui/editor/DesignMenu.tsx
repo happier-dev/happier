@@ -70,6 +70,7 @@ export function DesignMenu({
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      event.preventDefault();
       setOpen(null);
       button.current?.focus();
     };
@@ -103,6 +104,11 @@ export function DesignMenu({
           onOpen?.();
           if (side === 'above') {
             setOpen({ position: 'absolute', top: 'auto', bottom: 'calc(100% + 10px)',
+              ...(align === 'end' ? { left: 'auto', right: 0 } : { left: 0, right: 'auto' }) });
+            return;
+          }
+          if (button.current!.closest('dialog')) {
+            setOpen({ position: 'absolute', top: 'calc(100% + 4px)',
               ...(align === 'end' ? { left: 'auto', right: 0 } : { left: 0, right: 'auto' }) });
             return;
           }

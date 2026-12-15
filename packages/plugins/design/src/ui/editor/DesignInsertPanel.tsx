@@ -1,3 +1,4 @@
+import { useFirstSeen } from './useFirstSeen.js';
 /**
  * The one Insert panel: docked beside the canvas on desktop, the same categories in a sheet on phone, and the media
  * categories alone while replacing an image. It only presents; the editor's insertion owner writes every choice.
@@ -318,26 +319,6 @@ function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, o
 }
 
 /* ───────── templates ───────── */
-
-/** Calls back once when the tile first comes near the panel's view; a host without observers reads at once. */
-function useFirstSeen(onSeen: () => void) {
-  const ref = useRef<HTMLDivElement>(null);
-  const seen = useRef(onSeen);
-  seen.current = onSeen;
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    if (typeof IntersectionObserver !== 'function') { seen.current(); return; }
-    const observer = new IntersectionObserver(entries => {
-      if (!entries.some(entry => entry.isIntersecting)) return;
-      observer.disconnect();
-      seen.current();
-    }, { rootMargin: '200px' });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  return ref;
-}
 
 type OpenedTemplate = Readonly<{ work: DesignWorkV1; frameIds: readonly string[]; fonts: WorkMedia['fontFaces'] | undefined; resolveAsset: DesignImageResolver }>;
 

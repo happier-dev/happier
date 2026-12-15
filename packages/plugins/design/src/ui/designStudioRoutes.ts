@@ -114,6 +114,7 @@ export type DesignStudioLaunch = Readonly<{
   socialDraft?: DesignSocialDraft;
   repoEvidence?: DesignEvidenceV1;
   starter?: DesignStudioStarter;
+  systemTab?: 'components';
 }>;
 
 function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unknown {
@@ -141,6 +142,10 @@ export function readDesignRepoEvidence(
 ): DesignEvidenceV1 | undefined {
   const parsed = DesignEvidenceV1Schema.safeParse(launchField(launchInput, 'repoEvidence'));
   return parsed.success && parsed.data.source === 'repo' ? parsed.data : undefined;
+}
+
+export function readDesignStudioSystemTab(launchInput: unknown): DesignStudioLaunch['systemTab'] {
+  return launchField(launchInput, 'systemTab') === 'components' ? 'components' : undefined;
 }
 
 export function readDesignStudioStarter(

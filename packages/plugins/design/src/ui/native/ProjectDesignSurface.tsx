@@ -804,7 +804,7 @@ export function ProjectDesignPage({
           <ProjectDesignComponents
             blocks={system.card.blocks}
             modes={system.card.face.modes}
-            onOpen={() => go(designStudioSystemPath(system.card.artifactId))}
+            onOpen={() => go(designStudioSystemPath(system.card.artifactId), { ...launch, systemTab: 'components' })}
           />
         ) : null}
         <BreakpointsSection

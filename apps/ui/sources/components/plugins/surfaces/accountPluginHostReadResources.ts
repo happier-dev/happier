@@ -2,6 +2,7 @@ import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happie
 import type { PluginUiActionOperationHostReadResultV1, PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { createPluginArtifactRevisionHostReadStore } from './pluginArtifactRevisionHostRead';
 import { createPluginDiscussionHostReadStore } from './pluginDiscussionHostRead';
 import { createPluginReviewDetailHostReadStore } from './pluginReviewDetailHostRead';
 import { createPluginReviewFindingsHostReadStore } from './pluginReviewFindingsHostRead';
@@ -77,6 +78,7 @@ function createOperationHostReadStore({ lifetime: accountLifetime }: Readonly<{ 
 type HostReadKind = PluginUiHostReadReferenceV1['hostRead'];
 type HostReadFactory = (input: Readonly<{ lifetime: ServerAccountScopeLifetime }>) => PluginUiResourceStore;
 const factories: Readonly<Partial<Record<HostReadKind, HostReadFactory>>> = {
+    'artifact.get': createPluginArtifactRevisionHostReadStore,
     'discussion.get': createPluginDiscussionHostReadStore,
     'review.get': createPluginReviewDetailHostReadStore,
     'reviews.comments.list': createPluginReviewFindingsHostReadStore,

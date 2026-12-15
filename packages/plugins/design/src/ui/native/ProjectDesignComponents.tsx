@@ -1,7 +1,7 @@
 import { Button, EmptyState, Item, ItemGroup, Stack } from '@happier-dev/plugin-ui';
 
 import type { DesignBlockV1, DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
-import { designLibraryCategories } from '../designLibraryCategories.js';
+import { designLibraryBlockDetail, designLibraryCategories } from '../designLibraryCategories.js';
 import { designComponentCover } from './designCatalog.js';
 import { DesignWorkCoverView } from './DesignSpecimenCards.js';
 
@@ -25,7 +25,7 @@ export function ProjectDesignComponents({ blocks, modes, onOpen }: Readonly<{
                 <Item
                   key={block.id}
                   title={block.title}
-                  {...(block.description === undefined ? {} : { subtitle: block.description })}
+                  subtitle={designLibraryBlockDetail(block.revision, block.parameters?.length ?? 0)}
                   icon={(
                     <DesignWorkCoverView
                       cover={designComponentCover(block.id, block.layerTree, modes, 2)}

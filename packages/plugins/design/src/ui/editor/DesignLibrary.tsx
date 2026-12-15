@@ -3,14 +3,16 @@
  * its library, then Update all), and the Save to library sheet. Both read and write through the mount's library owner
  * (`DesignLibraryControls`); the editor only presents them.
  */
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { Button, Field, FlowSheet, ModalCardFooterActions, Stack, TextField } from '@happier-dev/plugin-ui';
 
 import { collectDesignBlockLayer, designBlockParameters } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
 import { designParameterDefaultValue, projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import { DesignForm } from '../DesignForm.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
+import { matchesDesignCatalogSearch } from '../native/designCatalog.js';
 import { DESIGN_PARAMETER_FIELD_CSS, DesignParameterField } from './DesignFill.js';
 import type { DesignLayerInsertTarget } from './designLayerCommands.js';
 import type { DesignParameterValue } from './designBulkRows.js';
@@ -24,8 +26,14 @@ export type DesignLibraryDestination = Readonly<{
   context?: string;
 }>;
 
+export type DesignLibrarySaveCatalog = Readonly<{
+  destinations: readonly DesignLibraryDestination[];
+  forkSources: readonly (DesignLibraryDestination & { artifactId: string })[];
+}>;
+
 export type DesignLibrarySaveRequest = Readonly<{
   destination: DesignLibraryDestination;
+  forkFromId?: string;
   frameId: string;
   nodeId: string;
   title: string;
@@ -67,10 +75,9 @@ export type DesignLibraryControls = Readonly<{
   swapTargets?(systemId: string): readonly DesignLibrarySwapTarget[];
   readBlockPreviews?(systemId: string, height?: number | '100%'): Promise<readonly LibraryBlock[]>;
   save?: Readonly<{
-    /** The Design systems the person can save a block to, read when the sheet opens. */
-    destinations(
-      signal: AbortSignal,
-    ): Promise<readonly DesignLibraryDestination[]>;
+    presentation: Pick<RenderContext, 'hostApi' | 'surface'>;
+    /** The writable and readable System choices, read together when the sheet opens. */
+    catalog(signal: AbortSignal): Promise<DesignLibrarySaveCatalog>;
     onSave(request: DesignLibrarySaveRequest): Promise<void>;
   }>;
 }>;
@@ -197,33 +204,37 @@ export function DesignSaveToLibrary({
   save,
   work,
   source,
+  open,
   onClose,
-  sheet,
 }: {
   save: NonNullable<DesignLibraryControls['save']>;
   work: DesignWorkV1;
   source: SaveSource;
+  open: boolean;
   onClose(): void;
-  /** Wraps the body: the desktop dialog, or the phone sheet. */
-  sheet(body: ReactNode): ReactNode;
 }) {
-  const ids = useId();
-  const [destinations, setDestinations] = useState<
-    readonly DesignLibraryDestination[] | null
-  >(null);
+  const [catalog, setCatalog] = useState<DesignLibrarySaveCatalog | null>(null);
+  const [mode, setMode] = useState<'existing' | 'new' | 'fork'>('existing');
+  const [libraryName, setLibraryName] = useState('');
+  const [forkFromId, setForkFromId] = useState('');
+  const destinations = catalog?.destinations;
   const [failed, setFailed] = useState<string>();
   const [destination, setDestination] = useState<DesignLibraryDestination>();
+  const [destinationQuery, setDestinationQuery] = useState('');
   const [title, setTitle] = useState(source.name);
   const [category, setCategory] = useState('');
   const [excludedParameters, setExcludedParameters] = useState<ReadonlySet<string>>(() => new Set());
   const [saving, setSaving] = useState(false);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   useEffect(() => {
+    if (!open) return;
     const request = new AbortController();
-    save.destinations(request.signal).then(
-      (rows) => {
+    setFailed(undefined);
+    save.catalog(request.signal).then(
+      (result) => {
         if (request.signal.aborted) return;
-        setDestinations(rows);
-        setDestination((current) => current ?? rows[0]);
+        setCatalog(result);
+        setDestination((current) => current ?? result.destinations[0]);
       },
       (error: unknown) => {
         if (!request.signal.aborted)
@@ -235,20 +246,25 @@ export function DesignSaveToLibrary({
       },
     );
     return () => request.abort();
-  }, [save]);
+  }, [open, save, catalogAttempt]);
   const parameters = useMemo(
     () => boundParameters(work, source),
     [work, source],
   );
   const editableParameters = parameters.filter(({ key }) => !excludedParameters.has(key));
+  const visibleDestinations = destinations?.filter((row) => matchesDesignCatalogSearch(row, destinationQuery, row.context)) ?? [];
   const name = title.trim();
+  const newName = libraryName.trim();
+  const target = mode === 'existing' ? destination : newName ? { title: newName } : undefined;
+  const canSave = open && !!target && !!name && !saving && (mode !== 'fork' || !!forkFromId);
   const submit = () => {
-    if (!destination || !name || saving) return;
+    if (!target || !canSave) return;
     setSaving(true);
     setFailed(undefined);
     save
       .onSave({
-        destination,
+        destination: target,
+        ...(mode === 'fork' ? { forkFromId } : {}),
         frameId: source.frameId,
         nodeId: source.nodeId,
         title: name,
@@ -257,7 +273,9 @@ export function DesignSaveToLibrary({
           ? {}
           : { editableParameterKeys: editableParameters.map(({ key }) => key) }),
       })
-      .then(onClose, (error: unknown) => {
+      .then(() => {
+        onClose();
+      }, (error: unknown) => {
         setSaving(false);
         setFailed(
           error instanceof Error
@@ -266,38 +284,29 @@ export function DesignSaveToLibrary({
         );
       });
   };
-  const reach = destination
-    ? `Adds ${name || 'this block'} to ${destination.title}. People and agents who can open it can reuse it.`
+  const reach = target
+    ? `Adds ${name || 'this block'} to ${target.title}. People and agents who can open it can reuse it.`
     : 'Choose the Design system this block joins.';
-  return sheet(
-    <DesignForm className="dce-libsave" onSubmit={submit}>
-      <div className="dce-libsave-head">
-        <h2 id={`${ids}-title`}>Save to library</h2>
-        <p>{reach}</p>
-        <button
-          type="button"
-          className="dce-ib"
-          aria-label="Close"
-          onClick={onClose}
-        >
-          <DesignIcon name="x" />
-        </button>
-      </div>
-      <div className="dce-libsave-body">
-        <div className="dce-fld">
-          <span className="dce-lbl" id={`${ids}-dest`}>
-            Save to
-          </span>
-          {destinations === null && !failed ? (
+  return (
+    <FlowSheet open={open} onOpenChange={next => { if (!next && !saving) onClose(); }} title="Save to library" subtitle={reach}
+      testID="design-save-to-library" footer={
+        <ModalCardFooterActions cancel={{ onPress: () => { if (!saving) onClose(); }, disabled: saving }} note={`From ${frameName(work, source.frameId)}`}>
+          <Button title="Save to library" onPress={submit} disabled={!canSave} busy={saving} />
+        </ModalCardFooterActions>
+      }>
+      <Stack>
+        <Field label="Save to">
+          {catalog === null && !failed ? (
             <span className="dce-fbox quiet">
               <i className="dce-spin" />
               Reading your design systems…
             </span>
-          ) : destinations?.length ? (
+          ) : mode === 'existing' && destinations?.length ? (
             <DesignMenu
               label="Save to"
               triggerLabel={`Save to: ${destination?.title ?? 'Choose…'}`}
-              role="menu"
+              role="dialog"
+              onOpen={() => setDestinationQuery('')}
               triggerClassName="dce-fbox"
               menuClassName="dce-libdest"
               trigger={
@@ -312,55 +321,80 @@ export function DesignSaveToLibrary({
                 </>
               }
             >
-              {(close) =>
-                destinations.map((row) => (
-                  <button
-                    key={row.artifactId ?? row.title}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={row.artifactId === destination?.artifactId}
-                    className="dce-mi2"
-                    onClick={() => {
-                      close();
-                      setDestination(row);
+              {(close) => (
+                <>
+                  <input
+                    type="search"
+                    className="dce-fbox"
+                    aria-label="Search libraries"
+                    placeholder="Search libraries"
+                    value={destinationQuery}
+                    autoFocus
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                      }
                     }}
-                  >
-                    <span className="t">
-                      {row.title}
-                      {row.context ? <em> · {row.context}</em> : null}
-                    </span>
-                  </button>
-                ))
-              }
+                    onChange={(event) => setDestinationQuery(event.currentTarget.value)}
+                  />
+                  <div role="radiogroup" aria-label="Design systems">
+                    {visibleDestinations.map((row) => (
+                      <button
+                        key={row.artifactId ?? row.title}
+                        type="button"
+                        role="radio"
+                        aria-checked={row.artifactId === destination?.artifactId}
+                        className="dce-mi2"
+                        onClick={() => {
+                          close();
+                          setDestination(row);
+                        }}
+                      >
+                        <span className="t">
+                          {row.title}
+                          {row.context ? <em> · {row.context}</em> : null}
+                        </span>
+                      </button>
+                    ))}
+                    {visibleDestinations.length === 0 ? <span role="status">No matching libraries</span> : null}
+                  </div>
+                </>
+              )}
             </DesignMenu>
-          ) : destinations ? (
-            <span className="dce-fbox quiet">
-              No Design system yet. Create one from Design Home, then save here.
-            </span>
           ) : null}
-        </div>
-        <div className="dce-libpair">
-          <label className="dce-fld">
-            <span className="dce-lbl">Name</span>
-            <input
-              className="dce-fbox"
-              value={title}
-              onChange={(event) => setTitle(event.currentTarget.value)}
-              required
-              autoComplete="off"
-            />
-          </label>
-          <label className="dce-fld">
-            <span className="dce-lbl">Category</span>
-            <input
-              className="dce-fbox"
-              value={category}
-              placeholder="Cards"
-              onChange={(event) => setCategory(event.currentTarget.value)}
-              autoComplete="off"
-            />
-          </label>
-        </div>
+          {catalog === null && failed ? <Button title="Retry" variant="secondary" onPress={() => setCatalogAttempt(attempt => attempt + 1)} /> : null}
+          {catalog ? (
+            <Stack gap="small">
+              {mode !== 'existing' ? (
+                <Button title="Use existing library" variant="secondary" disabled={saving} onPress={() => setMode('existing')} />
+              ) : null}
+              {mode !== 'new' ? (
+                <Button title="New library" variant="secondary" disabled={saving} onPress={() => setMode('new')} />
+              ) : null}
+              {mode !== 'fork' && catalog.forkSources.length > 0 ? (
+                <Button title="Fork a library" variant="secondary" disabled={saving} onPress={() => setMode('fork')} />
+              ) : null}
+            </Stack>
+          ) : null}
+        </Field>
+        {mode === 'fork' ? (
+          <Field label="Library to fork" required>
+            <select aria-label="Library to fork" className="dce-fbox" value={forkFromId} required disabled={saving}
+              onChange={(event) => setForkFromId(event.currentTarget.value)}>
+              <option value="">Choose a library</option>
+              {catalog?.forkSources.map((row) => (
+                <option key={row.artifactId} value={row.artifactId}>{row.title}{row.context ? ` · ${row.context}` : ''}</option>
+              ))}
+            </select>
+          </Field>
+        ) : null}
+        {mode !== 'existing' ? (
+          <TextField label="Library name" value={libraryName} required disabled={saving}
+            onChange={setLibraryName} onSubmitEditing={submit} />
+        ) : null}
+        <TextField label="Name" value={title} required onChange={setTitle} onSubmitEditing={submit} />
+        <TextField label="Category" value={category} placeholder="Cards" onChange={setCategory} onSubmitEditing={submit} />
         {parameters.length ? (
           <div className="dce-fld">
             <span className="dce-lbl dce-libcount">
@@ -405,21 +439,8 @@ export function DesignSaveToLibrary({
             {failed}
           </p>
         ) : null}
-      </div>
-      <div className="dce-libsave-foot">
-        <span className="note">From {frameName(work, source.frameId)}</span>
-        <button type="button" className="dce-btn ghost" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          type="submit"
-          className="dce-btn primary"
-          disabled={!destination || !name || saving}
-        >
-          {saving ? <i className="dce-spin" /> : null}Save to library
-        </button>
-      </div>
-    </DesignForm>,
+      </Stack>
+    </FlowSheet>
   );
 }
 
@@ -619,9 +640,8 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-fbox.quiet{color:var(--dce-text2)}
 .dce-fbox .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-fbox em,.dce-libdest em{font-style:normal;color:var(--dce-text3)}
-.dce-libdest{width:var(--dce-menu-w,360px);padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
+.dce-libdest{max-height:240px;overflow-y:auto;max-width:100%;width:var(--dce-menu-w,360px);padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
 .dce-libdest .dce-mi2[aria-checked=true]{font-weight:var(--dce-medium);background:var(--dce-row-sel)}
-.dce-libpair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .dce-libparams{display:flex;flex-direction:column;padding:6px 14px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
 .dce-libparam{display:flex;align-items:center;gap:12px;padding:8px 0;color:var(--dce-text2)}
 .dce-libparam .x{display:flex;flex-direction:column;min-width:0}
@@ -641,7 +661,6 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-touch .dce-libsave-head{padding:8px 20px 4px}
 .dce-touch .dce-libsave-head .dce-ib{display:none}
 .dce-touch .dce-libsave-body{padding:16px 20px 8px}
-.dce-touch .dce-libpair{grid-template-columns:1fr}
 .dce-touch .dce-libsave-foot{padding:12px 20px 20px}
 .dce-touch .dce-libsave-foot .note,.dce-touch .dce-libsave-foot .ghost{display:none}
 .dce-touch .dce-libsave-foot .primary{flex:1;justify-content:center;height:44px}

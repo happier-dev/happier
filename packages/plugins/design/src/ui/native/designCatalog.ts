@@ -3,6 +3,7 @@
  * (`listDesignArtifacts`), never from a second listing of their own. Pure: no React, no host calls.
  */
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { ArtifactDocumentV1Schema, hasResourceAccessLevelV1 } from '@happier-dev/plugin-sdk/resources';
 import { parseThemeColorValue } from '@happier-dev/plugin-sdk/ui';
 import { formatDesignMonthDay } from '../designIntlCache.js';
 
@@ -18,6 +19,7 @@ export type DesignCatalogRow = Readonly<{
   title: string;
   projectKey?: string;
   team: boolean;
+  writable?: true;
   personalLibrary?: true;
   updatedAt: number;
 }>;
@@ -56,29 +58,26 @@ export function readDesignCatalogPage(
 ): DesignCatalogPage {
   if (!isRecord(result) || !Array.isArray(result.items))
     throw new Error(failure);
-  const rows = result.items.flatMap((item: unknown): DesignCatalogRow[] =>
-    isRecord(item) &&
-    typeof item.artifactId === 'string' &&
-    isRecord(item.header) &&
-    typeof item.header.title === 'string'
-      ? [
-          {
-            kind,
-            id: item.artifactId,
-            title: item.header.title,
-            ...(typeof item.header.projectKey === 'string'
-              ? { projectKey: item.header.projectKey }
-              : {}),
-            team: isRecord(item.sharedWithTeamScope),
-            ...(kind === 'system' && item.access === 'owner' && !isRecord(item.sharedWithTeamScope) &&
-                typeof item.header.projectKey !== 'string' && isPersonalDesignLibraryHeader(item.header)
-              ? { personalLibrary: true as const }
-              : {}),
-            updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
-          },
-        ]
-      : [],
-  );
+  const rows: DesignCatalogRow[] = [];
+  for (const item of result.items) {
+    if (!isRecord(item) || typeof item.artifactId !== 'string' || !isRecord(item.header) || typeof item.header.title !== 'string') continue;
+    const access = ArtifactDocumentV1Schema.shape.access.safeParse(item.access);
+    const team = ArtifactDocumentV1Schema.shape.sharedWithTeamScope.safeParse(item.sharedWithTeamScope);
+    const teamShared = team.success && team.data !== undefined;
+    const projectKey = typeof item.header.projectKey === 'string' ? item.header.projectKey : undefined;
+    rows.push({
+      kind,
+      id: item.artifactId,
+      title: item.header.title,
+      ...(projectKey === undefined ? {} : { projectKey }),
+      team: teamShared,
+      ...(access.success && hasResourceAccessLevelV1(access.data, 'edit') ? { writable: true as const } : {}),
+      ...(kind === 'system' && access.data === 'owner' && !teamShared && projectKey === undefined && isPersonalDesignLibraryHeader(item.header)
+        ? { personalLibrary: true as const }
+        : {}),
+      updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
+    });
+  }
   return {
     rows,
     ...(typeof result.nextCursor === 'string'
@@ -100,15 +99,15 @@ export function inDesignCatalogScope(
 }
 
 export function matchesDesignCatalogSearch(
-  row: DesignCatalogRow,
+  row: Pick<DesignCatalogRow, 'title'>,
   query: string,
-  projectLabel: string | undefined,
+  context: string | undefined,
 ) {
   const search = query.trim().toLowerCase();
   return (
     !search ||
     row.title.toLowerCase().includes(search) ||
-    (projectLabel?.toLowerCase().includes(search) ?? false)
+    (context?.toLowerCase().includes(search) ?? false)
   );
 }
 

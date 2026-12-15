@@ -48,6 +48,7 @@ type StudioScenario = Readonly<{
   width?: number;
   launchInput?: DesignStudioLaunch;
   packagedSystem?: boolean;
+  systemSnapshot?: unknown;
   storeCopy?: boolean;
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string) => string;
@@ -190,7 +191,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           (candidate) => candidate.artifactId === input.artifactId,
         );
         const isSystem = row?.header.kind === SYSTEM.kind;
-        const body = JSON.stringify(isSystem ? SYSTEM : input.artifactId === 'launch' ? scenario.otherWork : work);
+        const body = JSON.stringify(isSystem ? scenario.systemSnapshot ?? SYSTEM : input.artifactId === 'launch' ? scenario.otherWork : work);
         return {
           artifact: {
             ...row,
@@ -290,6 +291,28 @@ async function mountStudio(scenario: StudioScenario = {}) {
     setColorScheme,
   };
 }
+
+it('opens a saved System from Project Design directly to its actual component library', async () => {
+  const snapshot = {
+    ...SYSTEM,
+    blocks: [{
+      id: 'notice', title: 'Release message', category: 'Campaigns', revision: 3,
+      layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: 'Ready to publish' } } },
+      parameters: [{ key: 'headline', kind: 'text', label: 'Headline' }],
+    }],
+  };
+  const launch = { project: { projectKey: 'release', name: 'Release' }, systemTab: 'components' } as const;
+  const { root, executeAction } = await mountStudio({ subPath: 'system/northstar', launchInput: launch, systemSnapshot: snapshot });
+  expect([...root.querySelectorAll('button[role="tab"][aria-selected="true"]')].map(button => button.textContent))
+    .toContain('Components');
+  const library = root.querySelector('[aria-label="Component library"]');
+  expect(library?.textContent).toContain('Campaigns');
+  expect(library?.textContent).toContain('Release message');
+  expect(library?.textContent).toContain('v3');
+  expect(library?.textContent).toContain('1 editable parameter');
+  expect([...library!.querySelectorAll('*')].some(element => element.shadowRoot?.textContent?.includes('Ready to publish'))).toBe(true);
+  expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(1);
+});
 
 it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy with its pinned update in %s', async subPath => {
   const isSystem = subPath.startsWith('system');

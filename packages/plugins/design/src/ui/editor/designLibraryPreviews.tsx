@@ -4,9 +4,13 @@ import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { readDesignSystemDocument } from '../designArtifactReads.js';
 import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
 
-export function designLibraryPreviews({ system, media }: Awaited<ReturnType<typeof readDesignSystemDocument>>, height: number | '100%' = 48) {
+export function designLibraryPreviews(
+  { system, media }: Awaited<ReturnType<typeof readDesignSystemDocument>>,
+  height: number | '100%' = 48,
+  mode?: 'light' | 'dark',
+) {
   const blocks = system.blocks ?? [];
-  const modeId = system.tokenModes[0]?.id ?? null;
+  const modeId = (system.tokenModes.find(candidate => candidate.kind === mode) ?? system.tokenModes[0])?.id ?? null;
   const resolveAsset = designImageResolver(() => media?.assets);
   const work: DesignWorkV1 = {
     v: 1,
@@ -20,8 +24,8 @@ export function designLibraryPreviews({ system, media }: Awaited<ReturnType<type
     themeModes: system.tokenModes,
     assets: system.assets,
   };
-  return blocks.map(({ id, title, revision, category }) => ({
-    id, title, revision, ...(category === undefined ? {} : { category }),
+  return blocks.map(({ id, title, revision, category, parameters }) => ({
+    id, title, revision, parameterCount: parameters?.length ?? 0, ...(category === undefined ? {} : { category }),
     preview: <DesignFramePreview work={work} frameId={id} modeId={modeId} height={height}
       fit="content" resolveAsset={resolveAsset} fonts={media?.fontFaces} />,
   }));

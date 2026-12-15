@@ -28,6 +28,7 @@ import {
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useFloatingWindowPointerGesture, usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
+import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import type { DesignRepoSaveBasis } from '../../actions/designRepoContracts.js';
 import type {
   DesignLayerEditV1,
@@ -568,7 +569,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // The Insert panel: open or not, on one image when replacing; it reopens where the person left it.
   const [insertPanel, setInsertPanel] = useState<Readonly<{ replace?: DesignInsertReplace }> | null>(null);
   const [insertCategory, setInsertCategory] = useState<DesignInsertCategory>('templates');
-  const [librarySource, setLibrarySource] = useState<Readonly<{ frameId: string; nodeId: string; name: string }> | null>(null);
+  const [librarySheet, setLibrarySheet] = useState<Readonly<{
+    id: number;
+    open: boolean;
+    source: Readonly<{ frameId: string; nodeId: string; name: string }>;
+  }> | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyPreviewHost, setHistoryPreviewHost] = useState<HTMLDivElement | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
@@ -1284,7 +1289,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         duplicate: onDuplicateLayers,
         remove: onDeleteLayers,
         mask: onMaskLayer,
-        ...(props.library?.save ? { saveToLibrary: (frameId: string, nodeId: string, name: string) => setLibrarySource({ frameId, nodeId, name }) } : {}),
+        ...(props.library?.save ? { saveToLibrary: (frameId: string, nodeId: string, name: string) =>
+          setLibrarySheet(previous => ({ id: (previous?.id ?? 0) + 1, open: true, source: { frameId, nodeId, name } })) } : {}),
       } : undefined}
       onSelect={(frameId, id, viewportId, additive) => {
         select(frameId, [id], viewportId, additive ? 'toggle' : 'replace');
@@ -1489,10 +1495,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         onClick={event => { if (event.target === event.currentTarget) close(); }}>
         {body}
       </div>;
-  const closeLibrarySave = () => setLibrarySource(null);
-  const librarySave = librarySource && props.library?.save ? (
-    <DesignSaveToLibrary save={props.library.save} work={work} source={librarySource} onClose={closeLibrarySave}
-      sheet={body => editorSheet('Save to library', closeLibrarySave, body)} />
+  const librarySave = librarySheet && props.library?.save ? (
+    <PluginUiProvider hostApi={props.library.save.presentation.hostApi} context={props.library.save.presentation.surface}>
+      <DesignSaveToLibrary key={librarySheet.id} open={librarySheet.open} save={props.library.save} work={work} source={librarySheet.source}
+        onClose={() => setLibrarySheet(current => current?.id === librarySheet.id && current.open ? { ...current, open: false } : current)} />
+    </PluginUiProvider>
   ) : null;
   const insertBody = inserting ? (
     <DesignInsertPanel key={inserting.replace ? `replace:${inserting.replace.layerId}` : 'insert'}

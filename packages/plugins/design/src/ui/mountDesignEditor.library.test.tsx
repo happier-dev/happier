@@ -3,6 +3,8 @@ import { act } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
@@ -10,6 +12,7 @@ import {
   DESIGN_BLOCK_ACTION_IDS,
 } from '../actions/designActionIds.js';
 import { designBlockActions } from '../actions/designBlockActions.js';
+import { manifest } from '../manifest.js';
 import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -64,10 +67,18 @@ async function mount(
   document.body.append(host);
   const lifetime = new AbortController();
   const statuses: string[] = [];
+  const ui = await createPluginUiTestkit({
+    identity: { instanceId: 'studio', mountNonce: 'library' },
+    authorPlugin: { id: manifest.id, version: manifest.version },
+    surface: () => null,
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+  });
   let detach: (() => void) | undefined;
   onTestFinished(async () => {
     await act(async () => detach?.());
     lifetime.abort();
+    await ui.dispose();
     host.remove();
     vi.unstubAllGlobals();
   });
@@ -78,6 +89,7 @@ async function mount(
       signal: lifetime.signal,
       serverId: 'home',
       chrome: 'studio',
+      libraryPresentation: ui.context,
       opened: {
         artifactId: 'work',
         revision: { headerVersion: 1, bodyVersion: 1 },
@@ -94,8 +106,9 @@ async function mount(
   return { host, statuses };
 }
 
+const librarySheet = '[data-testid=design-save-to-library]';
 const button = (root: ParentNode, text: string) =>
-  [...root.querySelectorAll<HTMLButtonElement>('button')].find(
+  [...root.querySelectorAll<HTMLButtonElement>('button,[role=button]')].find(
     (element) => element.textContent?.trim() === text,
   );
 
@@ -164,14 +177,14 @@ describe('Studio component library', () => {
     }, { readProjectLibrary: async () => undefined });
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
-    const dialog = host.querySelector('[role=dialog][aria-label="Save to library"]')!;
+    const dialog = host.querySelector(librarySheet)!;
     const exclude = dialog.querySelector<HTMLInputElement>('input[aria-label="Hero subtitle"]');
     expect(exclude?.checked).toBe(true);
     await act(async () => exclude!.click());
     const save = button(dialog, 'Save to library')!;
     expect(create).not.toHaveBeenCalled();
     expect(dialog.querySelector('button[aria-label="Save to: Personal library"]')).not.toBeNull();
-    expect(save.disabled).toBe(false);
+    expect(save.getAttribute('aria-disabled')).not.toBe('true');
     await act(async () => save.click());
     expect(statuses.at(-1)).toBe('Saved Hero to Personal library.');
     expect(create).toHaveBeenCalledOnce();
@@ -198,11 +211,11 @@ describe('Studio component library', () => {
     }, { readProjectLibrary: async () => undefined });
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
-    const dialog = host.querySelector('[role=dialog][aria-label="Save to library"]')!;
+    const dialog = host.querySelector(librarySheet)!;
     // The hosted sandbox blocks the browser's native submit before React receives it.
     dialog.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true });
     const save = button(dialog, 'Save to library');
-    expect(save?.disabled).toBe(false);
+    expect(save?.getAttribute('aria-disabled')).not.toBe('true');
     await act(async () => save!.click());
     expect(savedBlock).toHaveBeenCalledOnce();
   });
@@ -223,6 +236,73 @@ describe('Studio component library', () => {
     await act(async () => insertChoice(panel, 'Hero card').click());
     expect(host.textContent).not.toContain('Added Hero card.');
     expect(host.querySelector('.dci')).not.toBeNull();
+  });
+
+  it('searches writable library destinations by name and scope', async () => {
+    const work = createPricingWork();
+    const systems = [
+      { artifactId: 'private', access: 'owner', header: { title: 'Release kit' } },
+      { artifactId: 'comments', access: 'comment', header: { title: 'Partner feedback' } },
+      { artifactId: 'shared', access: 'edit', sharedWithTeamScope: 'team', header: { title: 'Launch assets' } },
+    ];
+    const { host } = await mount(work, async (id) => {
+      if (id === 'discussion.list' || id === 'comments/list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: systems, nextCursor: null };
+      throw new Error(id);
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    const dialog = host.querySelector(librarySheet)!;
+    const destination = dialog.querySelector<HTMLButtonElement>('button[aria-label^="Save to:"]')!;
+    await act(async () => destination.click());
+    expect(dialog.textContent).not.toContain('Partner feedback');
+    const search = dialog.querySelector<HTMLInputElement>('input[aria-label="Search libraries"]');
+    expect(search).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'team');
+      search!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const options = [...dialog.querySelectorAll('[role=menuitemradio], [role=radio]')].map(option => option.textContent);
+    expect(options).toEqual([expect.stringContaining('Launch assets')]);
+  });
+
+  it.each([
+    { option: 'New library', forkFrom: undefined },
+    { option: 'Fork a library', forkFrom: { serverId: 'home', artifactId: 'partner' } },
+  ])('saves a layer to a named System via $option', async ({ option, forkFrom }) => {
+    const put = vi.fn(async (_value: unknown) => ({ artifactId: 'new-library',
+      block: { id: 'hero', revision: 1, title: 'Hero' } }));
+    const { host, statuses } = await mount(createPricingWork(), async (id, value) => {
+      if (id === 'discussion.list' || id === 'comments/list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [
+        { artifactId: 'partner', access: 'view', header: { title: 'Partner library' } },
+      ], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.put) return put(value);
+      throw new Error(id);
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    const dialog = host.querySelector(librarySheet)!;
+    const choice = button(dialog, option);
+    expect(choice).toBeDefined();
+    await act(async () => choice!.click());
+    const name = dialog.querySelector<HTMLInputElement>('input[aria-label="Library name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Campaigns');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    if (forkFrom) {
+      const library = dialog.querySelector<HTMLSelectElement>('select[aria-label="Library to fork"]')!;
+      await act(async () => {
+        library.value = 'partner';
+        library.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+    await act(async () => button(dialog, 'Save to library')!.click());
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ createSystem: {
+      title: 'Campaigns', ...(forkFrom ? { forkFrom } : {}),
+    }, title: 'Hero' }));
+    expect(statuses.at(-1)).toBe('Saved Hero to Campaigns.');
   });
 
   it('inserts a categorized Library block in the Work through the block writer', async () => {
@@ -355,6 +435,67 @@ describe('Studio component library', () => {
     ).toHaveLength(1);
   });
 
+  it('marks a placed component behind after a teammate publishes while Studio stays open', async () => {
+    const work = createPricingWork();
+    const nodeId = layerIdByName(work, frameId, 'Hero');
+    let publish: ((event: 'invalidated' | 'unavailable') => void) | undefined;
+    let revision = 2;
+    const reads: string[] = [];
+    const liveLibrary = {
+      async watchLibrary(systemId: string, listener: NonNullable<typeof publish>, options: { signal: AbortSignal }) {
+        expect(systemId).toBe('acme');
+        publish = listener;
+        const dispose = () => { publish = undefined; };
+        options.signal.addEventListener('abort', dispose, { once: true });
+        return { dispose };
+      },
+    };
+    const { host } = await mount(placed(work, nodeId, revision), async (id, value) => {
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) {
+        reads.push((value as { ref: { artifactId: string } }).ref.artifactId);
+        return { blocks: [{ id: 'cta', title: 'Call to action', revision }] };
+      }
+      return emptyDiscussions;
+    }, { onStatus: () => {}, ...liveLibrary });
+    expect(host.querySelector('button[aria-label$="from your libraries"]')).toBeNull();
+    expect(reads).toEqual(['acme']);
+    expect(publish).toBeDefined();
+    revision = 3;
+    await act(async () => publish?.('invalidated'));
+    const update = host.querySelector<HTMLButtonElement>('button[aria-label="1 update from your libraries"]');
+    expect(update).not.toBeNull();
+    await act(async () => update!.click());
+    expect(host.querySelector('[aria-label="Library updates"]')?.textContent).toContain('v2 → v3');
+    expect(reads).toEqual(['acme', 'acme']);
+    await act(async () => publish?.('unavailable'));
+    expect(host.querySelector('button[aria-label$="from your libraries"]')).toBeNull();
+  });
+
+  it('refreshes a library cached by Insert when its first placement starts the watch', async () => {
+    const work = createPricingWork();
+    const nodeId = layerIdByName(work, frameId, 'Hero');
+    let revision = 2;
+    const reads: number[] = [];
+    const { host } = await mount(work, async (id) => {
+      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [{ artifactId: 'acme', access: 'owner', header: { title: 'Acme web' } }], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) {
+        reads.push(revision);
+        return { blocks: [{ id: 'cta', title: 'Call to action', revision }] };
+      }
+      if (id === DESIGN_BLOCK_ACTION_IDS.insert) return { revision: { headerVersion: 1, bodyVersion: 2 }, frameRevision: 2, inverse: [] };
+      if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, header: { title: 'Pricing' }, work: placed(work, nodeId, 2, 2) };
+      throw new Error(id);
+    }, { async watchLibrary() { return { dispose() {} }; } });
+    const panel = await openInsertPanel(host, 'components');
+    expect(reads).toEqual([2]);
+    // Another writer publishes before Studio has any placed block to watch.
+    revision = 3;
+    await act(async () => insertChoice(panel, 'Call to action').click());
+    expect(reads).toEqual([2, 3]);
+    expect(host.querySelector('button[aria-label="1 update from your libraries"]')).not.toBeNull();
+  });
+
   it('reads no library for a Work without placed blocks', async () => {
     const calls: string[] = [];
     const { host } = await mount(createPricingWork(), async (id) => {
@@ -377,7 +518,7 @@ describe('Studio component library', () => {
       if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
       if (id === 'artifact.list')
         return {
-          items: [{ artifactId: 'acme', header: { title: 'Acme web' } }],
+          items: [{ artifactId: 'acme', access: 'owner', header: { title: 'Acme web' } }],
           nextCursor: null,
         };
       if (id === DESIGN_BLOCK_ACTION_IDS.list)
@@ -413,14 +554,14 @@ describe('Studio component library', () => {
       )!.click(),
     );
     const sheet = host.querySelector(
-      '[role="dialog"][aria-label="Save to library"]',
+      librarySheet,
     )!;
     expect(
       sheet.querySelector<HTMLButtonElement>(
         'button[aria-label="Save to: Acme web"]',
       ),
     ).not.toBeNull();
-    const category = [...sheet.querySelectorAll<HTMLInputElement>('input')][1]!;
+    const category = sheet.querySelector<HTMLInputElement>('input[aria-label=Category]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -438,7 +579,7 @@ describe('Studio component library', () => {
       fromWork: { ref: home('work'), frameId, nodeId },
     });
     expect(typeof (put as { blockId?: unknown }).blockId).toBe('string');
-    expect(host.querySelector('[aria-label="Save to library"]')).toBeNull();
+    expect(host.querySelector(librarySheet)).toBeNull();
     expect(statuses.at(-1)).toBe('Saved Hero to Acme web.');
     const after = await openLibrary();
     expect(button(after.querySelector('[aria-label="Buttons"]') ?? after, 'Hero')).toBeDefined();

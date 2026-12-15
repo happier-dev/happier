@@ -26,9 +26,9 @@ const rect = ({ left, top, width, height }: (typeof boxes)[string]) =>
     toJSON: () => ({}),
   }) as DOMRect;
 
-function mount(side?: 'below' | 'beside') {
+function mount(side?: 'below' | 'beside', inRoleDialog = false) {
   const host = document.createElement('div');
-  host.innerHTML = '<div class="dce-rail r"></div>';
+  host.innerHTML = inRoleDialog ? '<div class="dce-rail r" role="dialog"></div>' : '<div class="dce-rail r"></div>';
   document.body.append(host);
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     function (this: HTMLElement) {
@@ -61,7 +61,7 @@ function mount(side?: 'below' | 'beside') {
     ),
   );
   act(() => host.querySelector<HTMLButtonElement>('button.t')!.click());
-  const menu = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  const menu = host.querySelector<HTMLElement>('[role="dialog"][aria-label="Shadow"]')!;
   return {
     menu,
     done: () => {
@@ -77,6 +77,24 @@ afterEach(() => {
 });
 
 describe('DesignMenu placement', () => {
+  it('consumes Escape so the enclosing sheet keeps its draft', () => {
+    const { menu, done } = mount();
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => menu.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(menu.isConnected).toBe(false);
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Shadow"]')!;
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+    done();
+  });
+
+  it('keeps menus fixed inside an inspector role dialog', () => {
+    const { menu, done } = mount(undefined, true);
+    expect(menu.style.position).toBe('fixed');
+    done();
+  });
+
   it('opens beside the inspector rail, level with its trigger', () => {
     boxes['.dce-rail'] = { left: 1144, top: 0, width: 296, height: 900 };
     boxes['button.t'] = { left: 1380, top: 390, width: 24, height: 24 };

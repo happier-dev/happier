@@ -13,6 +13,7 @@ import { ManagedListInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { DeploymentEnvironmentListInputV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { ReviewGetRequestV1Schema } from '../../reviews/reviewListV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
+import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import type { ActionId } from '../../actions/actionIds.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/actionIds.js';
 export { PluginUiMachineServiceLogsReadReferenceV1Schema } from '../../daemon/machineServiceLogsResource.js';
@@ -30,6 +31,9 @@ export type PluginUiReadAuthorityReferenceV1 = z.infer<typeof PluginUiReadAuthor
 export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.strictObject({
   hostRead: z.enum(['usage.query', 'connectedServices.quota.get', 'connectedServices.pools.selection.get', 'discussion.get', 'action.operations.get']),
   input: PluginUiJsonValueV1Schema,
+}), z.strictObject({
+  hostRead: z.literal('artifact.get'),
+  input: z.strictObject({ artifactId: ArtifactActionInputSchemasV1['artifact.get'].shape.artifactId }),
 }), z.strictObject({
   hostRead: z.literal('review.get'),
   input: z.extend(ReviewGetRequestV1Schema, { roundOrdinal: z.optional(ReviewRoundBindingV1Schema.shape.roundOrdinal) }),
