@@ -71,7 +71,8 @@ export async function resolveProvisioningMaterial(
 export async function resolveTerminalProvisioningMaterial(
     credentials: AuthCredentials,
     currentness: AccountEncryptionCurrentnessResponse,
-): Promise<TerminalProvisioningV2Response> {
+): Promise<Exclude<TerminalProvisioningV2Response, { type: 'restricted' }>> {
+    // As in the CLI resolver, local credentials never resolve to Restricted material.
     const variant = resolveTerminalProvisioningVariantV2({
         encryptionMode: currentness.mode,
         rotatedBinding: currentness.rotatedContentKeyFingerprint !== undefined,
