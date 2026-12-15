@@ -14,6 +14,7 @@ import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/fe
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { encodeBase64 } from '@/encryption/base64';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { HappyError } from '@/utils/errors/errors';
 import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -40,13 +41,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('expo-web-browser', () => ({
     openAuthSessionAsync: mocks.openAuthSessionAsync,
-}));
-
-vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
-    getActiveServerAccountScope: () => ({
-        serverId: 'server-a',
-        accountId: 'account-1',
-    }),
 }));
 
 vi.mock('@/sync/ops/sessionDrafts/sessionDraftRepository', () => ({
@@ -275,7 +269,9 @@ function legacyOauthFeatures() {
     } as unknown as FeaturesResponse;
 }
 
-beforeEach(() => {
+beforeEach(async ({ onTestFinished }) => {
+    const account = await activateStorageAccountScope({ serverId: 'server-a', accountId: 'account-1' });
+    onTestFinished(() => account.dispose());
     vi.clearAllMocks();
     clearAccountPasswordEnrollmentExternalAuthCustody();
     mocks.clearPending
@@ -1346,6 +1342,7 @@ describe('first Account key external auth', () => {
             await startAccountEncryptionFirstKeyExternalAuth({
                 ...fixture,
                 linkedProviderIds: ['github'],
+                sharedReadersAwaitingEncryption: true,
                 returnTo: '/settings/account',
             });
 
@@ -1387,6 +1384,7 @@ describe('first Account key external auth', () => {
             accountEncryptionFirstKey: {
                 accountId: fixture.accountId,
                 requestJson: JSON.stringify(fixture.request),
+                sharedReadersAwaitingEncryption: true,
                 requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({
                     request: fixture.request,
                     accountId: fixture.accountId,
@@ -2091,6 +2089,7 @@ describe('first Account key external auth', () => {
                     accountId: fixture.accountId,
                     requestDigest,
                     requestJson: JSON.stringify(fixture.request),
+                    sharedReadersAwaitingEncryption: true,
                     createdAt: Date.now(),
                     expiresAt: Date.now() + 10 * 60 * 1000,
                 },
@@ -2104,6 +2103,7 @@ describe('first Account key external auth', () => {
                 accountId: fixture.accountId,
                 requestDigest,
                 requestJson: JSON.stringify(fixture.request),
+                sharedReadersAwaitingEncryption: true,
                 createdAt: Date.now(),
                 expiresAt: Date.now() + 10 * 60 * 1000,
                 pending: 'oauth-pending',
@@ -2166,6 +2166,7 @@ describe('first Account key external auth', () => {
             }),
         ).resolves.toMatchObject({
             returnTo: '/settings/account',
+            sharedReadersAwaitingEncryption: true,
         });
 
         expect(mocks.migrate).toHaveBeenCalledTimes(3);
