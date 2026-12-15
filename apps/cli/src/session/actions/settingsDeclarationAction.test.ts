@@ -1,4 +1,5 @@
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCliSettingsDeclarationActionFixture as createCliSettingsDeclarationAction } from './settingsDeclarationAction.test-support';
 import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, createActionExecutor, ExternalActionExecutionAuthorizationV1Schema,
@@ -16,6 +17,13 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountArtifactRoutes, registerActionHttpBodyBoundary } from '@/session/actions/widgetApproval.testkit';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { admitAccountWritePolicy, sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { sealAccountSettingsV2RawContent } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
@@ -430,6 +438,43 @@ describe('API-token requester Account custody for settings reads', () => {
             ]);
             expect(seen.filter(request => request.authorization !== undefined || request.signed === undefined)).toEqual([]);
         } finally { await close(); }
+    });
+
+    it("opens current-format encrypted settings with the token's own content access, and refuses typed without it", async () => {
+        const contentRoot = new Uint8Array(32).fill(51);
+        const machineKey = new Uint8Array(32).fill(52);
+        const wrappingSecret = new Uint8Array(32).fill(53);
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+        const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        const content = sealAccountSettingsV2RawContent({ envelopeKind: 'encrypted', writePolicy, randomBytes: tweetnacl.randomBytes,
+            raw: requesterSettings, credentials: { token: '', encryption: { type: 'dataKey', machineKey, publicKey, contentRoot } } });
+        const contentPublicKey = encodeBase64(publicKey);
+        const encryptionAccess = await wrapApiTokenEncryptionAccessV2({ wrappingSecret, contentPrivateKey: machineKey, contentRoot,
+            randomBytes: tweetnacl.randomBytes, context: { serverIdentityId, accountId: requesterId, contentPublicKey,
+                tokenId: '33333333-3333-4333-8333-333333333333',
+                accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url') } });
+        const app = fastify();
+        registerActionHttpBodyBoundary(app);
+        app.get('/v2/account/settings', async () => ({ content, version: 7 }));
+        app.post(ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, async () => ({ v: 1, accountId: requesterId,
+            tokenId: '33333333-3333-4333-8333-333333333333', encryptionAccess }));
+        const restore = installAxiosFastifyAdapter({ app, origin: home });
+        const plain = tokenRoot('actions.policy.get');
+        const encryptedRoot = () => ({ ...plain, binding: { ...plain.binding, accountEncryptionMode: 'e2ee' as const,
+            custodianAccountId: requesterId }, requesterHttpProjection: { ...plain.requesterHttpProjection!, accountEncryptionMode: 'e2ee' as const } });
+        const admitted = encryptedRoot();
+        const release = retainApiTokenDeploymentContentAccess(admitted, { contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
+            { resolveAccountId: () => requesterId, contentRoot, requestCiphertext: sealExternalActionTransportCiphertext({
+                material: { type: 'contentRoot', contentRoot }, framing: writePolicy, payload: {}, randomBytes: tweetnacl.randomBytes }) });
+        try {
+            const action = createCliSettingsDeclarationAction({ credentials: installed, serverId: 'custodian-home',
+                serverHttpBaseUrl: 'https://custodian-home.test' });
+            const input = { actionId: 'deployments.deploy', audience: 'agent' };
+            expect(await action({ actionId: 'actions.policy.get', input, context: await contextFor(admitted) }))
+                .toEqual(readActionAudiencePolicy(normalizeActionsSettingsV1(requesterSettings.actionsSettingsV1), 'deployments.deploy', 'agent'));
+            expect(await action({ actionId: 'actions.policy.get', input, context: await contextFor(encryptedRoot()) }))
+                .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+        } finally { release(); restore(); await app.close(); }
     });
 
     it('refuses typed without Home reads when the signed root belongs to another Account, or for a token mutation', async () => {

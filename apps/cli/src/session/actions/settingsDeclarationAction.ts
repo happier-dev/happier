@@ -35,7 +35,6 @@ import type { executeCliSettingMutationReversal } from './settingMutationReversa
 import type { createCliSettingsCatalogServices } from './settingsCatalogServices';
 import { createVoiceSettingsPersistenceOwner } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import tweetnacl from 'tweetnacl';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -100,15 +99,13 @@ async function resolveSettingsAccountCustody(context: ActionExecutorContext, cre
 /** Reads through the token root's admitted projection: its signer, Artifact store and granted content material. */
 async function createApiTokenSettingsAccountReader(authorization: ExternalActionExecutionAuthorizationV1,
   http: ExternalActionRequesterHttpProjectionV1): Promise<SettingsAccountReader | null> {
-  const { readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore } =
+  const { readRequesterTokenAccountKvCredentials, readRequesterDeploymentArtifactStore } =
     await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
   const mode = authorization.binding.accountEncryptionMode;
   const artifacts = readRequesterDeploymentArtifactStore(authorization);
-  const material = readRequesterAccountEncryptionMaterialSnapshot(authorization)?.material;
-  // E2EE content opens only with the token's own granted content access.
-  if (!mode || !artifacts || (mode === 'e2ee' && material?.type !== 'dataKey')) return null;
-  const encryption: StoredCredentials['encryption'] = material?.type === 'dataKey' ? { type: 'dataKey',
-    machineKey: material.machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null;
+  // Absent for an encrypted Account unless this call was admitted with its own content access.
+  const custody = readRequesterTokenAccountKvCredentials(authorization);
+  if (!mode || !artifacts || !custody) return null;
   const signedHeaders = async (signal: AbortSignal | undefined, request: Readonly<{ method: string; path: string; body?: unknown }>) => {
     const headers = await http.createRequestHeaders({ ...request, effectActionId: authorization.binding.actionId, ...(signal ? { signal } : {}) });
     if (!headers) throw createActionExecuteFailureError(refuse('requester_account_material_unavailable'));
@@ -119,7 +116,7 @@ async function createApiTokenSettingsAccountReader(authorization: ExternalAction
       const [{ readAccountSettingsV2Raw }, { default: axios }] = await Promise.all([
         import('@/settings/accountSettings/updateAccountSettingsV2WithRetry'), import('@/api/client/credentialAxios')]);
       const path = '/v2/account/settings';
-      const current = await readAccountSettingsV2Raw({ credentials: { token: '', encryption }, ...(signal ? { signal } : {}), deps: {
+      const current = await readAccountSettingsV2Raw({ credentials: { token: '', encryption: custody.encryption }, ...(signal ? { signal } : {}), deps: {
         resolveAccountEncryptionMode: async () => mode,
         fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse((await axios.get(`${http.serverHttpBaseUrl}${path}`, {
           headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...await signedHeaders(signal, { method: 'GET', path }) },
