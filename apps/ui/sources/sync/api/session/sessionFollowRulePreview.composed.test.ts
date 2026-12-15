@@ -69,7 +69,7 @@ it.each([true, false])('previews Project matches with bounded body reads and saf
         rootPath: '/repo', projectKey: 'payments', createdAtMs: 1 }] });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const rules = await readSessionFollowRuleInputs(serverId);
-    const filter = normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId], scope: 'all_accessible',
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId], scope: 'all_accessible',
         startedBy: ['you', 'agents', 'triggers'],
         projects: { include: [{ serverId, projectKey: 'payments' }], exclude: [] } });
     const read = () => executeSessionFollowAction({ actionId: 'follow.preview', input: { receiver: { kind: 'account' }, filter }, serverId, expectedAccountId: accountId, readInputs: { rules } });

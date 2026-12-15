@@ -59,8 +59,8 @@ import { clearSessionListViewFilterRetentionForTests, useSessionListViewFilters 
 import { buildSessionListConditionLabels } from './SessionListFilterControl';
 
 const labels = {
-    search: 'Search filters', show: 'Show', myWork: 'My work', assignedToMe: 'Assigned to me',
-    scope: 'Scope', sessions: 'Sessions', runs: 'Runs', both: 'Both', startedBy: 'Started by',
+    search: 'Search filters', show: 'Kinds', myWork: 'My work', assignedToMe: 'Assigned to me',
+    scope: 'Scope', sessions: 'Sessions', runs: 'Runs', startedBy: 'Started by',
     startedByYou: 'You', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
     runsNeedingYouAlwaysShow: 'Runs that need you always show',
     onlyCoordinators: 'Only coordinators', onlyCoordinatorsDescription: 'Sessions coordinating other work',

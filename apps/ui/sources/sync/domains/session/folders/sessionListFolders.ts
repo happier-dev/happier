@@ -28,6 +28,7 @@ export type FolderAwareSessionListIndexResult = Readonly<{
 
 export type SessionListFolderTreeProjection = FolderAwareSessionListIndexResult & Readonly<{
     foldersByHome: ReadonlyMap<string, ReadonlyMap<string, SessionFolderListItem>>;
+    assignmentsBySessionKey: Readonly<Record<string, string | null | undefined>>;
 }>;
 
 type QualifiedFolder = Readonly<{ serverId: string; folderId: string }>;
@@ -60,13 +61,23 @@ export function readSessionFolderPath(
 
 /** Read the row after report nesting. Nesting moves its group while preserving its own folder id. */
 export function readSessionListFolderPlacement(
-    projection: Pick<SessionListFolderTreeProjection, 'foldersByHome'>,
-    item: Extract<SessionListIndexItem, { type: 'session' }>,
+    projection: Pick<SessionListFolderTreeProjection, 'foldersByHome' | 'assignmentsBySessionKey'>,
+    item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' }>,
+    admittedManagerId?: string | null,
 ): SessionListFolderPlacement {
-    const assignedFolder = item.serverId && item.folderId ? { serverId: item.serverId, folderId: item.folderId } : null;
-    const withLead = item.reportsParentContext !== undefined;
-    const groupKey = item.groupKey;
-    if (item.groupKind !== 'folder' || !groupKey) return { assignedFolder, effectiveGroup: null, path: [], withLead };
+    const { serverId } = item;
+    const assignedFolder = serverId && item.folderId ? { serverId, folderId: item.folderId } : null;
+    // The row's admitted manager identity outlives membership in this particular window.
+    const leadFolderId = !item.reportsParentNodeId && serverId && admittedManagerId
+        ? projection.assignmentsBySessionKey[buildSessionFolderAssignmentKey(serverId, admittedManagerId)] : null;
+    const leadFolder = leadFolderId && serverId ? projection.foldersByHome.get(serverId)?.get(leadFolderId) : undefined;
+    const withLead = (item.type === 'session' && item.reportsParentContext !== undefined) || Boolean(leadFolder);
+    const groupKey = leadFolder ? (leadFolder.workspace
+        ? formatSessionFolderGroupKey(leadFolder.serverId, buildSessionFolderWorkspaceRefKey(leadFolder.workspace), leadFolder.id)
+        : buildSessionSectionGroupKey({ serverId: leadFolder.serverId, sectionId: leadFolder.id }))
+        : item.groupKind === 'folder' ? item.groupKey : undefined;
+    if (!groupKey) return { assignedFolder, effectiveGroup: null,
+        path: item.type === 'workflow_run' && assignedFolder ? readSessionFolderPath(projection, assignedFolder) : [], withLead };
 
     if (isSessionSectionGroupKey(groupKey)) {
         const section = readSessionSectionGroupAddress(groupKey);
@@ -400,7 +411,7 @@ export function applySessionFolderTreeToSessionListIndex(params: Readonly<{
         }
     }
 
-    return { items: out, foldersByHome: folderByIdByServer };
+    return { items: out, foldersByHome: folderByIdByServer, assignmentsBySessionKey: params.assignmentsBySessionKey };
 }
 
 /** Applies organization and folder-tree presentation without narrowing membership. */

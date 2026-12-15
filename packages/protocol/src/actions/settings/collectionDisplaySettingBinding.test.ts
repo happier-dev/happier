@@ -1,7 +1,28 @@
 import { describe, expect, it } from 'vitest';
 
 import { AccountSettingsSchema } from '../../account/settings/accountSettings.js';
-import { artifactCollectionDisplayStorageBinding, resolveSessionRowLayout } from './collectionDisplaySettingBinding.js';
+import { artifactCollectionDisplayStorageBinding, collectionDisplayStorageBinding, resolveSessionRowLayout } from './collectionDisplaySettingBinding.js';
+
+describe('Sessions library display', () => {
+  it('round-trips the Sessions grouping without touching sidebar or workflow preferences', () => {
+    const binding = collectionDisplayStorageBinding;
+    const settings = AccountSettingsSchema.parse({
+      sessionListLayoutV1: 'recent_activity',
+      collectionDisplayPreferencesV1: { workflowRun: { groupBy: 'workflow' } },
+    });
+    expect(binding.read(settings)).toMatchObject({ sessions: { groupBy: 'none' } });
+    const parsed = binding.parse({ kind: 'sessions', groupBy: 'sectionsAndFolders' });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) throw new Error('Expected Sessions display intent');
+    const updated = AccountSettingsSchema.parse({ ...settings, ...binding.mutate(settings, parsed.value) });
+    expect(binding.read(updated)).toMatchObject({
+      sessions: { groupBy: 'sectionsAndFolders' },
+      sessionWork: { groupBy: 'recent_activity' },
+      workflowRun: { groupBy: 'workflow' },
+    });
+    expect(binding.mutate(updated, parsed.value)).toEqual({});
+  });
+});
 
 describe('session row presets', () => {
   it('right-align progress, pull request and changes out of the box', () => {

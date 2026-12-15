@@ -90,7 +90,7 @@ describe('saved Session spaces through the mounted query transport', () => {
             for (const path of ['/v1/features', '/v1/features/authenticated']) boundary.http.answer(home, path, { body: features });
             await getServerFeaturesSnapshot({ serverId: home, force: true });
             const filter = normalizeSessionListFilterV1({
-                homeServerIds: [missingHome], scope: 'my_work', includeInactive: true, show: 'sessions',
+                homeServerIds: [missingHome], scope: 'my_work', includeInactive: true, show: ['sessions'],
                 tagIds: { include: [{ serverId: home, tagId: 'work-tag' }], exclude: [] },
             });
             const settings = settingsParse({ ...storage.getState().settings, collectionSpacesV1: { v: 1, spaces: [{
@@ -193,7 +193,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                 } });
             }
             const filter = normalizeSessionListFilterV1({ homeServerIds: [home, peer], scope: 'all_accessible',
-                includeInactive: true, show: 'sessions', machines: { include: [
+                includeInactive: true, show: ['sessions'], machines: { include: [
                     { serverId: home, machineId: 'smart-machine' }, { serverId: peer, machineId: 'smart-machine' },
                 ], exclude: [] } });
             const settings = settingsParse({ ...storage.getState().settings, collectionSpacesV1: { v: 1, spaces: [{
@@ -249,7 +249,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                 filteredListing: { enabled: true, ...(supported ? { membershipSelectorVersion: 1 as const } : {}) } } } });
             for (const path of ['/v1/features', '/v1/features/authenticated']) boundary.http.answer(home, path, { body: features });
             await getServerFeaturesSnapshot({ serverId: home, force: true });
-            const filter = normalizeSessionListFilterV1({ homeServerIds: [home], scope: 'following', includeInactive: true, show: 'sessions',
+            const filter = normalizeSessionListFilterV1({ homeServerIds: [home], scope: 'following', includeInactive: true, show: ['sessions'],
                 machines: { include: [{ serverId: home, machineId: 'smart-machine' }], exclude: [] } });
             const settings = settingsParse({ ...storage.getState().settings, collectionSpacesV1: { v: 1, spaces: [{
                 entityKind: 'sessionWork', id: 'mixed', name: 'Mixed', icon: { kind: 'icon', name: 'filter' },
@@ -732,7 +732,7 @@ describe('saved Session spaces through the mounted query transport', () => {
             await sync.awaitBootstrapForegroundAcquisition();
             await sync.refreshPluginAccountAvailability();
             await boundary.http.selectHomes([home]);
-            const base = normalizeSessionListFilterV1({ homeServerIds: [home], show: 'sessions', includeInactive: true });
+            const base = normalizeSessionListFilterV1({ homeServerIds: [home], show: ['sessions'], includeInactive: true });
             const settings = settingsParse({ ...storage.getState().settings, collectionSpacesV1: CollectionSpacesV1Schema.parse({
                 v: 1, spaces: [
                     { entityKind: 'sessionWork', id: 'working', name: 'Working', icon: { kind: 'icon', name: 'filter' },

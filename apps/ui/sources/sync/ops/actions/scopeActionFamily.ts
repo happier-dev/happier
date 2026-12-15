@@ -1,5 +1,5 @@
 import { getSessionListFilterUnsupportedFieldsV1, normalizeSessionListFilterHomeIds, normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import { ScopeActionInputSchemas, type ScopeActionId, type ScopeActionInputById, type ScopeActionOutputById, type ShellColumn, type FileViewMode, type SettingsColumnFilterColumn, type SettingsColumnFilterV1 } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { ScopeActionInputSchemas, type ScopeActionId, type ScopeActionInputById, type ScopeActionOutputById, type SessionsLibraryTab, type ShellColumn, type FileViewMode, type SettingsColumnFilterColumn, type SettingsColumnFilterV1 } from '@happier-dev/protocol/actions/scopeActionFamily';
 import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkflowLibraryViewActionId, isWorkflowRunViewActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
@@ -17,13 +17,25 @@ import type { DiscussionListFilterV1 } from '@happier-dev/protocol/discussions/l
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
-export type SessionListScopeActionController = Pick<SessionListViewFilterController,
+type SessionListActionFilters = Pick<SessionListViewFilterController,
   'filters' | 'updateFilters' | 'resetFilters' | 'viewContext' | 'viewContextKey' | 'corpusStorage'
   | 'retentionScopeKey'
   | 'includeInactive' | 'queryEnabled' | 'followingAvailable'
-  | 'sourceAvailable' | 'homeOptions' | 'fixedHomeServerIds' | 'spacesReady' | 'spaceSettingsScope'> & Readonly<{
+  | 'sourceAvailable' | 'homeOptions' | 'fixedHomeServerIds'>;
+
+export type SessionListScopeActionController = SessionListActionFilters
+  & Pick<SessionListViewFilterController, 'spacesReady' | 'spaceSettingsScope'> & Readonly<{
     selectedSpaceId: string;
+    selectSpace?(spaceId: string): boolean;
     coverage: 'complete' | 'partial' | 'unavailable';
+    library?: Readonly<{
+      lifetime: ServerAccountScopeLifetime | null;
+      tab: SessionsLibraryTab;
+      selectTab(tab: SessionsLibraryTab): void;
+      filtersForTab(tab: SessionsLibraryTab): SessionListActionFilters;
+      continue?: () => Promise<void>;
+      retry?: () => Promise<void>;
+    }>;
   }>;
 
 type SessionListActionOwner = Readonly<{
@@ -248,9 +260,10 @@ function unavailable(errorCode: 'client_surface_unavailable' | 'client_control_u
 
 function readSessionListOwner(input: ScopeActionInputById['session.list.view.get']): SessionListScopeActionController | null {
   const view = input.view ?? { kind: 'global' };
-  const viewContext = view.kind === 'global' ? view : { kind: 'team' as const, team: { serverId: view.serverId, teamId: view.teamId } };
+  const viewContext = view.kind === 'team' ? { kind: 'team' as const, team: { serverId: view.serverId, teamId: view.teamId } } : view;
   const context = resolveSessionListViewContextDefaults(viewContext, [], 'all');
-  const storage = input.storage ?? 'active';
+  const storage = input.storage ?? (view.kind === 'sessionsLibrary'
+    && sessionListOwners.has(sessionListOwnerKey('archived', context.contextKey)) ? 'archived' : 'active');
   const owner = sessionListOwners.get(sessionListOwnerKey(storage, context.contextKey));
   const controller = owner?.read();
   return controller?.viewContextKey === context.contextKey && controller.corpusStorage === storage
@@ -386,14 +399,20 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
   }
   const input = ScopeActionInputSchemas[actionId].parse(rawInput);
   const controller = readSessionListOwner(input);
-  if (!controller?.spaceSettingsScope
-    || (context?.serverId && !areServerProfileIdentifiersEquivalent(controller.spaceSettingsScope.serverId, context.serverId))
-    || (context?.runtimeAccountId && controller.spaceSettingsScope.accountId !== context.runtimeAccountId)) {
+  const library = controller?.library;
+  const scope = library ? library.lifetime?.isCurrent() ? library.lifetime.scope : null : controller?.spaceSettingsScope;
+  if (!controller || !scope
+    || (context?.serverId && !areServerProfileIdentifiersEquivalent(scope.serverId, context.serverId))
+    || (context?.runtimeAccountId && scope.accountId !== context.runtimeAccountId)) {
     return unavailable('client_surface_unavailable');
   }
   if (actionId === 'session.list.view.get') return {
-    view: controller.viewContext.kind === 'global' ? { kind: 'global' } : { kind: 'team', ...controller.viewContext.team },
+    view: controller.viewContext.kind === 'team' ? { kind: 'team', ...controller.viewContext.team } : { kind: controller.viewContext.kind },
     storage: controller.corpusStorage,
+    ...(library ? { tab: library.tab, operations: [
+      ...(library.continue ? ['continue' as const] : []),
+      ...(library.retry ? ['retry' as const] : []),
+    ] } : {}),
     filters: controller.filters,
     selectedSpaceId: controller.selectedSpaceId,
     coverage: controller.coverage,
@@ -403,12 +422,26 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
     sourceAvailable: controller.sourceAvailable,
     homes: controller.homeOptions,
   };
-  if (!controller.spacesReady) return unavailable('client_control_unavailable');
+  if (!library && !controller.spacesReady) return unavailable('client_control_unavailable');
   if (actionId === 'session.list.view.reset') {
     controller.resetFilters();
     return { ok: true };
   }
   const update = ScopeActionInputSchemas['session.list.view.set'].parse(rawInput);
+  if (update.operation !== undefined) {
+    const operation = library?.[update.operation];
+    if (!operation || update.tab !== undefined || update.filters !== undefined || update.spaceId !== undefined) return unavailable('client_control_unavailable');
+    await operation();
+    return { ok: true };
+  }
+  if (update.spaceId !== undefined) {
+    if (update.tab !== undefined || update.filters !== undefined || !controller.selectSpace?.(update.spaceId)) {
+      return unavailable('client_control_unavailable');
+    }
+    return { ok: true };
+  }
+  if (update.tab !== undefined && !library) return unavailable('client_control_unavailable');
+  const target = library && update.tab !== undefined ? library.filtersForTab(update.tab) : controller;
   const patch = update.filters ?? {};
   // Admit the changed selections, not an unrelated opaque saved condition retained by this draft.
   const { searchQuery: _searchQuery, ...selections } = patch;
@@ -416,18 +449,20 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
     return unavailable('client_control_unavailable');
   }
   const requestedHomes = patch.homeServerIds === undefined ? undefined : normalizeSessionListFilterHomeIds(patch.homeServerIds);
-  const scopeAvailability = resolveSessionListFilterScopeAvailability(controller);
+  const scopeAvailability = resolveSessionListFilterScopeAvailability(target);
   if ((patch.scope !== undefined && !scopeAvailability[patch.scope])
-    || (patch.attention !== undefined && !controller.queryEnabled)
-    || (patch.audiences !== undefined && !controller.queryEnabled)
-    || (patch.source !== undefined && !controller.sourceAvailable)
-    || (patch.includeInactive !== undefined && controller.corpusStorage === 'archived')
-    || (requestedHomes?.some((id) => !controller.homeOptions.some((home) => home.serverId === id)))
-    || (controller.fixedHomeServerIds && requestedHomes !== undefined
-      && (requestedHomes.some((id) => !controller.fixedHomeServerIds?.has(id))
-        || [...controller.fixedHomeServerIds].some((id) => !requestedHomes.includes(id))))) {
+    || (patch.attention !== undefined && !target.queryEnabled)
+    || (patch.audiences !== undefined && !target.queryEnabled)
+    || (patch.source !== undefined && !target.sourceAvailable)
+    || (patch.includeInactive !== undefined && (target.corpusStorage === 'archived' || library !== undefined))
+    || (patch.show !== undefined && library !== undefined)
+    || (requestedHomes?.some((id) => !target.homeOptions.some((home) => home.serverId === id)))
+    || (target.fixedHomeServerIds && requestedHomes !== undefined
+      && (requestedHomes.some((id) => !target.fixedHomeServerIds?.has(id))
+        || [...target.fixedHomeServerIds].some((id) => !requestedHomes.includes(id))))) {
     return unavailable('client_control_unavailable');
   }
-  if (Object.keys(patch).length > 0) controller.updateFilters((current) => ({ ...current, ...patch }));
+  if (Object.keys(patch).length > 0) target.updateFilters((current) => ({ ...current, ...patch }));
+  if (update.tab !== undefined) library?.selectTab(update.tab);
   return { ok: true };
 }

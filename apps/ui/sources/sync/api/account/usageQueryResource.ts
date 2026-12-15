@@ -39,8 +39,8 @@ import { computePluginUiArtifactSha256Digest } from '@/sync/domains/plugins/ui/a
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { captureServerCredentialAccountScopeLifetime, readBoundServerCredentials, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById, areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveSessionProjectScopeV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
@@ -1852,6 +1852,15 @@ export function captureUiUsageQueryAccountContext(credentials: AuthCredentials):
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime?.isCurrent() || parseToken(credentials.token) !== accountLifetime.scope.accountId) return null;
     return createUsageQueryAccountContext(credentials, accountLifetime);
+}
+
+/** A cross-Home Session reader can only capture its row's already admitted Account. */
+export async function resolveUiUsageQueryAccountContext(scope: ServerAccountScope): Promise<UsageQueryAccountContext | null> {
+    const binding = await resolveServerCredentialAccountScope(scope.serverId);
+    if (binding.kind !== 'bound' || !areServerAccountScopesEqual(binding.scope, scope)) return null;
+    const credentials = readBoundServerCredentials(binding);
+    const lifetime = captureServerCredentialAccountScopeLifetime(binding);
+    return credentials && lifetime?.isCurrent() ? createUsageQueryAccountContext(credentials, lifetime) : null;
 }
 
 function createUsageQueryAccountContext(credentials: AuthCredentials, accountLifetime: ServerAccountScopeLifetime): UsageQueryAccountContext | null {

@@ -3,6 +3,8 @@ import {
     buildQualifiedTagAddressKey,
     normalizeSessionListFilterV1,
     normalizeSessionListFilterHomeIds as dedupeIds,
+    SESSION_LIST_KINDS_V1,
+    SessionListStartedByV1Schema,
     type QualifiedAudienceSelection,
     type QualifiedTagAddress,
     type SessionListFilterV1,
@@ -34,6 +36,7 @@ import {
 
 export type SessionListViewContext =
     | Readonly<{ kind: 'global' }>
+    | Readonly<{ kind: 'sessionsLibrary' }>
     | Readonly<{
         kind: 'team';
         team: TeamAddress;
@@ -47,6 +50,16 @@ export type SessionListViewContext =
     }>;
 
 export type SessionListViewFilters = SessionListFilterV1 & Readonly<{ searchQuery: string }>;
+
+export function supportsMyWorkSources(input: Readonly<{
+    viewContext: SessionListViewContext;
+    corpusStorage: 'active' | 'archived';
+    filters: SessionListViewFilters;
+    fixedShow?: SessionListViewFilters['show'][number];
+}>): boolean {
+    return input.viewContext.kind === 'global' && input.corpusStorage === 'active'
+        && input.filters.scope === 'my_work' && input.fixedShow === undefined;
+}
 
 export type SessionListViewFilterDefaultsInput = SessionListFilterDefaultsInputV1 & Readonly<{
     searchQuery?: string;
@@ -108,11 +121,15 @@ export function resolveSessionListViewContextDefaults(
     }
 
     return {
-        contextKey: 'global',
+        contextKey: viewContext.kind === 'sessionsLibrary' ? 'sessionsLibrary' : 'global',
         defaults: createSessionListViewFilterDefaults({
-            scope: 'my_work',
+            scope: viewContext.kind === 'sessionsLibrary' ? 'all_accessible' : 'my_work',
             homeServerIds: mountedHomeServerIds,
             source,
+            ...(viewContext.kind === 'sessionsLibrary' ? {
+                show: SESSION_LIST_KINDS_V1, includeInactive: true,
+                startedBy: Object.values(SessionListStartedByV1Schema._zod.def.entries),
+            } : {}),
         }),
     };
 }
@@ -193,13 +210,15 @@ export function resolveTeamSessionsSurfaceState(input: Readonly<{
 export function normalizeSessionListViewFilters(
     input: SessionListViewFilters,
     viewContext?: SessionListViewContext,
-    fixedShow?: SessionListViewFilters['show'],
+    fixedShow?: SessionListViewFilters['show'][number],
     fixedIncludeInactive?: true,
 ): SessionListViewFilters {
+    const show = fixedShow ? [fixedShow] : viewContext?.kind === 'sessionsLibrary'
+        ? SESSION_LIST_KINDS_V1.filter(kind => input.show.includes(kind)) : input.show;
     const filters = createSessionListViewFilterDefaults({
         ...input,
-        ...(fixedShow ? { show: fixedShow } : {}),
-        ...(fixedIncludeInactive ? { includeInactive: true } : {}),
+        show,
+        ...(fixedIncludeInactive || viewContext?.kind === 'sessionsLibrary' ? { includeInactive: true } : {}),
     });
     if (viewContext?.kind !== 'team') return filters;
     const team = createTeamAddress(viewContext.team.serverId, viewContext.team.teamId);
@@ -353,7 +372,8 @@ export function buildSessionListFilterQueryHomes(
     }>,
 ): SessionListFilterQueryHome[] {
     const space = options.spaceMembership;
-    const smartHomes = new Map(space?.membership.mode === 'filter_or_manual' && space.filter.show !== 'runs'
+    // Keep membership candidates held; Kinds narrows the final list projection.
+    const smartHomes = new Map(space?.membership.mode === 'filter_or_manual'
         ? projectSessionListFilterHomeQueriesV1(space.filter, { ...options, tagFacet: 'query', sectionFacet: 'query', projectFacet: 'query' })
             .map(home => [home.serverId, home.query] as const) : []);
     return projectSessionListFilterHomeQueriesV1(filters, options).map(({ serverId, query: outer }) => {
@@ -637,7 +657,7 @@ export function buildSessionListSelectionScopeSignature(
     }
 
     return [
-        encodePart(filters.show),
+        encodeSortedStringsCached(filters.show),
         encodeSortedStringsCached(filters.startedBy),
         encodePart(filters.scope),
         encodePart(filters.attention),

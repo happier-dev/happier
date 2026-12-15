@@ -6,7 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { resolveServerProfileForPortableIdentity, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { serveExternalSessionBrowseHome } from '@/dev/testkit/harness/externalSessionBrowseHome';
-import { act } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -24,9 +24,10 @@ import {
     type ExternalSessionCandidateV1,
     type ExternalSessionLinkEnsureResponse,
     type ExternalSessionsCandidatesListResponse} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { createCapturingLegendListMock, createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen as renderScreenWithTestkit, standardCleanup } from '@/dev/testkit';
+import { createCapturingLegendListMock, createDeferred, createMachineFixture, findTestInstanceByTypeContainingText, flushHookEffects, renderHook, renderScreen as renderScreenWithTestkit, standardCleanup } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
+import { createCapturingFlatListMock } from '@/dev/testkit/mocks/virtualizedList';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { en } from '@/text/translations/en';
@@ -280,12 +281,16 @@ const expoRouterMock = createExpoRouterMock({
 });
 
 installNewSessionComponentsCommonModuleMocks({
-    reactNative: () => createReactNativeWebMock({
-        View: 'View',
-        TextInput: 'TextInput',
-        ActivityIndicator: 'ActivityIndicator',
-        Pressable: 'Pressable',
-        ScrollView: 'ScrollView',
+    // Browse results are a Collection table; its rows mount through the captured FlatList like a platform list.
+    reactNative: async () => ({
+        ...await createReactNativeWebMock({
+            View: 'View',
+            TextInput: 'TextInput',
+            ActivityIndicator: 'ActivityIndicator',
+            Pressable: 'Pressable',
+            ScrollView: 'ScrollView',
+        }),
+        ...createCapturingFlatListMock({ renderItemLimit: 20 }).module,
     }),
     unistyles: () => createUnistylesMock(),
     router: () => expoRouterMock.module,
@@ -338,10 +343,8 @@ function socketBoundaries() {
 const httpHomes = createHomeGovernanceHarness();
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
-const { Item } = await import('@/components/ui/lists/Item');
 const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
 // React's renderer exposes the memoized function, not the memo wrapper.
-const ItemRender = (Item as unknown as { readonly type: React.ElementType }).type;
 const ItemGroupRender = (ItemGroup as unknown as { readonly type: React.ElementType }).type;
 const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -395,12 +398,36 @@ afterAll(() => network.dispose());
 const externalSessionsBrowseScreenModulePromise = import('./ExternalSessionsBrowseScreen');
 async function renderScreen(...args: Parameters<typeof renderScreenWithTestkit>) {
     const screen = await renderScreenWithTestkit(...args);
+    // Browse results are a Collection table, which lays its rows out only at a width it has measured (the platform's
+    // first layout); a test renderer never lays out, so each newly mounted stage gets that first layout here.
+    const measured = new WeakSet<object>();
+    const measureNewCollections = () => {
+        const stages = screen.root.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':stage')
+            && typeof node.props.onLayout === 'function' && !measured.has(node.props.onLayout));
+        if (stages.length === 0) return;
+        act(() => {
+            for (const stage of stages) {
+                measured.add(stage.props.onLayout);
+                stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 800 } } });
+            }
+        });
+    };
     return { ...screen, findByTestId(testID: string) {
-        // Row-content assertions observe the genuine Item, whose native
-        // Pressable deliberately does not forward subtitle/icon React props.
-        return screen.findAllByType(ItemRender).find(node => node.props.testID === testID)
-            ?? screen.findByTestId(testID);
+        measureNewCollections();
+        return testID.startsWith('direct-session-candidate:')
+            ? screen.findHostByTestId(testID)
+            : screen.findByTestId(testID);
     } };
+}
+
+function findVisibleRowText(row: ReactTestInstance | null, text: string) {
+    return row && findTestInstanceByTypeContainingText(row, 'Text', text);
+}
+
+function canActivateBrowseCandidate(row: ReactTestInstance | null): boolean | undefined {
+    if (!row) return undefined;
+    return row.props.accessibilityState?.disabled !== true
+        && (typeof row.props.onPress === 'function' || typeof row.props.onClick === 'function');
 }
 
 function expectScopedSessionNavigation(sessionId: string, serverIdentityId: string) {
@@ -1184,12 +1211,9 @@ describe('ExternalSessionsBrowseScreen', () => {
                         }>>).find((action) => action.id === 'delete_agent_session'),
                     ] as const),
             );
-            const readRowLoadingByTestId = () => new Map(
-                screen.findAllByType(ItemRender)
-                    .filter((node) => typeof node.props.testID === 'string'
-                        && (node.props.testID as string).startsWith('direct-session-candidate:'))
-                    .map((node) => [node.props.testID as string, node.props.loading === true] as const),
-            );
+            const firstRow = 'direct-session-candidate: provider\nsession-1 ';
+            const secondRow = 'direct-session-candidate: provider\nsession-2 ';
+            const readBusy = (row: string) => screen.findByTestId(row)?.props.accessibilityState?.busy;
 
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
@@ -1207,10 +1231,8 @@ describe('ExternalSessionsBrowseScreen', () => {
 
             const pending = readDeleteActionDisabledByRow();
             expect([...pending.values()].map((action) => action?.disabled)).toEqual([true, true]);
-            expect(readRowLoadingByTestId()).toEqual(new Map([
-                ['direct-session-candidate: provider\nsession-1 ', true],
-                ['direct-session-candidate: provider\nsession-2 ', false],
-            ]));
+            expect(readBusy(firstRow)).toBe(true);
+            expect(readBusy(secondRow)).toBe(false);
 
             await act(async () => {
                 pendingDeletion.resolve({ ok: true, deleted: true });
@@ -1221,9 +1243,8 @@ describe('ExternalSessionsBrowseScreen', () => {
             // The surviving sibling re-enables the moment the deletion settles.
             const settled = readDeleteActionDisabledByRow();
             expect([...settled.values()].map((action) => action?.disabled)).toEqual([false]);
-            expect(readRowLoadingByTestId()).toEqual(new Map([
-                ['direct-session-candidate: provider\nsession-2 ', false],
-            ]));
+            expect(screen.findByTestId(firstRow)).toBeNull();
+            expect(readBusy(secondRow)).toBe(false);
         });
 
         /**
@@ -1446,24 +1467,13 @@ describe('ExternalSessionsBrowseScreen', () => {
 
         const candidateItem = screen.findByTestId('direct-session-candidate:codex-session-1');
         expect(candidateItem).toBeTruthy();
-        expect(candidateItem?.props.title).toBe('Existing Codex Session');
-        const candidateSubtitle = candidateItem?.props.subtitle;
-        expect(React.isValidElement(candidateSubtitle)).toBe(true);
-        const candidateSubtitleLines = React.Children.toArray((candidateSubtitle as any).props.children) as any[];
-        expect(String(candidateSubtitleLines[0]?.props?.children)).toMatch(/^\d+(?:m|h|d|w|mo|y)$/);
-        expect(String(candidateSubtitleLines[2]?.props?.children)).toContain('/tmp/worktree');
-        expect(candidateSubtitleLines.map((line) => String(line?.props?.children ?? '')).join('\n')).not.toContain('codex-session-1');
-        expect(candidateItem?.props.density).toBeUndefined();
-        expect(candidateItem?.props.icon?.type?.name).toBe('AgentCatalogIdentityIcon');
-        expect(candidateItem?.props.icon?.props.entry.agentId).toBe('codex');
-        // The band's chips name the machine and Agent; the row line keeps what tells rows apart.
-        expect(String(candidateSubtitleLines[2]?.props?.children)).not.toContain('MacBook Pro');
-        expect(candidateItem?.props.accessibilityLabel ?? '').toContain('MacBook Pro');
-        expect(candidateItem?.props.rightElement).toBeTruthy();
-        const badgeChildren = React.Children.toArray(candidateItem!.props.rightElement.props.children);
-        const statusPill = badgeChildren.find((child: any) => child?.type?.name === 'StatusPill');
-        expect((statusPill as any)?.props?.label).toBe('status.workingExternally');
-        expect((statusPill as any)?.props?.isPulsing).toBe(true);
+        expect(findVisibleRowText(candidateItem, 'Existing Codex Session')).toBeTruthy();
+        expect(findVisibleRowText(candidateItem, '/tmp/worktree')).toBeTruthy();
+        expect(findVisibleRowText(candidateItem, 'status.workingExternally')).toBeTruthy();
+        expect(findVisibleRowText(candidateItem, 'codex-session-1')).toBeFalsy();
+        expect(findVisibleRowText(candidateItem, 'MacBook Pro')).toBeFalsy();
+        expect(candidateItem?.props.accessibilityLabel).toMatch(/MacBook Pro.*\d+(?:m|h|d|w|mo|y)/);
+        expect(screen.findHostByTestId('external-session-candidate-agent:codex-session-1')).not.toBeNull();
     });
 
     it('muse.experience.pc10 lists once on open, once per page, and never after closing', async () => {
@@ -1474,25 +1484,45 @@ describe('ExternalSessionsBrowseScreen', () => {
             remoteSessionId: 'native-second', title: 'Second native Session', updatedAtMs: 1_700_000_000_001,
             activity: 'idle',
         }], nextCursor: null });
-        const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
-        const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
-        await waitForHomeGovernance(async () => {
-            await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:native-first')).not.toBeNull();
+        // The test renderer has no browser viewport. Report the sentinel crossing it through the platform observer.
+        class ViewportTarget {}
+        let revealContinuation: (() => void) | undefined;
+        vi.stubGlobal('Element', ViewportTarget);
+        vi.stubGlobal('IntersectionObserver', class {
+            constructor(private readonly callback: (entries: readonly { target: ViewportTarget; isIntersecting: boolean }[]) => void) {}
+            observe(target: ViewportTarget) {
+                revealContinuation = () => this.callback([{ target, isIntersecting: true }]);
+            }
+            disconnect() {}
         });
-        expect(candidatesListSpy).toHaveBeenCalledTimes(1);
-        await act(async () => { legendListState.props?.onEndReached?.(); });
-        await waitForHomeGovernance(async () => {
+        try {
+            const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+            const screen = await renderScreen(<ExternalSessionsBrowseScreen />, {
+                createNodeMock: ({ props }) => typeof props.testID === 'string' && props.testID.endsWith(':reach:viewport')
+                    ? new ViewportTarget()
+                    : null,
+            });
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('direct-session-candidate:native-first')).not.toBeNull();
+            });
+            expect(candidatesListSpy).toHaveBeenCalledTimes(1);
+            expect(revealContinuation).toBeTypeOf('function');
+            await act(async () => { revealContinuation?.(); });
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('direct-session-candidate:native-second')).not.toBeNull();
+            });
+            expect(candidatesListSpy).toHaveBeenCalledTimes(2);
+            expect(candidatesListSpy).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'native-next-page' }),
+                expect.objectContaining({ requestId: expect.any(String) }));
+            await screen.unmount();
+            await act(async () => { fixtureStorage.setState({ lastSyncAt: Date.now() }); });
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:native-second')).not.toBeNull();
-        });
-        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
-        expect(candidatesListSpy).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'native-next-page' }),
-            expect.objectContaining({ requestId: expect.any(String) }));
-        await screen.unmount();
-        await act(async () => { fixtureStorage.setState({ lastSyncAt: Date.now() }); });
-        await flushHookEffects();
-        expect(candidatesListSpy).toHaveBeenCalledTimes(2);
+            expect(candidatesListSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('hides internal threads by default and reveals them, labelled with their parent, from the Sub-agent threads filter', async () => {
@@ -1542,12 +1572,9 @@ describe('ExternalSessionsBrowseScreen', () => {
             expect.anything(),
         );
         expect(findBrowseFilter(screen, 'external-sessions.browse.threads')?.selectedId).toBe('shown');
-        const reviewerSubtitle = screen.findByTestId('direct-session-candidate:codex-reviewer-1')?.props.subtitle;
-        const reviewerSubtitleText = (React.Children.toArray((reviewerSubtitle as any).props.children) as any[])
-            .map((line) => String(line?.props?.children ?? ''))
-            .join('');
         // The parent is resolved from the listing itself when the Agent did not name it.
-        expect(reviewerSubtitleText).toMatch(/Reviewer of Existing Codex Session|browseThreadReviewerOf/);
+        const reviewer = screen.findByTestId('direct-session-candidate:codex-reviewer-1');
+        expect(reviewer?.props.accessibilityLabel).toMatch(/Reviewer of Existing Codex Session|browseThreadReviewerOf/);
     });
 
     it('uses the selected machine home directory for candidate project presentation', async () => {
@@ -1662,15 +1689,10 @@ describe('ExternalSessionsBrowseScreen', () => {
 
         const candidateItem = screen.findByTestId('direct-session-candidate:claude-session-1');
         expect(candidateItem).toBeTruthy();
-        const candidateSubtitle = candidateItem?.props.subtitle;
-        expect(React.isValidElement(candidateSubtitle)).toBe(true);
-        const candidateSubtitleLines = React.Children.toArray((candidateSubtitle as any).props.children) as any[];
-        expect(String(candidateSubtitleLines[0]?.props?.children)).toMatch(/^\d+(?:m|h|d|w|mo|y)$/);
-        expect(String(candidateSubtitleLines[2]?.props?.children)).toContain('/tmp/claude-project');
-        const badgeChildren = React.Children.toArray(candidateItem!.props.rightElement.props.children);
-        const statusPill = badgeChildren.find((child: any) => child?.type?.name === 'StatusPill');
-        expect((statusPill as any)?.props?.label).toBe('status.recentlyActive');
-        expect((statusPill as any)?.props?.isPulsing).toBe(false);
+        expect(findVisibleRowText(candidateItem, 'Recent Claude Session')).toBeTruthy();
+        expect(findVisibleRowText(candidateItem, '/tmp/claude-project')).toBeTruthy();
+        expect(findVisibleRowText(candidateItem, 'status.recentlyActive')).toBeTruthy();
+        expect(candidateItem?.props.accessibilityLabel).toMatch(/\d+(?:m|h|d|w|mo|y)/);
     });
 
     it('requires an explicit Administration target when several eligible machines have no saved selection', async () => {
@@ -1781,12 +1803,11 @@ describe('ExternalSessionsBrowseScreen', () => {
 
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
-        const rowIsDisabled = () => screen
-            .findByTestId('direct-session-candidate:codex-session-1')?.props.disabled === true;
-        expect(rowIsDisabled()).toBe(false);
+        const rowCanActivate = () => canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'));
+        expect(rowCanActivate()).toBe(true);
 
         const searchInput = screen.findByTestId('direct-session-candidates-search-input');
         await act(async () => {
@@ -1797,7 +1818,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         // The 250 ms debounce has not fired, so the listing on screen still answers
         // the previous query. It must not stay actionable under a query it never ran.
         expect(candidatesListSpy).toHaveBeenCalledTimes(1);
-        expect(rowIsDisabled()).toBe(true);
+        expect(rowCanActivate()).toBe(false);
 
         await act(async () => {
             await vi.advanceTimersByTimeAsync(250);
@@ -1805,11 +1826,11 @@ describe('ExternalSessionsBrowseScreen', () => {
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(candidatesListSpy).toHaveBeenCalledTimes(2);
-            expect(rowIsDisabled()).toBe(false);
+            expect(rowCanActivate()).toBe(true);
         });
 
         expect(candidatesListSpy).toHaveBeenCalledTimes(2);
-        expect(rowIsDisabled()).toBe(false);
+        expect(rowCanActivate()).toBe(true);
     });
 
     it('searches provider candidates through the daemon with the search field', async () => {
@@ -1935,7 +1956,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const candidateItem = screen.findByTestId('direct-session-candidate:codex-hidden-session-9');
         expect(candidateItem).toBeTruthy();
         expect(candidateItem?.props.testID).toBe('direct-session-candidate:codex-hidden-session-9');
-        expect(candidateItem?.props.title).toBe('Augmented app-server result');
+        expect(findVisibleRowText(candidateItem, 'Augmented app-server result')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidate:codex-fast-only-session-8')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidate:codex-augmented-only-session-7')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidates-search-incomplete')).toBeNull();
@@ -1973,10 +1994,10 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
-        expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+        expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
 
         // The machine goes away while its rows stay on screen.
         await act(async () => {
@@ -1991,26 +2012,19 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(screen.findByTestId('direct-session-candidate:codex-session-1')).not.toBeNull();
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(true);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(false);
         });
 
-        // Linking needs the machine, so that row is inert rather than starting a round
-        // trip that cannot succeed.
-        expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(true);
         linkEnsureSpy.mockClear();
-        await screen.pressByTestIdAsync('direct-session-candidate:codex-session-1');
-        expect(linkEnsureSpy).not.toHaveBeenCalled();
 
         // Opening a session that is already linked is local navigation and stays usable.
-        expect(screen.findByTestId('direct-session-candidate:codex-session-linked')?.props.disabled).toBe(false);
+        expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-linked'))).toBe(true);
         await screen.pressByTestIdAsync('direct-session-candidate:codex-session-linked');
         expectScopedSessionNavigation('happy-session-linked', serverA);
+        expect(linkEnsureSpy).not.toHaveBeenCalled();
 
-        // And the footer must not claim the stale listing is complete.
-        const paginated = screen
-            .findAllByProps({ testID: 'direct-session-candidates' })
-            .find((node) => node.props?.pagination !== undefined);
-        expect(paginated?.props.pagination.error).toBe('externalSessions.browseMachineOfflineBody');
+        const footer = screen.findByTestId('direct-session-candidates:pagination:error');
+        expect(findVisibleRowText(footer, 'externalSessions.browseMachineOfflineBody')).toBeTruthy();
 
         await act(async () => {
             machinesState = [
@@ -2022,7 +2036,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
         await screen.pressByTestIdAsync('direct-session-candidate:codex-session-1');
         expect(linkEnsureSpy).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-1', remoteSessionId: 'codex-session-1' }), { serverId: serverA });
@@ -2124,7 +2138,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         expect(network.requests).toContainEqual(expect.objectContaining({
@@ -2148,7 +2162,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(findBrowseFilter(screen, 'direct-session-source-picker')?.selectedId).toBe('codex:user');
         const retainedCandidate = screen.findByTestId('direct-session-candidate:codex-session-1');
         expect(retainedCandidate).not.toBeNull();
-        expect(retainedCandidate?.props.disabled).toBe(true);
+        expect(canActivateBrowseCandidate(retainedCandidate)).toBe(false);
         expect(screen.findByTestId('direct-session-candidates:pagination:loading')).not.toBeNull();
 
         await act(async () => {
@@ -2165,7 +2179,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         const retainedInputs = daemonProjectionState.current.inputs;
@@ -2182,7 +2196,7 @@ describe('ExternalSessionsBrowseScreen', () => {
 
         const retainedCandidate = screen.findByTestId('direct-session-candidate:codex-session-1');
         expect(retainedCandidate).not.toBeNull();
-        expect(retainedCandidate?.props.disabled).toBe(true);
+        expect(canActivateBrowseCandidate(retainedCandidate)).toBe(false);
         expect(screen.findByTestId('direct-session-candidates:pagination:error')).not.toBeNull();
 
         daemonProjectionState.current = {
@@ -2193,11 +2207,11 @@ describe('ExternalSessionsBrowseScreen', () => {
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(candidatesListSpy).toHaveBeenCalledTimes(1);
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         expect(candidatesListSpy).toHaveBeenCalledTimes(1);
-        expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+        expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
     });
 
     it('completes an in-flight candidate link across a daemon liveness refresh', async () => {
@@ -2210,7 +2224,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         const retainedInputs = daemonProjectionState.current.inputs;
@@ -2248,7 +2262,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         const candidate = screen.findByTestId('direct-session-candidate:codex-session-1');
@@ -2378,7 +2392,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         const retainedInputs = daemonProjectionState.current.inputs;
@@ -2395,7 +2409,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         await screen.update(<ExternalSessionsBrowseScreen onRequestClose={() => undefined} />);
         await waitForHomeGovernance(() => {
             expect(projectionReads()).toBeGreaterThan(readsBeforeRefresh);
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
         daemonProjectionState.current = {
             phase: 'ready',
@@ -2405,7 +2419,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(candidatesListSpy).toHaveBeenCalledTimes(1);
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         await act(async () => {
@@ -2421,7 +2435,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         const retainedInputs = daemonProjectionState.current.inputs;
@@ -2448,7 +2462,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
 
         const retainedCandidate = screen.findByTestId('direct-session-candidate:codex-session-1');
-        expect(retainedCandidate?.props.disabled).toBe(true);
+        expect(canActivateBrowseCandidate(retainedCandidate)).toBe(false);
         await act(async () => {
             await retainedCandidate?.props.onPress?.();
         });
@@ -2467,7 +2481,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
         await flushHookEffects();
 
-        expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+        expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
     });
 
     it('preserves retained candidates as inert context when the post-projection refresh fails', async () => {
@@ -2475,7 +2489,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         const screen = await renderScreen(<ExternalSessionsBrowseScreen />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         const retainedInputs = daemonProjectionState.current.inputs;
@@ -2501,7 +2515,7 @@ describe('ExternalSessionsBrowseScreen', () => {
 
         const retainedCandidate = screen.findByTestId('direct-session-candidate:codex-session-1');
         expect(retainedCandidate).not.toBeNull();
-        expect(retainedCandidate?.props.disabled).toBe(true);
+        expect(canActivateBrowseCandidate(retainedCandidate)).toBe(false);
         expect(screen.findByTestId('direct-session-candidates:pagination:error')).not.toBeNull();
         await act(async () => {
             await retainedCandidate?.props.onPress?.();
@@ -2523,8 +2537,8 @@ describe('ExternalSessionsBrowseScreen', () => {
         await flushHookEffects();
 
         const recoveredCandidate = screen.findByTestId('direct-session-candidate:codex-session-1');
-        expect(recoveredCandidate?.props.title).toBe('Recovered Codex Session');
-        expect(recoveredCandidate?.props.disabled).toBe(false);
+        expect(findVisibleRowText(recoveredCandidate, 'Recovered Codex Session')).toBeTruthy();
+        expect(canActivateBrowseCandidate(recoveredCandidate)).toBe(true);
     });
 
     it('switches to the codex connected-service source before linking', async () => {
@@ -2573,7 +2587,7 @@ describe('ExternalSessionsBrowseScreen', () => {
                 }) }),
                 expect.objectContaining({ requestId: expect.any(String) }),
             );
-            expect(screen.findByTestId('direct-session-candidate:codex-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:codex-session-1'))).toBe(true);
         });
 
         expect(candidatesListSpy).toHaveBeenCalledWith({
@@ -2657,7 +2671,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(findBrowseFilter(screen, 'direct-session-provider-picker')?.selectedId).toBe('ohMyPi');
-            expect(screen.findByTestId('direct-session-candidate:omp-session-1')?.props.disabled).toBe(false);
+            expect(canActivateBrowseCandidate(screen.findByTestId('direct-session-candidate:omp-session-1'))).toBe(true);
         });
 
         expect(candidatesListSpy).toHaveBeenCalledWith({
@@ -2840,7 +2854,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         // The displayed candidates should be from machine-1, not the stale machine-2 request
         const candidateItem = screen.findByTestId('direct-session-candidate:fresh-session-1');
         expect(candidateItem).toBeTruthy();
-        expect(candidateItem?.props.title).toBe('Fresh Session');
+        expect(findVisibleRowText(candidateItem, 'Fresh Session')).toBeTruthy();
         expect(candidateItem?.props.testID).toBe('direct-session-candidate:fresh-session-1');
     });
 
@@ -2931,12 +2945,9 @@ describe('ExternalSessionsBrowseScreen', () => {
 
         const candidateItem = screen.findByTestId('direct-session-candidate:codex-imported-1');
         expect(candidateItem).toBeTruthy();
-        const pills = React.Children.toArray(candidateItem!.props.rightElement.props.children) as any[];
-        expect(pills.some((pill) => pill?.props?.testID === 'external-session-candidate-linked:codex-imported-1')).toBe(true);
-        expect(pills.some((pill) => pill?.props?.testID === 'external-session-candidate-imported:codex-imported-1')).toBe(true);
-        await act(async () => {
-            await candidateItem?.props.onPress?.();
-        });
+        expect(findVisibleRowText(candidateItem, 'externalSessions.browseLinked')).toBeTruthy();
+        expect(findVisibleRowText(candidateItem, 'externalSessions.browseImported')).toBeTruthy();
+        await screen.pressByTestIdAsync('direct-session-candidate:codex-imported-1');
 
         expectScopedSessionNavigation('happy-existing-1', serverB);
         expect(linkEnsureSpy).not.toHaveBeenCalled();
@@ -3039,27 +3050,9 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
 
         const candidateItem = screen.findByTestId('direct-session-candidate:codex-session-1');
-        const subtitleChildren = React.Children.toArray(candidateItem!.props.subtitle.props.children) as any[];
-        // The locked Agent is named by the band's chip and the row's mark, not repeated on the line.
-        expect(String(subtitleChildren[2]?.props?.children)).not.toContain('Acme Dynamic');
-        expect(candidateItem?.props.icon?.type).toBe(AgentCatalogIdentityIcon);
-        expect(candidateItem?.props.icon?.props).toMatchObject({
-            entry: {
-                qualifiedId: 'happier.agent.acme/dynamic',
-                identity: {
-                    pluginId: 'happier.agent.acme',
-                    localId: 'dynamic',
-                },
-                installedPackage: {
-                    id: 'happier.agent.acme',
-                    immutableGenerationId: 'acme-generation-7',
-                },
-                projectionGeneration: 7,
-                isBuiltIn: false,
-            },
-            machineId: 'machine-1',
-            current: true,
-        });
-        expect(candidateItem?.props.icon?.props.entry.iconAgentId).toBe('codex');
+        // The band's chip and the row's mark name the locked Agent, while the spoken row carries its name.
+        expect(findVisibleRowText(candidateItem, 'Acme Dynamic')).toBeFalsy();
+        expect(candidateItem?.props.accessibilityLabel).toContain('Acme Dynamic');
+        expect(screen.findHostByTestId('external-session-candidate-agent:codex-session-1')).not.toBeNull();
     });
 });

@@ -39,7 +39,10 @@ export type QualifiedTagAddress = Readonly<{ serverId: string; tagId: string }>;
 export type QualifiedMachineV1 = Readonly<{ serverId: string; machineId: string }>;
 export type QualifiedAccountV1 = Readonly<{ serverId: string; accountId: string }>;
 
-export const SessionListShowV1Schema = lazyZodSchema(() => z.enum(['sessions', 'runs', 'both']));
+export const SESSION_LIST_KINDS_V1 = Object.freeze(['sessions', 'runs'] as const);
+export const SessionListKindV1Schema = lazyZodSchema(() => z.enum(SESSION_LIST_KINDS_V1));
+export type SessionListKindV1 = z.infer<typeof SessionListKindV1Schema>;
+export const SessionListShowV1Schema = lazyZodSchema(() => z.array(SessionListKindV1Schema));
 export const SessionListStartedByV1Schema = lazyZodSchema(() => z.enum(['you', 'triggers', 'agents']));
 
 /** Closed state identities emitted by the canonical Session/Run Work presenter; no status conversion lives here. */
@@ -50,7 +53,7 @@ export type SessionListStatusV1 = z.infer<typeof SessionListStatusV1Schema>;
 
 /** Serializable selection shared by the Sessions list and inline Board filters. */
 export type SessionListFilterV1 = Readonly<{
-    show: z.infer<typeof SessionListShowV1Schema>;
+    show: readonly SessionListKindV1[];
     startedBy: readonly z.infer<typeof SessionListStartedByV1Schema>[];
     scope: SessionListScopeV1;
     attention: SessionAttentionFilterV1;
@@ -83,7 +86,7 @@ export function canSessionListFilterIncludeRunsV1(
     filter: Pick<SessionListFilterV1, 'show' | 'bot' | 'coordinator' | 'projects' | 'statuses'> & Partial<SessionListFilterV1>,
 ): boolean {
     const selection = normalizeSessionListFilterV1(filter);
-    return filter.show !== 'sessions' && !sessionWorkFilterFields.some(field => field.appliesTo
+    return selection.show.includes('runs') && !sessionWorkFilterFields.some(field => field.appliesTo
         && !field.appliesTo({ serverId: '', kind: 'run' }) && field.isActive(selection));
 }
 
@@ -146,7 +149,7 @@ export type SessionListFilterFactsV1 = SessionCoordinatorFactsV1 & Readonly<{
 }>;
 
 /** Shared by lists, Boards, rule previews and occurrence matching. No fact lookup or graph traversal. */
-/** Whether one field narrows under an evaluator: the field owner's answer (an empty or opaque list selection does not). */
+/** Whether one field narrows under an evaluator, including a required set with no selected values. */
 export function sessionListFilterFieldNarrowsV1(filter: SessionListFilterV1, fieldId: string,
     evaluator: EntityFilterEvaluatorV1): boolean {
     return sessionWorkFilterFields.find(field => field.id === fieldId)?.compile(filter, evaluator) !== undefined;
@@ -165,10 +168,10 @@ function sameHome(facts: SessionListFilterFactsV1, serverId: string): boolean {
 function sessionField<K extends keyof SessionListFilterV1>(
     id: K, kind: 'set' | 'boolean' | 'time' | 'domain',
     match: (selection: NonNullable<SessionListFilterV1[K]>, facts: SessionListFilterFactsV1) => SessionListFilterMatchV1,
-    options: Readonly<{ listOnly?: boolean; sessionOnly?: boolean; selectionEncoding?: 'set'; active?(value: NonNullable<SessionListFilterV1[K]>): boolean }> = {},
+    options: Readonly<{ listOnly?: boolean; sessionOnly?: boolean; selectionEncoding?: 'set'; emptySelectionIsActive?: boolean; active?(value: NonNullable<SessionListFilterV1[K]>): boolean }> = {},
 ) {
     return defineEntityFilterFieldV1<SessionListFilterV1, SessionListFilterFactsV1, NonNullable<SessionListFilterV1[K]>>({
-        id, kind, evaluators: options.listOnly ? ['list'] : ['list', 'daemonRule'],
+        id, kind, ...(options.emptySelectionIsActive ? { emptySelectionIsActive: true } : {}), evaluators: options.listOnly ? ['list'] : ['list', 'daemonRule'],
         readSelection(filter) {
             const value = filter[id];
             return value == null || options.active && !options.active(value) ? undefined : value;
@@ -181,7 +184,7 @@ function sessionField<K extends keyof SessionListFilterV1>(
             parseValue: value => SessionListFilterFieldsV1Schema.shape[id].parse(value) as NonNullable<SessionListFilterV1[K]>,
             valueOptions: () => {
                 switch (id) {
-                    case 'show': return Object.values(SessionListShowV1Schema._zod.def.entries);
+                    case 'show': return SESSION_LIST_KINDS_V1;
                     case 'startedBy': return Object.values(SessionListStartedByV1Schema._zod.def.entries);
                     case 'scope': return Object.values(SessionListScopeV1Schema._zod.def.entries);
                     case 'attention': return Object.values(SessionAttentionFilterV1Schema._zod.def.entries);
@@ -226,7 +229,7 @@ function matchSessionListStatusV1(
 /** The semantic field owner for editor availability, list membership and daemon admission. */
 const builtInSessionWorkFilterFields: EntityFilterRegistryV1<SessionListFilterV1, SessionListFilterFactsV1> = [
     sessionField('homeServerIds', 'set', (values, facts) => known(values.some(value => sameHome(facts, value)))),
-    sessionField('show', 'domain', (value, facts) => known(value === 'both' || (value === 'runs') === (facts.kind === 'run'))),
+    sessionField('show', 'set', (values, facts) => known(values.includes(facts.kind === 'run' ? 'runs' : 'sessions')), { emptySelectionIsActive: true }),
     sessionField('startedBy', 'set', (values, facts) => matchSessionListStartedByV1(values, facts.startedBy)),
     sessionField('scope', 'domain', (value, facts) => known(facts.scopeMatches?.[value]), { active: value => value !== 'all_accessible' }),
     sessionField('underSessionId', 'domain', (value, facts) =>
@@ -429,10 +432,11 @@ export function normalizeSessionListFilterTagIds(values: readonly QualifiedTagAd
 
 /** Retains the live list's defaults, identity qualification, order and deduplication. */
 export function normalizeSessionListFilterV1(input: SessionListFilterDefaultsInputV1 = {}): SessionListFilterV1 {
+    const selectedKinds = new Set<SessionListKindV1>(input.show ?? SESSION_LIST_KINDS_V1);
     return {
         // Stored future narrowing survives normalization; current writes validate before reaching here.
         ...input,
-        show: input.show ?? 'both',
+        show: SESSION_LIST_KINDS_V1.filter(kind => selectedKinds.has(kind)),
         startedBy: [...new Set<SessionListFilterV1['startedBy'][number]>(input.startedBy ?? ['you'])],
         scope: input.scope ?? 'my_work',
         attention: input.attention ?? 'any',

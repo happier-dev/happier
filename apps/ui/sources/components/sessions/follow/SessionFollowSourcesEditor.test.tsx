@@ -901,7 +901,7 @@ describe('SessionFollowSourcesEditor', () => {
     });
 
     it('shows a rule-only Following as rule rows with a live count, and edits or stops that rule in the same panel', async () => {
-        const filter = { show: 'sessions', startedBy: ['you', 'triggers', 'agents'], scope: 'all_accessible', attention: 'any',
+        const filter = { show: ['sessions'], startedBy: ['you', 'triggers', 'agents'], scope: 'all_accessible', attention: 'any',
             homeServerIds: [RULE_HOME], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all',
             projects: { include: [{ serverId: RULE_HOME, projectKey: 'payments' }], exclude: [] }, statuses: { include: ['failed'], exclude: [] } };
         const rule = { ruleId: 'rule-1', receiver: { kind: 'session', sessionId: 'destination-a' }, version: 3,
@@ -940,7 +940,7 @@ describe('SessionFollowSourcesEditor', () => {
     });
 
     describe('a rule panel edits which sessions the rule follows', () => {
-        const baseFilter = { show: 'sessions', startedBy: ['you', 'triggers', 'agents'], scope: 'all_accessible', attention: 'any',
+        const baseFilter = { show: ['sessions'], startedBy: ['you', 'triggers', 'agents'], scope: 'all_accessible', attention: 'any',
             homeServerIds: [RULE_HOME], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all',
             projects: { include: [], exclude: [{ serverId: RULE_HOME, projectKey: 'payments' }] } };
         const rule = { ruleId: 'rule-1', receiver: { kind: 'session', sessionId: 'destination-a' }, version: 3,

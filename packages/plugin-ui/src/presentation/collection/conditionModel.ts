@@ -12,6 +12,8 @@ export type CollectionConditionValueOption = Readonly<{
     values?: readonly JsonValue[];
     label?: string;
     disabled?: boolean;
+    /** Nest this choice by the shared collection tree step. */
+    treeDepth?: number;
     /** Frequency in the list's already-held ordinary corpus; absent when local facts are unavailable. */
     count?: number;
     /** The value's own mark in the filter menu: a glyph, a colour (a label), or a person's face. */
@@ -47,6 +49,8 @@ export type CollectionConditionField = Readonly<{
     /** The field's glyph, from its declaration: the menu draws it beside the property and its token. */
     icon?: HappierIconName;
     kind: EntityFilterFieldKindV1;
+    /** The registry keeps an empty set as an active condition rather than removing it. */
+    emptySelectionIsActive?: boolean;
     operators: readonly EntityFilterConditionOperatorV1[];
     valueOptions: readonly CollectionConditionValueOption[];
     /** Choices still arriving (see {@link CollectionConditionBindings}). */
@@ -111,7 +115,7 @@ export function isCollectionConditionChoiceOn(model: CollectionQuickChoiceModel,
 
 /**
  * One choice's one-press edit (a filter chip): off when the field's "is" condition holds it, otherwise added to that
- * condition. A set keeps its other values; the last value removes the row.
+ * condition. A set keeps its other values; its registry decides whether the empty set stays active.
  */
 export function toggleCollectionConditionValue(model: CollectionQuickChoiceModel, fieldId: string, value: JsonValue): CollectionConditionEdit {
     const values = collectionConditionChoiceValues(model, fieldId, value);
@@ -124,7 +128,7 @@ export function toggleCollectionConditionValue(model: CollectionQuickChoiceModel
         return { type: 'change', rowId: row.id, condition: { fieldId, operator: 'is', values: [...row.values, ...added] } };
     }
     const rest = row.values.filter(candidate => !includesJsonValue(values, candidate));
-    return rest.length === 0 ? { type: 'remove', rowId: row.id }
+    return rest.length === 0 && row.field.emptySelectionIsActive !== true ? { type: 'remove', rowId: row.id }
         : { type: 'change', rowId: row.id, condition: { fieldId, operator: 'is', values: rest } };
 }
 
@@ -222,6 +226,7 @@ export function conditionModelFromFilter<Filter, Facts>(
         const counts = bindings.valueCounts?.fieldId === descriptor.id ? bindings.valueCounts.options : undefined;
         const field: CollectionConditionField = {
             id: descriptor.id, label: presentation?.label ?? descriptor.id, kind: descriptor.kind,
+            ...(descriptor.emptySelectionIsActive === true ? { emptySelectionIsActive: true } : {}),
             ...(presentation?.icon === undefined ? {} : { icon: presentation.icon }),
             ...(presentation?.valuesLoading === true ? { valuesLoading: true } : {}),
             operators: descriptor.conditions?.operators ?? [],

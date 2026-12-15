@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { computeVisibleSessionListIndex as computeSessionListIndex } from './computeVisibleSessionListIndex';
+import { computeVisibleSessionListIndex as computeSessionListIndex, computeVisibleSessionListProjection } from './computeVisibleSessionListIndex';
 import type { SessionListRenderableSession } from './sessionListRenderable';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionListProjectHeaderViewModels } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
@@ -11,6 +11,8 @@ import { buildSessionProjectGroupingIdentity, resolveSessionProjectGroupingKeyPa
 import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { buildSessionListRowFilterFacts, buildWorkflowRunFilterFacts, matchSessionListRowLocalFilter, resolveWorkflowRunUnavailableHomes } from './sessionListWorkFilter';
 import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { buildSessionSectionGroupKey } from '../organization/sections';
+import { applySessionFolderTreeToSessionListIndex } from '../folders/sessionListFolders';
 
 const fixtureViewers = new Map([['home', 'account-1']]);
 function computeVisibleSessionListIndex(input: Parameters<typeof computeSessionListIndex>[0]) {
@@ -42,7 +44,7 @@ function summary(id: string, startedBy: 'user' | 'trigger' | 'agent', attentionR
     };
 }
 
-function compute(show: 'sessions' | 'runs' | 'both' = 'both', startedBy: ('you' | 'triggers' | 'agents')[] = ['you']) {
+function compute(show: readonly ('sessions' | 'runs')[] = ['sessions', 'runs'], startedBy: ('you' | 'triggers' | 'agents')[] = ['you']) {
     return computeVisibleSessionListIndex({
         source, resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
         presentation: { enabled: false, presentation: 'grouped' },
@@ -53,13 +55,115 @@ function compute(show: 'sessions' | 'runs' | 'both' = 'both', startedBy: ('you' 
 }
 
 describe('computeVisibleSessionListIndex workflow Runs', () => {
+    const section = (folderId: string, folderDepth = 0, serverId = 'home') => ({
+        type: 'header', headerKind: 'folder', serverId, title: folderId, folderId, folderDepth,
+        groupKey: buildSessionSectionGroupKey({ serverId, sectionId: folderId }),
+    } as const);
+
+    it('hides an empty folder for a saved Sessions-only kind and restores it with All', () => {
+        const empty = section('empty');
+        const project = (show: readonly ('sessions' | 'runs')[]) => {
+            const filter = normalizeSessionListFilterV1({ show, scope: 'all_accessible', homeServerIds: ['home'] });
+            return computeVisibleSessionListIndex({
+                source: [empty, ...source.slice(0, 2)], resolveSessionRow,
+                hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+                presentation: { enabled: false, presentation: 'grouped' }, workFilter: filter,
+                spaceMembership: { filter, membership: { mode: 'filter_or_manual', tags: [] } },
+            });
+        };
+        expect(project(['sessions'])).not.toContainEqual(expect.objectContaining(empty));
+        expect(project(['sessions', 'runs'])).toContainEqual(expect.objectContaining(empty));
+    });
+
+    it('places a Run in its saved workflow’s qualified folder and retains its ancestry under Runs only', () => {
+        const root = section('Delivery');
+        const filed = section('Deploy', 1);
+        const emptySibling = section('Empty', 1);
+        const foreign = section('Deploy', 0, 'another-home');
+        const definitionId = '10000000-0000-4000-8000-000000000001';
+        const fixture = { ...summary('manual', 'user'), sourceArtifactId: definitionId };
+        const project = (folderId: string | null, serverId = 'home') => computeVisibleSessionListIndex({
+            source: [foreign, root, filed, emptySibling, ...source.slice(0, 2)], resolveSessionRow,
+            hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            presentation: { enabled: false, presentation: 'grouped' },
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home', 'another-home'] }),
+            workflowRuns: [{ serverId: 'home', summary: fixture }],
+            workflowFolderAssignments: { serverId, assignments: { [definitionId]: folderId } },
+        });
+        expect(project('Deploy')).toEqual([
+            expect.objectContaining({ groupKey: root.groupKey }),
+            expect.objectContaining({ groupKey: filed.groupKey }),
+            expect.objectContaining({ type: 'workflow_run', groupKey: filed.groupKey, folderId: 'Deploy', folderDepth: 2 }),
+        ]);
+        for (const result of [project(null), project('Deploy', 'another-home')]) {
+            expect(result?.filter(item => item.type === 'workflow_run')).toEqual([
+                expect.objectContaining({ groupKey: projectGroupKey, groupKind: 'project' }),
+            ]);
+        }
+    });
+
+    it('shows a filed Project folder even when that Project has no Session in the window', () => {
+        const definitionId = '10000000-0000-4000-8000-000000000001';
+        const delivery = { id: 'release', serverId: 'home', workspace: { ...workspace, rootPath: '/delivery' },
+            parentId: null, name: 'Release', createdAt: 1, updatedAt: 1 } as const;
+        const { foldersByHome, items } = applySessionFolderTreeToSessionListIndex({
+            source: source.slice(0, 2), folders: { v: 1, folders: [delivery] }, assignmentsBySessionKey: {}, collapsedGroupKeys: {},
+        });
+        const result = computeVisibleSessionListIndex({
+            source: items, foldersByHome, resolveSessionRow,
+            hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            presentation: { enabled: false, presentation: 'grouped' },
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
+            workflowRuns: [{ serverId: 'home', summary: { ...summary('manual', 'user'), sourceArtifactId: definitionId } }],
+            workflowFolderAssignments: { serverId: 'home', assignments: { [definitionId]: delivery.id } },
+        });
+        expect(result).toEqual([
+            expect.objectContaining({ type: 'header', headerKind: 'project', title: '/delivery' }),
+            expect.objectContaining({ type: 'header', headerKind: 'folder', folderId: delivery.id }),
+            expect.objectContaining({ type: 'workflow_run', folderId: delivery.id, groupKind: 'folder', workspace }),
+        ]);
+    });
+
+    it('keeps held kind availability before kind selection and applies the selected Space membership', () => {
+        const project = (spaceMembership?: Parameters<typeof computeVisibleSessionListProjection>[0]['spaceMembership']) =>
+            computeVisibleSessionListProjection({
+                source: source.slice(0, 2), resolveSessionRow, discoverAvailableKinds: true,
+                hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+                presentation: { enabled: false, presentation: 'grouped' },
+                viewerAccountIdByServerId: fixtureViewers,
+                workFilter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: ['home'] }),
+                workflowRuns: [{ serverId: 'home', summary: summary('manual', 'user') }],
+                spaceMembership,
+            });
+        expect(project()).toMatchObject({ availableKinds: ['sessions', 'runs'] });
+        expect(project().items?.filter(item => item.type === 'workflow_run')).toEqual([]);
+        expect(project({ filter: normalizeSessionListFilterV1({ show: ['runs'], scope: 'all_accessible', homeServerIds: ['home'] }),
+            membership: { mode: 'manual_only', tags: [] } })).toMatchObject({ availableKinds: [] });
+    });
+
+    it('discovers both held Kinds before a saved Space draft kind choice', () => {
+        const filter = normalizeSessionListFilterV1({ show: ['runs'], scope: 'all_accessible', homeServerIds: ['home'] });
+        const projection = computeVisibleSessionListProjection({
+            source: source.slice(0, 2), resolveSessionRow, viewerAccountIdByServerId: fixtureViewers, discoverAvailableKinds: true,
+            hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            presentation: { enabled: false, presentation: 'grouped' }, workFilter: filter,
+            workflowRuns: [{ serverId: 'home', summary: summary('manual', 'user') }],
+            spaceMembership: { filter, membership: { mode: 'filter_or_manual', tags: [] } },
+        });
+        expect(projection.availableKinds).toEqual(['sessions', 'runs']);
+        expect(projection.items?.filter(item => item.type === 'session')).toEqual([]);
+        expect(projection.items?.filter(item => item.type === 'workflow_run')).toEqual([
+            expect.objectContaining({ runId: 'manual' }),
+        ]);
+    });
+
     it.each(['user', 'agent'] as const)('keeps an authoritative %s Run in Needs you from permission through review, then removes the settled hold', (startedBy) => {
         const project = (state: 'running' | 'waiting_for_review' | 'succeeded', attentionRequired: boolean) => computeVisibleSessionListIndex({
             source: source.slice(0, 2), resolveSessionRow,
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             sessionListAttentionPlacementV1: 'top', attentionPlacement: { mode: 'global' },
             presentation: { enabled: false, presentation: 'grouped' },
-            workFilter: normalizeSessionListFilterV1({ show: 'both', startedBy: ['you', 'agents'], homeServerIds: ['home'] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], startedBy: ['you', 'agents'], homeServerIds: ['home'] }),
             workflowRuns: [{ serverId: 'home', summary: createWorkflowRunSummaryFixture({ id: 'review-run',
                 ownerAccountId: 'account-1', startedBy, origin: { kind: 'direct', originSessionId: 'lead' }, state, attentionRequired,
                 invocationAttentionRequired: attentionRequired }) }],
@@ -87,7 +191,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
             resolveSessionRow: (serverId, sessionId) => ({ ...resolveSessionRow(serverId, sessionId), ...(sessionId === 'step' ? { viewer: needsYou } : {}) }),
             sessionListAttentionPlacementV1: placement, attentionPlacement: { mode: 'global' },
             presentation: { enabled: false, presentation: 'grouped' },
-            workFilter: normalizeSessionListFilterV1({ show: 'both', startedBy: ['you'], homeServerIds: ['home'] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], startedBy: ['you'], homeServerIds: ['home'] }),
             workflowRuns: [{ serverId: 'home', summary: { ...summary('manual', 'user', true), invocationAttentionRequired: true } }],
         })!;
         const step = rows.filter(row => row.type === 'session' && row.sessionId === 'step');
@@ -152,7 +256,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             sessionListLayoutChoice: 'projects', sessionListAttentionPlacementV1: 'inPlace',
             presentation: { enabled: false, presentation: 'grouped' },
-            workFilter: normalizeSessionListFilterV1({ show: 'runs', homeServerIds: ['home'] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
             workflowRuns,
         })!;
         const runIds = rows.flatMap(item => item.type === 'workflow_run' ? [item.runId] : []);
@@ -215,7 +319,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         expect(matchSessionListFilterV1({ ...filter, scope: 'involving_me', startedBy: ['you', 'agents', 'triggers'] }, foreign)).toBe('unavailable');
         const visible = computeVisibleSessionListIndex({ source: [], resolveSessionRow: () => null,
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
-            presentation: { enabled: false, presentation: 'grouped' }, workFilter: { ...filter, show: 'runs' },
+            presentation: { enabled: false, presentation: 'grouped' }, workFilter: { ...filter, show: ['runs'] },
             viewerAccountIdByServerId: new Map([['home', 'me']]),
             workflowRuns: [{ serverId: 'home', summary: run },
                 { serverId: 'home', summary: { ...run, id: 'own', ownerAccountId: 'me' } }],
@@ -223,7 +327,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         expect(visible?.filter(item => item.type === 'workflow_run').map(item => item.runId)).toEqual(['own']);
     });
     it('keeps unavailable Run filter facts distinct from a complete empty Run result', () => {
-        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'runs', underSessionId: 'manager' });
+        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['runs'], underSessionId: 'manager' });
         const input = { selectedHomeServerIds: ['home'], mountedHomeServerIds: ['home'], servedHomeServerId: 'home',
             filter, viewerAccountId: 'account-1', runs: [summary('manual', 'user')] };
         expect(resolveWorkflowRunUnavailableHomes(input)).toEqual([{ serverId: 'home', reason: 'unsupported' }]);
@@ -231,12 +335,12 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         expect(resolveWorkflowRunUnavailableHomes({ ...input, runs: [null] })).toEqual([{ serverId: 'home', reason: 'unsupported' }]);
         expect(resolveWorkflowRunUnavailableHomes({ ...input, filter: { ...filter, underSessionId: undefined } })).toEqual([]);
         // A known nonmatching kind does not require unavailable subtree evidence.
-        expect(resolveWorkflowRunUnavailableHomes({ ...input, filter: { ...filter, show: 'sessions' } })).toEqual([]);
+        expect(resolveWorkflowRunUnavailableHomes({ ...input, filter: { ...filter, show: ['sessions'] } })).toEqual([]);
         expect(resolveWorkflowRunUnavailableHomes({ ...input, runUnderSessionId: 'manager' })).toEqual([]);
     });
     it('uses an Under-filtered Run page as server-proved membership in the list projection', () => {
         const run = summary('descendant-origin', 'user');
-        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'runs', underSessionId: 'manager' });
+        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['runs'], underSessionId: 'manager' });
         const base = { source: [], resolveSessionRow: () => null, hideInactiveSessions: false,
             pinnedSessionKeysV1: [], sessionListGroupOrderV1: {}, presentation: { enabled: false, presentation: 'grouped' as const },
             workFilter: filter, workflowRuns: [{ serverId: 'home', summary: run }] };
@@ -305,7 +409,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         const rows = computeVisibleSessionListIndex({ source: [], resolveSessionRow: () => null,
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             sessionListLayoutChoice: 'projects', presentation: { enabled: false, presentation: 'grouped' },
-            workFilter: normalizeSessionListFilterV1({ show: 'runs', homeServerIds: ['home'] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
             workflowRuns: machines.map(machine => ({ serverId: 'home', summary: {
                 ...summary(machine.id, 'user'), where: { machineId: machine.id, directory: '/home/happier' },
             } })),
@@ -343,7 +447,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         const rows = computeVisibleSessionListIndex({ source: [], resolveSessionRow,
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             sessionListLayoutChoice: 'projects', presentation: { enabled: false, presentation: 'grouped' },
-            workFilter: normalizeSessionListFilterV1({ show: 'runs', homeServerIds: ['home'] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
             // P5's canonical Project resolver consumes only this Home's admitted census.
             workspaceRefsServerId: 'home', workspaceRefs,
             workflowRuns: runs.map(run => ({ serverId: 'home', summary: run })),
@@ -358,6 +462,26 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         });
         expect(rows.filter(item => item.type === 'workflow_run').map(item => item.groupKey))
             .toEqual(headers.map(header => header.groupKey));
+    });
+    it('keeps the Run Project association without publishing a Machine scope for a managed baseline', () => {
+        const workspaceRefs = [
+            { v: 2, kind: 'managed', id: 'guest-checkout', serverId: 'home', managedId: 'guest',
+                controller: { machineId: 'controller', installationId: 'install-1' },
+                projectKey: 'shared-project', rootPath: '/guest/repo', createdAtMs: 1 },
+            { id: 'machine-checkout', serverId: 'home', machineId: 'machine-1',
+                projectKey: 'shared-project', rootPath: '/repo', createdAtMs: 2 },
+        ] satisfies NonNullable<Parameters<typeof computeVisibleSessionListIndex>[0]['workspaceRefs']>;
+        const run = { ...summary('release', 'user'), where: { machineId: 'machine-1', directory: '/repo', workspaceRefId: 'machine-checkout' } };
+        const items = computeVisibleSessionListIndex({ source: [], resolveSessionRow,
+            hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            sessionListLayoutChoice: 'projects', presentation: { enabled: false, presentation: 'grouped' },
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
+            workspaceRefsServerId: 'home', workspaceRefs, workflowRuns: [{ serverId: 'home', summary: run }],
+        })!;
+        expect(items.find(item => item.type === 'header' && item.headerKind === 'project')).toMatchObject({
+            projectKey: { serverId: 'home', projectKey: 'shared-project' },
+            workspaceScopeHint: null,
+        });
     });
     it('projects Bots from authorized metadata independently of pin, title, Run and locked neighbors', () => {
         const rows: Record<string, SessionListRenderableSession> = {
@@ -460,9 +584,9 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
     });
 
     it('keeps nested step Sessions in Runs-only and includes all starters when the selection is empty', () => {
-        const rows = compute('runs').filter((item) => item.type !== 'header');
+        const rows = compute(['runs']).filter((item) => item.type !== 'header');
         expect(rows.map((item) => item.type === 'session' ? item.sessionId : item.runId)).toEqual(['manual', 'step', 'needs-you']);
-        const unfiltered = compute('runs', []).filter((item) => item.type !== 'header');
+        const unfiltered = compute(['runs'], []).filter((item) => item.type !== 'header');
         expect(unfiltered.map((item) => item.type === 'session' ? item.sessionId : item.runId))
             .toEqual(['manual', 'step', 'quiet-trigger', 'needs-you']);
     });
@@ -477,7 +601,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
             ],
             resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             presentation: { enabled: false, presentation: 'grouped' },
-            workFilter: normalizeSessionListFilterV1({ show: 'runs', homeServerIds: ['home'] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
             workflowRuns: [{ serverId: 'home', summary: summary('manual', 'user') }],
         })!;
         expect(rows.filter((item) => item.type === 'header').map((item) => item.type === 'header' ? item.title : null)).toEqual(['repo']);
@@ -492,7 +616,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
             ],
             resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             presentation: { enabled: false, presentation: 'grouped' },
-            workFilter: normalizeSessionListFilterV1({ show: 'runs', homeServerIds: ['home'] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
             workflowRuns: [{ serverId: 'home', summary: summary('manual', 'user') }],
         })!;
         expect(rows.filter((item) => item.type === 'header').map((item) => item.type === 'header' ? item.title : null)).toEqual(['repo']);
@@ -500,20 +624,20 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
 
     it('Runs-only drops the single-section "Sessions" label, which Sessions and Both keep', () => {
         const sessionsHeader: SessionListIndexItem = { type: 'header', headerKind: 'sessions', title: 'Sessions', groupKey: 'sessions' };
-        const headerKinds = (show: 'sessions' | 'runs' | 'both') => computeVisibleSessionListIndex({
+        const headerKinds = (show: readonly ('sessions' | 'runs')[]) => computeVisibleSessionListIndex({
             source: [sessionsHeader, ...source],
             resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             presentation: { enabled: false, presentation: 'grouped' },
             workFilter: normalizeSessionListFilterV1({ show, homeServerIds: ['home'] }),
             workflowRuns: [{ serverId: 'home', summary: summary('manual', 'user') }],
         })!.filter((item) => item.type === 'header').map((item) => item.type === 'header' ? item.headerKind : null);
-        expect(headerKinds('runs')).toEqual(['project']);
-        expect(headerKinds('both')).toEqual(['sessions', 'project']);
-        expect(headerKinds('sessions')).toEqual(['sessions', 'project']);
+        expect(headerKinds(['runs'])).toEqual(['project']);
+        expect(headerKinds(['sessions', 'runs'])).toEqual(['sessions', 'project']);
+        expect(headerKinds(['sessions'])).toEqual(['sessions', 'project']);
     });
 
     it('Sessions-only removes Runs and their step Sessions rather than leaving the steps at top level', () => {
-        expect(compute('sessions').filter((item) => item.type !== 'header').map((item) => item.type === 'session' ? item.sessionId : item.runId)).toEqual(['lead']);
+        expect(compute(['sessions']).filter((item) => item.type !== 'header').map((item) => item.type === 'session' ? item.sessionId : item.runId)).toEqual(['lead']);
     });
 
     it('keeps completed step Sessions beneath their Run while hiding ordinary inactive Sessions', () => {
@@ -533,7 +657,7 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
             source: [], resolveSessionRow, hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             sessionListLayoutChoice: 'projects',
             presentation: { enabled: false, presentation: 'grouped' },
-            workFilter: normalizeSessionListFilterV1({ show: 'runs', homeServerIds: ['home'] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
             workflowRuns: [{ serverId: 'home', summary: { ...summary('running', 'user'), state: 'running' } },
                 { serverId: 'home', summary: { ...summary('done', 'user'), state: 'succeeded' } }],
         })!;

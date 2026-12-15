@@ -143,7 +143,7 @@ it.each(['credentials', 'account'] as const)('admits a row-only rule candidate o
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const rule = (home: string, enabled = true) => ({ ruleId: `personal-${home}`, receiver: { kind: 'account' }, version: 0,
         inception: { createdAt: 1 }, content: { t: 'plain', v: { v: 1, enabled, policy: { preset: 'everything' },
-            filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [home], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }) } } });
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [home], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }) } } });
     const foreign = createSessionFixture({ id: 'foreign-rule-only', serverId, ownerAccountId: 'bob', encryptionMode: 'plain',
         access: createSessionAccessFixture('view'), viewer: createSessionViewerFixture() });
     const row = { ...createPlainSessionByIdResponseFixture(foreign).session, ownerAccountId: 'bob', viewer: foreign.viewer };
@@ -227,7 +227,7 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
     const delivered: { sourceSessionId: string; delivered: typeof SESSION_FOLLOW_ZERO_FRONTIER_V1 }[] = [];
     const rule = { ruleId: 'receiver-rule', receiver: { kind: 'account' }, version: 0, inception: { createdAt: 1 },
         content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'everything' },
-            filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }) } } };
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }) } } };
     homes.answer(serverId, '/v2/sessions', { body: { sessions: [], hasNext: false, nextCursor: null } });
     homes.answer(serverId, '/v2/sessions/query', { select: input => ({ body: createSessionListSourceFixture({
         sessions: input && typeof input === 'object' && 'scope' in input && input.scope === 'all_accessible'
@@ -593,7 +593,7 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [{
         ruleId: 'fleet-rule', receiver: { kind: 'account' }, version: 0, inception: { createdAt: 1 }, sources: [],
         content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'everything' },
-            filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId],
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId],
                 scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }) } },
     }] } });
     homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: false, direct: false, team: false, group: false } });
@@ -735,7 +735,7 @@ it.each([false, true])('opens the Follow candidate corpus on presentation or bac
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [{
         ruleId: 'census-rule', receiver: { kind: 'account' }, version: 0, inception: { createdAt: 1 }, sources: [],
         content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'everything' },
-            filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId],
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId],
                 scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }) } },
     }] } });
     homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: false, direct: false, team: false, group: false } });

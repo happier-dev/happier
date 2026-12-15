@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { CollectionCellText, HostCollection as Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
@@ -17,6 +18,8 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { resolveBrowseProjectionFailureCopy } from './browseProjectionFailureCopy';
 import { ConversationHitStatus, ConversationHitSummary, isConversationHitStatusInMeta, resolveConversationHitSnippet, resolveConversationHitStatusLabel } from './ConversationHitSummary';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -25,25 +28,31 @@ import {
     SelectionList,
     type SelectionListFilter,
     type SelectionListOption,
+    type SelectionListPagination,
     type SelectionListStep,
     type SelectionListVirtualizedOptionSource,
     type SelectionListVirtualizedOptionSourceItem,
 } from '@/components/ui/selectionList';
+import { SelectionListPaginationFooter } from '@/components/ui/selectionList/SelectionListPaginationFooter';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SELECTION_LIST_SKELETON_ROW_SHAPE } from '@/components/ui/selectionList/_constants';
+import { renderSelectionListAccessory } from '@/components/ui/selectionList/renderSelectionListAccessory';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import {
     resolveStatusPillVariantForState,
     StatusPill,
 } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
+import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
+import { queryRanges } from '@/components/ui/text/queryRanges';
 import { Typography } from '@/constants/Typography';
 import type { Theme } from '@/theme';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import type { MachineContributionRegistryProjectionFailureReason } from '@/sync/ops/machineContributionRegistryProjection';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import {
@@ -253,6 +262,7 @@ function renderBrowseCandidateRightAccessory(
         deleting: boolean;
         onDelete: (candidate: ExternalSessionBrowseCandidate) => void;
     }> | null,
+    field?: 'activity' | 'library' | 'actions',
 ): React.ReactElement | null {
     const activity = candidate.activity;
     if (
@@ -274,7 +284,7 @@ function renderBrowseCandidateRightAccessory(
                 justifyContent: 'flex-end',
             }}
         >
-            {activityPresentation ? (
+            {activityPresentation && (field === undefined || field === 'activity') ? (
                 <StatusPill
                     variant={resolveStatusPillVariantForState(
                         resolveExternalSessionStatusPillState(activityPresentation),
@@ -284,7 +294,7 @@ function renderBrowseCandidateRightAccessory(
                     testID={`external-session-candidate-status:${candidate.remoteSessionId}`}
                 />
             ) : null}
-            {candidate.linkedSessionId ? (
+            {candidate.linkedSessionId && (field === undefined || field === 'library') ? (
                 <StatusPill
                     variant="neutral"
                     label={t('externalSessions.browseLinked')}
@@ -292,7 +302,7 @@ function renderBrowseCandidateRightAccessory(
                     testID={`external-session-candidate-linked:${candidate.remoteSessionId}`}
                 />
             ) : null}
-            {candidate.imported ? (
+            {candidate.imported && (field === undefined || field === 'library') ? (
                 <StatusPill
                     variant="info"
                     label={t('externalSessions.browseImported')}
@@ -300,7 +310,7 @@ function renderBrowseCandidateRightAccessory(
                     testID={`external-session-candidate-imported:${candidate.remoteSessionId}`}
                 />
             ) : null}
-            {deleteAction ? (
+            {deleteAction && (field === undefined || field === 'actions') ? (
                 <ExternalSessionBrowseCandidateActions
                     candidate={candidate}
                     candidateKey={deleteAction.candidateKey}
@@ -367,6 +377,23 @@ type BrowseCandidateProjectGroup = {
     candidateIndexes: number[];
 };
 
+type ProjectedBrowseCandidate = SelectionListOption & Readonly<{
+    renderLabel: () => string;
+    renderAccessibilityLabel: () => string;
+    /** The candidate's Agent mark; a host draws it at its own glyph size (the picker row's, else the table's). */
+    icon?: (sizePx?: number) => React.ReactElement;
+    subtitleContent: () => React.ReactElement;
+    onSelect: () => void;
+    candidate: ExternalSessionBrowseCandidate;
+    folder: string | null;
+    thread: () => string | null;
+    accessoryField: (field: 'activity' | 'library' | 'actions') => React.ReactNode;
+}>;
+
+type BrowseCandidateProjection = Omit<SelectionListVirtualizedOptionSource, 'getOption'> & Readonly<{
+    getOption: (index: number) => ProjectedBrowseCandidate;
+}>;
+
 function buildCandidateVirtualizedSource(params: Readonly<{
     candidates: readonly ExternalSessionBrowseCandidate[];
     getInteractionState: () => Readonly<{
@@ -389,7 +416,7 @@ function buildCandidateVirtualizedSource(params: Readonly<{
     selectionAuthorityGeneration: number;
     onSelectCandidate: (candidate: ExternalSessionBrowseCandidate, selectionAuthorityGeneration: number) => void;
     onDeleteCandidate: (candidate: ExternalSessionBrowseCandidate, selectionAuthorityGeneration: number) => void;
-}>): SelectionListVirtualizedOptionSource {
+}>): BrowseCandidateProjection {
     let titleByRemoteSessionId: Map<string, string> | undefined;
     if (params.candidates.some((candidate) => candidate.thread?.parentRemoteSessionId)) {
         titleByRemoteSessionId = new Map();
@@ -504,14 +531,24 @@ function buildCandidateVirtualizedSource(params: Readonly<{
                 interaction.hitStatusInMeta ? 'status-in-meta' : 'status-beside-title',
             ].join('\u0000');
         },
-        getOption: (candidateIndex: number): SelectionListOption => {
+        getOption: (candidateIndex: number): ProjectedBrowseCandidate => {
             const candidate = getCandidate(candidateIndex);
             const candidateKey = readExternalSessionBrowseCandidateKey(candidate);
             const candidatePath = candidatePaths[candidateIndex] ?? null;
             const interaction = params.getInteractionState();
             const isPending = candidateKey === interaction.linkingSessionId;
             const agentIdentity = params.agentIdentity;
+            const deleteAction = interaction.candidateDeleteSupported ? {
+                candidateKey,
+                candidateTitle: resolveBrowseCandidateMatchingLabel(candidate),
+                deleting: interaction.deletingCandidateKey !== null,
+                onDelete: deleteCandidateAtSelectionAuthority,
+            } : null;
             return {
+                candidate,
+                folder: candidatePath && formatSessionPath(candidatePath, params.machineHomeDir ?? undefined),
+                thread: () => resolveBrowseCandidateRowIdentity(presentationContext, candidate, candidatePath).threadLabel,
+                accessoryField: field => renderBrowseCandidateRightAccessory(candidate, deleteAction, field),
                 id: candidateKey,
                 testID: `direct-session-candidate:${candidateKey}`,
                 // Browse owns server-side search, so this stays a cheap
@@ -527,13 +564,13 @@ function buildCandidateVirtualizedSource(params: Readonly<{
                     candidate,
                     candidatePath,
                 ),
-                icon: agentIdentity ? () => (
+                icon: agentIdentity ? (sizePx = 20) => (
                     <AgentCatalogIdentityIcon
                         entry={agentIdentity.entry}
                         machineId={agentIdentity.machineId}
                         serverId={agentIdentity.serverId}
                         current={agentIdentity.current}
-                        size={20}
+                        size={sizePx}
                         testID={`external-session-candidate-agent:${candidate.remoteSessionId}`}
                     />
                 ) : undefined,
@@ -555,35 +592,12 @@ function buildCandidateVirtualizedSource(params: Readonly<{
                 // A hit says once whether it is already in Happier (lab H2); Titles keeps its Linked/Imported marks.
                 rightAccessory: () => interaction.searchTarget === 'content'
                     ? interaction.hitStatusInMeta ? null : <ConversationHitStatus candidate={candidate} testID={`external-session-candidate-status:${candidate.remoteSessionId}`} />
-                    : renderBrowseCandidateRightAccessory(
-                    candidate,
-                    interaction.candidateDeleteSupported
-                        ? {
-                            candidateKey,
-                            candidateTitle: resolveBrowseCandidateMatchingLabel(candidate),
-                            // One deletion at a time: the screen serializes on
-                            // a single pending key and silently drops a second
-                            // press, so while any candidate is being deleted
-                            // every delete control is suspended. Progress still
-                            // belongs to the row actually being deleted — see
-                            // `loading` below.
-                            deleting: interaction.deletingCandidateKey !== null,
-                            onDelete: deleteCandidateAtSelectionAuthority,
-                        }
-                        : null,
-                ),
+                    : renderBrowseCandidateRightAccessory(candidate, deleteAction),
                 // The overflow control is interactive, so it must not live inside
                 // the row's own activation target.
                 rightAccessoryOutsidePressable: interaction.candidateDeleteSupported,
                 onSelect: () => params.onSelectCandidate(candidate, params.selectionAuthorityGeneration),
-                disabled: interaction.candidateActionsDisabled
-                    || (interaction.searchTarget === 'content' && candidate.match === undefined)
-                    || interaction.linkingSessionId !== null
-                    || isExternalSessionBrowseCandidateOfflineInert({
-                        offline: interaction.offline,
-                        interaction: interaction.interaction,
-                        linkedSessionId: candidate.linkedSessionId,
-                    }),
+                disabled: !isFocusableOptionIndex(candidateIndex),
                 loading: isPending || interaction.deletingCandidateKey === candidateKey,
             };
         },
@@ -648,6 +662,108 @@ function buildCandidateVirtualizedSource(params: Readonly<{
             };
         },
     };
+}
+
+const BROWSE_COLLECTION_ID = 'happier.externalSessions';
+type BrowseCollectionRow = Readonly<{
+    index: number;
+    id: string;
+    read: () => ProjectedBrowseCandidate;
+}>;
+const collectionRowKey = (row: BrowseCollectionRow) => row.id;
+const collectionRowTitle = (row: BrowseCollectionRow) => row.read().renderLabel();
+function useProjectedCollectionRow(row: BrowseCollectionRow): BrowseCollectionRow {
+    const option = row.read();
+    return { ...row, read: () => option };
+}
+function useBrowseRowActions(row: BrowseCollectionRow) {
+    const option = row.read();
+    return { busy: option.loading, accessory: option.accessoryField('actions') };
+}
+
+/** The Browse table's columns, read by the table and by the band's View menu that shows, hides and orders them. */
+function browseCollectionFields(): NonNullable<CollectionAnatomy<BrowseCollectionRow>['fields']> {
+    return [
+        // A path tells rows apart by its end (the project), so it gets the room a long path needs, in the mono face.
+        { key: 'folder', title: t('newSession.wizardSection.folder'), minWidth: 176, maxWidth: 360, priority: 3, render: row => {
+            const folder = row.read().folder;
+            return folder ? <CollectionCellText identifier>{folder}</CollectionCellText> : null;
+        } },
+        { key: 'activity', title: t('sessionInfo.activity'), minWidth: 95, priority: 4, render: row => row.read().accessoryField('activity') },
+        { key: 'messages', title: t('universalSearch.sections.messages'), minWidth: 78, priority: 2, align: 'end', render: row => row.read().candidate.messageCount },
+        { key: 'library', title: t('externalSessions.browseContentInHappier'), minWidth: 115, priority: 5, render: row => row.read().accessoryField('library') },
+        { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 90, priority: 4, align: 'end', render: row => {
+            const time = row.read().candidate.updatedAtMs;
+            return time > 0 ? formatShortRelativeTime(time) : null;
+        } },
+        { key: 'created', title: t('sessionsList.library.created'), minWidth: 90, priority: 1, defaultHidden: true, align: 'end', render: row => {
+            const time = row.read().candidate.sourceDates?.createdAtMs;
+            return time ? formatShortRelativeTime(time) : null;
+        } },
+        { key: 'thread', title: t('externalSessions.browseCollectionThread'), minWidth: 110, priority: 1, defaultHidden: true, render: row => row.read().thread() },
+    ];
+}
+
+function ExternalSessionBrowseCollection(props: Readonly<{
+    projection: BrowseCandidateProjection;
+    contentSearch: boolean;
+    pagination: SelectionListPagination | undefined;
+    focusRequest: Readonly<{ key: string }> | undefined;
+    /** The shown columns the table's width admits, for the band's View menu; `null` until the table has a width. */
+    onColumnsFit: (ids: readonly string[] | null) => void;
+}>) {
+    const { projection, contentSearch, pagination, focusRequest } = props;
+    const label = t('externalSessions.browseHeaderTitle');
+    const phone = useDeviceType() === 'phone';
+    const rows = React.useMemo(() => Array.from({ length: projection.optionCount }, (_, index): BrowseCollectionRow => ({
+        index, id: projection.getOptionId(index), read: () => projection.getOption(index),
+    })), [projection]);
+    const open = React.useCallback((id: string | null) => {
+        if (id === null) return;
+        const index = projection.findOptionIndexById(id);
+        if (index >= 0) projection.getOption(index).onSelect();
+    }, [projection]);
+    const continuation = pagination?.hasMore && !pagination.error && !contentSearch ? pagination : undefined;
+    const footer = continuation ? undefined : pagination;
+    const window = React.useMemo(() => continuation ? {
+        kind: 'partial' as const,
+        continuations: [{ key: continuation.requestKey ?? 'browse', label: continuation.moreLabel, load: continuation.onEndReached,
+            busy: continuation.loadingMore, whenVisible: true }],
+    } : undefined, [continuation]);
+    const model = useHappierCollection({ items: rows, keyOf: collectionRowKey, window, openKey: null, onOpenChange: open });
+    // A changed admission/search state invalidates Collection navigation and its mounted rows, while the key inventory stays stable.
+    const stateKey = projection.stateKey;
+    const selection = React.useMemo(() => ({
+        isItemActivatable: (row: BrowseCollectionRow) => projection.isFocusableOptionIndex(row.index),
+        focusRequest,
+    }), [focusRequest, projection, stateKey]);
+    const language = usePreferredLanguage();
+    const anatomy = React.useMemo((): CollectionAnatomy<BrowseCollectionRow> => ({
+        title: collectionRowTitle,
+        accessibilityLabel: row => row.read().renderAccessibilityLabel(),
+        testID: row => `direct-session-candidate:${row.id}`,
+        glyph: row => row.read().icon?.(HAPPIER_COLLECTION_LIST_METRICS.rowGlyph) ?? null,
+        columnTitles: { title: t('sessionsList.library.session') },
+        titleCell: contentSearch ? { render: row => {
+            const option = row.read();
+            const title = collectionRowTitle(row);
+            return <View>
+                <Text numberOfLines={2}><FindHighlightedText text={title} ranges={queryRanges(title, option.labelHighlightQuery ?? '')} /></Text>
+                {option.subtitleContent()}
+            </View>;
+        } } : undefined,
+        byline: row => row.read().subtitleContent(),
+        listFact: row => contentSearch ? renderSelectionListAccessory(row.read().rightAccessory) ?? null : row.read().accessoryField('library'),
+        fields: browseCollectionFields(),
+    }), [contentSearch, language, stateKey]);
+    return <CoreCollectionScope>
+        <Collection model={model} anatomy={anatomy} selection={selection} useRowItem={useProjectedCollectionRow} useRowActions={useBrowseRowActions}
+            accessibilityLabel={label} testID="external-session-browse-collection" presentation={phone ? 'list' : 'table'} detail="none"
+            minListWidth={320} minDetailWidth={320} preferredListRatio={1} columns={{ collectionId: BROWSE_COLLECTION_ID }}
+            onColumnsFit={props.onColumnsFit}
+            afterRows={footer ? <SelectionListPaginationFooter pagination={footer} a11yPattern="grid"
+                rootTestID="direct-session-candidates" onRetry={footer.onRetry ?? NOOP} /> : undefined} />
+    </CoreCollectionScope>;
 }
 
 /**
@@ -773,6 +889,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
         && props.onDeleteCandidate !== undefined;
     const offline = props.offline === true;
     const interaction: ExternalSessionsBrowseInteraction = props.interaction ?? 'openSession';
+    const opensSession = interaction === 'openSession';
     const searchTarget = props.searchTarget ?? 'metadata';
     const isContentSearch = searchTarget === 'content';
     // The list's own width, not the window's: Browse is often a pane or a sheet. Only the boolean is state.
@@ -833,6 +950,15 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
         ],
     );
     const hasSearchQuery = props.searchQuery.trim().length > 0;
+    const browseCollection = opensSession ? virtualizedOptionSource : null;
+    const [focusRequest, setFocusRequest] = React.useState<Readonly<{ key: string }> | undefined>(undefined);
+    const onFocusContent = React.useCallback((direction: 1 | -1) => {
+        if (!browseCollection) return false;
+        const index = browseCollection.getNextFocusableOptionIndex(-1, direction);
+        if (index < 0) return false;
+        setFocusRequest({ key: browseCollection.getOptionId(index) });
+        return true;
+    }, [browseCollection]);
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: 'external-session-candidates',
         inputPlaceholder: props.searchPlaceholder ?? t('externalSessions.browseSearchPlaceholder'),
@@ -849,8 +975,8 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
             ? 'externalSessions.browseNoSearchResults'
             : 'externalSessions.browseNoCandidates'),
         sections: [],
-        ...(virtualizedOptionSource === null ? {} : { virtualizedOptionSource }),
-    }), [hasSearchQuery, isContentSearch, props.searchPlaceholder, virtualizedOptionSource]);
+        ...(virtualizedOptionSource === null || browseCollection ? {} : { virtualizedOptionSource }),
+    }), [browseCollection, hasSearchQuery, isContentSearch, props.searchPlaceholder, virtualizedOptionSource]);
     const handleSelect = NOOP;
     const searchIncompleteAnnouncement = !isContentSearch && props.searchIncomplete && props.candidates.length > 0
         ? t('externalSessions.browseSearchIncomplete', {
@@ -882,6 +1008,17 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     useIosAccessibilityAnnouncement(incompleteAnnouncement);
 
     const hasLoadedRows = props.candidates.length > 0;
+    // The table's View menu stands in the band beside the page's own menu (the Sessions page's View), never as a bare
+    // "⋯" over the table; a phone's list draws no columns, so it never reports a fit and keeps no View.
+    const [fittedColumns, setFittedColumns] = React.useState<readonly string[] | null>(null);
+    const columnsLanguage = usePreferredLanguage();
+    const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
+        { id: 'title', title: t('sessionsList.library.session') }, browseCollectionFields(),
+    ), [columnsLanguage]);
+    const columnsMenu = browseCollection && hasLoadedRows && fittedColumns !== null ? (
+        <CollectionColumnsMenuButton testID="external-session-browse-collection:columns" trigger="labelled"
+            label={t('workflows.destination.columns.view')} collectionId={BROWSE_COLLECTION_ID} columns={menuColumns} fittedIds={fittedColumns} />
+    ) : null;
     // "Search more conversations" that adds no row changes nothing on screen, so the list says what happened.
     // The row count at the press is the reference; a page that failed is the error line's to report.
     const [askedAtRows, setAskedAtRows] = React.useState<number | null>(null);
@@ -1154,9 +1291,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 hasMore: props.nextCursor !== null,
                 loadingMore: props.loadingMore || retainedRowsLoading,
                 requestKey: props.paginationRequestKey,
-                // Retained rows outlive the connection. Without the offline
-                // presentation here the footer falls through to the end-of-list
-                // marker and asserts the listing is complete while it is stale.
+                // Retained rows outlive the connection. Keep its failure visible beside them.
                 error: presentationError ?? projectionFailureMessage,
                 onEndReached: isContentSearch ? searchMoreConversations : props.onLoadMore,
                 moreNotice: nothingNewFromMore && props.nextCursor !== null ? t('conversationSearch.moreNothingNew') : null,
@@ -1165,10 +1300,10 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 moreLabel: t(isContentSearch ? 'externalSessions.browseContentMore' : 'common.more'),
                 retryLabel: t('common.retry'),
                 // A conversation search closes with what it could not cover, on the rows' edge like History's line, or with nothing.
-                endReachedLabel: isContentSearch
-                    ? [nothingNewFromMore ? t('conversationSearch.moreExhausted') : '', showContentCoverage ? contentCoverageText ?? '' : ''].filter(Boolean).join(' ')
-                    : t('common.done'),
-                ...(isContentSearch ? { endReachedPlacement: 'edge' as const } : {}),
+                ...(isContentSearch ? {
+                    endReachedLabel: [nothingNewFromMore ? t('conversationSearch.moreExhausted') : '', showContentCoverage ? contentCoverageText ?? '' : ''].filter(Boolean).join(' '),
+                    endReachedPlacement: 'edge' as const,
+                } : { endReachedLabel: t('common.done') }),
             }
             : undefined
     ), [
@@ -1198,6 +1333,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 inputTestID="direct-session-candidates-search-input"
                 onChangeInputValue={props.onSearchQueryChange}
                 selectionMark="enter"
+                keyboardHintsEnabled={opensSession ? false : undefined}
                 filters={props.filters}
                 inputAccessoryRow={props.searchTargetRow || statusRows ? (
                     <>
@@ -1205,7 +1341,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                         {statusRows}
                     </>
                 ) : undefined}
-                inputSuffix={isContentSearch || props.searchAugmenting || props.bandTrailing ? (
+                inputSuffix={isContentSearch || props.searchAugmenting || columnsMenu || props.bandTrailing ? (
                     <View style={styles.searchSuffix}>
                         {/* In Conversations the field's Search becomes Stop in place; the progress band does not repeat it. */}
                         {isContentSearch && (props.contentScanAvailable !== false || props.loading || props.loadingMore) ? (
@@ -1234,6 +1370,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                                 />
                             </View>
                         ) : null}
+                        {columnsMenu}
                         {props.bandTrailing ?? null}
                     </View>
                 ) : undefined}
@@ -1245,8 +1382,10 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 testID="direct-session-candidates"
                 fillAvailableSpace
                 showsVerticalScrollIndicator
-                contentState={contentState}
-                pagination={pagination}
+                contentState={browseCollection && hasLoadedRows ? <ExternalSessionBrowseCollection projection={browseCollection}
+                    pagination={pagination} contentSearch={isContentSearch} focusRequest={focusRequest} onColumnsFit={setFittedColumns} /> : contentState}
+                onFocusContent={browseCollection ? onFocusContent : undefined}
+                pagination={browseCollection && hasLoadedRows ? undefined : pagination}
             />
         </View>
     );

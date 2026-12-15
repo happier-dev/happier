@@ -148,7 +148,7 @@ export function compileSessionListRowLocalFilter(
     // Find text belongs to its transient search owner, never to stored opaque narrowing.
     const { searchQuery: _searchQuery, ...stored } = filter as SessionListFilterV1 & Readonly<{ searchQuery?: string }>;
     const local = { ...(structuralProof ? projectSessionListFilterAfterHomeQueryV1(stored, serverId,
-        querySectionIds === undefined ? undefined : { folderIds: [...querySectionIds] }) : stored), show: 'sessions' as const };
+        querySectionIds === undefined ? undefined : { folderIds: [...querySectionIds] }) : stored), show: ['sessions'] as const };
     const match = compileEntityListFilterV1(sessionWorkFilterFields, local);
     const legacyMatch = compileEntityListFilterV1(sessionWorkFilterFields, { ...local, startedBy: ALL_STARTERS });
     const includeStatus = Boolean(filter.statuses?.include.length || filter.statuses?.exclude.length);
@@ -184,7 +184,7 @@ export function compileSessionListSpaceFilter(
         const manual = tagIds === undefined ? 'miss' : heldTags === undefined ? 'unavailable'
             : heldTags.some(tagId => tagIds.has(tagId)) ? 'match' : 'miss';
         let member: SessionListFilterMatchV1 = manual;
-        if (space.membership.mode !== 'manual_only' && space.filter.show !== 'runs' && manual !== 'match') {
+        if (space.membership.mode !== 'manual_only' && space.filter.show.includes('sessions') && manual !== 'match') {
             // A page admitted outside its manual branch proved the smart structural
             // selectors. After a local removal from a manual page, retain unknown
             // smart facts until the existing query invalidation replaces the page.

@@ -16,6 +16,7 @@ import { HappierScrollArea, HappierStack } from '../presentation/layout/Layout.j
 import { HappierText } from '../presentation/text/Text.js';
 import { useHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { HappierBadge, HappierDivider } from '../presentation/content/Foundation.js';
+import { resolveHappierCollectionTreeChildIndentPx } from '../presentation/collection/CollectionList.js';
 import {
   HAPPIER_MENU_ROW_METRICS,
   HAPPIER_MENU_ROW_SHAPE,
@@ -568,6 +569,8 @@ type MenuItemBase = Readonly<{
   subtitle?: string;
   /** A short quiet fact at the row's end (a designation such as "#877"), part of the row's accessible name. */
   meta?: string;
+  /** Nest this row by the shared collection tree step. */
+  treeDepth?: number;
   /**
    * What choosing this row costs ("Free", "+$4/mo"), at the row's end in the label role and ink, level with the label.
    * Part of the row's accessible name; a row shows a price or a `meta` fact, not both.
@@ -856,6 +859,7 @@ function MenuRows({
           paddingVertical: HAPPIER_MENU_ROW_METRICS.paddingVerticalPx,
           // The menu's edge-to-edge highlight, words on the menu's text edge.
           ...HAPPIER_MENU_ROW_SHAPE,
+          ...(item.treeDepth ? { paddingStart: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx + item.treeDepth * resolveHappierCollectionTreeChildIndentPx() } : {}),
           borderWidth: 0,
           borderColor: 'transparent',
           // Inset: menu rows span the floating surface, whose scroll area clips anything outside it.

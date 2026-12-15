@@ -124,7 +124,7 @@ describe('createActionExecutor (memory)', () => {
     expect(cleared).toBe(true);
   });
 
-  it('returns mounted conversation search coverage and rejects malformed client replies', async () => {
+  it.each(['agent', 'cli'] as const)('returns mounted conversation search coverage and rejects malformed client replies for %s', async (surface) => {
     const deps = createDeps();
     const input = { query: { v: 1, query: 'needle', scope: { type: 'global' }, mode: 'deep' }, mode: 'auto' };
     const result = SearchConversationsResultV1Schema.parse({ hits: [], machines: [
@@ -138,11 +138,11 @@ describe('createActionExecutor (memory)', () => {
       return { ok: true, result };
     };
     expect(getActionSpec('search.conversations').executionPlacement).toBe('client');
-    expect(await createActionExecutor(deps).execute('search.conversations', input, { surface: 'agent' })).toEqual({
+    expect(await createActionExecutor(deps).execute('search.conversations', input, { surface })).toEqual({
       ok: true, result,
     });
     deps.clientActionExecute = async ({ actionId, input: admitted }) => ({ ok: true, result: { actionId, input: admitted } });
-    expect(await createActionExecutor(deps).execute('search.conversations', input, { surface: 'agent' }))
+    expect(await createActionExecutor(deps).execute('search.conversations', input, { surface }))
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
 

@@ -147,8 +147,8 @@ import {
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
 import type { SessionActionExecutionOperations } from '@/components/sessions/actions/sessionActionTypes';
-import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
-import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionListDisplayModelId } from './sessionListRowViewModels';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { ExternalSessionIdentityPresentation } from '../presentation/externalSessionIdentityPresentation';
@@ -1822,12 +1822,8 @@ const SessionItemContent = React.memo(
             </View>
         ) : null;
         const engineVisible = rowLayout?.hidden.includes('engine') === false;
-        const modelId = engineVisible && 'agentTargetKey' in resolvedSession && resolvedSession.agentTargetKey
-            ? readSessionModelSelectionFromMetadata(
-                resolvedSession[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadataView,
-                resolvedSession.agentTargetKey,
-            )?.ref.modelId
-            : null;
+        const modelId = engineVisible && 'agentTargetKey' in resolvedSession
+            ? readSessionListDisplayModelId(resolvedSession) : null;
         const itemContent = (
             <SessionRowLayoutBody
                 layout={rowLayout}
@@ -1838,7 +1834,7 @@ const SessionItemContent = React.memo(
                     project: projectSlot,
                     branch: branchSlot,
                     machine: machineSlot,
-                    engine: modelId && modelId !== 'default' ? <SessionRowLineText tone="quiet">{modelId}</SessionRowLineText> : null,
+                    engine: modelId ? <SessionRowLineText tone="quiet">{modelId}</SessionRowLineText> : null,
                     pullRequest: pullRequestChip,
                     changes: changesStat,
                     latestMessage: latestMessageText,

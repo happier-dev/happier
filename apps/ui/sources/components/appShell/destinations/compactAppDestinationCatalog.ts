@@ -118,6 +118,7 @@ export const SEARCH_DESTINATION_ID = 'search';
 export const PLUGINS_DESTINATION_ID = 'plugins';
 /** The destination every route without a more specific one belongs to. */
 export const SESSIONS_DESTINATION_ID = 'sessions';
+export const SESSIONS_LIBRARY_DESTINATION_ID = 'sessionsLibrary';
 export const DISCUSSIONS_DESTINATION_ID = 'discussions';
 
 /**
@@ -170,6 +171,7 @@ export type CompactAppDestinationVisibility = 'visible' | 'hidden';
 
 type CompactAppDestinationCommon = Readonly<{
     title: string;
+    searchText?: string;
     /** The same destination command is used by controls, Settings and Search. */
     shortcut?: KeyboardCommandId;
     icon: IconName;
@@ -276,6 +278,7 @@ type BuiltinDestinationRow = Readonly<{
     contextual?: true;
     id: string;
     titleKey: TranslationKeyNoParams;
+    searchTextKey?: TranslationKeyNoParams;
     icon: IconName;
     placement: RequestedAppDestinationPlacement;
     column?: BuiltinAppShellColumnId;
@@ -308,6 +311,16 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         id: SESSIONS_DESTINATION_ID, titleKey: 'common.home', icon: 'house',
         placement: { kind: 'rail', region: 'app' }, band: 'work', column: 'sessions', activation: 'navigate', routePath: '/',
         currentRoutePatterns: ['/session/[...rest]'], suggested: true,
+    },
+    {
+        id: SESSIONS_LIBRARY_DESTINATION_ID, titleKey: 'tabs.sessions', icon: 'files',
+        placement: { kind: 'rail', region: 'app' }, band: 'library', activation: 'navigate', routePath: '/sessions',
+    },
+    {
+        id: BROWSE_EXISTING_SESSIONS_DESTINATION_ID, titleKey: 'externalSessions.browseHeaderTitle', icon: 'folder-open',
+        searchTextKey: 'externalSessions.browseSearchAliases',
+        placement: { kind: 'rail', region: 'app' }, band: 'library', activation: 'navigate', routePath: '/external/browse',
+        available: (availability) => availability.externalSessions,
     },
     {
         id: SEARCH_DESTINATION_ID, titleKey: 'tools.names.search', icon: 'magnifying-glass',
@@ -394,11 +407,6 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         id: 'sessions.compose', titleKey: 'session.participants.bulk.pageTitle', icon: 'pencil-simple',
         placement: { kind: 'column', column: 'sessions' }, activation: 'navigate',
         routePath: BULK_SESSION_COMPOSE_PATHNAME, visibility: 'hidden',
-    },
-    {
-        id: BROWSE_EXISTING_SESSIONS_DESTINATION_ID, titleKey: 'externalSessions.browseOpenExisting', icon: 'folder-open',
-        placement: { kind: 'column', column: 'sessions' }, activation: 'navigate', routePath: '/external/browse',
-        available: (availability) => availability.externalSessions,
     },
     {
         // Heads the plugins region: where plugins are installed and found. Plugin-contributed pages
@@ -515,6 +523,7 @@ export function resolveCompactAppDestinations(input: Readonly<{
             kind: 'builtin',
             id: row.id,
             title: t(row.titleKey),
+            ...(row.searchTextKey === undefined ? {} : { searchText: t(row.searchTextKey) }),
             icon: row.icon,
             order,
             placement: resolvePlacement(row.placement, 'app'),
@@ -927,14 +936,18 @@ export function resolveCurrentAppDestination(
     return current;
 }
 
+/** More can open these collections over the current phone tab, including from a direct URL. */
+export function isPushedPhoneDestination(destination: CompactAppDestination): boolean {
+    return destination.id === SESSIONS_LIBRARY_DESTINATION_ID || destination.id === BROWSE_EXISTING_SESSIONS_DESTINATION_ID;
+}
+
 /**
  * A main screen (owner 11-10): the page is a rail destination's own route (Boards, not a board; the Store, not a
- * listing). The tab bar is its way around, so it draws no Back; a page it pushes, an entry inside a column (Browse
- * external sessions) and a route no destination claims keep theirs.
+ * listing). The tab bar is its way around, so it draws no Back. Pushed pages keep theirs.
  */
 export function isAppDestinationRootPath(catalog: readonly CompactAppDestination[], pathname: string): boolean {
     const current = resolveCurrentAppDestination(catalog, pathname);
-    if (!current || current.placement.kind !== 'rail' || current.activation !== 'navigate') return false;
+    if (!current || isPushedPhoneDestination(current) || current.placement.kind !== 'rail' || current.activation !== 'navigate') return false;
     const actual = normalizePathname(pathname.split(/[?#]/, 1)[0]!);
     return [current.routePath, ...(current.kind === 'builtin' ? current.mainScreenRoutePaths ?? [] : [])]
         .some((path) => normalizePathname(path.split('?')[0]!) === actual);

@@ -1,8 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, type ReactElement, type ReactNode } from 'react';
 import { ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from 'react-native';
 
-import { HAPPIER_COLLECTION_LIST_METRICS } from './CollectionList.js';
-
 /** One saved space on a strip; the list's title names the selected one, so a tab's words are its glyph's name. */
 export type HappierCollectionSpacesStripItem = Readonly<{
   id: string;
@@ -82,7 +80,6 @@ export function neighbourHappierCollectionSpaceId(
 const stripStyle: ViewStyle = {
   flexDirection: 'row',
   alignItems: 'center',
-  marginLeft: -(HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset),
   gap: HAPPIER_COLLECTION_SPACES_STRIP_METRICS.gapPx,
   minHeight: HAPPIER_COLLECTION_SPACES_STRIP_METRICS.minHeightPx,
 };

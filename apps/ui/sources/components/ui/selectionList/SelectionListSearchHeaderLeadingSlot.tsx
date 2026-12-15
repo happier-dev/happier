@@ -17,6 +17,8 @@ const LEADING_SWAP_DURATION_MS = 180;
 const LEADING_WIDTH_SEARCH_PX = 24;
 const LEADING_WIDTH_BACK_CHIP_PX = 96;
 
+export const SELECTION_LIST_SEARCH_GLYPH_SLOT_INSET_PX = (LEADING_WIDTH_SEARCH_PX - SEARCH_ICON_SIZE) / 2;
+
 const stylesheet = StyleSheet.create(() => ({
     leadingSlot: {
         marginRight: 8,

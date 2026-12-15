@@ -20,7 +20,7 @@ import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWork
 import { readSessionTurnCompletedAt } from '@/sync/domains/session/sessionLifecycleProjection';
 import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
-import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
+import { useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { Platform, View, type ViewToken } from 'react-native';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
@@ -34,7 +34,7 @@ import {
 } from '@/sync/domains/session/listing/nestSessionListReports';
 import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionOrganizationProjections, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import { useSessionListActionCommands } from './selection/useSessionListActionCommands';
@@ -87,6 +87,7 @@ import { useSessionListWorkspaceHeaderActions } from './useSessionListWorkspaceH
 import { useSessionListWorkspaceLabelMigration } from './useSessionListWorkspaceLabelMigration';
 import { useFrozenSessionListItemsDuringDrag } from './drag/useFrozenSessionListItemsDuringDrag';
 import {
+    isSessionListKindSwitchAvailable,
     normalizeSessionListSurfaceOwnership,
     SESSION_LIST_SURFACE_OWNER_SIDEBAR,
     type SessionListSurfaceOwnership,
@@ -265,6 +266,7 @@ import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetr
 import { transcriptSearchUnavailableHint } from '@/components/appShell/search/transcriptSearchUnavailableHint';
 import { SessionListFilterControl, SessionListMissingHomesNotice } from './search/SessionListFilterControl';
 import { useSessionListSpaceChrome } from './search/useSessionListSpaceChrome';
+import { supportsMyWorkSources } from './search/sessionListViewFilters';
 import { retainPresentedSessionHomeObservations } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type {
     SessionListViewContext,
@@ -548,6 +550,8 @@ export function useSessionListViewState(
         emptyQuerySelectionComplete: filterController.emptyQuerySelectionComplete,
         corpusStorage: options.corpusStorage ?? 'active',
         workFilter: filterController.displayFilters,
+        workKindOptions: supportsMyWorkSources(filterController) ? filterController.contextDefaultFilters.show : undefined,
+        discoverAvailableKinds: isSessionListKindSwitchAvailable(surfaceOwnership, filterController.fixedShow),
         spaceMembership: filterController.spaceMembership,
         filterControlsRequired: filterController.filterControlsRequired,
         includeNeedsYouEverywhere: filterController.includeNeedsYouEverywhere,
@@ -610,27 +614,22 @@ export function useSessionListViewStateFromPaneState(
     const workspacePathDisplayModeV1 = 'name' as const;
     const workspaceFaviconsEnabled = useSetting('workspaceFaviconsEnabled') !== false;
     const collapseContextKey = options.collapseContextKey ?? buildSessionListCollapseContextKey(filterController, sessionListLayoutChoice);
-    const branchHomeIds = React.useMemo(() => surfaceOwnership.dataActive && filterController.viewerAccountIdByServerId
-        ? [...filterController.viewerAccountIdByServerId.keys()] : [],
-    [filterController.viewerAccountIdByServerId, surfaceOwnership.dataActive]);
-    const branchRows = useSessionListRowsByServerId(branchHomeIds);
-    const readBranchSession = React.useCallback((serverId: string, sessionId: string) =>
-        readSessionListRowForServerId(branchRows, serverId, sessionId), [branchRows]);
-    const branches = useSessionListBranches(surfaceOwnership.dataActive ? renderPaneState.visibleSessionListIndex : null,
-        filterController.viewerAccountIdByServerId, readBranchSession);
+    const branches = useSessionListBranches(
+        surfaceOwnership.dataActive ? renderPaneState.visibleSessionListIndex : null,
+        filterController.viewerAccountIdByServerId,
+    );
     const storedCollapsedGroupKeysV1 = useCollapsedGroupKeys(buildSessionListCollapseKey(collapseContextKey, ''));
     const collapsedGroupKeysV1 = React.useMemo(() => ({
         ...readSessionListCollapsedGroups(storedCollapsedGroupKeysV1, collapseContextKey),
         ...branches.collapsed,
     }), [branches.collapsed, collapseContextKey, storedCollapsedGroupKeysV1]);
-    const handleSetReportsCollapsed = React.useCallback((nodeId: string, collapsed: boolean) => {
+    const setGroupCollapsed = React.useCallback((nodeId: string, collapsed: boolean) => {
         if (Object.hasOwn(branches.collapsed, nodeId)) branches.setCollapsed(nodeId, collapsed);
         else writeSessionListGroupCollapsed(collapseContextKey, nodeId, collapsed);
     }, [branches, collapseContextKey]);
     const toggleCollapsedGroup = React.useCallback((groupKey: string) => {
-        writeSessionListGroupCollapsed(collapseContextKey, groupKey,
-            !collapsedGroupsState.read(buildSessionListCollapseKey(collapseContextKey, groupKey)));
-    }, [collapseContextKey]);
+        setGroupCollapsed(groupKey, !collapsedGroupKeysV1[groupKey]);
+    }, [collapsedGroupKeysV1, setGroupCollapsed]);
     const sessionMruOrder = useSessionMruOrder();
     const folderFeatureEnabledServerIds = renderPaneState.folderFeatureEnabledServerIds ?? EMPTY_KNOWN_TAGS;
     const folderFeatureEnabledServerIdSet = React.useMemo(
@@ -649,9 +648,7 @@ export function useSessionListViewStateFromPaneState(
     const projectGroupingActive = surfaceOwnership.dataActive && sessionListLayoutApplicability.usesProjectGrouping;
     useAccountInventoryDemand(['projectRows'], projectGroupingActive);
     const workspaceRefsV1 = useWorkspaceRefs();
-    const projectOrganizations = useProjectAccountRows(rows => rows
-        && readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) !== undefined ? rows.organizations : undefined,
-    projectGroupingActive);
+    const projectOrganizations = useProjectAccountOrganizations(projectGroupingActive);
     const { rowLayout, lanes: sessionRowLayout, mark: sessionListIdentityDisplay, words: sessionListStatusWords } = useSessionRowDisplay();
     const sessionRowDetails = React.useMemo(() => projectSessionRowDetailFields(sessionRowLayout), [sessionRowLayout]);
     const uiFontScale = useLocalSetting('uiFontScale');
@@ -1214,6 +1211,7 @@ export function useSessionListViewStateFromPaneState(
         organizationProjectionsByServerId,
         spaceDropRef,
         filterResult,
+        availableKinds: sessionListPaneState.availableKinds,
         conditionValueCounts: sessionListPaneState.conditionValueCounts,
         onConditionValueCountRequest: sessionListPaneState.onConditionValueCountRequest,
         onOpenArchived: filterController.corpusStorage === 'active' ? handleOpenArchivedSessions : undefined,
@@ -2183,7 +2181,7 @@ export function useSessionListViewStateFromPaneState(
 
     const collapsedKeys = normalizedShellState.collapsedGroupKeys;
     // A Runs-only list holds no place a Session could start: its group headers carry no "+".
-    const newSessionEnabled = filterController.displayFilters.show !== 'runs';
+    const newSessionEnabled = filterController.displayFilters.show.includes('sessions');
     const renderHeaderItem = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>, first: boolean, firstInSection: boolean) => (
         <SessionListHeaderItemWithFacts
             item={item}
@@ -2326,11 +2324,11 @@ export function useSessionListViewStateFromPaneState(
                 onMoveToWorkspaceRoot={canUseSessionFolders ? moveActionHandlers.onMoveToWorkspaceRoot : undefined}
                 onMoveUp={canUseSessionFolders && rowDragPolicy.canReorderSiblings ? moveActionHandlers.onMoveUp : undefined}
                 onMoveDown={canUseSessionFolders && rowDragPolicy.canReorderSiblings ? moveActionHandlers.onMoveDown : undefined}
-                onSetReportsCollapsed={handleSetReportsCollapsed}
+                onSetReportsCollapsed={setGroupCollapsed}
             />
         );
     }, [
-        handleSetReportsCollapsed,
+        setGroupCollapsed,
         setSessionAppearance,
         allKnownTags,
         attentionStanding.actionEnabled,
@@ -2392,24 +2390,20 @@ export function useSessionListViewStateFromPaneState(
     const pinnedBoards = usePinnedBoardRows(isSidebar);
     const virtualizedProjection = useSessionListVirtualizedProjection({
         renderedListItems, olderRows, expandedOlderGroups, isSidebar,
-        showSessionSections: filterController.corpusStorage === 'active' && filterController.displayFilters.show !== 'runs',
+        showSessionSections: filterController.corpusStorage === 'active' && filterController.displayFilters.show.includes('sessions'),
         pinnedBoardRows: pinnedBoards.rows,
         pinnedCollapsed: Boolean(collapsedKeys[PINNED_GROUP_KEY_V1]),
     });
     // Agents and Voice fold the groups this list draws through the same writer as the chevron (P5 U3).
     const foldHeaders = React.useMemo(() => ({
         items: virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey,
-    }), [virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey]);
-    const foldLeads = React.useMemo(() => ({
+        setCollapsed: setGroupCollapsed,
+    }), [virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey, setGroupCollapsed]);
+    const foldBranches = React.useMemo(() => ({
         items: virtualizedProjection.navigationItems,
         ...branches,
-        title: (item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' }>) => {
-            if (item.type !== 'session' || !item.serverId) return undefined;
-            const row = readBranchSession(item.serverId, item.sessionId);
-            return row ? getSessionName(row, item.serverId, { snapshotOnly: true }) : undefined;
-        },
-    }), [branches, readBranchSession, virtualizedProjection.navigationItems]);
-    useSessionListFoldCommands({ headers: foldHeaders, leads: foldLeads, collapseContextKey, active: surfaceOwnership.dataActive });
+    }), [branches, virtualizedProjection.navigationItems]);
+    useSessionListFoldCommands({ headers: foldHeaders, branches: foldBranches, collapseContextKey, active: surfaceOwnership.dataActive });
     const virtualizedNodes = virtualizedProjection.nodes;
     const virtualizedNodesRef = React.useRef(virtualizedNodes);
     virtualizedNodesRef.current = virtualizedNodes;

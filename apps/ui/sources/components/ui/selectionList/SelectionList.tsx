@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { HappierCollectionRestingRowsContext, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveSelectionListPaint } from './selectionListPaint';
 import { SelectionListThemeSurfaceContext } from './SelectionListThemeSurfaceContext';
@@ -19,6 +19,7 @@ import { SlideTransitionSwitch } from '@/components/ui/motion/SlideTransitionSwi
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { SelectionListAnimatedHeight } from './SelectionListAnimatedHeight';
 import { SelectionListBody } from './SelectionListBody';
@@ -303,6 +304,16 @@ function sectionPlanRendersOptions(sectionPlan: SectionRenderPlan): boolean {
     return sectionPlan.dynamicState === undefined
         || sectionPlan.dynamicState === 'loading'
         || sectionPlan.dynamicState === 'error';
+}
+
+function SelectionListCustomContent({ children }: Readonly<{ children: React.ReactNode }>) {
+    const phone = useDeviceType() === 'phone';
+    const restingRows = React.useContext(HappierCollectionRestingRowsContext);
+    return (
+        <HappierCollectionRestingRowsContext.Provider value={phone && restingRows === 'air' ? 'air-page' : restingRows}>
+            {children}
+        </HappierCollectionRestingRowsContext.Provider>
+    );
 }
 
 /**
@@ -1036,6 +1047,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             onActivate: handleUiActivate,
             onCommandActivate: handleCommandActivate,
             onAlternateActivate: handleAlternateActivate,
+            onFocusContent: props.onFocusContent,
             canPopStep: stack.canPop,
             inputValue,
             onRequestClose: closeUiList,
@@ -1045,7 +1057,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             pointerMovedRef.current = false;
             onKeyPress(event);
         };
-    }, [keyboard, isComposing, focusedOptionId, handleUiActivate, handleCommandActivate, handleAlternateActivate, stack.canPop, inputValue, closeUiList]);
+    }, [keyboard, isComposing, focusedOptionId, handleUiActivate, handleCommandActivate, handleAlternateActivate, props.onFocusContent, stack.canPop, inputValue, closeUiList]);
 
     const handlePushStep = stack.pushStep;
 
@@ -1676,7 +1688,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         />
     );
     const body = props.contentState !== undefined ? (
-        <View style={styles.content}>{props.contentState}</View>
+        <SelectionListCustomContent><View style={styles.content}>{props.contentState}</View></SelectionListCustomContent>
     ) : listBody;
     const transitioningBody = (
         <SlideTransitionSwitch

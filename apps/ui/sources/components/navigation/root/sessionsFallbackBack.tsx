@@ -1,11 +1,23 @@
 import * as React from 'react';
-import { router } from 'expo-router';
 import type { StackScreenOptions } from '@/components/navigation/root/rootStackRouteOptions';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 type ScreenNavigation = Parameters<typeof safeRouterBack>[0]['navigation'];
+
+export function SessionsFallbackBackButton(props: Readonly<{
+  testID: string;
+  tintColor?: React.ComponentProps<typeof DefaultBackButton>['tintColor'];
+  navigation?: ScreenNavigation;
+}>) {
+  const router = useRouter();
+  return (
+    <DefaultBackButton testID={props.testID} tintColor={props.tintColor}
+      onPress={() => safeRouterBack({ router, navigation: props.navigation, fallbackHref: '/' })} />
+  );
+}
 
 /**
  * A pushed phone page reloaded on the web rebuilds with nothing below it, so the stack reports no `back`.
@@ -21,14 +33,8 @@ export function withSessionsFallbackBack(
     navigation: ScreenNavigation;
   }): StackScreenOptions => ({
     ...base,
-    headerLeft: ({ tintColor }: { tintColor?: string }) => (
-      <DefaultBackButton
-        testID={testID}
-        tintColor={tintColor}
-        onPress={() =>
-          safeRouterBack({ router, navigation, fallbackHref: '/' })
-        }
-      />
+    headerLeft: ({ tintColor }) => (
+      <SessionsFallbackBackButton testID={testID} tintColor={tintColor} navigation={navigation} />
     ),
   });
 }

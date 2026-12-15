@@ -253,7 +253,10 @@ export function deriveHappierCollectionSections<Item>(
  * Items → sections, and with `parentKey` each section's tree: a filter keeps a match's ancestors as context
  * (held open, so the match stays inside its owner) and never adds a matching parent's other children.
  */
-export function deriveHappierCollectionTree<Item>(input: HappierCollectionSectionsInput<Item>): Readonly<{
+export function deriveHappierCollectionTree<Item>(
+  input: HappierCollectionSectionsInput<Item>,
+  previousTree: HappierCollectionTree | null = null,
+): Readonly<{
   sections: readonly HappierCollectionSection<Item>[];
   tree: HappierCollectionTree | null;
 }> {
@@ -343,6 +346,7 @@ export function deriveHappierCollectionTree<Item>(input: HappierCollectionSectio
     : input.items.filter((_, index) => listed.has(itemKeys[index]!));
   const ordered = input.order ? [...items].sort(input.order) : items;
   const tree = new Map<HappierCollectionKey, HappierCollectionTreeNode>();
+  let sameTree = previousTree !== null;
   const flatten = (rows: readonly Item[]): Item[] => {
     const childrenOf = new Map<HappierCollectionKey | null, Item[]>();
     for (const item of rows) {
@@ -354,16 +358,18 @@ export function deriveHappierCollectionTree<Item>(input: HappierCollectionSectio
       siblings.forEach((item, index) => {
         const key = keyByItem.get(item)!;
         const children = childrenOf.get(key) ?? [];
-        tree.set(key, {
-          key,
-          parentKey: parent,
-          depth,
-          childCount: children.length,
-          posInSet: index + 1,
-          setSize: siblings.length,
-          context: context.has(key),
-          held: filter !== undefined && children.length > 0 && (context.has(key) || isNarrowed(key)),
-        });
+        const wasContext = context.has(key);
+        const held = filter !== undefined && children.length > 0 && (wasContext || isNarrowed(key));
+        const previous = previousTree?.get(key);
+        if (previous?.parentKey === parent && previous.depth === depth && previous.childCount === children.length
+          && previous.posInSet === index + 1 && previous.setSize === siblings.length && previous.context === wasContext
+          && previous.held === held) {
+          tree.set(key, previous);
+        } else {
+          sameTree = false;
+          tree.set(key, { key, parentKey: parent, depth, childCount: children.length,
+            posInSet: index + 1, setSize: siblings.length, context: wasContext, held });
+        }
         out.push(item);
         visit(children, key, depth + 1);
       });
@@ -371,7 +377,8 @@ export function deriveHappierCollectionTree<Item>(input: HappierCollectionSectio
     visit(childrenOf.get(null) ?? [], null, 0);
     return out;
   };
-  return { sections: deriveFlatSections({ ...input, items: ordered, filter: undefined, order: undefined }, flatten), tree };
+  const sections = deriveFlatSections({ ...input, items: ordered, filter: undefined, order: undefined }, flatten);
+  return { sections, tree: sameTree && previousTree?.size === tree.size ? previousTree : tree };
 }
 
 /**

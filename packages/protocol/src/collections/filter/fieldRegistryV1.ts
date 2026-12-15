@@ -15,6 +15,8 @@ export type EntityFilterFieldV1<Filter, Facts, Selection> = Readonly<{
     replaceSelection(filter: Filter, selection: Selection | undefined): Filter;
     match(selection: Selection, facts: Facts): EntityFilterMatchV1;
     conditions?: EntityFilterConditionCodecV1<Selection>;
+    /** A required selection can deliberately select nothing; its matcher owns that result. */
+    emptySelectionIsActive?: boolean;
     /** Known-inapplicable entity kinds miss rather than masquerading as locked facts. */
     appliesTo?(facts: Facts): boolean;
 }>;
@@ -26,6 +28,7 @@ export type CompilableEntityFilterFieldV1<Filter, Facts> = Readonly<{
     evaluators: readonly EntityFilterEvaluatorV1[];
     isActive(filter: Filter): boolean;
     clearSelection?(filter: Filter): Filter;
+    emptySelectionIsActive?: boolean;
     conditions?: Readonly<{
         operators: readonly EntityFilterConditionOperatorV1[];
         valueOptions: readonly JsonValue[];
@@ -67,9 +70,9 @@ export function defineEntityFilterFieldV1<Filter, Facts, Selection>(
             if (selection === undefined) return undefined;
             const supported = field.evaluators.includes(evaluator);
             // A list view narrows only by what it can state (UI refinements 2026-11-19): a selection this list cannot
-            // evaluate (opaque or future narrowing) or one naming no value is no condition there. Stored reads keep it;
+            // evaluate (opaque or future narrowing) or an optional selection naming no value is no condition there. Stored reads keep it;
             // follow rules and space admission still fail closed on it.
-            if (evaluator === 'list' && !(supported && namesValues(conditions, selection))) return undefined;
+            if (evaluator === 'list' && !(supported && (field.emptySelectionIsActive || namesValues(conditions, selection)))) return undefined;
             return facts => {
                 if (field.appliesTo && !field.appliesTo(facts)) return 'miss';
                 return supported ? field.match(selection, facts) : 'unavailable';

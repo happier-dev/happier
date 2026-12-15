@@ -292,6 +292,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     name="index"
                     options={rootStackRouteOptions['index']}
                 />
+                <Stack.Screen name="sessions" options={rootStackRouteOptions.sessions} />
                 <Stack.Screen
                     name="inbox/index"
                     options={rootStackRouteOptions['inbox/index']}

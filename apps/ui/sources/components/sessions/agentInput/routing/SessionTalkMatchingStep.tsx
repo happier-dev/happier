@@ -17,7 +17,7 @@ import { SessionTalkStepBack } from './SessionTalkStepBack';
  */
 export function createSessionTalkMatchingFilter(serverId: string): SessionListFilterV1 {
   return normalizeSessionListFilterV1({
-    show: 'sessions',
+    show: ['sessions'],
     startedBy: ['you', 'agents', 'triggers'],
     homeServerIds: [serverId],
   });

@@ -10,10 +10,12 @@ import { act } from 'react-test-renderer';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { resolveCliInvokerNameForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
 import { readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { storage } from '@/sync/domains/state/storage';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
+const routerNavigateSpy = vi.hoisted(() => vi.fn());
 
 const account = createProviderSettingsAccountHarness();
 afterEach(async () => { standardCleanup(); await account.reset(); });
@@ -54,6 +56,7 @@ vi.mock('expo-router', async () => {
     return createExpoRouterMock({
         router: {
             push: routerPushSpy,
+            navigate: routerNavigateSpy,
         },
     }).module;
 });
@@ -130,17 +133,39 @@ function selectedDraft() {
 }
 
 describe('SessionsListEmptyState', () => {
-    it('keeps empty guidance in the parent scroller and opens earlier sessions', async () => {
+    it('keeps empty guidance in the parent scroller when the catalog omits External sessions', async () => {
+        storage.getState().applySettingsLocal({ featureToggles: { 'sessions.direct': false } });
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
+        const { ExternalSessionsEmptyState } = await import('./ExternalSessionsEmptyState');
         const { ItemList } = await import('@/components/ui/lists/ItemList');
-        const screen = await renderSessions(<SessionsListEmptyState kind="connect_machine" targetLabel="Computer" surface="sidebar" />);
+        const screen = await renderSessions(<>
+            <SessionsListEmptyState kind="connect_machine" targetLabel="Computer" surface="sidebar" />
+            <ExternalSessionsEmptyState />
+        </>);
         expect(screen.findAllByType(ItemList)).toHaveLength(0);
+        expect(screen.findByTestId('sessions-empty-state-earlier-sessions')).toBeNull();
+        expect(screen.findByTestId('direct-sessions-empty-state-line')).toBeTruthy();
+        expect(screen.findByTestId('direct-sessions-empty-state-browse')).toBeNull();
+    });
+
+    it('opens the same admitted destination from both unscoped empty links', async () => {
+        const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
+        const { ExternalSessionsEmptyState } = await import('./ExternalSessionsEmptyState');
+        storage.getState().applySettingsLocal({ featureToggles: { 'sessions.direct': true } });
+        const screen = await renderSessions(<>
+            <SessionsListEmptyState kind="connect_machine" targetLabel="Computer" />
+            <ExternalSessionsEmptyState />
+        </>);
         await screen.pressByTestIdAsync('sessions-empty-state-earlier-sessions');
-        expect(routerPushSpy.mock.lastCall?.[0]).toBe('/external/browse');
+        expect(routerNavigateSpy.mock.lastCall?.[0]).toBe('/external/browse');
+        routerNavigateSpy.mockClear();
+        await screen.pressByTestIdAsync('direct-sessions-empty-state-browse');
+        expect(routerNavigateSpy.mock.lastCall?.[0]).toBe('/external/browse');
     });
     beforeEach(async () => {
         standardCleanup();
         routerPushSpy.mockReset();
+        routerNavigateSpy.mockReset();
         machinesMock = [];
         await account.restore({ accountId: 'account-1' });
     });

@@ -74,7 +74,7 @@ function listText(role: keyof typeof HAPPIER_COLLECTION_LIST_TEXT) {
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { usePublishPageCreateAction, type PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 // Used at render time only: the main-screen head draws this list's own magnifier and "+" from this module.
-import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
+import { MainScreenHeader, MainScreenHeaderStrip } from '@/components/navigation/shell/MainScreenHeader';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveNavigationSelectedFill } from '@/theme/raisedEdge';
 import { useNavigationLeavesLargeTitle } from '@/components/ui/layout/navigationTitleChrome';
@@ -487,7 +487,9 @@ export const CollectionList = React.memo(function CollectionList(props: Omit<Hap
                     create={create ?? null}
                     {...(headerAction === undefined ? {} : { createTrigger: headerAction })}
                     {...(viewOptions == null ? {} : { actions: viewOptions })}
-                    {...(strip != null || stripLines != null || titleAccessory != null ? { band: <>{strip}{stripLines}{titleAccessory}</> } : {})}
+                    {...(strip != null || stripLines != null || titleAccessory != null ? {
+                        band: <>{strip == null ? null : <MainScreenHeaderStrip>{strip}</MainScreenHeaderStrip>}{stripLines}{titleAccessory}</>,
+                    } : {})}
                     {...(conditions == null ? {} : { conditions })}
                 />
                 <HappierCollectionList

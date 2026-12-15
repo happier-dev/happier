@@ -7,11 +7,12 @@ import type { SessionListViewFilterController } from './useSessionListViewFilter
 /** Strip, menu, digit and title-swipe intents navigate through the device UI-state owner. */
 export function useSessionListSpaceNavigation(controller: SessionListViewFilterController) {
     const selectSpace = React.useCallback((spaceId: string): boolean => {
-        if (!controller.spacesEnabled || !controller.spaceSettingsScope) return false;
+        if (!controller.spacesEnabled || !controller.spacesReady || !controller.spaceSettingsScope
+            || !controller.spaces.some(space => space.id === spaceId)) return false;
         selectCollectionSpace(controller.spaceSettingsScope, 'sessionWork', spaceId);
         if (spaceId === controller.selectedSpaceId) controller.resetFilters();
         return true;
-    }, [controller.resetFilters, controller.selectedSpaceId, controller.spaceSettingsScope, controller.spacesEnabled]);
+    }, [controller.resetFilters, controller.selectedSpaceId, controller.spaces, controller.spaceSettingsScope, controller.spacesEnabled, controller.spacesReady]);
     const selectOrdinal = React.useCallback((ordinal: number): boolean => {
         if (!controller.spacesEnabled || !Number.isInteger(ordinal) || ordinal < 1) return false;
         const space = controller.spaces[ordinal - 1];

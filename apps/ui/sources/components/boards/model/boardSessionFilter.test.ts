@@ -17,7 +17,7 @@ describe('board Sessions filter', () => {
         expect(toStoredSessionListFilter(editor)).toEqual(filter);
     });
     it('opens a transient Board using the same qualified filter, and rejects malformed route filters', () => {
-        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', show: 'both',
+        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', show: ['sessions', 'runs'],
             homeServerIds: ['home-a'], underSessionId: 'manager / one' });
         const route = createFilteredBoardRoute(filter);
         const value = new URL(route, 'https://example.test').searchParams.get('filter');

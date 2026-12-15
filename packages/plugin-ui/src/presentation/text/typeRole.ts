@@ -1,6 +1,7 @@
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
 import type {
   HappierTypeRole,
+  HappierTypeRoleStyle,
   HappierUiTheme,
   HappierUiTypography,
 } from '../../environment/types.js';
@@ -21,7 +22,7 @@ export function resolveHappierTypeRoleStyle(
   theme: HappierUiTheme | null,
   typography: HappierUiTypography | null,
   emphasis?: HappierTypeEmphasis,
-): HappierPortableStyle {
+): HappierPortableStyle & Pick<HappierTypeRoleStyle, 'fontSize' | 'lineHeight'> {
   const host = typography?.[role];
   const face = emphasis ? typography?.weights?.[emphasis] : undefined;
   if (host) {

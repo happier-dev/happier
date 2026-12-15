@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
-import { useCollectionColumnPreferences } from './useCollectionColumnPreferences';
+import { readCollectionColumnPreferences, useCollectionColumnPreferences } from './useCollectionColumnPreferences';
 import { EMPTY_NAVIGATION_PLACEMENT_PREFERENCES, updateNavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
 import { buildPlacementReorderBinding } from '@/components/ui/navigation/placementReorderBinding';
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
@@ -29,9 +29,9 @@ export function useCollectionColumns(collectionId: string, columns: readonly Col
     const resolved = React.useMemo(() => resolveCollectionColumns(columns, preferences), [columns, preferences]);
     return React.useMemo(() => ({ ...resolved, hasOverride, preferences, save: commit,
         setVisible: (id: string, visible: boolean) => columns.some(column => column.id === id && !column.primary)
-            ? commit(updateNavigationPlacement(preferences, id, visible ? 'pinned' : 'hidden')) : Promise.resolve(false),
+            ? commit(updateNavigationPlacement(readCollectionColumnPreferences(collectionId), id, visible ? 'pinned' : 'hidden')) : Promise.resolve(false),
         reset: () => commit(null),
-    }), [columns, resolved, hasOverride, preferences, commit]);
+    }), [columns, resolved, hasOverride, preferences, collectionId, commit]);
 }
 
 /** Same admission, preview and drop execution as navigation; only the setting binding changes. */

@@ -21,15 +21,20 @@ export const SessionRowActivityTime = React.memo(function SessionRowActivityTime
     format?: (age: string) => string;
 }>) {
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
-    const { activityAt } = props;
+    const age = useSessionRowActivityAge(props.activityAt);
+    return (
+        <Text dataSet={themeSurfaceDataSet('session-row', 'meta', props.selected ? 'selected' : 'default')}
+            style={[props.style, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'meta', state: props.selected ? 'selected' : 'default' } : undefined)]} numberOfLines={1}>
+            {props.format ? props.format(age) : age}
+        </Text>
+    );
+});
+
+/** The age words ("44m") on the shared session-list clock, for a host that draws them in its own text (a table cell). */
+export function useSessionRowActivityAge(activityAt: number): string {
     const readNextRefreshAtMs = React.useCallback(
         (nowMs: number) => readShortRelativeTimeRefreshAtMs(activityAt, nowMs), [activityAt]);
     // The list surface's data demand: covered, the age holds; shown again, it renders only if it moved.
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, useSessionListSurfaceDataActiveSignal());
-    return (
-        <Text dataSet={themeSurfaceDataSet('session-row', 'meta', props.selected ? 'selected' : 'default')}
-            style={[props.style, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'meta', state: props.selected ? 'selected' : 'default' } : undefined)]} numberOfLines={1}>
-            {props.format ? props.format(formatShortRelativeTimeAt(activityAt, nowMs)) : formatShortRelativeTimeAt(activityAt, nowMs)}
-        </Text>
-    );
-});
+    return formatShortRelativeTimeAt(activityAt, nowMs);
+}

@@ -639,7 +639,8 @@ export type SelectionListPagination = Readonly<{
     loadingLabel: string;
     moreLabel: string;
     retryLabel: string;
-    endReachedLabel: string;
+    /** An explicit completion or coverage message. Omit it when the list can end on its last row. */
+    endReachedLabel?: string;
     /** A quiet line above the "more" control: what the last page added (nothing new), while more remains. */
     moreNotice?: string | null;
     /**

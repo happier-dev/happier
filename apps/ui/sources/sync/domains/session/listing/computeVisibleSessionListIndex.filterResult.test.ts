@@ -47,7 +47,7 @@ describe('visible Session membership projection', () => {
                 return rows.get(id) ?? null;
             },
             workflowRuns: [{ serverId: 'home', summary: createWorkflowRunSummaryFixture({ id: 'run' }) }],
-            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'both',
+            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['sessions', 'runs'],
                 scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'] }),
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {}, nowMs: 20,
             sessionListAttentionPlacementV1: 'inPlace' as const, presentation: { enabled: false, presentation: 'grouped' as const },
@@ -105,7 +105,7 @@ describe('visible Session membership projection', () => {
         expect(foreign.filterResult.matchedCount).toBe(0);
         const refined = computeVisibleSessionListProjection({ ...params, workFilter: { ...filter, source: 'direct' as const } });
         expect(refined.filterResult.matchedCount).toBe(0);
-        const runLens = { ...space, filter: { ...filter, show: 'runs' as const } };
+        const runLens = { ...space, filter: { ...filter, show: ['runs'] as const } };
         expect(computeVisibleSessionListProjection({ ...params, spaceMembership: runLens }).filterResult.matchedCount).toBe(1);
         expect(computeVisibleSessionListProjection({ ...params, spaceMembership: runLens,
             sessionTagIdsBySessionKey: { [JSON.stringify(['home', 'manual'])]: [] } }).filterResult.matchedCount).toBe(0);
@@ -267,8 +267,8 @@ describe('visible Session membership projection', () => {
         const positive = computeVisibleSessionListProjection({ ...params, conditionValueCountRequest: { fieldId: 'statuses', options } });
         expect(positive.conditionValueCounts).toEqual({ fieldId: 'statuses', options: [{ value: 'needs_you', count: 2 }, { value: 'offline', count: 0 }] });
         expect(computeVisibleSessionListProjection({ ...params, conditionValueCountRequest: { fieldId: 'show',
-            options: [{ value: 'sessions' }, { value: 'runs' }, { value: 'both' }] } }).conditionValueCounts)
-            .toEqual({ fieldId: 'show', options: [{ value: 'sessions', count: 1 }, { value: 'runs', count: 1 }, { value: 'both', count: 2 }] });
+            options: [{ value: 'sessions' }, { value: 'runs' }] } }).conditionValueCounts)
+            .toEqual({ fieldId: 'show', options: [{ value: 'sessions', count: 1 }, { value: 'runs', count: 1 }] });
         for (const fieldId of ['audiences', 'tagIds', 'underSessionId', 'futureField']) {
             expect(computeVisibleSessionListProjection({ ...params, conditionValueCountRequest: { fieldId, options: [{ value: 'unknown' }] } }).conditionValueCounts)
                 .toEqual({ fieldId, options: [{ value: 'unknown' }] });

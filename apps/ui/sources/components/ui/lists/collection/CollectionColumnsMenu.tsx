@@ -100,6 +100,7 @@ export function CollectionColumnsMenuButton(
     afterColumns?: React.ReactNode;
     /** `labelled`: the toolbar's "View" button (scene 8), its glyph and word; the page head keeps the bare "⋯". */
     trigger?: 'icon' | 'labelled';
+    phoneSheet?: boolean;
     testID: string;
   }>,
 ) {
@@ -115,7 +116,8 @@ export function CollectionColumnsMenuButton(
     [controller, props.collectionId, scope],
   );
   return (
-    <CollectionColumnsMenuTrigger testID={props.testID} label={props.label} {...(props.trigger ? { trigger: props.trigger } : {})}>
+    <CollectionColumnsMenuTrigger testID={props.testID} label={props.label} phoneSheet={props.phoneSheet === true}
+      {...(props.trigger ? { trigger: props.trigger } : {})}>
       {props.beforeColumns}
       <CollectionColumnsMenuView
         columns={props.columns}

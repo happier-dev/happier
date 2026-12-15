@@ -129,7 +129,7 @@ describe('freezeArtifactForStore Wave 2 Bot projection (R9)', () => {
 it('freezes a Board without private Machine selectors and previews the exact admitted payload', async () => {
   const board = WorkBoardV1Schema.parse({
     id: 'source-board', name: 'Board', source: { picked: [], filter: {
-      show: 'sessions', startedBy: [], scope: 'all_accessible', attention: 'any',
+      show: ['sessions'], startedBy: [], scope: 'all_accessible', attention: 'any',
       homeServerIds: [], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all',
       machines: { include: [{ serverId: 'private-home', machineId: 'private-machine' }], exclude: [] },
     } },

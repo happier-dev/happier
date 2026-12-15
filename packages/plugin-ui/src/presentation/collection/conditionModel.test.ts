@@ -6,6 +6,14 @@ import { SESSION_WORK_STATUS_FILTERS_V1, listSessionPresentationStatesForWorkSta
 import * as publicFilters from '../../components/CollectionFilter.js';
 
 describe('shared collection condition model', () => {
+    it('keeps an active empty Kinds condition when the final selected kind is toggled off', async () => {
+        const { toggleCollectionConditionValue } = await import('./conditionModel.js');
+        const filter = normalizeSessionListFilterV1({ show: ['runs'] });
+        const model = publicFilters.conditionModelFromFilter(sessionWorkFilterFields, filter);
+        const edit = toggleCollectionConditionValue(model, 'show', 'runs');
+        expect(edit).toMatchObject({ type: 'change', condition: { fieldId: 'show', values: [] } });
+        expect(publicFilters.applyCollectionConditionEdit(sessionWorkFilterFields, filter, edit).show).toEqual([]);
+    });
     it('toggles a single-choice field by replacing its value, never holding two', async () => {
         const { toggleCollectionConditionValue, isCollectionConditionChoiceOn } = await import('./conditionModel.js');
         const registry = createWorkflowListFilterRegistryV1();
@@ -37,7 +45,8 @@ describe('shared collection condition model', () => {
 
     it('toggles one value through its condition: adds it, keeps the others, removes the row with the last', async () => {
         const { toggleCollectionConditionValue } = await import('./conditionModel.js');
-        const row = (values: string[]) => ({ id: 'row', fieldId: 'statuses', operator: 'is', values, available: true }) as never;
+        const row = (values: string[]) => ({ id: 'row', fieldId: 'statuses', operator: 'is' as const, values, available: true,
+            field: { id: 'statuses', label: 'Status', kind: 'set' as const, operators: ['is' as const], valueOptions: [] } });
         expect(toggleCollectionConditionValue({ rows: [] }, 'statuses', 'working'))
             .toEqual({ type: 'add', condition: { fieldId: 'statuses', operator: 'is', values: ['working'] } });
         expect(toggleCollectionConditionValue({ rows: [row(['failed'])] }, 'statuses', 'working'))
@@ -109,14 +118,14 @@ describe('shared collection condition model', () => {
     });
 
     it('replaces its own scalar row, without admitting an add or a change over another existing row', () => {
-        const initial = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'assigned_to_me', show: 'runs', source: 'direct' });
+        const initial = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'assigned_to_me', show: ['runs'], source: 'direct' });
         const model = publicFilters.conditionModelFromFilter(sessionWorkFilterFields, initial);
         for (const [fieldId, value] of [['scope', 'following'], ['show', 'sessions'], ['source', 'persisted']] as const) {
             const row = model.rows.find(candidate => candidate.fieldId === fieldId)!;
             const changed = publicFilters.applyCollectionConditionEdit(sessionWorkFilterFields, initial, {
                 type: 'change', rowId: row.id, condition: { fieldId, operator: 'is', values: [value] },
             });
-            expect(changed[fieldId]).toBe(value);
+            expect(changed[fieldId]).toEqual(fieldId === 'show' ? [value] : value);
             expect(publicFilters.conditionModelFromFilter(sessionWorkFilterFields, changed).rows.filter(candidate => candidate.fieldId === fieldId))
                 .toMatchObject([{ id: row.id, operator: 'is', values: [value] }]);
             expect(() => publicFilters.applyCollectionConditionEdit(sessionWorkFilterFields, initial, {
@@ -127,7 +136,7 @@ describe('shared collection condition model', () => {
         expect(() => publicFilters.applyCollectionConditionEdit(sessionWorkFilterFields, initial, {
             type: 'change', rowId: scope.id, condition: { fieldId: 'show', operator: 'is', values: ['sessions'] },
         })).toThrow(TypeError);
-        expect(initial).toMatchObject({ scope: 'assigned_to_me', show: 'runs', source: 'direct' });
+        expect(initial).toMatchObject({ scope: 'assigned_to_me', show: ['runs'], source: 'direct' });
     });
 
     it('offers canonical grouped Status values for either operator without persisting group identities', () => {

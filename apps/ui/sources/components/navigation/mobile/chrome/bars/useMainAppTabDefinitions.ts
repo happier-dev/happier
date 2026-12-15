@@ -12,7 +12,7 @@ import { t, type TranslationKey } from '@/text';
 
 const MAIN_TAB_FACTS = {
     inbox: { label: 'tabs.inbox', icon: 'tray', sfSymbol: 'tray' },
-    sessions: { label: 'tabs.sessions', icon: 'chats-circle', sfSymbol: 'bubble.left.and.bubble.right' },
+    sessions: { label: 'sessionsList.filtersMyWork', icon: 'chats-circle', sfSymbol: 'bubble.left.and.bubble.right' },
     projects: { label: 'tabs.projects', icon: 'folder', sfSymbol: 'folder' },
     workflows: { label: 'workflows.title', icon: 'tree-structure', sfSymbol: 'point.3.connected.trianglepath.dotted' },
 } as const satisfies Record<TabType, { label: TranslationKey; icon: IconName; sfSymbol: string }>;
@@ -53,7 +53,9 @@ export function useMainAppTabDefinitions(): readonly MainAppTabDefinition[] {
     return React.useMemo(() => keys.map(key => ({
         key, label: t(MAIN_TAB_FACTS[key].label), icon: MAIN_TAB_FACTS[key].icon,
         sfSymbol: MAIN_TAB_FACTS[key].sfSymbol,
-        accessibilityLabel: t(key === 'sessions' && showSessionsAttentionBadge ? 'tabs.sessionsNeedsAttention' : MAIN_TAB_FACTS[key].label),
+        accessibilityLabel: key === 'sessions' && showSessionsAttentionBadge
+            ? t('tabs.sessionsNeedsAttention', { title: t(MAIN_TAB_FACTS.sessions.label) })
+            : t(MAIN_TAB_FACTS[key].label),
         // Friend requests reach the person through the Inbox tab, which lists them.
         badge: key === 'sessions' && showSessionsAttentionBadge ? DOT_BADGE
             : key === 'inbox' && inboxBadgeEnabled && inboxSignal ? (inboxSignal.tone === 'attention' ? ATTENTION_BADGE : DOT_BADGE)

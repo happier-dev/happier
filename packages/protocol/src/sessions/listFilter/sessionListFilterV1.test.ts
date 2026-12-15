@@ -10,6 +10,24 @@ import { listSessionPresentationStatesForWorkStatusFilterV1 } from '../awareness
 const CODEX_TARGET = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
 
 describe('SessionListFilterV1', () => {
+    it('parses a set of kinds and matches each selected kind without an aggregate both value', () => {
+        const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
+        const filter = SessionListFilterV1Schema.parse({ ...base, show: ['runs', 'sessions', 'runs'] });
+        expect(filter.show).toEqual(['sessions', 'runs']);
+        expect(matchSessionListFilterV1(filter, { serverId: 'home', kind: 'session', startedBy: 'you' })).toBe('match');
+        expect(matchSessionListFilterV1(filter, { serverId: 'home', kind: 'run', startedBy: 'you' })).toBe('match');
+        const empty = SessionListFilterV1Schema.parse({ ...base, show: [] });
+        expect(matchSessionListFilterV1(empty, { serverId: 'home', kind: 'session', startedBy: 'you' })).toBe('miss');
+        expect(matchSessionListFilterV1(empty, { serverId: 'home', kind: 'run', startedBy: 'you' })).toBe('miss');
+        expect(canSessionListFilterIncludeRunsV1(empty)).toBe(false);
+        expect(SessionListFilterV1Schema.safeParse({ ...base, show: 'both' }).success).toBe(false);
+    });
+
+    it('normalizes equivalent Kinds sets to one canonical order for draft equality', () => {
+        expect(normalizeSessionListFilterV1({ show: ['runs', 'sessions', 'runs'] }).show)
+            .toEqual(normalizeSessionListFilterV1({ show: ['sessions', 'runs'] }).show);
+    });
+
     // UI refinements 2026-11-19 (b): in a list view a selection that describes nothing narrows nothing. An empty Home
     // selection is no selection and an opaque key narrows no list. Stored reads keep the key ("never silently
     // discarded") and follow rules keep failing closed.
@@ -311,12 +329,12 @@ describe('SessionListFilterV1', () => {
         expect(SessionListFilterV1Schema.safeParse({ ...normalizeSessionListFilterV1(), bot: 'pinned' }).success).toBe(false);
     });
     it('defaults to sessions and runs you started', () => {
-        expect(normalizeSessionListFilterV1()).toMatchObject({ show: 'both', startedBy: ['you'] });
+        expect(normalizeSessionListFilterV1()).toMatchObject({ show: ['sessions', 'runs'], startedBy: ['you'] });
     });
 
     it('normalizes started-by selections without replacing an explicit empty selection', () => {
-        expect(normalizeSessionListFilterV1({ show: 'runs', startedBy: ['agents', 'triggers', 'agents'] }))
-            .toMatchObject({ show: 'runs', startedBy: ['agents', 'triggers'] });
+        expect(normalizeSessionListFilterV1({ show: ['runs'], startedBy: ['agents', 'triggers', 'agents'] }))
+            .toMatchObject({ show: ['runs'], startedBy: ['agents', 'triggers'] });
         expect(normalizeSessionListFilterV1({ startedBy: [] }).startedBy).toEqual([]);
     });
 
@@ -353,7 +371,7 @@ describe('SessionListFilterV1', () => {
             ], exclude: [] },
         });
         expect(normalized).toEqual({
-            scope: 'all_accessible', attention: 'any', source: 'all', show: 'both', startedBy: ['you'],
+            scope: 'all_accessible', attention: 'any', source: 'all', show: ['sessions', 'runs'], startedBy: ['you'],
             homeServerIds: ['home-b', 'home-a'],
             audiences: { include: [
                 { serverId: 'home-a', kind: 'team', teamId: 'team-a' },
@@ -381,7 +399,7 @@ describe('SessionListFilterV1', () => {
     });
 
     it('treats Project as a Session fact without excluding Runs from a Status selection', () => {
-        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'], show: 'both' });
+        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'], show: ['sessions', 'runs'] });
         const run = { serverId: 'home', kind: 'run' as const, startedBy: 'you' as const, attentionRequired: false };
         expect(canSessionListFilterIncludeRunsV1(filter)).toBe(true);
         expect(matchSessionListFilterV1(filter, run)).toBe('match');

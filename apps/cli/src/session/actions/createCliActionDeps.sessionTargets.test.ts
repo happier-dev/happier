@@ -203,7 +203,7 @@ describe('CLI Session target composition', () => {
   it('evaluates one Follow source without reading the corpus, preserving match, miss and unknown', async () => {
     const { deps } = setup(null);
     const post = vi.spyOn(axios, 'post').mockImplementation(async () => { throw new Error('No corpus access'); });
-    const filter = normalizeSessionListFilterV1({ homeServerIds: [context.serverId], show: 'sessions',
+    const filter = normalizeSessionListFilterV1({ homeServerIds: [context.serverId], show: ['sessions'],
       startedBy: ['you', 'agents', 'triggers'], scope: 'all_accessible' });
     const read = (value: typeof filter) => deps.sessionFollowPreview!({ context, sourceSessionId: sessionId,
       input: { receiver: { kind: 'session', sessionId: managerId }, filter: value } });
@@ -347,7 +347,7 @@ describe('CLI Session target composition', () => {
         throw new Error(`Unexpected Project/Session read: ${url}`);
       });
       const project = { serverId: context.serverId, projectKey: 'qa-project' };
-      const filter = normalizeSessionListFilterV1({ homeServerIds: [context.serverId], show: 'sessions', scope: 'all_accessible',
+      const filter = normalizeSessionListFilterV1({ homeServerIds: [context.serverId], show: ['sessions'], scope: 'all_accessible',
         startedBy: ['you', 'agents', 'triggers'], projects: { include: [project], exclude: [] } });
       await expect(deps.sessionFollowPreview!({ context, serverId: context.serverId,
         input: { receiver: { kind: 'account' }, filter } })).resolves.toMatchObject({ coverage: 'complete', matchCount: 1,
@@ -437,7 +437,7 @@ describe('CLI Session target composition', () => {
             nextCursor: hasNext ? encodeV2SessionListCursorV2({ sessionId: page.at(-1)!.id, meaningfulActivityAt: 1 }) : null,
             hasNext, attentionNextCursor: null, attentionHasNext: false }) };
         });
-        const filter = normalizeSessionListFilterV1({ homeServerIds: [context.serverId], show: 'sessions', scope: 'all_accessible',
+        const filter = normalizeSessionListFilterV1({ homeServerIds: [context.serverId], show: ['sessions'], scope: 'all_accessible',
           startedBy: ['you', 'agents', 'triggers'], projects: { include: [{ serverId: context.serverId, projectKey: ref.projectKey }], exclude: [] } });
         await expect(runWithServerHttpBaseUrl(invocationHome, () => deps.sessionList({ context: {
           ...context, sessionListAccess: 'current_session', defaultSessionId: sessionId,
@@ -971,7 +971,7 @@ describe('CLI Session target composition', () => {
         }) };
       });
       const filter = normalizeSessionListFilterV1({
-          homeServerIds: ['srv_target_home'], show: 'sessions', scope: 'all_accessible',
+          homeServerIds: ['srv_target_home'], show: ['sessions'], scope: 'all_accessible',
           startedBy: ['you', 'triggers', 'agents'], source: 'persisted', underSessionId: sessionId,
       });
       if (coverage === 'private_facts_unavailable') {
@@ -1090,7 +1090,7 @@ describe('CLI Session target composition', () => {
             status: 'rejected', code: 'session_input_target_update_required',
           } });
         }
-        const filter = normalizeSessionListFilterV1({ homeServerIds: ['srv_target_home'], show: 'sessions',
+        const filter = normalizeSessionListFilterV1({ homeServerIds: ['srv_target_home'], show: ['sessions'],
           scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'], source: 'persisted', underSessionId: sessionId });
         for (const of of [undefined, sessionId]) {
           const target = { selector: 'matching' as const, filter, ...(of ? { of } : {}) };

@@ -1191,7 +1191,7 @@ describe('Voice Action reference catalog', () => {
     ['follow.remove', { receiver: { kind: 'account' }, source: { kind: 'session', sessionId: 'exact-source' } }],
     ['follow.list', { direction: 'following', receiver: { kind: 'account' } }],
     ['follow.preview', { receiver: { kind: 'account' }, filter: {
-      show: 'sessions', startedBy: ['you'], scope: 'all_accessible', attention: 'any',
+      show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', attention: 'any',
       homeServerIds: ['home'], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all',
     } }],
     ['follow.preferences.get', {}],

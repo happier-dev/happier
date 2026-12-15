@@ -140,6 +140,37 @@ describe('Session space navigation', () => {
             expect(account.artifacts.list()).toEqual([]);
         } finally { standardCleanup(); await account.dispose(); }
     });
+    it('selects an offered Space through the mounted view Action without saving settings', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+        const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
+        const { invokeScopeAction, registerSessionListScopeActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+        const { useSessionListViewFilterController } = await import('./useSessionListViewFilterController');
+        const { useSessionListSpaceNavigation } = await import('./useSessionListSpaceNavigation');
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, collectionSpacesV1: { v: 1, spaces: [{
+            entityKind: 'sessionWork', id: 'saved', name: 'Saved', icon: { kind: 'icon', name: 'filter' },
+            includeNeedsYouEverywhere: false, filter: normalizeSessionListFilterV1({ startedBy: ['agents'] }),
+        }] } }));
+        const probe = await renderHook(() => {
+            const controller = useSessionListViewFilterController();
+            const { selectSpace } = useSessionListSpaceNavigation(controller);
+            return { ...controller, selectSpace, coverage: 'complete' as const };
+        });
+        const unregister = registerSessionListScopeActionOwner(probe.getCurrent);
+        const context = { serverId: account.scope.serverId, runtimeAccountId: account.scope.accountId };
+        try {
+            await vi.waitFor(() => expect(probe.getCurrent().spacesReady).toBe(true));
+            await act(async () => {
+                expect(await invokeScopeAction('session.list.view.set', { spaceId: 'saved' }, context)).toEqual({ ok: true });
+            });
+            expect(await invokeScopeAction('session.list.view.get', {}, context))
+                .toMatchObject({ selectedSpaceId: 'saved', filters: { startedBy: ['agents'] } });
+            expect(await invokeScopeAction('session.list.view.set', { spaceId: 'unknown' }, context))
+                .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+            expect(probe.getCurrent().selectedSpaceId).toBe('saved');
+            expect(account.settingsWrites).toEqual([]);
+        } finally { unregister(); await probe.unmount(); await account.dispose(); }
+    });
+
     it('suspends saved filtering and navigation through Account enablement declarations, then restores selection', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
         const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');

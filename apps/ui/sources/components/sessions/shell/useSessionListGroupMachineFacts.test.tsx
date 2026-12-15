@@ -22,7 +22,7 @@ it('keeps the header facts when a list update leaves every colliding header unch
     const listItems = computeVisibleSessionListIndex({ source: [], resolveSessionRow: () => null,
         hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
         sessionListLayoutChoice: 'projects', presentation: { enabled: false, presentation: 'grouped' },
-        workFilter: normalizeSessionListFilterV1({ show: 'runs', homeServerIds: ['home'] }),
+        workFilter: normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: ['home'] }),
         viewerAccountIdByServerId: new Map([['home', 'run-viewer']]),
         workflowRuns: machines.map(machine => ({ serverId: 'home', summary: createWorkflowRunSummaryFixture({
             id: machine.id, ownerAccountId: 'run-viewer', startedBy: 'user', where: { machineId: machine.id, directory: '/home/happier' },

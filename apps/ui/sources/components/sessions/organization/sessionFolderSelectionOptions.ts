@@ -129,11 +129,11 @@ export function buildSessionFolderSelectionOptions(
     ];
 }
 
-/** Shared option presentation for draft placement and committed moves. */
-export function buildSessionFolderSelectionListOption(
-    option: SelectionListOption,
+/** Use the same row depth in Folder pickers while retaining the caller's selection fields. */
+export function buildSessionFolderSelectionListOption<T extends Pick<SelectionListOption, 'label' | 'treeDepth'>>(
+    option: T,
     depth: number | undefined,
-): SelectionListOption {
+): T & Pick<SelectionListOption, 'treeDepth'> {
     return depth ? { ...option, treeDepth: depth } : option;
 }
 

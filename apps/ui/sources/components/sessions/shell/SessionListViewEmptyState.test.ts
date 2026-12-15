@@ -15,7 +15,8 @@ const globalDefaults = {
 } as const;
 
 describe('resolveSessionListViewEmptyState', () => {
-    it.each(['sessions', 'runs'] as const)('names a zero-result %s search even when a Home cannot answer the query', (show) => {
+    it.each(['sessions', 'runs'] as const)('names a zero-result %s search even when a Home cannot answer the query', (kind) => {
+        const show = [kind];
         expect(resolveSessionListViewEmptyState({
             presentation: { kind: 'partial', unavailableHomes: [{ serverId: 'home-a', reason: 'unsupported' }] },
             visibleSessionCount: 0,
@@ -26,7 +27,7 @@ describe('resolveSessionListViewEmptyState', () => {
             hasHiddenInactiveSessions: false,
         })).toMatchObject({
             mode: 'empty',
-            titleKey: show === 'runs' ? 'sessionsList.runsQuery.noMatchesLoaded' : 'sessionsList.queryNoMatchesLoadedTitle',
+            titleKey: kind === 'runs' ? 'sessionsList.runsQuery.noMatchesLoaded' : 'sessionsList.queryNoMatchesLoadedTitle',
             action: 'clear_filters',
         });
     });

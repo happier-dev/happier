@@ -24,7 +24,7 @@ describe('supplied out-of-space attention placement', () => {
     const base: ComputeVisibleSessionListIndexParams = {
         source: sourceFor([['outside-group', ['outside', 'quiet', 'working']], ['own-group', ['own']]]),
         resolveSessionRow: (_serverId, sessionId) => rows.get(sessionId) ?? null,
-        workFilter: normalizeSessionListFilterV1({ homeServerIds: ['s1'], show: 'sessions',
+        workFilter: normalizeSessionListFilterV1({ homeServerIds: ['s1'], show: ['sessions'],
             projects: { include: [{ serverId: 's1', projectKey: 'own-project' }], exclude: [] } }),
         hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
         presentation: { enabled: false, presentation: 'grouped' }, nowMs: 1_000_000,
@@ -158,7 +158,7 @@ describe('supplied out-of-space attention placement', () => {
     });
 
     it('holds the position of an outside group when a new ordinary group arrives', () => {
-        const workFilter = normalizeSessionListFilterV1({ homeServerIds: ['s1'], show: 'sessions', projects: {
+        const workFilter = normalizeSessionListFilterV1({ homeServerIds: ['s1'], show: ['sessions'], projects: {
             include: [{ serverId: 's1', projectKey: 'own-project' }, { serverId: 's1', projectKey: 'second-own-project' }], exclude: [],
         } });
         const first = computeVisibleSessionListIndex({ ...base, workFilter, sessionListAttentionPlacementV1: 'inPlace',
@@ -238,7 +238,7 @@ describe('supplied out-of-space attention placement', () => {
                 .map(item => ({ ...item, serverId: 's2' }))];
         const params: ComputeVisibleSessionListIndexParams = { ...base, source, sessionListAttentionPlacementV1: 'inPlace',
             resolveSessionRow: (_serverId, sessionId) => rowById.get(sessionId) ?? null,
-            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['s1', 's2'], show: 'sessions', projects: {
+            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['s1', 's2'], show: ['sessions'], projects: {
                 include: [{ serverId: 's1', projectKey: 'own-project' }, { serverId: 's2', projectKey: 'foreign-project' }], exclude: [],
             } }), presentation: { enabled: true, presentation: 'grouped', selectedServerIds: ['s1', 's2'] },
             supplementalNeedsYouSessionKeys: new Set([key('outside')]),
@@ -267,7 +267,7 @@ describe('supplied out-of-space attention placement', () => {
         const foreign = { ...rows.get('own')!, id: 'foreign', projectKey: 'foreign-project' };
         const projected = computeVisibleSessionListIndex({ ...base, source, sessionListAttentionPlacementV1: 'inPlace',
             resolveSessionRow: (_serverId, sessionId) => sessionId === 'foreign' ? foreign : rows.get(sessionId) ?? null,
-            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['s1', 's2'], show: 'sessions', projects: {
+            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['s1', 's2'], show: ['sessions'], projects: {
                 include: [{ serverId: 's1', projectKey: 'own-project' }, { serverId: 's2', projectKey: 'foreign-project' }], exclude: [],
             } }), presentation: { enabled: true, presentation: 'grouped', selectedServerIds: ['s1', 's2'] },
             supplementalNeedsYouSessionKeys: new Set([key('outside')]),
@@ -308,15 +308,16 @@ describe('supplied out-of-space attention placement', () => {
         const projected = computeVisibleSessionListIndex({ ...base, source: filed,
             resolveSessionRow: (_serverId, sessionId) => sessionId === 'foreign' ? foreign : rows.get(sessionId) ?? null,
             sessionListAttentionPlacementV1: 'inPlace', sessionFolderAssignmentsBySessionKey: assignmentsBySessionKey,
-            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['s1', 's2'], show: 'sessions', projects: {
+            workFilter: normalizeSessionListFilterV1({ homeServerIds: ['s1', 's2'], show: ['sessions'], projects: {
                 include: [{ serverId: 's1', projectKey: 'own-project' }, { serverId: 's2', projectKey: 'foreign-project' }], exclude: [],
             } }), presentation: { enabled: true, presentation: 'grouped', selectedServerIds: ['s1', 's2'] },
             supplementalNeedsYouSessionKeys: new Set([sessionAddressKey({ serverId: 's2', sessionId: 'outside' })]),
         })!;
         expect(ids(projected)).toEqual(['own', 'foreign', 'outside']);
         const sectionHeaders = projected.filter(item => item.type === 'header' && item.headerKind === 'folder');
+        // The Sessions-only filter hides the empty Section in s2.
         expect(sectionHeaders.map(item => item.groupKey)).toEqual([
-            buildSessionSectionGroupKey(sections[0]!.address), buildSessionSectionGroupKey(sections[2]!.address),
+            buildSessionSectionGroupKey(sections[0]!.address),
             buildSessionSectionGroupKey(sections[1]!.address),
         ]);
         expect(sectionHeaders.every(item => item.folderDepth === 0)).toBe(true);

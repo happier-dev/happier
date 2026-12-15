@@ -17,6 +17,16 @@ type ResolveSessionListSurfaceOwnership = (input: Readonly<{
 const exportsRecord = sessionListSurfaceOwnership as typeof sessionListSurfaceOwnership & Record<string, unknown>;
 
 describe('sessionListSurfaceOwnership', () => {
+    it('admits Kinds discovery on My work in the sidebar and on the phone', () => {
+        for (const ownerKey of ['sidebar', 'phone-root']) {
+            const myWork = normalizeSessionListSurfaceOwnership({ ownerKey });
+            expect(sessionListSurfaceOwnership.isSessionListKindSwitchAvailable(myWork, undefined)).toBe(true);
+            expect(sessionListSurfaceOwnership.isSessionListKindSwitchAvailable(myWork, 'sessions')).toBe(false);
+            expect(sessionListSurfaceOwnership.isSessionListKindSwitchAvailable(myWork, 'runs')).toBe(false);
+        }
+        expect(sessionListSurfaceOwnership.isSessionListKindSwitchAvailable(normalizeSessionListSurfaceOwnership(undefined), undefined)).toBe(false);
+    });
+
     it('normalizes absent ownership as the visible default owner', () => {
         expect(normalizeSessionListSurfaceOwnership(undefined)).toEqual({
             ownerKey: 'default',

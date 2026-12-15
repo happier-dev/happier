@@ -49,3 +49,22 @@ export function resolveHappierTypeScale(role: HappierTypeRole, platform: string 
     letterSpacing: step.letterSpacing,
   };
 }
+
+// The bundled Inter static and variable faces share these hhea and OS/2 metrics.
+const INTER_LINE_METRICS = { unitsPerEm: 2048, ascender: 1984, descender: 494, capHeight: 1490 } as const;
+
+/** Baseline and cap-height insets in the rendered line box. Figures can pass their resolved scale step. */
+export function resolveHappierTypeLineMetrics(
+  role: HappierTypeRole | Pick<HappierTypeScaleStep, 'fontSize' | 'lineHeight'>,
+  platform: string = 'web',
+) {
+  const { fontSize, lineHeight } = typeof role === 'string' ? resolveHappierTypeScale(role, platform) : role;
+  const { unitsPerEm, ascender, descender, capHeight } = INTER_LINE_METRICS;
+  const unit = fontSize / unitsPerEm;
+  const baselinePx = (lineHeight + (ascender - descender) * unit) / 2;
+  return {
+    baselinePx,
+    topInkGapPx: baselinePx - capHeight * unit,
+    bottomBaselineGapPx: lineHeight - baselinePx,
+  };
+}

@@ -1,3 +1,4 @@
+import type { SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { isOverlaySurfaceRoutePathname } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
 
 export type SessionListSurfaceOwnership = Readonly<{
@@ -24,6 +25,12 @@ const INACTIVE_SESSION_LIST_SURFACE_OWNERSHIP: SessionListSurfaceOwnership = Obj
     interactive: false,
     dataActive: false,
 });
+
+export function isSessionListKindSwitchAvailable(surfaceOwnership: SessionListSurfaceOwnership, fixedShow: SessionListKindV1 | undefined): boolean {
+    const owner = surfaceOwnership.ownerKey;
+    return fixedShow === undefined
+        && (owner === SESSION_LIST_SURFACE_OWNER_SIDEBAR || owner === SESSION_LIST_SURFACE_OWNER_PHONE_ROOT);
+}
 
 export function resolvePhoneRootSessionListSurfaceDataActive(pathname: string): boolean {
     return pathname === '/';

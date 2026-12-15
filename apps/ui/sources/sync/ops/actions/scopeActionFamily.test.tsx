@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { ScopeActionOutputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { ScopeActionOutputSchemas, type SessionsLibraryTab } from '@happier-dev/protocol/actions/scopeActionFamily';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -240,15 +240,15 @@ describe('client scope Actions through canonical mounted owners', () => {
     await act(async () => hook.getCurrent().setSearchQuery('retained search'));
     await act(async () => {
       expect(await executor.execute('session.list.view.set', { filters: { scope: 'assigned_to_me',
-        show: 'runs', startedBy: ['agents', 'triggers'],
+        show: ['runs'], startedBy: ['agents', 'triggers'],
         homeServerIds: ['home-a', 'home-a'], tagIds: { include: [{ serverId: 'home-a', tagId: 'urgent' }], exclude: [] } } }, { surface: 'agent' })).toEqual({ ok: true, result: { ok: true } });
     });
-    expect(hook.getCurrent().filters).toMatchObject({ scope: 'assigned_to_me', show: 'runs', startedBy: ['agents', 'triggers'], homeServerIds: ['home-a'], searchQuery: 'retained search' });
+    expect(hook.getCurrent().filters).toMatchObject({ scope: 'assigned_to_me', show: ['runs'], startedBy: ['agents', 'triggers'], homeServerIds: ['home-a'], searchQuery: 'retained search' });
     await act(async () => {
       expect(await executor.execute('session.list.view.set', { filters: { scope: 'involving_me' } }, { surface: 'agent' }))
         .toEqual({ ok: true, result: { ok: true } });
     });
-    expect(hook.getCurrent().filters).toMatchObject({ scope: 'involving_me', show: 'runs', startedBy: ['agents', 'triggers'], searchQuery: 'retained search' });
+    expect(hook.getCurrent().filters).toMatchObject({ scope: 'involving_me', show: ['runs'], startedBy: ['agents', 'triggers'], searchQuery: 'retained search' });
     expect(await executor.execute('session.list.view.get', {}, { surface: 'mcp' })).toMatchObject({ ok: true, result: { filters: hook.getCurrent().filters } });
     const before = hook.getCurrent().filters;
     expect(await executor.execute('session.list.view.set', { filters: { scope: 'not-a-scope' } }, { surface: 'ui' }))
@@ -335,6 +335,88 @@ describe('client scope Actions through canonical mounted owners', () => {
         .toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
       expect(await invokeScopeAction('session.list.view.reset', {})).toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
       expect(hook.getCurrent().filters).toBe(before);
+    } finally { cleanup(); await hook.unmount(); }
+  });
+
+  it('resolves a Sessions Library update against the destination tab filters', async () => {
+    const view = { kind: 'sessionsLibrary' } as const;
+    const context = resolveSessionListViewContextDefaults(view, ['home-a'], 'all');
+    const address = { serverId: 'home-a', runtimeAccountId: 'account-a' };
+    const hook = await renderHook(() => {
+      const [tab, selectTab] = React.useState<SessionsLibraryTab>('active');
+      const filterInput = { ...context, viewContext: view,
+        accountScopeResolutions: new Map([['home-a', { kind: 'bound' as const, scope: { serverId: 'home-a', accountId: 'account-a' } }]]),
+      };
+      const active = useSessionListViewFilters(filterInput);
+      const archived = useSessionListViewFilters({ ...filterInput, contextKey: context.contextKey + ':archived' });
+      const filtersForTab = (next: SessionsLibraryTab) => ({
+        ...(next === 'archived' ? archived : active),
+        viewContext: view, viewContextKey: context.contextKey, corpusStorage: next === 'archived' ? 'archived' as const : 'active' as const,
+        retentionScopeKey: 'credential-a', includeInactive: true, queryEnabled: true, followingAvailable: false, sourceAvailable: false, homeOptions: [],
+      });
+      const controller = {
+        ...filtersForTab(tab), selectedSpaceId: 'my-work', coverage: 'partial' as const,
+        spacesReady: false, spaceSettingsScope: null,
+        library: { lifetime: { scope: { serverId: 'home-a', accountId: 'account-a' }, isCurrent: () => true,
+          onRetire: () => ({ dispose() {} }) }, tab, selectTab, filtersForTab },
+      };
+      const ref = React.useRef(controller);
+      React.useLayoutEffect(() => { ref.current = controller; });
+      React.useLayoutEffect(() => registerSessionListScopeActionOwner(() => ref.current), [controller.corpusStorage]);
+      return active;
+    });
+    try {
+      await act(async () => hook.getCurrent().setSearchQuery('active draft'));
+      await act(async () => {
+        expect(await invokeScopeAction('session.list.view.set', { view, tab: 'archived', filters: { searchQuery: 'archived draft' } }, address))
+          .toEqual({ ok: true });
+      });
+      expect(await invokeScopeAction('session.list.view.get', { view }, address))
+        .toMatchObject({ tab: 'archived', filters: { searchQuery: 'archived draft' } });
+      await act(async () => {
+        expect(await invokeScopeAction('session.list.view.set', { view, tab: 'active' }, address)).toEqual({ ok: true });
+      });
+      expect(await invokeScopeAction('session.list.view.get', { view }, address))
+        .toMatchObject({ tab: 'active', filters: { searchQuery: 'active draft' } });
+    } finally { await hook.unmount(); }
+  });
+
+  it('resolves Sessions Library operations without Spaces and rejects a different requester', async () => {
+    const view = { kind: 'sessionsLibrary' } as const;
+    const context = resolveSessionListViewContextDefaults(view, ['home-a'], 'all');
+    let tab: SessionsLibraryTab = 'archived';
+    const continued = vi.fn(async () => {});
+    const address = { serverId: 'home-a', runtimeAccountId: 'account-a' };
+    const hook = await renderHook(() => useSessionListViewFilters({ ...context, viewContext: view,
+      accountScopeResolutions: new Map([['home-a', { kind: 'bound', scope: { serverId: 'home-a', accountId: 'account-a' } }]]),
+    }));
+    const cleanup = registerSessionListScopeActionOwner(() => ({
+      ...hook.getCurrent(), viewContext: view, viewContextKey: context.contextKey, corpusStorage: 'archived',
+      retentionScopeKey: 'credential-a', includeInactive: true, selectedSpaceId: 'my-work', coverage: 'partial',
+      spacesReady: false, spaceSettingsScope: null, queryEnabled: true, followingAvailable: false, sourceAvailable: false, homeOptions: [],
+      library: { lifetime: { scope: { serverId: 'home-a', accountId: 'account-a' }, isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }) },
+        tab, selectTab: next => { tab = next; }, continue: continued,
+        filtersForTab: () => ({ ...hook.getCurrent(), viewContext: view, viewContextKey: context.contextKey, corpusStorage: 'archived',
+          retentionScopeKey: 'credential-a', includeInactive: true, queryEnabled: true, followingAvailable: false, sourceAvailable: false, homeOptions: [] }) },
+    }));
+    try {
+      expect(await invokeScopeAction('session.list.view.get', { view }, address)).toMatchObject({ tab: 'archived' });
+      expect(await invokeScopeAction('session.list.view.set', { view, operation: 'continue' }, address)).toEqual({ ok: true });
+      expect(continued).toHaveBeenCalledOnce();
+      expect(await invokeScopeAction('session.list.view.set', { view, tab: 'active' }, address)).toEqual({ ok: true });
+      expect(tab).toBe('active');
+      await act(async () => {
+        expect(await invokeScopeAction('session.list.view.set', { view, filters: { searchQuery: 'fixture search' } }, address)).toEqual({ ok: true });
+      });
+      expect(hook.getCurrent().filters.searchQuery).toBe('fixture search');
+      await act(async () => {
+        expect(await invokeScopeAction('session.list.view.reset', { view }, address)).toEqual({ ok: true });
+      });
+      expect(hook.getCurrent().filters.searchQuery).toBe('');
+      expect(await invokeScopeAction('session.list.view.set', { view, operation: 'continue' }, { ...address, runtimeAccountId: 'account-b' }))
+        .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+      expect(continued).toHaveBeenCalledOnce();
     } finally { cleanup(); await hook.unmount(); }
   });
 });

@@ -7,7 +7,7 @@ import { prepareSessionCoordinatorSetupV1 } from './sessionCoordinatorSetupV1.js
 const settings = accountSettingsParse({});
 const ruleIds = { project: 'project-rule', home: 'home-rule' };
 const project = { serverId: 'home', projectKey: 'payments' };
-const homeFilter = normalizeSessionListFilterV1({ show: 'sessions', startedBy: ['you'], scope: 'all_accessible', homeServerIds: ['home'] });
+const homeFilter = normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', homeServerIds: ['home'] });
 const rule = (sessionId: string, ruleId = 'daily') => OpenedSessionFollowRuleV1Schema.parse({
   ruleId, receiver: { kind: 'session', sessionId }, version: 1,
   definition: { v: 1, enabled: true, filter: homeFilter, policy: { preset: 'important' } },
@@ -54,7 +54,7 @@ describe('coordinator setup preparation', () => {
     expect(prepareSessionCoordinatorSetupV1({ ...input, ruleCensus: { ...census, serverId: 'foreign' } }).managedBySessionId).toBeNull();
     expect(prepareSessionCoordinatorSetupV1({ ...input, ruleCensus: { ...census, rules: [...rules, rule('another')] } }).managedBySessionId).toBeNull();
     const allOrigins = { ...rule('daily'), definition: { ...rule('daily').definition,
-      filter: { ...homeFilter, show: 'both' as const, startedBy: ['agents', 'you', 'triggers'] as const } } };
+      filter: { ...homeFilter, show: ['sessions', 'runs'] as const, startedBy: ['agents', 'you', 'triggers'] as const } } };
     expect(prepareSessionCoordinatorSetupV1({ ...input, ruleCensus: { ...census, rules: [allOrigins] } }).managedBySessionId).toBe('daily');
     const emptyFacets = { ...rule('daily'), definition: { ...rule('daily').definition,
       filter: { ...homeFilter, projects: { include: [], exclude: [] }, statuses: { include: [], exclude: [] } } } };
@@ -64,7 +64,7 @@ describe('coordinator setup preparation', () => {
   it('does not call restricted or disabled rules Home-wide', () => {
     const candidate = rule('daily');
     const filters = [
-      { ...homeFilter, show: 'runs' as const }, { ...homeFilter, startedBy: ['agents'] as const },
+      { ...homeFilter, show: ['runs'] as const }, { ...homeFilter, startedBy: ['agents'] as const },
       { ...homeFilter, homeServerIds: ['home', 'other'] }, { ...homeFilter, homeServerIds: ['other'] },
       { ...homeFilter, scope: 'my_work' as const }, { ...homeFilter, attention: 'needs_my_attention' as const },
       { ...homeFilter, source: 'persisted' as const }, { ...homeFilter, bot: 'bot' as const },

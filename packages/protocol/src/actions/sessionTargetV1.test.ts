@@ -72,7 +72,7 @@ describe('Session target routing contract', () => {
     expect(normalizeSessionTargetV1(' self ')).toEqual({ selector: 'self' });
     expect(normalizeSessionTargetV1('discussion:room-id')).toEqual({ selector: 'discussion', discussionId: 'room-id' });
     expect(normalizeSessionTargetV1({ selector: 'manager', of: 'workers' })).toEqual({ selector: 'manager', of: 'workers' });
-    const filter = normalizeSessionListFilterV1({ homeServerIds: ['home-id'], show: 'sessions' });
+    const filter = normalizeSessionListFilterV1({ homeServerIds: ['home-id'], show: ['sessions'] });
     expect(normalizeSessionTargetV1(`matching:${JSON.stringify(filter)}`)).toEqual({ selector: 'matching', filter });
     expect(() => normalizeSessionTargetV1('matching:{broken')).toThrow();
     expect(() => normalizeSessionTargetV1('discussion:')).toThrow();

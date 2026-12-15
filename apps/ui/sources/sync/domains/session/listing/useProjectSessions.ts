@@ -17,7 +17,7 @@ import type { SessionListRenderableSession } from './sessionListRenderable';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
-const DEFAULT_FILTER = normalizeSessionListFilterV1({ show: 'sessions', startedBy: ['you', 'agents', 'triggers'] });
+const DEFAULT_FILTER = normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you', 'agents', 'triggers'] });
 const NO_ROWS: Readonly<Record<string, SessionListRenderableSession>> = Object.freeze({});
 
 /** The ordinary Session list's paging, visibility and row contracts, narrowed to an accepted Project. */
@@ -31,7 +31,7 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
     const binding = activeViewer ? bindings.get(activeViewer.serverId) : null;
     const viewer = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, activeViewer) ? activeViewer : null;
     const homeIds = React.useMemo(() => project && viewer ? candidateHomes : [], [candidateHomes, viewer]);
-    const filters = React.useMemo(() => createSessionListViewFilterDefaults({ ...filter, show: 'sessions', homeServerIds: homeIds }), [filter, homeIds]);
+    const filters = React.useMemo(() => createSessionListViewFilterDefaults({ ...filter, show: ['sessions'], homeServerIds: homeIds }), [filter, homeIds]);
     // Published Project identities let the Home narrow candidates before paging: every key the
     // Project's Sessions may carry. Unpublished identities still need the roster's local membership matcher.
     const scopeKeys = React.useMemo(() => project

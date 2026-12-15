@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import * as React from 'react';
+import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { View } from 'react-native';
@@ -26,6 +27,9 @@ import { CoreCollectionScope } from './CoreCollectionScope';
 vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+vi.mock('react-native-reanimated', async () =>
+  (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock(),
 );
 vi.mock(
   'expo-router',
@@ -140,6 +144,7 @@ async function renderMeasured(
   openKey: string | null,
   width: number,
   texts: readonly string[],
+  textBaselines?: readonly string[],
 ) {
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -159,6 +164,7 @@ async function renderMeasured(
   const layout = await measureWebLayout(host, {
     viewport: { width, height: 900 },
     texts: [...texts],
+    ...(textBaselines === undefined ? {} : { textBaselines }),
     settle: (replay) => act(replay),
   });
   return {
@@ -171,6 +177,32 @@ async function renderMeasured(
     },
   };
 }
+
+it('gives table titles and text cells one baseline without moving the row mark', async () => {
+  const [title, where] = ['Retry reconnect with backoff', 'happier-dev/happier'] as const;
+  const faces = document.createElement('style');
+  faces.textContent = ['Regular', 'Medium'].map((weight) => {
+    const data = readFileSync(`sources/assets/fonts/Inter-${weight}.ttf`).toString('base64');
+    return `@font-face{font-family:Inter-${weight};src:url(data:font/ttf;base64,${data}) format("truetype")}`;
+  }).join('\n');
+  document.head.appendChild(faces);
+  try {
+    const { layout, dispose } = await renderMeasured(null, 1440, [title, where], [title, where]);
+    try {
+      const row = layout.rect('pinned-2');
+      const mark = layout.rect('mark:pinned-2');
+      const titleBox = layout.textRects(title)[0]!;
+      const whereBox = layout.textRects(where).find((cell) => cell.top >= row.top && cell.bottom <= row.bottom)!;
+      expect(titleBox.textBaseline).toBeGreaterThan(row.top);
+      expect(whereBox.textBaseline).toBeCloseTo(titleBox.textBaseline!, 1);
+      expect(mark.top + mark.height / 2).toBeCloseTo(row.top + row.height / 2, 1);
+    } finally {
+      await dispose();
+    }
+  } finally {
+    faces.remove();
+  }
+});
 
 it('stands the table headings, first header label and glyphs on the text edge, on the shared row and heading rhythm', async () => {
   const texts = [

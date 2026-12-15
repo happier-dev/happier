@@ -231,7 +231,7 @@ async function coldLoad(advertise: boolean | 'active', holdResponses = false, wi
         savedSpaceSettings = { collectionSpacesEnabled: true, sessionSpacesEnabled: true, collectionSpacesV1: {
             v: 1, spaces: [{ entityKind: 'sessionWork', id: spaceId, name: 'Saved space',
                 icon: { kind: 'icon', name: 'filter' },
-                filter: normalizeSessionListFilterV1({ homeServerIds: [serverId], scope: 'all_accessible', show: 'sessions' }),
+                filter: normalizeSessionListFilterV1({ homeServerIds: [serverId], scope: 'all_accessible', show: ['sessions'] }),
                 includeNeedsYouEverywhere: false,
                 membership: { mode: 'manual_only', tags: [{ serverId, accountId, tagId: spaceTagId }] } }],
         } };

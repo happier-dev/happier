@@ -9281,7 +9281,7 @@ describe("external Action execution authorization", () => {
         });
         const actionId = 'session.status.get';
         const query = buildSessionListServerQueryV1(projectSessionListFilterHomeQueriesV1(normalizeSessionListFilterV1({
-            show: 'sessions', scope: 'all_accessible', homeServerIds: ['home'],
+            show: ['sessions'], scope: 'all_accessible', homeServerIds: ['home'],
         }),
             { storage: 'active', includeInactive: true, mountedHomeServerIds: ['home'] })[0]!.query);
         const terminal = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
@@ -9750,7 +9750,7 @@ describe("external Action execution authorization", () => {
             encryptionMode: 'plain', metadata: '{}' } });
         const { app } = await createApp(fixture.team.id, false, undefined, undefined, false);
         const query = buildSessionListServerQueryV1(projectSessionListFilterHomeQueriesV1(normalizeSessionListFilterV1({
-            show: 'sessions', scope: 'all_accessible', homeServerIds: ['home'],
+            show: ['sessions'], scope: 'all_accessible', homeServerIds: ['home'],
         }), { storage: 'active', includeInactive: true, mountedHomeServerIds: ['home'] })[0]!.query);
         try {
             const contributed = await mint(app, fixture, 'action.invoke', { ...fixture.envelope,
@@ -9800,7 +9800,7 @@ describe("external Action execution authorization", () => {
             registerSessionFollowRoutes(routes);
             registerSessionOrganizationRoutes(routes);
         });
-        const filter = normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: ['home'],
+        const filter = normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: ['home'],
             underSessionId: session.id, projects: { include: [{ serverId: 'home', projectKey: 'payments' }], exclude: [] } });
         const query = buildSessionListServerQueryV1(projectSessionListFilterHomeQueriesV1(filter,
             { storage: 'active', includeInactive: true, mountedHomeServerIds: ['home'] })[0]!.query);

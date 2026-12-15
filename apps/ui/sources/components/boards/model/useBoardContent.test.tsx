@@ -63,7 +63,7 @@ afterEach(async () => {
 
 function runsBoard(startedBy: readonly ('you' | 'agents' | 'triggers')[] = []) {
     return { ...createWorkBoardV1({ id: 'board-runs', name: 'Runs' }), source: { picked: [],
-        filter: normalizeSessionListFilterV1({ show: 'runs', startedBy, homeServerIds: homes.mountedServerIds }),
+        filter: normalizeSessionListFilterV1({ show: ['runs'], startedBy, homeServerIds: homes.mountedServerIds }),
     } };
 }
 
@@ -178,7 +178,7 @@ describe('Board shared Run filter membership', () => {
     it('does not redraw a Session-filter Board when a row write changes no Board answer', async () => {
         // A pinned Board's count redrew on every message and agent-state write on the Account.
         const board = { ...createWorkBoardV1({ id: 'filtered-sessions', name: 'Sessions' }), source: {
-            picked: [], filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: homes.mountedServerIds }),
+            picked: [], filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: homes.mountedServerIds }),
         } };
         const row = createSessionListRenderableSessionFixture({ id: 'busy-writer', active: true, activeAt: Date.now() });
         storage.setState({ sessionListRowsByServerId: { [homes.activeServerId!]: { [row.id]: row } } });
@@ -194,7 +194,7 @@ describe('Board shared Run filter membership', () => {
 
     it('does not settle a Session filter before any Home has been observed', async () => {
         const board = { ...createWorkBoardV1({ id: 'opening', name: 'Opening' }), source: {
-            picked: [], filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [] }),
+            picked: [], filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [] }),
         } };
         const openingHomes: BoardHomes = { activeServerId: null, mountedServerIds: [], isHomeMounted: () => false };
         const hook = await renderHook(() => useBoardMembership(board, openingHomes));
@@ -203,7 +203,7 @@ describe('Board shared Run filter membership', () => {
 
     it('does not call a filter of an unmounted Home an answered empty selection', async () => {
         const board = { ...createWorkBoardV1({ id: 'unmounted', name: 'Unavailable Home' }), source: {
-            picked: [], filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: ['not-mounted'] }),
+            picked: [], filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: ['not-mounted'] }),
         } };
         const hook = await renderHook(() => useBoardMembership(board, homes));
         expect(hook.getCurrent()).toMatchObject({ members: [], settled: false });
@@ -224,7 +224,7 @@ describe('Board shared Run filter membership', () => {
 
     it('settles a coordinators-only Run selection as complete empty without requesting Runs', async () => {
         const board = { ...runsBoard(), source: { picked: [], filter: normalizeSessionListFilterV1({
-            show: 'runs', coordinator: 'coordinator', homeServerIds: homes.mountedServerIds,
+            show: ['runs'], coordinator: 'coordinator', homeServerIds: homes.mountedServerIds,
         }) } };
         const hook = await renderHook(() => useBoardMembership(board, homes));
         expect(hook.getCurrent()).toMatchObject({ members: [], complete: true });
@@ -585,7 +585,7 @@ describe('Board shared Run filter membership', () => {
         });
         harness.home.answer(serverId, '/v2/sessions', { body: listing });
         harness.home.answer(serverId, '/v2/sessions/query', { body: listing });
-        const filter = normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible',
+        const filter = normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible',
             homeServerIds: [serverId], statuses: { include: [], exclude: ['waiting'] } });
         const board = { ...createWorkBoardV1({ id: 'exclude-stale', name: 'Current Sessions' }), source: { picked: [], filter } };
         const hook = await renderHook(() => useBoardMembership(board, mountedHomes));

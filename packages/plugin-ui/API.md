@@ -1993,6 +1993,7 @@ Declaration: `dist/index.d.ts`
 - value `toggleCollectionConditionValue` from `dist/index.d.ts`
 - value `useAccountActorName` from `dist/index.d.ts`
 - value `useCollectionConditionEditorLabels` from `dist/index.d.ts`
+- value `useCollectionPreviewGeometry` from `dist/index.d.ts`
 - value `useCollectionRowNeedsYouHighlight` from `dist/index.d.ts`
 - value `useCollectionSavedViewsControl` from `dist/index.d.ts`
 - value `useCollectionSavedViewsSelection` from `dist/index.d.ts`
@@ -4059,6 +4060,7 @@ Declaration: `dist/components/index.d.ts`
 - value `toggleCollectionConditionValue` from `dist/components/index.d.ts`
 - value `useAccountActorName` from `dist/components/index.d.ts`
 - value `useCollectionConditionEditorLabels` from `dist/components/index.d.ts`
+- value `useCollectionPreviewGeometry` from `dist/components/index.d.ts`
 - value `useCollectionRowNeedsYouHighlight` from `dist/components/index.d.ts`
 - value `useCollectionSavedViewsControl` from `dist/components/index.d.ts`
 - value `useCollectionSavedViewsSelection` from `dist/components/index.d.ts`

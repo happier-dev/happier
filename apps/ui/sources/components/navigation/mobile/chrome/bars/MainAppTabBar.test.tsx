@@ -435,7 +435,7 @@ describe('MainAppTabBar', () => {
         expect(hasIndicatorDot(sessionsTab!)).toBe(true);
     });
 
-    it('announces Sessions attention only while its enabled badge is active', async () => {
+    it('names the My work tab and announces attention only while its enabled badge is active', async () => {
         const { MainAppTabBar } = await import('./MainAppTabBar');
 
         sessionsAttentionState.hasAttention = false;
@@ -443,7 +443,7 @@ describe('MainAppTabBar', () => {
             <MainAppTabBar activeTab="sessions" onTabPress={() => {}} />,
         );
         const quietSessionsTab = quietScreen.findHostByTestId('tabbar-tab-sessions');
-        expect(quietSessionsTab?.props.accessibilityLabel).toBe('tabs.sessions');
+        expect(quietSessionsTab?.props.accessibilityLabel).toBe('sessionsList.filtersMyWork');
         expect(quietSessionsTab?.props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
 
         sessionsAttentionState.hasAttention = true;
@@ -466,7 +466,7 @@ describe('MainAppTabBar', () => {
             <MainAppTabBar activeTab="sessions" onTabPress={() => {}} />,
         );
         const disabledSessionsTab = disabledScreen.findHostByTestId('tabbar-tab-sessions');
-        expect(disabledSessionsTab?.props.accessibilityLabel).toBe('tabs.sessions');
+        expect(disabledSessionsTab?.props.accessibilityLabel).toBe('sessionsList.filtersMyWork');
         expect(disabledSessionsTab?.props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
     });
 

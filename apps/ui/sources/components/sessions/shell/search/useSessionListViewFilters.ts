@@ -24,6 +24,8 @@ export type SessionListNavigationRequest =
 
 type RetainedEntry = {
     filters: SessionListViewFilters;
+    /** Only Kinds follows its Space across switches within this retained UI lifetime. */
+    kindsBySpace: Map<string | null, SessionListViewFilters['show']>;
     /**
      * The mounted-Home default this view was last seeded or cleared from.
      *
@@ -85,6 +87,7 @@ function getOrCreateEntry(
     if (key === GLOBAL_SESSION_LIST_CONTEXT_KEY) pendingGlobalNavigationRequest = null;
     const entry: RetainedEntry = {
         filters,
+        kindsBySpace: new Map(),
         defaultHomeServerIds: filters.homeServerIds,
         accountIdByServerId: new Map(),
         defaults,
@@ -99,6 +102,7 @@ function resetRetainedEntry(entry: RetainedEntry, defaults: SessionListViewFilte
     entry.filters = filters;
     entry.defaultHomeServerIds = filters.homeServerIds;
     entry.savedLens = undefined;
+    entry.kindsBySpace.clear();
 }
 
 function removeAuthoritativelyDeletedHomes(
@@ -254,7 +258,7 @@ export type UseSessionListViewFiltersInput = Readonly<{
     defaults: SessionListViewFilterDefaultsInput;
     /** Fixed destination semantics, independent of its retention key or catalog. */
     viewContext?: SessionListViewContext;
-    fixedShow?: SessionListViewFilters['show'];
+    fixedShow?: SessionListViewFilters['show'][number];
     /** Archived destinations cannot be narrowed by the active inactive-visibility preference. */
     fixedIncludeInactive?: true;
     /** Existing exact-Home credential owner projection for every contributing Home. */
@@ -289,7 +293,7 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
     acknowledgeNavigationRequest: () => void;
 }> {
     const defaults = { ...input.defaults,
-        ...(input.fixedShow ? { show: input.fixedShow } : {}),
+        ...(input.fixedShow ? { show: [input.fixedShow] } : {}),
         ...(input.fixedIncludeInactive ? { includeInactive: true } : {}),
     };
     const contextKey = input.contextKey.trim();
@@ -316,7 +320,10 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
     }
     if (authorityKey !== undefined) retained.spaceSettingsAccountScopeKey = authorityKey;
     if (savedSpace === null && retained.savedSpace) {
-        resetRetainedEntry(retained, defaults);
+        const filters = createSessionListViewFilterDefaults(defaults);
+        retained.filters = filters;
+        retained.defaultHomeServerIds = filters.homeServerIds;
+        retained.savedLens = undefined;
         retained.savedSpace = undefined;
     }
     const authoritativeHomes = React.useMemo(() => input.authoritativeHomeServerIds
@@ -352,6 +359,11 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
     }
     // A settings echo may update the saved baseline; it must not overwrite this context's draft.
     if (savedSpace) retained.savedSpace = savedSpace;
+    const kindsSpaceId = savedSpace === null ? null : retained.savedSpace?.id ?? null;
+    const rememberedKinds = input.fixedShow ? undefined : retained.kindsBySpace.get(kindsSpaceId);
+    if (rememberedKinds !== undefined && !sameStrictJsonValue(rememberedKinds, retained.filters.show)) {
+        retained.filters = { ...retained.filters, show: rememberedKinds };
+    }
     const [state, setState] = React.useState<Readonly<{
         key: string;
         filters: SessionListViewFilters;
@@ -406,10 +418,13 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
                 ? (value as (previous: SessionListViewFilters) => SessionListViewFilters)(currentFilters)
                 : value;
             const filters = normalizeSessionListViewFilters(requested, input.viewContext, input.fixedShow, input.fixedIncludeInactive);
+            if (!input.fixedShow && !sameStrictJsonValue(filters.show, currentFilters.show)) {
+                retained.kindsBySpace.set(kindsSpaceId, filters.show);
+            }
             retained.filters = filters;
             return { key, filters };
         });
-    }, [input.fixedIncludeInactive, input.fixedShow, input.viewContext, key, retained]);
+    }, [input.fixedIncludeInactive, input.fixedShow, input.viewContext, key, kindsSpaceId, retained]);
 
     const setSearchQuery = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((value) => {
         updateFilters((current) => ({
@@ -452,6 +467,12 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         navigationRequest = null;
     }
     const savedLens = retained.savedLens ?? null;
+    // Kinds edits replace this field in the current space; the saved definition stays the Reset baseline.
+    const draftMembershipFilter = React.useMemo(() => savedMembershipFilter
+        ? sameStrictJsonValue(savedMembershipFilter.show, currentState.filters.show)
+            ? savedMembershipFilter : { ...savedMembershipFilter, show: currentState.filters.show }
+        : null,
+    [currentState.filters.show, savedMembershipFilter]);
     const refinements = React.useMemo(() => {
         if (!savedLens) return currentState.filters;
         // Unchanged saved clauses belong inside membership's OR. Only deliberate
@@ -459,10 +480,10 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         const changed = Object.fromEntries(Object.entries(currentState.filters)
             .filter(([field, value]) => !sameStrictJsonValue(value, savedLens[field as keyof SessionListViewFilters])));
         return normalizeSessionListViewFilters({ ...createSessionListViewFilterDefaults({
-            scope: 'all_accessible', show: 'both', startedBy: ['you', 'triggers', 'agents'],
+            scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'],
             homeServerIds: createSessionListViewFilterDefaults(defaults).homeServerIds,
             includeInactive: currentState.filters.includeInactive,
-        }), ...changed }, input.viewContext, input.fixedShow, input.fixedIncludeInactive);
+        }), ...changed, show: currentState.filters.show }, input.viewContext, input.fixedShow, input.fixedIncludeInactive);
     }, [currentState.filters, input.fixedIncludeInactive, input.fixedShow, input.viewContext, savedLens,
         // The retained defaults are normalized by the existing owner on each render.
         JSON.stringify(defaults.homeServerIds)]);
@@ -470,7 +491,7 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
     return React.useMemo(() => ({
         filters: currentState.filters,
         savedLens,
-        savedMembershipFilter,
+        savedMembershipFilter: draftMembershipFilter,
         savedSpaceHasUnavailableHomes: unavailableSavedHomes.length > 0,
         refinements,
         updateFilters,
@@ -479,5 +500,5 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         resetFilters,
         navigationRequest,
         acknowledgeNavigationRequest,
-    }), [acknowledgeNavigationRequest, currentState.filters, refinements, savedLens, savedMembershipFilter, unavailableSavedHomes.length, removeAuthoritativelyDeletedSelections, resetFilters, setSearchQuery, navigationRequest, updateFilters]);
+    }), [acknowledgeNavigationRequest, currentState.filters, draftMembershipFilter, refinements, savedLens, unavailableSavedHomes.length, removeAuthoritativelyDeletedSelections, resetFilters, setSearchQuery, navigationRequest, updateFilters]);
 }

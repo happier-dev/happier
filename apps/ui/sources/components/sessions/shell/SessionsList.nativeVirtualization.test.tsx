@@ -1076,6 +1076,27 @@ describe('SessionsList (native virtualization)', () => {
         } finally { derive.mockRestore(); rowRenders.mockRestore(); nativeBoundary.window = { width: 390, height: 844 }; await screen.unmount(); }
     });
 
+    it('folds a Folder and its Session from the sidebar disclosure', async () => {
+        const { buildSessionFolderCollapseKey } = await import('@/sync/domains/session/folders/collapseKeys');
+        const serverId = 'srv_server_a';
+        const workspace = { t: 'managedSessions' } as const;
+        const folderId = 'sidebar-fold-regression';
+        const groupKey = buildSessionFolderCollapseKey({ serverId, workspace, folderId });
+        mockVisibleSessionListViewData = [
+            { type: 'header', headerKind: 'folder', title: 'Release notes', folderId, groupKey, serverId, workspace },
+            { type: 'session', session: sessionA, groupKind: 'folder', folderId, groupKey, serverId, workspace },
+        ];
+        const screen = await renderSessionsList();
+        const disclosure = `session-folder-header-${folderId}:open`;
+        try {
+            expect(findSessionItem(screen, sessionA.id)).not.toBeNull();
+            await screen.pressByTestIdAsync(disclosure);
+            expect(findSessionItem(screen, sessionA.id)).toBeNull();
+            await screen.pressByTestIdAsync(disclosure);
+            expect(findSessionItem(screen, sessionA.id)).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('invalidates mounted cells when a Section gains a member, so its header count follows the row', async () => {
         await renderSessionsList();
         const { storage } = await import('@/sync/domains/state/storageStore');

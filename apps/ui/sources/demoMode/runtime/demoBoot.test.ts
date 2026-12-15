@@ -549,7 +549,7 @@ it('provides complete Workflow membership facts for the default My work filter',
     const { runs } = WorkflowRunListResultV1Schema.parse(result.result);
     expect(runs).toHaveLength(1);
     const myWork = normalizeSessionListFilterV1({
-        homeServerIds: [scope.serverId], scope: 'my_work', show: 'both', startedBy: ['you'],
+        homeServerIds: [scope.serverId], scope: 'my_work', show: ['sessions', 'runs'], startedBy: ['you'],
     });
     expect(matchWorkflowRunSessionListFilter(runs[0], scope.serverId, myWork, scope.accountId)).toBe('match');
 });

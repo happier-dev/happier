@@ -368,7 +368,7 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
     seed();
     storage.setState({ isDataReady: true });
     const filteredSessionIds = Array.from({ length: 10 }, (_, index) => `filtered-${index + 1}`);
-    const boardFilter = normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [scope.serverId] });
+    const boardFilter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [scope.serverId] });
     const board = { ...createWorkBoardV1({ id: 'board', name: 'Release workspace' }), source: { picked:
         [{ kind: 'session' as const, qualifiedId: { serverId: scope.serverId, id: 'release' } }], filter: boardFilter } };
     // The filter's retained corpus is canonical store state, separate from the one hand-picked member.

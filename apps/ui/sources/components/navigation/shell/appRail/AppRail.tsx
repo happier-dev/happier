@@ -7,7 +7,8 @@ import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver, useHappierTabSelection } from '@happier-dev/plugin-ui/presentation';
 
-import { resolveAppRailBand, useActivateAppDestination, type AppRailBand } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { resolveAppRailBand, SESSIONS_LIBRARY_DESTINATION_ID, useActivateAppDestination, type AppRailBand } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { SessionsLibraryMenuCount } from '@/components/sessions/library/SessionsLibraryMenuCount';
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
 import { useWorkspaceFocusedPathnameSelector } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { usePathname as useExpoPathname } from 'expo-router';
@@ -527,6 +528,7 @@ export const AppRailMore = React.memo(function AppRailMore(props: Readonly<{
         testID: `app-rail-more:${entry.id}`,
         title: entry.title,
         subtitle: entry.kind === 'destination' ? describeUnavailableBuiltin(entry.entry) : undefined,
+        ...(open && entry.id === SESSIONS_LIBRARY_DESTINATION_ID ? { rightElement: <SessionsLibraryMenuCount /> } : {}),
         icon: <Icon name={entry.icon} size={MENU_ROW_METRICS.iconGlyphSizePx} color={theme.colors.text.secondary} />,
         disabled: entry.kind === 'destination' && entry.entry.availability !== 'available',
     }))];

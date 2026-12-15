@@ -50,7 +50,7 @@ it('resolves rule Session followers through the captured own-Account census and 
         sessions: [{ ...createPlainSessionCurrentProjectionRecordFixture({ id: 'source' }), viewer: createSessionViewerFixture() }],
         hasNext: false, nextCursor: null, attentionHasNext: false, attentionNextCursor: null,
     }) });
-    const definition = { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId],
+    const definition = { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId],
         scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }), policy: { preset: 'quiet' } };
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [
         { ruleId: 'personal', receiver: { kind: 'account' }, version: 0, content: { t: 'plain', v: definition } },

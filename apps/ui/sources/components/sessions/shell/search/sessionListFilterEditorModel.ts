@@ -3,7 +3,7 @@ import type { SessionWorkStatusFilterV1 } from '@happier-dev/protocol/sessions/a
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectPickerOption } from '@/components/projects/useProjectPickerOptions';
 import type { QualifiedSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
-import { sessionWorkFilterFields } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { SESSION_LIST_KINDS_V1, SessionListKindV1Schema, sessionWorkFilterFields } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type {
     SelectionListOption,
     SelectionListSelection,
@@ -26,7 +26,6 @@ export type SessionListFilterEditorLabels = Readonly<{
     scope: string;
     sessions: string;
     runs: string;
-    both: string;
     startedBy: string;
     startedByYou: string;
     startedByTriggers: string;
@@ -67,7 +66,7 @@ export type SessionListFilterEditorLabels = Readonly<{
 export type SessionListFilterProjectOption = ProjectPickerOption;
 
 export type SessionListFilterAgentOption = Readonly<{ agentTargetKey: string; label: string; disabled?: boolean }>;
-export type SessionListFilterSectionOption = QualifiedSessionSectionV1 & Readonly<{ label: string; disabled?: boolean }>;
+export type SessionListFilterSectionOption = QualifiedSessionSectionV1 & Pick<SelectionListOption, 'label' | 'disabled' | 'treeDepth'>;
 
 export function readSessionListFilterStatusLabel(
     choice: SessionWorkStatusFilterV1,
@@ -99,8 +98,8 @@ export function uniqueSessionListFilterProjects(projects: readonly SessionListFi
 }
 
 /** Project describes Sessions; Runs have their own canonical work Status. */
-function offersSessionFacets(filters: SessionListViewFilters, fixedShow: SessionListViewFilters['show'] | undefined): boolean {
-    return (fixedShow ?? filters.show) !== 'runs';
+function offersSessionFacets(filters: SessionListViewFilters, fixedShow: SessionListViewFilters['show'][number] | undefined): boolean {
+    return fixedShow ? fixedShow === 'sessions' : filters.show.includes('sessions');
 }
 
 export type SessionListFilterHomeOption = Readonly<{
@@ -206,10 +205,10 @@ function selectedIds(
     attentionAvailable: boolean,
 ): ReadonlySet<string> {
     const selected = new Set<string>([
-        `show:${filters.show}`,
         `scope:${filters.scope}`,
         `source:${filters.source}`,
     ]);
+    for (const kind of filters.show) selected.add(`show:${kind}`);
     for (const starter of filters.startedBy) selected.add(`started-by:${starter}`);
     if (attentionAvailable) {
         selected.add(`attention:${filters.attention}`);
@@ -258,7 +257,7 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
     audiencePresentation?: SessionListFilterAudiencePresentation;
     fixedHomeServerIds?: ReadonlySet<string>;
     fixedAudienceKeys?: ReadonlySet<string>;
-    fixedShow?: SessionListViewFilters['show'];
+    fixedShow?: SessionListViewFilters['show'][number];
     /**
      * The Archived destination, offered after the scope choices on the active corpus only. It opens
      * the archived list; it is never a facet and never part of the selection.
@@ -351,13 +350,9 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
                     kind: 'static' as const,
                     id: 'work-kind',
                     title: input.labels.show,
-                    options: [
-                        { id: 'show:sessions', label: input.labels.sessions },
-                        { id: 'show:runs', label: input.labels.runs },
-                        { id: 'show:both', label: input.labels.both },
-                    ],
+                    options: SESSION_LIST_KINDS_V1.map(kind => ({ id: `show:${kind}`, label: input.labels[kind] })),
                 }] : []),
-                ...(input.filters.show !== 'sessions' ? [{
+                ...(input.filters.show.includes('runs') ? [{
                     kind: 'static' as const,
                     id: 'started-by',
                     title: input.labels.startedBy,
@@ -530,9 +525,14 @@ export function reduceSessionListFilterEditorSelection(
     optionId: string,
     context?: SessionListFilterEditorSelectionContext,
 ): SessionListViewFilters {
-    if (optionId === 'show:sessions') return { ...filters, show: 'sessions' };
-    if (optionId === 'show:runs') return { ...filters, show: 'runs' };
-    if (optionId === 'show:both') return { ...filters, show: 'both' };
+    if (optionId.startsWith('show:')) {
+        const parsed = SessionListKindV1Schema.safeParse(optionId.slice('show:'.length));
+        if (!parsed.success) return filters;
+        const kind = parsed.data;
+        const field = sessionWorkFilterFields.find(candidate => candidate.id === 'show')!;
+        const values = filters.show.includes(kind) ? filters.show.filter(value => value !== kind) : [...filters.show, kind];
+        return { ...field.conditions!.replace(filters, { operator: 'is', values }), searchQuery: filters.searchQuery };
+    }
     if (optionId.startsWith('started-by:')) {
         const starter = optionId.slice('started-by:'.length);
         if (starter !== 'you' && starter !== 'triggers' && starter !== 'agents') return filters;

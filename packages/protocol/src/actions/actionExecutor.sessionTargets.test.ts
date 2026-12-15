@@ -499,7 +499,7 @@ describe('SessionTarget at the Actions front door', () => {
   it('projects the coordinator leaf into role, manager and nested Follow child operands', async () => {
     const h = harness();
     const effects: unknown[] = [];
-    const filter = normalizeSessionListFilterV1({ show: 'sessions', startedBy: ['you'], scope: 'all_accessible', homeServerIds: ['home'] });
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', homeServerIds: ['home'] });
     const rule = OpenedSessionFollowRuleV1Schema.parse({ ruleId: 'home-rule',
       receiver: { kind: 'session', sessionId: 'coordinator-session' }, version: 0,
       definition: { v: 1, enabled: true, filter, policy: { preset: 'important' } } });
@@ -674,7 +674,7 @@ describe('SessionTarget at the Actions front door', () => {
     ruleId: receiver ?? 'personal-rule', version: 1,
     receiver: receiver ? { kind: 'session', sessionId: receiver } : { kind: 'account' },
     definition: { v: 1, enabled, policy: { preset: 'important' },
-      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'sessions' }) },
+      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['sessions'] }) },
   });
   const edge = (sourceSessionId: string, destinationSessionId: string) => ({
     sourceSessionId, destinationSessionId, policy: { preset: 'important' },
@@ -1064,7 +1064,7 @@ describe('SessionTarget at the Actions front door', () => {
       readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.message.send': { approvalRequiredSurfaces: [context.surface] } } }),
     } as unknown as ActionExecutorDeps);
     const input = { sessionId: { selector: 'matching', filter: normalizeSessionListFilterV1({
-      homeServerIds: ['home'], show: 'sessions', scope: 'all_accessible',
+      homeServerIds: ['home'], show: ['sessions'], scope: 'all_accessible',
     }) }, message: 'hello' };
     await expect(executor.execute('session.message.send', input, context))
       .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
@@ -1092,7 +1092,7 @@ describe('SessionTarget at the Actions front door', () => {
           unavailable: [], overlaps: [] }),
       } as unknown as ActionExecutorDeps);
       await expect(executor.execute('session.message.send', { sessionId: { selector: 'matching',
-        filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'sessions' }) }, message: 'hello' }, context))
+        filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['sessions'] }) }, message: 'hello' }, context))
         .resolves.toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
       expect(h.effects).toEqual([]);
     },
@@ -1103,14 +1103,14 @@ describe('SessionTarget at the Actions front door', () => {
     const executor = createActionExecutor({ ...h.deps,
       sessionFollowPreview: async ({ input }: Parameters<NonNullable<ActionExecutorDeps['sessionFollowPreview']>>[0]) => {
         expect(input.receiver).toEqual({ kind: 'account' });
-        expect(input.filter.show).toBe('sessions');
+        expect(input.filter.show).toEqual(['sessions']);
         return { coverage: 'complete', matchCount: 1, matches: [
           { serverId: 'home', source: { kind: 'session', sessionId: 'a' } },
         ], unavailable: [], overlaps: [] };
       },
     } as unknown as ActionExecutorDeps);
     await expect(executor.execute('session.message.send', { sessionId: { selector: 'matching',
-      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'both' }) }, message: 'hello' },
+      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['sessions', 'runs'] }) }, message: 'hello' },
     { ...context, defaultSessionId: undefined }))
       .resolves.toMatchObject({ ok: true, result: { kind: 'fanout', results: [{ target: { sessionId: 'a' } }] } });
     expect(h.effects.map(effect => effect.sessionId)).toEqual(['a']);
@@ -1122,7 +1122,7 @@ describe('SessionTarget at the Actions front door', () => {
       sessionFollowPreview: async () => { throw new Error('Run selection needs no Session corpus'); },
     } as unknown as ActionExecutorDeps);
     await expect(executor.execute('session.message.send', { sessionId: { selector: 'matching',
-      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'runs' }) }, message: 'hello' },
+      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['runs'] }) }, message: 'hello' },
     { ...context, defaultSessionId: undefined }))
       .resolves.toMatchObject({ ok: false, errorCode: 'session_target_empty' });
     expect(h.effects).toEqual([]);

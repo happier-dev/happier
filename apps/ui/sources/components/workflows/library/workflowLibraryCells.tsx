@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type {
-  CollectionAnatomy,
-  CollectionField,
+import {
+  CollectionCellText,
+  type CollectionAnatomy,
+  type CollectionField,
 } from '@happier-dev/plugin-ui';
-import { HappierText } from '@happier-dev/plugin-ui/presentation';
 import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { workflowDefinitionPreviewAgentsV1, workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -399,9 +399,9 @@ export function buildWorkflowLibraryFields(
       render: (row) => {
         const trigger = readWorkflowLibraryLineTrigger(readFacts(row));
         return trigger === null ? null : (
-          <HappierText variant="meta" tone="secondary" numberOfLines={2}>
+          <CollectionCellText numberOfLines={2}>
             {trigger}
-          </HappierText>
+          </CollectionCellText>
         );
       },
     },

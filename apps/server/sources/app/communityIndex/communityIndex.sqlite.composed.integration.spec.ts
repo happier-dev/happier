@@ -550,7 +550,7 @@ describe('Community Index through the server API', () => {
                 ...metadata, slug: 'public-board', kind: 'board', payload: boardPayload,
             })).statusCode).toBe(201);
             const privateBoard = WorkBoardV1Schema.parse({ ...board, source: { picked: [], filter: {
-                show: 'sessions', startedBy: [], scope: 'all_accessible', attention: 'any', source: 'all',
+                show: ['sessions'], startedBy: [], scope: 'all_accessible', attention: 'any', source: 'all',
                 homeServerIds: [], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
                 machines: { include: [{ serverId: 'private-home', machineId: 'private-machine' }], exclude: [] },
             } } });

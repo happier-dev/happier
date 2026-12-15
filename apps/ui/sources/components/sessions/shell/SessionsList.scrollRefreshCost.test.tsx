@@ -51,6 +51,7 @@ vi.mock('./useSessionListViewState', () => ({
         onTreeViewportLayout: () => {},
         onUnregisterTreeRowBounds: () => {},
         onViewableItemsChanged: () => {},
+        pinnedBoards: [],
         renderVirtualizedItem: () => null,
         rowDensity: 'default',
         rowFacts: {
@@ -144,6 +145,7 @@ vi.mock('@/sync/sync', () => ({
     },
 }));
 
+import { SESSION_LIST_KINDS_V1, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { sync } from '@/sync/sync';
 import { SessionsListViewWithFilterController } from './SessionsList';
@@ -153,7 +155,7 @@ declare global {
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeFilterController(show: 'all' | 'sessions' | 'runs' = 'all') {
+function makeFilterController(show: readonly SessionListKindV1[] = SESSION_LIST_KINDS_V1) {
     const baseFilter = {
         show,
         source: 'persisted' as const,
@@ -169,7 +171,7 @@ function makeFilterController(show: 'all' | 'sessions' | 'runs' = 'all') {
         corpusStorage: 'active' as const,
         displayFilters: baseFilter,
         filters: baseFilter,
-        defaultFilters: { ...baseFilter, show: 'all' as const },
+        defaultFilters: { ...baseFilter, show: SESSION_LIST_KINDS_V1 },
         retentionScopeKey: 'scope:home',
         viewContextKey: 'global',
         viewContext: { kind: 'global' as const },
@@ -237,7 +239,7 @@ describe('SessionsList Home scroll & refresh request cost contracts', () => {
             <SessionsListViewWithFilterController
                 storageKind="persisted"
                 corpusStorage="active"
-                filterController={makeFilterController('all')}
+                filterController={makeFilterController()}
                 paneState={paneState}
                 surfaceOwnership={{ visible: true, interactive: true, dataActive: true }}
             />,
@@ -304,7 +306,7 @@ describe('SessionsList Home scroll & refresh request cost contracts', () => {
             <SessionsListViewWithFilterController
                 storageKind="persisted"
                 corpusStorage="active"
-                filterController={makeFilterController('all')}
+                filterController={makeFilterController()}
                 paneState={makePane('failed')}
                 surfaceOwnership={{ visible: true, interactive: true, dataActive: true }}
             />,
@@ -323,7 +325,7 @@ describe('SessionsList Home scroll & refresh request cost contracts', () => {
             <SessionsListViewWithFilterController
                 storageKind="persisted"
                 corpusStorage="active"
-                filterController={makeFilterController('runs')}
+                filterController={makeFilterController(['runs'])}
                 paneState={makePane('loaded')}
                 surfaceOwnership={{ visible: true, interactive: true, dataActive: true }}
             />,
@@ -378,7 +380,7 @@ describe('SessionsList Home scroll & refresh request cost contracts', () => {
             <SessionsListViewWithFilterController
                 storageKind="persisted"
                 corpusStorage="active"
-                filterController={makeFilterController('all')}
+                filterController={makeFilterController()}
                 paneState={paneState}
                 surfaceOwnership={{ visible: true, interactive: true, dataActive: true }}
             />,
@@ -447,7 +449,7 @@ describe('SessionsList Home scroll & refresh request cost contracts', () => {
             <SessionsListViewWithFilterController
                 storageKind="persisted"
                 corpusStorage="active"
-                filterController={makeFilterController('all')}
+                filterController={makeFilterController()}
                 paneState={emptyPane}
                 emptyBody={emptyBody}
                 surfaceOwnership={{ visible: true, interactive: true, dataActive: true }}

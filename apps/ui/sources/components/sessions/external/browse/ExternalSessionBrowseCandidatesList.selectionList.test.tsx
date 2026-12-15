@@ -2,6 +2,7 @@ import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createCapturingLegendListMock, renderScreen } from '@/dev/testkit';
+import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
@@ -15,9 +16,13 @@ const announceForAccessibilityMock = vi.hoisted(() => vi.fn());
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
     await import('@/dev/testkit/mocks/reactNative');
+  const { createCapturingFlatListMock, createCapturingSectionListMock } =
+    await import('@/dev/testkit/mocks/virtualizedList');
   const base = await createReactNativeWebMock();
   return {
     ...base,
+    ...createCapturingFlatListMock({ renderItemLimit: 20 }).module,
+    ...createCapturingSectionListMock({ renderItemLimit: 20 }).module,
     AccessibilityInfo: {
       ...base.AccessibilityInfo,
       announceForAccessibility: announceForAccessibilityMock,
@@ -150,6 +155,7 @@ function createInstrumentedCandidates(
 
 function defaultProps() {
   return {
+    interaction: 'pickRemoteSessionId',
     candidates: [candidate],
     loading: false,
     error: null,
@@ -257,6 +263,72 @@ describe('ExternalSessionBrowseCandidatesList SelectionList shell', () => {
   beforeEach(() => {
     accessibilityPlatform.os = 'web';
     announceForAccessibilityMock.mockClear();
+  });
+
+  it('keeps picker key hints off Browse while the first rows are loading', async () => {
+    const results = await renderScreen(
+      <ExternalSessionBrowseCandidatesList {...defaultProps()} interaction="openSession" candidates={[]} loading />,
+    );
+    expect(results.findByTestId('direct-session-candidates:loading')).not.toBeNull();
+    expect(results.findByTestId('direct-session-candidates:footer')).toBeNull();
+  });
+
+  it('lets Browse and Resume activate the same candidate from their respective Collection and picker', async () => {
+    const browse = defaultProps();
+    const results = await renderScreen(<ExternalSessionBrowseCandidatesList {...browse} interaction="openSession" nextCursor={null} />);
+    await measureMountedCollections(results);
+    const table = results.findByTestId('external-session-browse-collection');
+    expect(table).not.toBeNull();
+    expect(results.findByTestId('direct-session-candidates:footer')).toBeNull();
+    await results.pressByTestIdAsync('direct-session-candidate:session-1');
+    expect(browse.onSelectCandidate).toHaveBeenCalledWith(candidate, 0);
+    await results.unmount();
+
+    const resume = defaultProps();
+    const picker = await renderScreen(<ExternalSessionBrowseCandidatesList {...resume} interaction="pickRemoteSessionId" nextCursor={null} />);
+    expect(picker.findByTestId('external-session-browse-collection')).toBeNull();
+    await picker.pressByTestIdAsync('direct-session-candidate:session-1');
+    expect(resume.onSelectCandidate).toHaveBeenCalledWith(candidate, 0);
+  });
+
+  it.each(['openSession', 'pickRemoteSessionId'] as const)('announces when Browse Titles reaches its last page (%s)', async (interaction) => {
+    accessibilityPlatform.os = 'android';
+    const props = defaultProps();
+    const results = await renderScreen(<ExternalSessionBrowseCandidatesList {...props} interaction={interaction} nextCursor="last-page" />);
+    if (interaction === 'openSession') await measureMountedCollections(results);
+    expect(results.findByTestId('direct-session-candidates:pagination:end')).toBeNull();
+    await results.update(<ExternalSessionBrowseCandidatesList {...props} interaction={interaction} nextCursor={null} />);
+    expect(results.findByTestId('direct-session-candidates:pagination:end')?.props).toMatchObject({
+      role: 'status', accessibilityLiveRegion: 'polite',
+    });
+    expect(results.getTextContent()).toContain('common.done');
+  });
+
+  it('opens the Browse table on Folder, Activity, Messages, In Happier and Updated, with the whole Folder path', async () => {
+    const path = '/Users/maya/code/client-work/storefront-checkout';
+    const rows = [
+      { ...candidate, remoteSessionId: 'linked', messageCount: 48, linkedSessionId: 'happier-1', details: { path } },
+      { ...candidate, remoteSessionId: 'plain', messageCount: 3, activity: 'active_recently' as const, details: { path: '/Users/maya/code/notes' } },
+    ];
+    const results = await renderScreen(<ExternalSessionBrowseCandidatesList {...defaultProps()} candidates={rows}
+      interaction="openSession" nextCursor={null} machineHomeDir="/Users/maya" />);
+    await measureMountedCollections(results, { width: 1180 });
+    const text = results.findByTestId('external-session-browse-collection')?.findAll(node => typeof node.props.children === 'string')
+      .map(node => node.props.children as string) ?? [];
+    for (const column of ['newSession.wizardSection.folder', 'sessionInfo.activity', 'universalSearch.sections.messages',
+      'externalSessions.browseContentInHappier', 'sessionsList.library.updated']) {
+      expect(text).toContain(column);
+    }
+    expect(text).toContain('~/code/client-work/storefront-checkout');
+  });
+
+  it("puts the Browse table's View menu in the search band, not over the table", async () => {
+    const results = await renderScreen(<ExternalSessionBrowseCandidatesList {...defaultProps()} interaction="openSession" nextCursor={null} />);
+    await measureMountedCollections(results);
+    const isColumnsTrigger = (node: { props: Record<string, unknown> }) =>
+      String(node.props.testID ?? '').startsWith('external-session-browse-collection:columns');
+    expect(results.tree.root.findAll(isColumnsTrigger).length).toBeGreaterThan(0);
+    expect(results.findByTestId('external-session-browse-collection')?.findAll(isColumnsTrigger)).toEqual([]);
   });
 
   it('renders decoded snippets and keeps unsearchable rows visible but inert', async () => {

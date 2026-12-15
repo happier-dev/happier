@@ -2,9 +2,10 @@ import * as React from 'react';
 import { useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
 import { normalizeSessionListBackgroundWorkAttentionMode, type SessionListBackgroundWorkAttentionMode } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
-import { canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { SESSION_LIST_KINDS_V1, canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { useWorkflowFolderAssignments } from '@/components/workflows/library/useWorkflowSections';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
@@ -17,6 +18,7 @@ import {
     useSetting,
     useSettingsSelector,
     useActiveServerAccountScope,
+    useActiveServerAccountScopeLifetime,
 } from '@/sync/domains/state/storage';
 import { computeVisibleSessionListIndex, computeVisibleSessionListProjection, keepVisibleSessionListProjectionForRowChanges, type SessionListWorkMembershipProjection, type VisibleSessionListProjection } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
@@ -86,8 +88,12 @@ const EMPTY_TEAM_QUERY_SERVER_IDS: ReadonlySet<string> = new Set();
 
 export type VisibleSessionListViewState = Readonly<{
     visibleSessionListIndex: ReadonlyArray<SessionListIndexItem> | null;
+    folderProjection?: Pick<ReturnType<typeof buildFolderSessionListIndex>, 'foldersByHome' | 'assignmentsBySessionKey'>;
+    organizationProjectionsByServerId: ReturnType<typeof useSessionOrganizationProjections>;
+    sessionTags?: ReturnType<typeof buildSessionOrganizationListViewStateForServers>['sessionTagsV1'];
     filterResult: EntityListFilterResultV1;
     conditionValueCounts?: VisibleSessionListProjection['conditionValueCounts'];
+    availableKinds?: VisibleSessionListProjection['availableKinds'];
     filterMatchedEntityIds: ReadonlySet<string>;
     filterAttentionSupplementEntityIds: ReadonlySet<string>;
     hasHiddenInactiveSessions: boolean;
@@ -98,6 +104,7 @@ export type VisibleSessionListViewState = Readonly<{
 }>;
 
 export type VisibleSessionListViewStateOptions = Readonly<{
+    layout?: SessionListLayoutChoice;
     collapseContextKey?: string;
     pathname?: string;
     retainedPathname?: string | null;
@@ -107,6 +114,8 @@ export type VisibleSessionListViewStateOptions = Readonly<{
     emptyQuerySelectionComplete?: boolean;
     corpusStorage?: 'active' | 'archived';
     workFilter?: SessionListFilterV1;
+    discoverAvailableKinds?: boolean;
+    workKindOptions?: Parameters<typeof computeVisibleSessionListProjection>[0]['workKindOptions'];
     spaceMembership?: Parameters<typeof computeVisibleSessionListProjection>[0]['spaceMembership'];
     conditionValueCountRequest?: Parameters<typeof computeVisibleSessionListProjection>[0]['conditionValueCountRequest'];
     botsRoster?: true;
@@ -199,6 +208,7 @@ type RetainedVisibleSessionListProjection = Readonly<{
     hasHiddenInactiveSessions: boolean;
     filterResult: EntityListFilterResultV1;
     conditionValueCounts?: VisibleSessionListProjection['conditionValueCounts'];
+    availableKinds?: VisibleSessionListProjection['availableKinds'];
     filterMatchedEntityIds: ReadonlySet<string>;
     filterAttentionSupplementEntityIds: ReadonlySet<string>;
     membership: SessionListWorkMembershipProjection;
@@ -348,6 +358,8 @@ function areNonRowProjectionInputsEqual(
         || left.fixedTeam?.teamId !== right.fixedTeam?.teamId
         || left.groupCoverage !== right.groupCoverage
         || left.workspaceRefs !== right.workspaceRefs
+        || left.workKindOptions !== right.workKindOptions
+        || left.workflowFolderAssignments !== right.workflowFolderAssignments
         || left.workflowRunUnderSessionId !== right.workflowRunUnderSessionId
         || left.hideInactiveSessions !== right.hideInactiveSessions
         || left.corpusStorage !== right.corpusStorage
@@ -470,6 +482,8 @@ function buildVisibleSessionListIndex(params: Readonly<{
     attentionInteractionHeld?: boolean;
     supplementalNeedsYouSessionKeys?: ReadonlySet<string>;
     workFilter: SessionListFilterV1;
+    discoverAvailableKinds?: boolean;
+    workKindOptions?: Parameters<typeof computeVisibleSessionListProjection>[0]['workKindOptions'];
     spaceMembership?: Parameters<typeof computeVisibleSessionListProjection>[0]['spaceMembership'];
     sessionTagIdsBySessionKey?: Readonly<Record<string, readonly string[]>>;
     recordingHiddenSessionKeys?: ReadonlySet<string>;
@@ -480,6 +494,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
     workspaceRefs?: Parameters<typeof computeVisibleSessionListIndex>[0]['workspaceRefs'];
     viewerAccountIdByServerId?: ReadonlyMap<string, string>;
     workflowRuns: NonNullable<Parameters<typeof computeVisibleSessionListIndex>[0]['workflowRuns']>;
+    workflowFolderAssignments?: Parameters<typeof computeVisibleSessionListProjection>[0]['workflowFolderAssignments'];
     workflowRunUnderSessionId?: string;
     sessionRowStateByServerId: ReturnType<typeof useSessionListRowsByServerId>;
     hideInactiveSessions: boolean;
@@ -532,7 +547,8 @@ function buildVisibleSessionListIndex(params: Readonly<{
             && params.previousMembership.workspaceRefsServerId === (params.selection.activeServerId ?? undefined)
             ? params.previousMembership.projectKeyResolver : undefined,
     });
-    const computeParams = (source: ReadonlyArray<SessionListIndexItem>): Parameters<typeof computeVisibleSessionListProjection>[0] => ({
+    const computeParams = (source: ReadonlyArray<SessionListIndexItem>,
+        foldersByHome?: ReturnType<typeof buildFolderSessionListIndex>['foldersByHome']): Parameters<typeof computeVisibleSessionListProjection>[0] => ({
         source,
         resolveServerScopeId: resolveScopeId,
         attentionSource: params.attentionSource,
@@ -543,6 +559,8 @@ function buildVisibleSessionListIndex(params: Readonly<{
         attentionInteractionHeld: params.attentionInteractionHeld === true && params.previousPresentedIndex != null,
         supplementalNeedsYouSessionKeys: params.supplementalNeedsYouSessionKeys,
         workFilter: params.workFilter,
+        discoverAvailableKinds: params.discoverAvailableKinds,
+        workKindOptions: params.workKindOptions,
         spaceMembership: params.spaceMembership,
         sessionTagIdsBySessionKey: params.sessionTagIdsBySessionKey,
         recordingHiddenSessionKeys: params.recordingHiddenSessionKeys,
@@ -555,6 +573,8 @@ function buildVisibleSessionListIndex(params: Readonly<{
         workspaceRefsServerId: params.selection.activeServerId ?? undefined,
         viewerAccountIdByServerId: params.viewerAccountIdByServerId,
         workflowRuns: params.workflowRuns,
+        workflowFolderAssignments: params.workflowFolderAssignments,
+        foldersByHome,
         workflowRunUnderSessionId: params.workflowRunUnderSessionId,
         resolveSessionRow,
         hideInactiveSessions: params.hideInactiveSessions,
@@ -602,7 +622,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
     const folderSource = projectedSource === params.source && params.baseFolderSource
         ? params.baseFolderSource
         : buildFolderSessionListIndex({ ...params, source: projectedSource });
-    return computeVisibleSessionListProjection(computeParams(folderSource.items));
+    return computeVisibleSessionListProjection(computeParams(folderSource.items, folderSource.foldersByHome));
 }
 
 export function useVisibleSessionListViewState(
@@ -630,7 +650,7 @@ export function useVisibleSessionListViewState(
                 ? selection.allowedServerIds
                 : selection.activeServerId ? [selection.activeServerId] : [],
             ...options.workFilter,
-            ...(options.botsRoster === true ? { show: 'sessions', bot: 'bot' } : {}),
+            ...(options.botsRoster === true ? { show: ['sessions'], bot: 'bot' } : {}),
         });
         if (previousWorkFilterRef.current && sameStrictJsonValue(previousWorkFilterRef.current, next)) {
             return previousWorkFilterRef.current;
@@ -685,16 +705,21 @@ export function useVisibleSessionListViewState(
     const includesWorkflowRuns = canSessionListFilterIncludeRunsV1(workFilter)
         && options.spaceMembership?.membership.mode !== 'manual_only'
         && (!options.spaceMembership || canSessionListFilterIncludeRunsV1(options.spaceMembership.filter));
+    const discoversWorkflowRuns = options.discoverAvailableKinds === true
+        ? canSessionListFilterIncludeRunsV1({ ...workFilter, show: SESSION_LIST_KINDS_V1 })
+            && options.spaceMembership?.membership.mode !== 'manual_only'
+            && (!options.spaceMembership || canSessionListFilterIncludeRunsV1({ ...options.spaceMembership.filter, show: SESSION_LIST_KINDS_V1 }))
+        : includesWorkflowRuns;
     const workflowRunsEnabled = surfaceDataActive
         && options.corpusStorage !== 'archived'
-        && includesWorkflowRuns
+        && discoversWorkflowRuns
         && workflowsAvailability.available
         && runServerId !== null
         && areProfileIdentifiersEquivalent(runServerId, selection.activeServerId, renderResolveScopeId)
         && workFilter.homeServerIds.some((serverId) => areProfileIdentifiersEquivalent(serverId, runServerId, renderResolveScopeId));
     const workflowRunUnderSessionId = workFilter.underSessionId ?? options.spaceMembership?.filter.underSessionId;
     const workflowWindow = useWorkflowRunWindow(workflowRunUnderSessionId ? `under:${workflowRunUnderSessionId}` : 'all', { enabled: workflowRunsEnabled });
-    const workflowRunWindow = workflowRunsEnabled ? workflowWindow : undefined;
+    const workflowRunWindow = workflowRunsEnabled && includesWorkflowRuns ? workflowWindow : undefined;
     const resolveRunUnavailableHomes = (runFactsUnavailable: boolean) => {
         if (!surfaceDataActive || options.corpusStorage === 'archived' || !includesWorkflowRuns) return undefined;
         const mountedHomes = selection.allowedServerIds.length > 0 ? selection.allowedServerIds
@@ -808,7 +833,8 @@ export function useVisibleSessionListViewState(
         previousServerFilteredInactiveRef.current = next;
         return next;
     }, [queryHomes, query.active, queryStatesByServerId]);
-    const sessionListLayoutChoice = useSessionListLayoutChoice();
+    const savedSessionListLayoutChoice = useSessionListLayoutChoice();
+    const sessionListLayoutChoice = options.layout ?? savedSessionListLayoutChoice;
     const backgroundWorkAttentionMode = normalizeSessionListBackgroundWorkAttentionMode(useSetting('sessionListBackgroundWorkAttentionModeV1'));
     const storedCollapsedGroupKeysV1 = useCollapsedGroupKeys(options.collapseContextKey === undefined
         ? EMPTY_COLLAPSE_KEYS : buildSessionListCollapseKey(options.collapseContextKey, ''));
@@ -876,6 +902,13 @@ export function useVisibleSessionListViewState(
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1;
     const sessionFolders = folderOrganizationListViewState.sessionFoldersV1;
     const sessionFolderAssignmentsBySessionKey = folderOrganizationListViewState.sessionFolderAssignmentsBySessionKey;
+    const readsWorkflowFolders = includesWorkflowRuns && runServerId !== null && folderFeatureEnabledServerIds.includes(runServerId)
+        && workflowRuns.some(run => run.summary.sourceArtifactId !== null);
+    const accountLifetime = useActiveServerAccountScopeLifetime(readsWorkflowFolders);
+    const workflowFolderIds = useWorkflowFolderAssignments(accountLifetime, readsWorkflowFolders);
+    const workflowFolderAssignments = React.useMemo(() => workflowFolderIds && accountLifetime
+        ? { serverId: accountLifetime.scope.serverId, assignments: workflowFolderIds } : undefined,
+    [accountLifetime, workflowFolderIds]);
     const previousVisibleSessionListIndexForRetention = resolvePreviousVisibleSessionListIndexForRetention(
         previousVisibleSessionListIndexRef.current,
         options.retainedVisibleSessionListIndex,
@@ -891,9 +924,9 @@ export function useVisibleSessionListViewState(
     }
     const retainWorkingSessionKeys = stableRetainWorkingSessionKeysRef.current;
     const baseFolderSource = React.useMemo(() => {
-        if (!surfaceDataActive || !source) return undefined;
+        if (!surfaceDataActive || (!source && sessionFolders.folders.length === 0)) return undefined;
         return buildFolderSessionListIndex({
-            source,
+            source: source ?? EMPTY_SOURCE_ITEMS,
             sessionFolders,
             sessionFolderAssignmentsBySessionKey,
         });
@@ -938,7 +971,7 @@ export function useVisibleSessionListViewState(
     // Source availability is known before membership. Fact unavailability joins
     // the same owner after projection, rather than creating a cyclic input.
     const sourceUnavailableRunHomes = resolveRunUnavailableHomes(false);
-    const groupCoverage = (workFilter.show === 'runs' || query.coverageComplete)
+    const groupCoverage = (!workFilter.show.includes('sessions') || query.coverageComplete)
         && (!includesWorkflowRuns || options.corpusStorage === 'archived'
             || (workflowRunWindow?.status === 'loaded' && !workflowRunWindow.hasMore
                 && !workflowRunWindow.loadingMore && (sourceUnavailableRunHomes?.length ?? 0) === 0))
@@ -956,6 +989,8 @@ export function useVisibleSessionListViewState(
         supplementalNeedsYouSessionKeys: options.supplementalNeedsYouSessionKeys,
         workFilter,
         spaceMembership: options.spaceMembership,
+        discoverAvailableKinds: options.discoverAvailableKinds === true,
+        workKindOptions: options.workKindOptions,
         sessionTagIdsBySessionKey: organizationListViewState.sessionTagIdsBySessionKey,
         recordingHiddenSessionKeys,
         conditionValueCountRequest: surfaceDataActive ? options.conditionValueCountRequest : undefined,
@@ -964,6 +999,7 @@ export function useVisibleSessionListViewState(
         workspaceRefs,
         viewerAccountIdByServerId,
         workflowRuns,
+        workflowFolderAssignments,
         workflowRunUnderSessionId: workflowRunsEnabled ? workflowRunUnderSessionId : undefined,
         hideInactiveSessions: hideInactiveSessions === true,
         serverFilteredInactiveServerIds,
@@ -991,6 +1027,8 @@ export function useVisibleSessionListViewState(
         normalizedWorkspaceOrder,
         options.corpusStorage,
         options.spaceMembership,
+        options.discoverAvailableKinds,
+        options.workKindOptions,
         organizationListViewState.sessionTagIdsBySessionKey,
         recordingHiddenSessionKeys,
         workflowRunUnderSessionId,
@@ -1023,6 +1061,7 @@ export function useVisibleSessionListViewState(
         workspaceRefs,
         viewerAccountIdByServerId,
         workflowRuns,
+        workflowFolderAssignments,
     ]);
 
     // Select the ordered structure and its wake horizon before notifying React.
@@ -1050,6 +1089,7 @@ export function useVisibleSessionListViewState(
                     hasHiddenInactiveSessions: cachedProjection?.hasHiddenInactiveSessions ?? false,
                     filterResult: cachedProjection?.filterResult ?? UNAVAILABLE_FILTER_RESULT,
                     conditionValueCounts: cachedProjection?.conditionValueCounts,
+                    availableKinds: cachedProjection?.availableKinds,
                     filterMatchedEntityIds: cachedProjection?.filterMatchedEntityIds ?? EMPTY_FILTER_ENTITY_IDS,
                     filterAttentionSupplementEntityIds: cachedProjection?.filterAttentionSupplementEntityIds ?? EMPTY_FILTER_ENTITY_IDS,
                     runFactsUnavailable: cachedProjection?.membership.runFactsUnavailable ?? false,
@@ -1085,6 +1125,7 @@ export function useVisibleSessionListViewState(
                     hasHiddenInactiveSessions: cachedProjection.hasHiddenInactiveSessions,
                     filterResult: cachedProjection.filterResult,
                     conditionValueCounts: cachedProjection.conditionValueCounts,
+                    availableKinds: cachedProjection.availableKinds,
                     filterMatchedEntityIds: cachedProjection.filterMatchedEntityIds,
                     filterAttentionSupplementEntityIds: cachedProjection.filterAttentionSupplementEntityIds,
                     runFactsUnavailable: cachedProjection.membership.runFactsUnavailable,
@@ -1100,6 +1141,7 @@ export function useVisibleSessionListViewState(
                     matchedEntityIds: cachedProjection.filterMatchedEntityIds,
                     attentionSupplementEntityIds: cachedProjection.filterAttentionSupplementEntityIds,
                     conditionValueCounts: cachedProjection.conditionValueCounts,
+                    availableKinds: cachedProjection.availableKinds,
                 } } : undefined;
             const resolveScopeId = captureServerProfileScopeResolver();
             const projection = !source && (!workflowRunWindow || workflowRunWindow.status === 'loading')
@@ -1182,6 +1224,7 @@ export function useVisibleSessionListViewState(
                     hasHiddenInactiveSessions,
                     filterResult,
                     conditionValueCounts: projection.conditionValueCounts,
+                    availableKinds: projection.availableKinds,
                     filterMatchedEntityIds,
                     filterAttentionSupplementEntityIds,
                     membership: projection.membership,
@@ -1190,12 +1233,13 @@ export function useVisibleSessionListViewState(
             previousIndex = visibleSessionListIndex;
             return { visibleSessionListIndex, nextRuntimeFreshnessAtMs: nextAtMs, hasHiddenInactiveSessions, filterResult,
                 conditionValueCounts: projection?.conditionValueCounts,
+                availableKinds: projection?.availableKinds,
                 filterMatchedEntityIds, filterAttentionSupplementEntityIds,
                 runFactsUnavailable: projection?.membership.runFactsUnavailable ?? false };
         };
     }, [baseFolderSource, projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
         surfaceDataActive, sessionAttentionStandingPolicy, hideInactiveSessions, options.collapseContextKey]);
-    const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
+    const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const workflowRunUnavailableHomes = React.useMemo(() => resolveRunUnavailableHomes(runFactsUnavailable),
         [options.corpusStorage, runServerId, selection.activeServerId, selection.allowedServerIds,
             surfaceDataActive, viewerAccountIdByServerId, workFilter, workflowWindow.rows, includesWorkflowRuns,
@@ -1207,8 +1251,12 @@ export function useVisibleSessionListViewState(
 
     return React.useMemo(() => ({
         visibleSessionListIndex,
+        folderProjection: baseFolderSource,
+        organizationProjectionsByServerId,
+        sessionTags: organizationListViewState.sessionTagsV1,
         filterResult,
         conditionValueCounts,
+        availableKinds,
         filterMatchedEntityIds,
         filterAttentionSupplementEntityIds,
         hasHiddenInactiveSessions,
@@ -1216,5 +1264,5 @@ export function useVisibleSessionListViewState(
         query,
         workflowRunWindow,
         workflowRunUnavailableHomes,
-    }), [conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, query, visibleSessionListIndex, workflowRunWindow, workflowRunUnavailableHomes]);
+    }), [availableKinds, baseFolderSource, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, organizationListViewState.sessionTagsV1, organizationProjectionsByServerId, query, visibleSessionListIndex, workflowRunWindow, workflowRunUnavailableHomes]);
 }

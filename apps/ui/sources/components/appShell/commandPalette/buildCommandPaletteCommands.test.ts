@@ -3,7 +3,8 @@ import { t } from '@/text';
 import { readFileSync } from 'node:fs';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveKeyboardCommands } from '@/keyboard/commands';
-import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { isAppDestinationRootPath, resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { buildAppRailEntries, buildAppRailPlacementItems } from '@/components/navigation/shell/appRail/appRailModel';
 import * as desktopHost from '@/utils/platform/desktopHost';
 import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { collectKeyboardPaletteParity } from '../../../../../../scripts/testing/lib/uiActionParity';
@@ -443,6 +444,52 @@ function buildCommandsWithPluginActions(input: Readonly<{
 }
 
 describe('buildCommandPaletteCommands', () => {
+  it('places External sessions in More and keeps Browse a pushed page', () => {
+    const catalog = resolveCompactAppDestinations({
+      pages: [], builtins: { externalSessions: true, inbox: false, workflows: false, friends: false },
+    });
+    const more = buildAppRailPlacementItems(buildAppRailEntries(catalog), false)
+      .filter(item => item.defaultPlacement === 'overflow');
+    expect(more.find(item => item.id === 'browseExistingSessions')).toMatchObject({ id: 'browseExistingSessions', entry: { routePath: '/external/browse' } });
+    expect(isAppDestinationRootPath(catalog, '/external/browse')).toBe(false);
+  });
+
+  it('finds the admitted External sessions destination by its current aliases', async () => {
+    const catalog = resolveCompactAppDestinations({
+      pages: [], builtins: { externalSessions: true, inbox: false, workflows: false, friends: false },
+    });
+    const activated: string[] = [];
+    const params = {
+      sessionsById: {}, isDev: false, activeSessionId: null,
+      features: { executionRunsEnabled: false, voiceEnabled: false },
+      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true as const, result: {} }) },
+      alert: () => {},
+      onActivateCompactAppDestination: (destination: CompactAppDestination) => { activated.push(destination.routePath); },
+    };
+    const destination = catalog.find(entry => entry.routePath === '/external/browse')!;
+    const commandId = `app-destination:${destination.id}`;
+    const commands = buildCommandPaletteCommands({ ...params, compactAppDestinations: catalog });
+    const sections = buildCommandPaletteSelectionListSections(commands);
+    const matchingIds = (source: typeof sections, query: string) => filterSelectionListSections(source, query)
+      .flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []);
+    expect(matchingIds(sections, 'import')).toContain(`command:${commandId}`);
+    await commands.find(command => command.id === commandId)?.action();
+    expect(activated).toEqual(['/external/browse']);
+
+    const relocalized = buildCommandPaletteCommands({
+      ...params, compactAppDestinations: [{ ...destination, searchText: 'historique' }],
+    });
+    const updatedSections = buildCommandPaletteSelectionListSections(relocalized, sections);
+    expect(matchingIds(updatedSections, 'historique')).toContain(`command:${commandId}`);
+    expect(matchingIds(updatedSections, 'import')).not.toContain(`command:${commandId}`);
+    const unavailable = resolveCompactAppDestinations({
+      pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false },
+    });
+    expect(buildCommandPaletteCommands({ ...params, compactAppDestinations: unavailable })
+      .some(command => command.id === commandId)).toBe(false);
+  });
+
   it('offers the gated Workflow editor entry without duplicating the library’s Create with an agent entry', async () => {
     const openNewWorkflow = vi.fn();
     const input: Parameters<typeof buildCommandPaletteCommands>[0] = {

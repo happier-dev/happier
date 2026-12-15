@@ -45,7 +45,7 @@ describe('Board filtered item-source settlement', () => {
                 attentionNextCursor: null, attentionHasNext: false }) };
         } });
         const board = { ...createWorkBoardV1({ id: 'page-budget', name: 'Page budget' }), source: { picked: [],
-            filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: [serverId] }) } };
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId] }) } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const value: { current: ReturnType<typeof useBoardMembership> | null } = { current: null };
         function Host() { value.current = useBoardMembership(board, homes); return null; }
@@ -86,7 +86,7 @@ describe('Board filtered item-source settlement', () => {
         } });
         applyProjectAccountRowsFixture(storage);
         const board = { ...createWorkBoardV1({ id: 'waking-project', name: 'Waking Project' }), source: { picked: [],
-            filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: [serverId],
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId],
                 projects: { include: [{ serverId, projectKey: 'anchor' }], exclude: [] } }) } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const value: { current: ReturnType<typeof useBoardMembership> | null } = { current: null };
@@ -147,7 +147,7 @@ describe('Board filtered item-source settlement', () => {
             viewer: createSessionOwnerViewerFixture(createSessionFixture({ id: 'formerly-accessible' })),
         }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }) });
         const board = { ...createWorkBoardV1({ id: 'denied-source', name: 'Denied source' }), source: { picked: [],
-            filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: [serverId] }) } };
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId] }) } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const value: { current: ReturnType<typeof useBoardMembership> | null } = { current: null };
         function Host() { value.current = useBoardMembership(board, homes); return null; }
@@ -182,7 +182,7 @@ describe('Board filtered item-source settlement', () => {
         } });
         applyProjectAccountRowsFixture(storage);
         const board = { ...createWorkBoardV1({ id: 'filter-cost', name: 'Filter cost' }), source: { picked: [],
-            filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: [serverId],
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId],
                 projects: { include: [{ serverId, projectKey: 'anchor' }], exclude: [] } }) } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const value: { current: ReturnType<typeof useBoardMembership> | null } = { current: null };
@@ -246,7 +246,7 @@ describe('Board filtered item-source settlement', () => {
         } });
         applyProjectAccountRowsFixture(storage);
         const board = { ...createWorkBoardV1({ id: 'project-corpus', name: 'Project corpus' }), source: { picked: [],
-            filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'],
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'],
                 homeServerIds: [serverId], projects: { include: [{ serverId, projectKey: 'anchor' }], exclude: [] } }) } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const value: { current: ReturnType<typeof useBoardMembership> | null } = { current: null };
@@ -294,7 +294,7 @@ describe('Board filtered item-source settlement', () => {
         } });
         const picked = { kind: 'session' as const, qualifiedId: { serverId, id: 'picked' } };
         let board = { ...createWorkBoardV1({ id: 'settled-board', name: 'Settled membership' }), source: {
-            picked: [picked], filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: [serverId] }),
+            picked: [picked], filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId] }),
         } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const value: { current: ReturnType<typeof useBoardMembership> | null } = { current: null };
@@ -382,7 +382,7 @@ describe('Board filtered item-source settlement', () => {
             nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }), respondAfter: answer.promise });
         applyProjectAccountRowsFixture(storage, { status: censusStatus });
         const board = { ...createWorkBoardV1({ id: 'unknown-board', name: 'Unknown filter' }), source: { picked: [],
-            filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: [serverId], ...selected }) } };
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId], ...selected }) } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const value: { current: ReturnType<typeof useBoardMembership> | null } = { current: null };
         function Host() { value.current = useBoardMembership(board, homes); return null; }
@@ -429,7 +429,7 @@ describe('Board filtered item-source settlement', () => {
         } });
         storage.setState({ projectAccountRows: null });
         const board = { ...createWorkBoardV1({ id: 'project-board', name: 'Project filter' }), source: {
-            picked: [], filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible',
+            picked: [], filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible',
                 homeServerIds: [serverId], projects: { include: [{ serverId, projectKey: 'anchor' }], exclude: [] } }),
         } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };

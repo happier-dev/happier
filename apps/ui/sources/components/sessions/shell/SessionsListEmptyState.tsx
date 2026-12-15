@@ -3,6 +3,7 @@ import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -62,7 +63,7 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
     const handleOpenSetup = React.useCallback(() => {
         router.push(buildMachineAddHref({ path: 'thisComputer' }) as never);
     }, [router]);
-    const handleBrowse = React.useCallback(() => router.push('/external/browse'), [router]);
+    const handleBrowse = useOpenUnscopedExternalSessionsBrowse();
     if (props.kind === 'connect_machine') {
         return (
             <View testID="sessions-empty-state-list" style={{ paddingTop: theme.space.s12 }}>
@@ -79,11 +80,11 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
                         label: t('commandPalette.commands.newSessionTitle'),
                         onPress: startNewSession,
                     }}
-                    secondaryAction={{
+                    secondaryAction={handleBrowse ? {
                         testID: 'sessions-empty-state-earlier-sessions',
                         label: t('externalSessions.browseOpenExisting'),
                         onPress: handleBrowse,
-                    }}
+                    } : undefined}
                 />
             </View>
         );
@@ -113,7 +114,10 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
 
             <View style={{ alignItems: 'center', gap: theme.space.s8 }}>
                 <RoundButton testID="sessions-empty-state-new-session" size="small" display="ghost" title={t('commandPalette.commands.newSessionTitle')} onPress={startNewSession} />
-                <RoundButton testID="sessions-empty-state-earlier-sessions" size="small" display="inverted" title={t('externalSessions.browseOpenExisting')} onPress={handleBrowse} />
+                {handleBrowse ? (
+                    <RoundButton testID="sessions-empty-state-earlier-sessions" size="small" display="inverted"
+                        title={t('externalSessions.browseOpenExisting')} onPress={handleBrowse} />
+                ) : null}
             </View>
             {props.kind === 'create_session' && machines.length > 0 ? (
                 <ItemGroup title={t('sessionsList.emptyState.actionsTitle')}>

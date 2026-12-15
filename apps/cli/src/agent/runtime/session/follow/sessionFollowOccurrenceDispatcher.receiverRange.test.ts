@@ -4,7 +4,7 @@ import type { AgentState } from '@/api/types';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionFollowOccurrenceDispatcher as createProductionDispatcher } from './sessionFollowOccurrenceDispatcher';
@@ -40,7 +40,7 @@ afterEach(async () => { await channel.close(); vi.restoreAllMocks(); });
 /** An enabled Runs-only rule for an unrelated receiver: matching it needs current source facts. */
 const unrelatedFactsRule = { ruleId: 'unrelated-home-rule', version: 1, receiver: { kind: 'session' as const, sessionId: 'c999999999999999999999999' },
   content: { t: 'plain' as const, v: { v: 1 as const, enabled: true,
-    filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', show: 'runs' }), policy: { preset: 'everything' as const } } } };
+    filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', show: ['runs'] }), policy: { preset: 'everything' as const } } } };
 
 it.each([
   ['follower', { preset: 'quiet' }, 'next_turn'],
@@ -644,12 +644,12 @@ it('keeps configuration push-owned while 100 receiver arrivals use fresh progres
   } finally { lifetime.abort(); dispatcher.dispose(); cache.dispose(); }
 });
 
-it.each([
-  { show: 'sessions', homeServerId: 'home', exactReads: 0 },
-  { show: 'runs', homeServerId: 'home', exactReads: 0 },
-  { show: 'sessions', homeServerId: 'unresolved-home', exactReads: 3 },
-  { show: 'sessions', homeServerId: 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN', exactReads: 0 },
-] as const)('discovers $show receiver rules with $homeServerId source facts without unnecessary Session reads', async ({ show, homeServerId, exactReads }) => {
+it.each<{ show: SessionListFilterV1['show']; homeServerId: string; exactReads: number }>([
+  { show: ['sessions'], homeServerId: 'home', exactReads: 0 },
+  { show: ['runs'], homeServerId: 'home', exactReads: 0 },
+  { show: ['sessions'], homeServerId: 'unresolved-home', exactReads: 3 },
+  { show: ['sessions'], homeServerId: 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN', exactReads: 0 },
+])('discovers $show receiver rules with $homeServerId source facts without unnecessary Session reads', async ({ show, homeServerId, exactReads }) => {
   const run = async () => {
     const serverId = homeServerId.startsWith('srv_') ? 'follow-local-profile' : 'home';
     const receiverSessionId = 'c222222222222222222222222';
@@ -674,7 +674,7 @@ it.each([
       isPersonalCurrent: () => false, dispatchPersonal: async () => {} });
     try {
       for (const sourceSessionId of ['source-1', 'source-2', 'source-3']) {
-        expect(await dispatcher.readReceiverSessionIds(sourceSessionId)).toEqual(show === 'sessions' ? [receiverSessionId] : []);
+        expect(await dispatcher.readReceiverSessionIds(sourceSessionId)).toEqual(show.includes('sessions') ? [receiverSessionId] : []);
       }
       expect(reads.mock.calls.map(([url]) => new URL(String(url)).pathname).filter(path => path.startsWith('/v2/sessions/')),
         'known facts skip exact reads, but an unresolved Home must remain conservative').toEqual(exactReads
@@ -693,10 +693,10 @@ it('reads fresh facts for unresolved receiver predicates and retains unknown mat
   const sourceSessionId = 'c111111111111111111111111';
   const matchingReceiver = 'c222222222222222222222222';
   const unrelatedReceiver = 'c333333333333333333333333';
-  const rule = (sessionId: string, show: 'sessions' | 'runs') => ({ ruleId: sessionId, version: 1,
+  const rule = (sessionId: string, show: readonly ('sessions' | 'runs')[]) => ({ ruleId: sessionId, version: 1,
     receiver: { kind: 'session', sessionId }, sources: [], content: { t: 'plain', v: { v: 1, enabled: true,
       filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'], scope: 'all_accessible', show,
-        ...(show === 'sessions' ? { source: 'persisted' } : {}) }),
+        ...(show.includes('sessions') ? { source: 'persisted' } : {}) }),
       policy: { preset: 'quiet' } } } });
   const source = createSessionRecordFixture({ id: sourceSessionId, ownerAccountId: 'account-1', encryptionMode: 'plain',
     dataEncryptionKey: null, metadata: JSON.stringify({ path: '/work', host: 'host', machineId: 'machine' }) });
@@ -705,7 +705,7 @@ it('reads fresh facts for unresolved receiver predicates and retains unknown mat
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
     if (path === '/v2/account/session-follow-rules') return { status: 200,
-      data: { rules: [rule(matchingReceiver, 'sessions'), rule(unrelatedReceiver, 'runs')] } };
+      data: { rules: [rule(matchingReceiver, ['sessions']), rule(unrelatedReceiver, ['runs'])] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
     if (path === `/v2/sessions/${sourceSessionId}`) return readable ? { status: 200, data: { session: source } } : { status: 404, data: {} };

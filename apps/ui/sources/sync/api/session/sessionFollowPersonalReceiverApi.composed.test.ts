@@ -45,7 +45,7 @@ async function prepare({ locked = false, followOnlyLastMessage = false, failNext
     const rule = { ruleId: 'personal-rule', receiver: { kind: 'account' }, version: 0,
         inception: { createdAt: followOnlyLastMessage ? source.seq + 9 : 1 },
         content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'everything' },
-            filter: normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId], scope: 'all_accessible', startedBy: [] }) } } };
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId], scope: 'all_accessible', startedBy: [] }) } } };
     homes.answer(serverId, '/v2/sessions/query', { body: { sessions: [], hasNext: false, nextCursor: null,
         attentionHasNext: false, attentionNextCursor: null } });
     homes.answer(serverId, '/v2/sessions', { body: { sessions: [], hasNext: false, nextCursor: null } });

@@ -60,52 +60,52 @@ export async function mutateUiE2eScopedAccountSettings(
     (args: BrowserMutationArgs) => {
       const accountSettingsLogicalKeyPrefix = 'account-settings:v2:';
       const pendingAccountSettingsLogicalKeyPrefix = 'pending-account-settings:v2:';
-      const isRecord = (value: unknown): value is JsonObject =>
-        typeof value === 'object' && value !== null && !Array.isArray(value);
-      const parseScopedSettingsKey = (rawKey: string): ScopedAccountSettingsKey | null => {
-        const separatorIndex = rawKey.lastIndexOf('\\');
-        if (separatorIndex <= 0 || separatorIndex >= rawKey.length - 1) return null;
+      // Playwright serializes this callback. Method syntax avoids the source loader's outer name helper.
+      const { isRecord, parseScopedSettingsKey, readScopedSettingsKeys, selectScopedSettingsKeys, mergeFeatureToggleMap } = {
+        isRecord(value: unknown): value is JsonObject {
+          return typeof value === 'object' && value !== null && !Array.isArray(value);
+        },
+        parseScopedSettingsKey(rawKey: string): ScopedAccountSettingsKey | null {
+          const separatorIndex = rawKey.lastIndexOf('\\');
+          if (separatorIndex <= 0 || separatorIndex >= rawKey.length - 1) return null;
 
-        const storageNamespace = rawKey.slice(0, separatorIndex);
-        const logicalKey = rawKey.slice(separatorIndex + 1);
-        if (!logicalKey.startsWith(accountSettingsLogicalKeyPrefix)) return null;
+          const storageNamespace = rawKey.slice(0, separatorIndex);
+          const logicalKey = rawKey.slice(separatorIndex + 1);
+          if (!logicalKey.startsWith(accountSettingsLogicalKeyPrefix)) return null;
 
-        return {
-          fullKey: rawKey,
-          logicalKey,
-          storageNamespace,
-        };
-      };
-      const readScopedSettingsKeys = (): ScopedAccountSettingsKey[] => {
-        const keys: ScopedAccountSettingsKey[] = [];
-        for (let index = 0; index < window.localStorage.length; index += 1) {
-          const rawKey = window.localStorage.key(index);
-          if (!rawKey) continue;
+          return { fullKey: rawKey, logicalKey, storageNamespace };
+        },
+        readScopedSettingsKeys(): ScopedAccountSettingsKey[] {
+          const keys: ScopedAccountSettingsKey[] = [];
+          for (let index = 0; index < window.localStorage.length; index += 1) {
+            const rawKey = window.localStorage.key(index);
+            if (!rawKey) continue;
 
-          const parsedKey = parseScopedSettingsKey(rawKey);
-          if (parsedKey) keys.push(parsedKey);
-        }
-        return keys;
-      };
-      const selectScopedSettingsKeys = (keys: ScopedAccountSettingsKey[]): ScopedAccountSettingsKey[] | null => {
-        const requestedLogicalKey = args.scopedSettingsSuffix
-          ? `${accountSettingsLogicalKeyPrefix}${args.scopedSettingsSuffix}`
-          : null;
-        if (requestedLogicalKey) {
-          const requested = keys.find((key) => key.logicalKey === requestedLogicalKey);
-          return requested ? [requested] : null;
-        }
-        if (args.applyToAllScopes) return keys;
-        return keys.length === 1 ? [keys[0]!] : null;
-      };
-      const mergeFeatureToggleMap = (raw: unknown): Record<string, boolean> => {
-        const map = isRecord(raw) ? raw : {};
-        return {
-          ...Object.fromEntries(
-            Object.entries(map).filter(([, value]) => typeof value === 'boolean') as Array<[string, boolean]>,
-          ),
-          ...args.featureToggles,
-        };
+            const parsedKey = parseScopedSettingsKey(rawKey);
+            if (parsedKey) keys.push(parsedKey);
+          }
+          return keys;
+        },
+        selectScopedSettingsKeys(keys: ScopedAccountSettingsKey[]): ScopedAccountSettingsKey[] | null {
+          const requestedLogicalKey = args.scopedSettingsSuffix
+            ? `${accountSettingsLogicalKeyPrefix}${args.scopedSettingsSuffix}`
+            : null;
+          if (requestedLogicalKey) {
+            const requested = keys.find((key) => key.logicalKey === requestedLogicalKey);
+            return requested ? [requested] : null;
+          }
+          if (args.applyToAllScopes) return keys;
+          return keys.length === 1 ? [keys[0]!] : null;
+        },
+        mergeFeatureToggleMap(raw: unknown): Record<string, boolean> {
+          const map = isRecord(raw) ? raw : {};
+          return {
+            ...Object.fromEntries(
+              Object.entries(map).filter(([, value]) => typeof value === 'boolean') as Array<[string, boolean]>,
+            ),
+            ...args.featureToggles,
+          };
+        },
       };
       const featureToggleEntries = Object.entries(args.featureToggles);
       const shouldWriteFeatureToggles = featureToggleEntries.length > 0;
@@ -169,8 +169,11 @@ export async function readUiE2eScopedAccountSettings(params: Readonly<{
   return params.page.evaluate(
     (args: BrowserReadArgs) => {
       const accountSettingsLogicalKeyPrefix = 'account-settings:v2:';
-      const isRecord = (value: unknown): value is JsonObject =>
-        typeof value === 'object' && value !== null && !Array.isArray(value);
+      const { isRecord } = {
+        isRecord(value: unknown): value is JsonObject {
+          return typeof value === 'object' && value !== null && !Array.isArray(value);
+        },
+      };
       const keys: ScopedAccountSettingsKey[] = [];
       for (let index = 0; index < window.localStorage.length; index += 1) {
         const rawKey = window.localStorage.key(index);

@@ -31,7 +31,7 @@ describe('Follow Action contracts', () => {
   it('authors private rules through the generic family without exposing ciphertext or enrollment authority', () => {
     const source = { kind: 'rule', ruleId: 'payments' } as const;
     const ruleDefinition = { v: 1, enabled: true, filter: {
-      show: 'sessions', startedBy: ['you'], scope: 'all_accessible', attention: 'any',
+      show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', attention: 'any',
       homeServerIds: ['home'], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all',
       projects: { include: [{ serverId: 'home', projectKey: 'payments' }], exclude: [] },
     } };

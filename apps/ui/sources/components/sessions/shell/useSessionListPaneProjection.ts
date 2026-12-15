@@ -8,7 +8,7 @@ import type { SessionListViewFilterController } from './search/useSessionListVie
 export function useSessionListPaneProjection(storageKind: SessionListStorageFilter,
     controller: SessionListViewFilterController,
     options: Pick<VisibleSessionListPaneStateOptions, 'pathname' | 'retainedPathname' | 'retainedVisibleSessionListIndex' | 'retainedEmptyState'
-        | 'sessionListSurfaceDataActive' | 'attentionInteractionHeld'> = {}) {
+        | 'sessionListSurfaceDataActive' | 'attentionInteractionHeld' | 'discoverAvailableKinds'> = {}) {
     const layout = useSessionListLayoutChoice();
     return useVisibleSessionListPaneState(storageKind, {
         ...options,

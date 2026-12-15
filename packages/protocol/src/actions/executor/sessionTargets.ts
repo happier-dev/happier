@@ -83,13 +83,13 @@ async function matching(
   sourceSessionId?: string,
 ): Promise<readonly ActionSessionAddress[] | ActionExecuteFailure> {
   // Session operands never turn Runs into Session targets.
-  if (target.filter.show === 'runs') return [];
+  if (!target.filter.show.includes('sessions')) return [];
   if (!deps.sessionFollowPreview) return unavailable('selector_backing_unavailable');
   // This host port reads the authorized corpus to completion and uses the
   // shared tri-state filter. Its visible preview page is never a target set.
   const preview = FollowRulePreviewResultV1Schema.safeParse(await deps.sessionFollowPreview({
     context, input: { receiver: base ? { kind: 'session', sessionId: base.sessionId } : { kind: 'account' },
-      filter: { ...target.filter, show: 'sessions' } },
+      filter: { ...target.filter, show: ['sessions'] } },
     ...(sourceSessionId ? { sourceSessionId } : {}),
     ...(base ? { serverId: base.serverId } : context.serverId ? { serverId: context.serverId } : {}),
     ...(context.signal ? { signal: context.signal } : {}),

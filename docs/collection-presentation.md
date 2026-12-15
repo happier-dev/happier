@@ -133,6 +133,9 @@ The closed menu builds no rows and asks for no values; a property's values are d
 open signal. Filter words come from `buildCollectionConditionEditorLabels` (`happier.plugin-ui.collection.filter.*`,
 localized by the host).
 
+Folder filter choices carry their projected `treeDepth` through the condition menu. The menu uses the shared
+Collection tree step for indentation and keeps the label and qualified Folder identity independent of depth.
+
 Collection's moving needs-you treatments follow physical row visibility. Web uses the platform's
 intersection observation, including ancestor clipping. Native consumes the existing physical scroll
 owner's measured exact viewport; its separate near-viewport window still owns prebuilding and overscan.
@@ -1021,7 +1024,11 @@ Offline instead of a guessed status.
 
 The Boards index renders names from Artifact headers before Board bodies settle; live summary lines fill in independently. Header readiness and each Board body's loading/error state belong to the same Account store. A Session card retains its last settled facts during a re-read, until its source supplies a new result. The open Add picker exposes loading for Sessions, Workflows, Runs and Machines independently through their existing read lifecycles. Board deletion carries its exact-Action confirmation to shared approval policy and leaves the detail only after acknowledgement; a refusal remains recoverable through the Board save owner.
 
-In 0.3 development source, [`SessionsList`](../apps/ui/sources/components/sessions/shell/SessionsList.tsx) owns the mixed Sessions/Workflow Runs list, including the Workflows column's Runs view and `/workflows/runs`. `SessionListFilterV1` owns Show and Started by; the same Run predicate serves Board filter membership. The existing Account-scoped Workflow read windows supply Runs, and the existing parent-work nesting owner attaches step Sessions beneath their Run instead of presenting them as independent roots.
+In 0.3 development source, [`SessionsList`](../apps/ui/sources/components/sessions/shell/SessionsList.tsx) renders Sessions and Workflow Runs, including the Workflows column's Runs view and `/workflows/runs`. The selected Kinds determine which sources load. `SessionListFilterV1` owns Kinds (`show`, with the allowed kinds set by the view context) and Started by; the same Run predicate serves Board filter membership. The filter schema and saved definitions use kind arrays. The title menu and Filter… edit the same Kinds draft, retained per space while the UI is running; reload restores the saved/default selection, and Save as space preserves the selected kinds. Editing Kinds replaces that field in the current space membership filter; its other saved clauses and manual membership keep their existing semantics. The existing Account-scoped Workflow read windows supply Runs, and the existing parent-work nesting owner attaches step Sessions beneath their Run instead of presenting them as independent roots.
+
+The [Sessions page](../apps/ui/sources/components/sessions/library/SessionsLibrary.tsx) uses the shared Collection for the fitted table on wide screens and a list on phones. Active, All and Archived share the list query owner. The page's grouping is independent of the sidebar's. Both presenters use the shared folder disclosure, and the [Sessions query](../apps/server/sources/app/session/listing/query.ts) applies direct filing and readable lead placement before paging the selected Section.
+
+[External sessions](../apps/ui/sources/components/sessions/external/browse/ExternalSessionBrowseCandidatesList.tsx) presents browse and conversation search results through Collection. The Resume ID picker keeps its machine, Agent and source binding and returns the selection to its composer.
 
 Session row menus consume admitted Session-scoped Actions from the existing UI
 contribution projection, using `rowAction` and `contextMenu` placements (deduplicated

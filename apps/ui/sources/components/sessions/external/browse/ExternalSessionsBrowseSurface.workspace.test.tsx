@@ -52,6 +52,8 @@ describe('Browse surface workspace host', () => {
             <ExternalSessionsBrowseSurface lockScope={null} onRequestClose={() => {}} />
         </DestinationInstanceHost>);
         expect(screen.findByTestId('direct-sessions-browse-modal')).not.toBeNull();
+        expect(screen.findByTestId('external-sessions-browse:title')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('externalSessions.browseHeaderDescription');
         expect(screen.root.findAllByType(CustomModal)).toHaveLength(0);
     });
 
@@ -70,7 +72,7 @@ describe('Browse surface workspace host', () => {
         deviceState.type = 'tablet';
         const wideScreen = await render();
         expect(wideScreen.findHostByTestId('external-sessions-browse:back')).toBeNull();
-        expect(wideScreen.findByTestId('external-sessions-browse:title')).toBeNull();
+        expect(wideScreen.findByTestId('external-sessions-browse:title')).not.toBeNull();
     });
 
     // The phone shell draws the destination's bar (its title and Back): the page adds no second Back under it.

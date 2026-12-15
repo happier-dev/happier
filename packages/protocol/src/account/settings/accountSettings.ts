@@ -906,6 +906,8 @@ export const CollectionWorkflowGroupingSchema = lazyZodSchema(() => z.enum(['sou
 export type CollectionWorkflowGrouping = z.infer<typeof CollectionWorkflowGroupingSchema>;
 export const CollectionWorkflowRunGroupingSchema = lazyZodSchema(() => z.enum(['date', 'project', 'workflow']));
 export type CollectionWorkflowRunGrouping = z.infer<typeof CollectionWorkflowRunGroupingSchema>;
+export const CollectionSessionsGroupingSchema = lazyZodSchema(() => z.enum(['none', 'sectionsAndFolders']));
+export type CollectionSessionsGrouping = z.infer<typeof CollectionSessionsGroupingSchema>;
 export const CollectionLinesSchema = lazyZodSchema(() => z.union([z.literal(1), z.literal(2), z.literal(3)]));
 export type CollectionLines = z.infer<typeof CollectionLinesSchema>;
 export const SESSION_ROW_LAYOUT_PRESETS = ['compact', 'calm', 'detailed'] as const;
@@ -1377,6 +1379,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
             details: z.optional(CollectionPluginDetailPreferencesSchema),
         })),
         sessionWork: z.optional(z.object({ rowLayout: z.optional(SessionRowLayoutSchema) })),
+        sessions: z.optional(z.looseObject({ groupBy: z.optional(CollectionSessionsGroupingSchema) })),
         artifact: z.optional(z.looseObject({ presentation: z.optional(CollectionArtifactPresentationSchema) })),
     }), {}, 'collection display'),
     collectionSpacesEnabled: accountPreference(CollectionSpacesEnabledV1Schema, true, 'collection spaces enablement'),

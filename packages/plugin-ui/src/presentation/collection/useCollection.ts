@@ -63,6 +63,11 @@ export type HappierCollectionModelInput<Item> = Readonly<{
   parentKey?: (item: Item) => HappierCollectionKey | null;
   /** The parents open when the Collection mounts (a remembered tree); later changes are the reader's. */
   initialOpenBranches?: readonly HappierCollectionKey[];
+  /** Use a caller-owned choice when the same tree is shown in several Collections. */
+  branches?: Readonly<{
+    open: ReadonlySet<HappierCollectionKey>;
+    onOpenChange: (key: HappierCollectionKey, open: boolean) => void;
+  }>;
   /**
    * Wide screens always have a selection: the last visited item, else the first. The model records
    * each opened item here. `ready: false` holds the landing until the items are known, so "first" is
@@ -201,13 +206,15 @@ function useCollectionViewports(retention: HappierCollectionModelInput<unknown>[
  */
 export function useHappierCollection<Item>(input: HappierCollectionModelInput<Item>): HappierCollectionModel<Item> {
   const { items, keyOf, groups, order, filter, parentKey } = input;
+  const previousTree = useRef<HappierCollectionTree | null>(null);
   const { sections, tree } = useMemo(
     () => deriveHappierCollectionTree({
       items, keyOf, ...(groups ? { groups } : {}), ...(order ? { order } : {}), ...(filter ? { filter } : {}),
       ...(parentKey ? { parentKey } : {}),
-    }),
+    }, previousTree.current),
     [filter, groups, items, keyOf, order, parentKey],
   );
+  useLayoutEffect(() => { previousTree.current = tree; }, [tree]);
   const draftInput = input.draft ?? null;
   const itemKeys = useMemo(
     () => sections.flatMap((section) => section.items.map(keyOf)),
@@ -247,10 +254,16 @@ export function useHappierCollection<Item>(input: HappierCollectionModelInput<It
   }, [viewports]);
   const [expansion] = useState(createCollectionExpansion);
   const expanded = useSyncExternalStore(expansion.subscribe, expansion.getSnapshot, expansion.getSnapshot);
-  const [openBranches, setOpenBranches] = useState<ReadonlySet<HappierCollectionKey>>(
+  const [localOpenBranches, setOpenBranches] = useState<ReadonlySet<HappierCollectionKey>>(
     () => (input.initialOpenBranches === undefined ? EMPTY_EXPANDED : new Set(input.initialOpenBranches)),
   );
+  const openBranches = input.branches?.open ?? localOpenBranches;
+  const onBranchOpenChange = input.branches?.onOpenChange;
   const setBranchOpen = useCallback((key: HappierCollectionKey, isOpen: boolean) => {
+    if (onBranchOpenChange) {
+      onBranchOpenChange(key, isOpen);
+      return;
+    }
     setOpenBranches((current) => {
       if (current.has(key) === isOpen) return current;
       const next = new Set(current);
@@ -258,7 +271,7 @@ export function useHappierCollection<Item>(input: HappierCollectionModelInput<It
       else next.delete(key);
       return next;
     });
-  }, []);
+  }, [onBranchOpenChange]);
   const expandable = input.expandable === true;
 
   // ---- the open item is the route's ----

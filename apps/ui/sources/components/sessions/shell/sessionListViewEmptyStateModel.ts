@@ -40,7 +40,7 @@ type RunSubjectCopyKey = typeof RUN_SUBJECT_COPY[keyof typeof RUN_SUBJECT_COPY];
 
 /** The query/list owner supplies the subject; search chrome and state lines use its vocabulary. */
 export function sessionListSubjectCopyKey<Key extends string>(key: Key, show: SessionListViewFilters['show'] | undefined): Key | RunSubjectCopyKey {
-    if (show !== 'runs' || !Object.hasOwn(RUN_SUBJECT_COPY, key)) return key;
+    if (!(show?.length === 1 && show.includes('runs')) || !Object.hasOwn(RUN_SUBJECT_COPY, key)) return key;
     return RUN_SUBJECT_COPY[key as keyof typeof RUN_SUBJECT_COPY];
 }
 

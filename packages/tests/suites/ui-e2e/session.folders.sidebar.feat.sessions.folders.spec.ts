@@ -19,10 +19,10 @@ import {
   expectFolderAssignment,
   setSessionFolderAssignment,
   resolveCanonicalServerIdForUi,
-  setSessionFolderDragSettings,
 } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 
-import { sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+import { sessionListOccurrenceId, sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+import { buildSessionOrganizationImportRequestFromFolderSettings, importSessionOrganization } from '../../src/testkit/uiE2e/sessionOrganization';
 
 let rowServerId: string;
 const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessionId);
@@ -126,7 +126,7 @@ test.describe('ui e2e: session folders sidebar', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('moves a synced session into a seeded folder and scopes the sidebar focus to that folder', async ({ page }) => {
+  test('carries the same Folder disclosure from My work to Sessions after a Move to', async ({ page }) => {
     test.setTimeout(720_000);
     if (!server || !uiBaseUrl || !token || !uiServerUrl) throw new Error('missing server/ui fixtures');
 
@@ -148,29 +148,20 @@ test.describe('ui e2e: session folders sidebar', () => {
         tagPrefix: 'session-folders',
       });
 
-      await setSessionFolderDragSettings({
-        page,
-        baseUrl: uiBaseUrl,
-        apiBaseUrl: server.baseUrl,
+      await importSessionOrganization({
+        baseUrl: server.baseUrl,
         token,
-        serverId,
-        folderViewMode: 'off',
-        sessionFoldersV1: {
-          v: 1,
-          folders: [{
-            id: FOLDER_ID,
-            workspace: {
-              t: 'workspaceScope',
-              serverId,
-              machineId: SEEDED_MACHINE_ID,
-              rootPath,
-            },
-            parentId: null,
-            name: FOLDER_NAME,
-            createdAt: 1,
-            updatedAt: 1,
-          }],
-        },
+        request: buildSessionOrganizationImportRequestFromFolderSettings({
+          serverId,
+          sessionFoldersV1: {
+            v: 1,
+            folders: [{
+              id: FOLDER_ID,
+              workspace: { t: 'workspaceScope', serverId, machineId: SEEDED_MACHINE_ID, rootPath },
+              parentId: null, name: FOLDER_NAME, createdAt: 1, updatedAt: 1,
+            }],
+          },
+        }),
       });
 
       await setUiFeatureToggle({
@@ -182,8 +173,6 @@ test.describe('ui e2e: session folders sidebar', () => {
 
       await expect(page.getByTestId(rowTestId(firstSessionId))).toHaveCount(1, { timeout: 120_000 });
 
-      await expect(page.getByTestId(`session-folder-header-${FOLDER_ID}`)).toHaveCount(0);
-
       await openSessionListRowMenu(page, { serverId: rowServerId, sessionId: firstSessionId });
       await expect(page.getByTestId('dropdown-option-ui_session_move-to-folder')).toHaveCount(1, { timeout: 60_000 });
       await page.getByTestId('dropdown-option-ui_session_move-to-folder').click();
@@ -192,20 +181,34 @@ test.describe('ui e2e: session folders sidebar', () => {
       await page.getByRole('option', { name: new RegExp(FOLDER_NAME) }).click();
       await expectFolderAssignment({ baseUrl: server.baseUrl, token, sessionId: firstSessionId, folderId: FOLDER_ID });
 
-      await page.getByTestId('session-list-ordering-menu-trigger').first().click();
-      await expect(page.getByTestId('session-folder-view-toggle')).toHaveCount(1, { timeout: 60_000 });
-      await page.getByTestId('session-folder-view-toggle').click();
-
-      await expect(page.getByTestId(`session-folder-header-${FOLDER_ID}`)).toHaveCount(1, { timeout: 120_000 });
+      const sidebarFolder = page.getByTestId(`session-folder-header-${FOLDER_ID}:open`);
+      const sidebarRow = page.getByTestId(rowTestId(firstSessionId));
+      await expect(sidebarFolder).toBeVisible();
       await expect(page.getByTestId(`session-folder-drop-target-${FOLDER_ID}`)).toHaveCount(1, { timeout: 60_000 });
+      await expect(sidebarRow).toBeVisible();
+      await sidebarFolder.click();
+      await expect(sidebarFolder).toHaveAttribute('aria-expanded', 'false');
+      await expect(sidebarRow).toBeHidden();
 
-      await page.getByTestId(`session-folder-header-${FOLDER_ID}`).click();
-      await expect(page.getByTestId('session-folder-breadcrumb')).toHaveCount(1, { timeout: 60_000 });
-      await expect(page.getByTestId('session-folder-clear-focus')).toHaveCount(1, { timeout: 60_000 });
-      await expect(page.getByTestId(rowTestId(firstSessionId))).toHaveCount(1, { timeout: 120_000 });
+      await page.getByTestId('app-rail-more.trigger').filter({ visible: true }).click();
+      await page.getByTestId('app-rail-more:sessionsLibrary').click();
+      const library = page.getByTestId('sessions-library');
+      await library.getByTestId('sessions-library:tab:all').click();
+      await library.getByTestId('sessions-library:view').click();
+      await page.getByTestId('sessions-library:group:sectionsAndFolders').click();
+      await page.keyboard.press('Escape');
+      const libraryFolder = library.getByTestId(/^sessions-library-row:header:/)
+        .filter({ has: page.getByText(FOLDER_NAME, { exact: true }) });
+      const libraryDisclosure = libraryFolder.getByTestId(/:branch$/);
+      const libraryRow = library.getByTestId(`sessions-library-row:${sessionListOccurrenceId(serverId, firstSessionId)}`);
+      await expect(libraryDisclosure).toBeVisible();
+      await expect(libraryRow).toBeHidden();
+      await libraryDisclosure.click();
+      await expect(libraryRow).toBeVisible();
 
-      await page.getByTestId('session-folder-clear-focus').click();
-      await expect(page.getByTestId(rowTestId(firstSessionId))).toHaveCount(1, { timeout: 120_000 });
+      await page.goBack();
+      await expect(sidebarFolder).toHaveAttribute('aria-expanded', 'true');
+      await expect(sidebarRow).toBeVisible();
 
       await openSessionListRowMenu(page, { serverId: rowServerId, sessionId: firstSessionId });
       await expect(page.getByTestId('dropdown-option-ui_session_move-to-folder')).toHaveCount(1, { timeout: 60_000 });
@@ -214,17 +217,15 @@ test.describe('ui e2e: session folders sidebar', () => {
       await expect(page.getByRole('option', { name: /Workspace root/i })).toHaveCount(1, { timeout: 60_000 });
       await page.getByRole('option', { name: /Workspace root/i }).click();
 
-      await page.getByTestId(`session-folder-header-${FOLDER_ID}`).click();
-      await expect(page.getByTestId(rowTestId(firstSessionId))).toHaveCount(0, { timeout: 120_000 });
-
-      await page.getByTestId('session-folder-clear-focus').click();
-      await expect(page.getByTestId(rowTestId(firstSessionId))).toHaveCount(1, { timeout: 120_000 });
+      await expectFolderAssignment({ baseUrl: server.baseUrl, token, sessionId: firstSessionId, folderId: null });
+      await sidebarFolder.click();
+      await expect(sidebarRow).toBeVisible();
     } catch (error) {
       throw appendBrowserDiagnostics(error, diagnostics());
     }
   });
 
-  test('bulk moves mixed folder assignments while folder view is off', async ({ page }) => {
+  test('bulk moves Sessions with mixed Folder assignments', async ({ page }) => {
     test.setTimeout(720_000);
     if (!server || !uiBaseUrl || !token || !uiServerUrl) throw new Error('missing server/ui fixtures');
     const diagnostics = collectBrowserDiagnostics({ page });
@@ -240,14 +241,19 @@ test.describe('ui e2e: session folders sidebar', () => {
           title: `${label} bulk folder session ${run.runId}`, rootPath: repoRootDir(),
           machineId: SEEDED_MACHINE_ID, tagPrefix: 'session-folders-bulk' }));
       }
-      await setSessionFolderDragSettings({ page, baseUrl: uiBaseUrl,
-        apiBaseUrl: server.baseUrl, token, serverId, folderViewMode: 'off',
-        sessionFoldersV1: { v: 1, folders: [{ id: FOLDER_ID,
-          workspace: { t: 'workspaceScope', serverId, machineId: SEEDED_MACHINE_ID, rootPath: repoRootDir() },
-          parentId: null, name: FOLDER_NAME, createdAt: 1, updatedAt: 1 }] } });
+      await importSessionOrganization({
+        baseUrl: server.baseUrl,
+        token,
+        request: buildSessionOrganizationImportRequestFromFolderSettings({
+          serverId,
+          sessionFoldersV1: { v: 1, folders: [{ id: FOLDER_ID,
+            workspace: { t: 'workspaceScope', serverId, machineId: SEEDED_MACHINE_ID, rootPath: repoRootDir() },
+            parentId: null, name: FOLDER_NAME, createdAt: 1, updatedAt: 1 }] },
+        }),
+      });
       await setSessionFolderAssignment({ baseUrl: server.baseUrl, token, sessionId: sessionIds[0]!, folderId: FOLDER_ID });
       await setUiFeatureToggle({ page, baseUrl: uiBaseUrl, featureId: 'sessions.folders', enabled: true });
-      await expect(page.getByTestId(`session-folder-header-${FOLDER_ID}`)).toHaveCount(0);
+      await expect(page.getByTestId(`session-folder-header-${FOLDER_ID}`)).toBeVisible();
       const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
       for (const sessionId of sessionIds) {
         const row = page.getByTestId(rowTestId(sessionId));

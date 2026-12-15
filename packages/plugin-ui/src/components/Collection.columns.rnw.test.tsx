@@ -1,5 +1,5 @@
 import { act, useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
@@ -12,6 +12,7 @@ import {
   createSurfaceContext,
 } from '../surfaceFixture.testSupport.js';
 import { useHappierCollection } from '../presentation/collection/useCollection.js';
+import { HappierBodyEdgeContext } from '../presentation/layout/columnEdge.js';
 import { Collection, type CollectionField } from './Collection.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 
@@ -74,6 +75,8 @@ function mount(
     width?: number;
     titleMinWidth?: number;
     onColumnsFit?: (keys: readonly string[] | null) => void;
+    /** The rows stand on a widget body's edge (a Home card). */
+    bodyEdge?: boolean;
   }>,
 ) {
   const context = createSurfaceContext();
@@ -129,7 +132,9 @@ function mount(
   const view = mountThroughReactNativeWeb(
     <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
       <PluginUiPresentationHostProviderInternal host={host}>
-        <Rows />
+        <HappierBodyEdgeContext.Provider value={input.bodyEdge === true}>
+          <Rows />
+        </HappierBodyEdgeContext.Provider>
       </PluginUiPresentationHostProviderInternal>
     </PluginUiProvider>,
   );
@@ -159,6 +164,102 @@ function mount(
 }
 
 const rowKey = (row: Row) => row.id;
+
+it('stands a card’s list fields as end columns where the card is wide, and leaves them to the byline where it is narrow', () => {
+  const wide = mount({ bound: false, bodyEdge: true, width: 1000 });
+  try {
+    expect(wide.columns()).toEqual(['deploy', 'runsOn', 'state']);
+  } finally {
+    wide.view.unmount();
+  }
+  const narrow = mount({ bound: false, bodyEdge: true, width: 320 });
+  try {
+    expect(narrow.columns()).toEqual([]);
+  } finally {
+    narrow.view.unmount();
+  }
+});
+
+it('continues a bounded table only when the end of its scrolling rows is visible', () => {
+  const observers = new Map<Element, IntersectionObserverCallback>();
+  class Observer {
+    private element: Element | undefined;
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    observe(element: Element) { this.element = element; observers.set(element, this.callback); }
+    disconnect() { if (this.element) observers.delete(this.element); }
+  }
+  vi.stubGlobal('IntersectionObserver', Observer);
+  const context = createSurfaceContext();
+  const load = vi.fn();
+  function Rows() {
+    const model = useHappierCollection({ items: ROWS, keyOf: rowKey, openKey: null, onOpenChange() {}, window: {
+      kind: 'partial', continuations: [{ key: 'next', label: 'Load more', load, whenVisible: true }],
+    } });
+    return <Collection model={model} accessibilityLabel="Apps" presentation="table" detail="none"
+      testID="bounded-table" minListWidth={300} minDetailWidth={300} preferredListRatio={0.5}
+      anatomy={{ title: rowKey, accessibilityLabel: rowKey, glyph: () => null, columnTitles: { title: 'App' } }} />;
+  }
+  const view = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+    <Rows />
+  </PluginUiProvider>);
+  try {
+    const stage = view.container.querySelector('[data-testid="bounded-table:stage"]') as unknown as {
+      __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void;
+    };
+    act(() => stage.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 320 } } }));
+    expect(load).not.toHaveBeenCalled();
+    const target = view.container.querySelector('[data-testid="bounded-table:continuation:next:reach:viewport"]');
+    expect(target).not.toBeNull();
+    expect(observers.has(target!)).toBe(true);
+    const deliver = observers.get(target!)!;
+    act(() => deliver([{ target: target!, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('renders a visibility-bound field only in fitted intersecting cells', () => {
+  const observers = new Map<Element, IntersectionObserverCallback>();
+  class Observer {
+    private element: Element | undefined;
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    observe(element: Element) { this.element = element; observers.set(element, this.callback); }
+    disconnect() { if (this.element) observers.delete(this.element); }
+  }
+  vi.stubGlobal('IntersectionObserver', Observer);
+  const context = createSurfaceContext();
+  function Rows() {
+    const model = useHappierCollection({ items: ROWS, keyOf: rowKey, openKey: null, onOpenChange() {} });
+    return <Collection model={model} accessibilityLabel="Apps" presentation="table" detail="none"
+      testID="visibility-table" minListWidth={300} minDetailWidth={300} preferredListRatio={0.5}
+      anatomy={{ title: rowKey, accessibilityLabel: rowKey, glyph: () => null, testID: rowKey, columnTitles: { title: 'App' },
+        fields: [field('requests', 'Requests', { listColumn: false, visibleOnly: true })] }} />;
+  }
+  const view = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+    <Rows />
+  </PluginUiProvider>);
+  const stage = view.container.querySelector('[data-testid="visibility-table:stage"]') as unknown as {
+    __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void;
+  };
+  const layout = (width: number) => act(() => stage.__reactLayoutHandler({
+    nativeEvent: { layout: { x: 0, y: 0, width, height: 320 } },
+  }));
+  try {
+    layout(1200);
+    expect(view.container.textContent).not.toContain('3.3/s');
+    const [target, deliver] = [...observers][0]!;
+    act(() => deliver([{ target, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(view.container.textContent).toContain('3.3/s');
+    layout(290);
+    expect(view.container.textContent).not.toContain('3.3/s');
+    expect(observers.size).toBe(0);
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('decides table columns from loaded rows once and holds the focused column across an update', () => {
   const context = createSurfaceContext();

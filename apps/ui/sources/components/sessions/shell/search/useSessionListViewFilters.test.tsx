@@ -2,6 +2,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { computeVisibleSessionListProjection } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import type { ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
     buildQualifiedAudienceSelectionKey,
@@ -155,6 +157,52 @@ describe('useSessionListViewFilters', () => {
         await act(async () => hook.getCurrent().acknowledgeNavigationRequest());
         expect(hook.getCurrent().navigationRequest).toBeNull();
     });
+    it('retains only Kinds across space switches and reloads the saved definitions', async () => {
+        const defaults = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a'], 'all').defaults;
+        const first = { accountScopeKey: 'account-a', id: 'first', filter: defaults };
+        const second = { accountScopeKey: 'account-a', id: 'second', filter: { ...defaults, show: ['sessions'] as const } };
+        const input: UseSessionListViewFiltersInput = { contextKey: 'global', defaults, savedSpace: first,
+            accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-a' }) };
+        const hook = await renderHook((value: UseSessionListViewFiltersInput) => useSessionListViewFilters(value), { initialProps: input });
+        await act(async () => hook.getCurrent().updateFilters(current => ({ ...current, show: ['runs'], searchQuery: 'temporary' })));
+        expect((await hook.rerender({ ...input, savedSpace: second })).filters).toMatchObject({ show: ['sessions'], searchQuery: '' });
+        await act(async () => hook.getCurrent().updateFilters(current => ({ ...current, show: [] })));
+        expect((await hook.rerender(input)).filters).toMatchObject({ show: ['runs'], searchQuery: '' });
+        expect((await hook.rerender({ ...input, savedSpace: second })).filters.show).toEqual([]);
+        expect(first.filter.show).toEqual(['sessions', 'runs']);
+        expect(second.filter.show).toEqual(['sessions']);
+        await hook.unmount();
+        // A new UI lifetime drops retained drafts while leaving all device storage untouched.
+        clearSessionListViewFilterRetentionForTests();
+        const reloaded = await renderHook((value: UseSessionListViewFiltersInput) => useSessionListViewFilters(value), { initialProps: input });
+        expect(reloaded.getCurrent().filters.show).toEqual(['sessions', 'runs']);
+        expect((await reloaded.rerender({ ...input, savedSpace: second })).filters.show).toEqual(['sessions']);
+    });
+
+    it('widens a saved Runs space to Sessions through its one editable Kinds draft', async () => {
+        const defaults = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a'], 'all').defaults;
+        const saved = { accountScopeKey: 'account-a', id: 'runs-space', filter: {
+            ...defaults, scope: 'all_accessible' as const, show: ['runs'] as const,
+        } };
+        const hook = await renderHook(() => useSessionListViewFilters({ contextKey: 'global', defaults, savedSpace: saved,
+            accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-a' }) }));
+        const row = createSessionListRenderableSessionFixture({ id: 'session', active: true, ownerAccountId: 'account-a' });
+        const visibleSessions = () => computeVisibleSessionListProjection({
+            source: [{ type: 'session', serverId: 'home-a', sessionId: row.id }], resolveSessionRow: () => row,
+            workFilter: hook.getCurrent().refinements,
+            spaceMembership: { filter: hook.getCurrent().savedMembershipFilter!, membership: { mode: 'filter_or_manual', tags: [] } },
+            viewerAccountIdByServerId: new Map([['home-a', 'account-a']]),
+            hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            presentation: { enabled: false, presentation: 'grouped' }, nowMs: 10,
+        }).items?.flatMap(item => item.type === 'session' ? [item.sessionId] : []);
+        expect(visibleSessions()).toEqual([]);
+        await act(async () => hook.getCurrent().updateFilters(current => ({ ...current, show: ['sessions'] })));
+        expect(visibleSessions()).toEqual(['session']);
+        expect(saved.filter.show).toEqual(['runs']);
+        await act(async () => hook.getCurrent().resetFilters());
+        expect(visibleSessions()).toEqual([]);
+    });
+
     it('retains one draft per authority/context and resets to the selected saved definition', async () => {
         const defaults = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a'], 'all').defaults;
         const first = { accountScopeKey: 'account-a', id: 'first', filter: { ...defaults, source: 'persisted' as const } };
@@ -213,11 +261,11 @@ describe('useSessionListViewFilters', () => {
             ...context, viewContext, fixedShow: 'runs',
             accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-a' }),
             savedSpace: { accountScopeKey: 'account-a', id: 'saved', filter: {
-                ...context.defaults, show: 'sessions', audiences: { include: [{ serverId: 'home-a', kind: 'team', teamId: 'other-team' }], exclude: [] },
+                ...context.defaults, show: ['sessions'], audiences: { include: [{ serverId: 'home-a', kind: 'team', teamId: 'other-team' }], exclude: [] },
             } },
         }));
         expect(hook.getCurrent().filters).toMatchObject({
-            show: 'runs', audiences: { include: [{ serverId: 'home-a', kind: 'team', teamId: 'team-a' }], exclude: [] },
+            show: ['runs'], audiences: { include: [{ serverId: 'home-a', kind: 'team', teamId: 'team-a' }], exclude: [] },
         });
     });
 
@@ -225,19 +273,19 @@ describe('useSessionListViewFilters', () => {
         const input = {
             contextKey: 'global:show:runs',
             fixedShow: 'runs' as const,
-            defaults: { homeServerIds: ['home-a'], show: 'runs' as const },
+            defaults: { homeServerIds: ['home-a'], show: ['runs'] as const },
             accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-a' }),
         };
         const hook = await renderHook(() => useSessionListViewFilters(input));
         await act(async () => hook.getCurrent().updateFilters((current) => ({
-            ...current, show: 'sessions', startedBy: ['triggers', 'agents'],
+            ...current, show: ['sessions'], startedBy: ['triggers', 'agents'],
         })));
-        expect(hook.getCurrent().filters).toMatchObject({ show: 'runs', startedBy: ['triggers', 'agents'] });
+        expect(hook.getCurrent().filters).toMatchObject({ show: ['runs'], startedBy: ['triggers', 'agents'] });
         await hook.unmount();
         const remounted = await renderHook(() => useSessionListViewFilters(input));
-        expect(remounted.getCurrent().filters).toMatchObject({ show: 'runs', startedBy: ['triggers', 'agents'] });
+        expect(remounted.getCurrent().filters).toMatchObject({ show: ['runs'], startedBy: ['triggers', 'agents'] });
         await act(async () => remounted.getCurrent().resetFilters());
-        expect(remounted.getCurrent().filters).toMatchObject({ show: 'runs', startedBy: ['you'] });
+        expect(remounted.getCurrent().filters).toMatchObject({ show: ['runs'], startedBy: ['you'] });
     });
 
     it.each(['team', 'global'] as const)('preserves the %s audience boundary through authoritative Group pruning', async (kind) => {
@@ -327,7 +375,7 @@ describe('useSessionListViewFilters', () => {
             hook.getCurrent().updateFilters((current) => ({
                 ...current,
                 attention: 'needs_my_attention',
-                show: 'runs',
+                show: ['runs'],
                 startedBy: ['triggers', 'agents'],
                 source: 'direct',
                 searchQuery: 'private search',
@@ -337,7 +385,7 @@ describe('useSessionListViewFilters', () => {
         expect(hook.getCurrent().filters).toMatchObject({
             scope: 'my_work',
             attention: 'needs_my_attention',
-            show: 'runs',
+            show: ['runs'],
             startedBy: ['triggers', 'agents'],
             source: 'direct',
             searchQuery: 'private search',
@@ -355,7 +403,7 @@ describe('useSessionListViewFilters', () => {
         const globalAgain = await hook.rerender('global');
         expect(globalAgain.filters.searchQuery).toBe('private search');
         expect(globalAgain.filters.tagIds).toEqual({ include: [{ serverId: 'home-a', tagId: 'urgent' }], exclude: [] });
-        expect(globalAgain.filters.show).toBe('runs');
+        expect(globalAgain.filters.show).toEqual(['runs']);
         expect(globalAgain.filters.startedBy).toEqual(['triggers', 'agents']);
     });
 

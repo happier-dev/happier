@@ -1,3 +1,5 @@
+import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
+import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import type { SessionListHomeObservation, SessionListHomeObservationByServerId } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import type {
@@ -85,6 +87,25 @@ function resolveContextualSearchSubtitle(input: Readonly<{
         'another-machine': t('sessionsList.searchMatchAnotherMachine'),
     } as const;
     return reasons.map((reason) => labelByReason[reason]).join(' · ');
+}
+
+/** Shared Engine and model fact for the sidebar and the Sessions table. */
+export function readSessionListDisplayModelId(row: Readonly<{
+    agentTargetKey?: string | null;
+    [SESSION_OWNER_METADATA_PROJECTION]?: Readonly<{ ownerMetadataView?: unknown }> | null;
+}>): string | null {
+    if (!row.agentTargetKey) return null;
+    const modelId = readSessionModelSelectionFromMetadata(
+        row[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadataView,
+        row.agentTargetKey,
+    )?.ref.modelId;
+    return modelId && modelId !== 'default' ? modelId : null;
+}
+
+/** The row has an end only when the guard observed a stop and the Session is still inactive. */
+export function readSessionListEndedDurationMs(row: Pick<SessionListRenderableSession, 'active' | 'createdAt' | 'guardState'>): number | null {
+    if (row.active || row.guardState?.kind !== 'stopped' || row.guardState.at < row.createdAt) return null;
+    return row.guardState.at - row.createdAt;
 }
 
 export type SessionReachableDisplay = Readonly<{

@@ -45,7 +45,7 @@ export async function previewSessionFollowRule(input: Readonly<{
         || filter.homeServerIds.some(serverId => !areServerProfileIdentifiersEquivalent(serverId, input.serverId)))) coverage = 'partial';
     if (readable) {
         const admitted = new Map<string, () => boolean>();
-        if (filter.show !== 'runs' && !input.sourceSession) {
+        if (filter.show.includes('sessions') && !input.sourceSession) {
             const features = filter.projects && (filter.projects.include.length || filter.projects.exclude.length)
                 ? await getServerFeaturesSnapshot({ serverId: input.serverId, signal: input.signal }) : null;
             input.assertCurrent();
@@ -131,7 +131,7 @@ export async function previewSessionFollowRule(input: Readonly<{
         }
     }
     input.assertCurrent();
-    return evaluateFollowRulePreviewV1({ filter: filter.show === 'sessions' && !input.sourceSession
+    return evaluateFollowRulePreviewV1({ filter: filter.show.length === 1 && filter.show.includes('sessions') && !input.sourceSession
         ? projectSessionListFilterAfterHomeQueryV1(filter, input.serverId) : filter, candidates,
         coverage, otherRules: input.sourceSession || rules.status !== 'ready' ? [] : rules.rules
             .filter(rule => rule.receiver.kind === 'session' && !equalFollowRuleReceiverV1(rule.receiver, receiver))

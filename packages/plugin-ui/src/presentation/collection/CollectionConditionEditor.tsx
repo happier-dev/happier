@@ -86,6 +86,7 @@ export type CollectionConditionMenuItem = Readonly<{
   subtitle?: string;
   /** A quiet fact at the row's end: how many held rows carry this value. */
   meta?: string;
+  treeDepth?: number;
   icon?: HappierIconName;
   swatch?: HappierMarkColor;
   person?: string;
@@ -269,8 +270,8 @@ function pickerInput(source: CollectionConditionSource, field: CollectionConditi
   return {
     field, row, operator, values: live?.values ?? [], close,
     onChange: (values: readonly JsonValue[]) => {
-      if (live && values.length === 0) source.onChange({ type: 'remove', rowId: live.id });
-      else if (values.length > 0) source.onChange(live
+      if (live && values.length === 0 && field.emptySelectionIsActive !== true) source.onChange({ type: 'remove', rowId: live.id });
+      else if (values.length > 0 || field.emptySelectionIsActive === true) source.onChange(live
         ? { type: 'change', rowId: live.id, condition: { fieldId: field.id, operator, values: [...values] } }
         : { type: 'add', condition: { fieldId: field.id, operator, values: [...values] } });
     },
@@ -321,6 +322,7 @@ function projectConditionValueItems(
       checked: isChecked,
       ...(options.searchResult === true ? { subtitle: field.label } : {}),
       ...(option.disabled === true ? { disabled: true } : {}),
+      ...(option.treeDepth === undefined ? {} : { treeDepth: option.treeDepth }),
       ...(option.count === undefined ? {} : { meta: String(option.count) }),
       ...(option.icon === undefined ? {} : { icon: option.icon }),
       ...(option.swatch === undefined ? {} : { swatch: option.swatch }),
@@ -480,6 +482,7 @@ export function prepareCollectionConditionMenu(source: CollectionConditionSource
           checked: isChecked,
           subtitle: entry.field.label,
           ...(option.disabled === true ? { disabled: true } : {}),
+          ...(option.treeDepth === undefined ? {} : { treeDepth: option.treeDepth }),
           ...(option.count === undefined ? {} : { meta: String(option.count) }),
           ...(option.icon === undefined ? {} : { icon: option.icon }),
           ...(option.swatch === undefined ? {} : { swatch: option.swatch }),
@@ -570,7 +573,7 @@ export function resolveCollectionConditionMenuSelection(
   const values = isOptionPickedInKeySet(currentKeys, option)
     ? current.filter((value) => !pickedKeys.has(valueKey(value)))
     : [...current, ...picked.filter((value) => !currentKeys.has(valueKey(value)))];
-  if (live && values.length === 0) return { type: 'remove', rowId: live.id };
+  if (live && values.length === 0 && field.emptySelectionIsActive !== true) return { type: 'remove', rowId: live.id };
   const condition = { fieldId: field.id, operator, values };
   return live ? { type: 'change', rowId: live.id, condition } : { type: 'add', condition };
 }

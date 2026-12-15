@@ -1147,7 +1147,7 @@ describe('WorkflowsColumn', () => {
         const board = { ...createWorkBoardV1({ id: 'run-filter', name: 'Runs' }), source: {
             // Empty is an explicit match-nothing selection. A waiting user Run supplements
             // this agent selection; the ordinary user Run must remain excluded.
-            picked: [], filter: normalizeSessionListFilterV1({ show: 'runs', startedBy: ['agents'], homeServerIds: [serverId] }),
+            picked: [], filter: normalizeSessionListFilterV1({ show: ['runs'], startedBy: ['agents'], homeServerIds: [serverId] }),
         } };
         const hook = await renderHook(() => useBoardMembership(board, {
             activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id) => id === serverId,

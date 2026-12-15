@@ -23,6 +23,7 @@ import { SessionListFirstGroupContext } from './SessionListGroup';
 import { SESSION_LIST_ROW_DENSITY } from './resolveSessionListDensityViewState';
 import { useSessionDraftCollectionObservation } from '@/components/sessions/drafts/useSessionDraftCollectionObservation';
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
+import type { SessionGettingStartedViewModel } from '@/components/sessions/guidance/gettingStartedModel';
 import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { useSessionListPaneProjection } from './useSessionListPaneProjection';
 import { resolveSessionsListEmptyStateKind } from './resolveSessionsListEmptyStateKind';
@@ -36,6 +37,7 @@ import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
 import { useArrivalWithoutHome } from '@/components/hub/homeArrival';
 import {
     normalizeSessionListSurfaceOwnership,
+    isSessionListKindSwitchAvailable,
     type SessionListSurfaceOwnership,
 } from '@/components/sessions/shell/surface/sessionListSurfaceOwnership';
 import {
@@ -142,32 +144,24 @@ function PhoneEmptyDrafts(props: Readonly<{ dataActive: boolean }>) {
     );
 }
 
-export function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'> & Readonly<{
+type SessionsListPaneEmptyStateProps = Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'> & Readonly<{
     /** Drawn under the phone tab shell's line, above the guidance. */
     drafts?: React.ReactNode;
-}>) {
+}>;
+
+function SessionsListPaneEmptyStateWithGuidance(props: SessionsListPaneEmptyStateProps) {
     const gettingStarted = useSessionGettingStartedGuidanceBaseModel();
+    return <SessionsListPaneEmptyState {...props} gettingStarted={gettingStarted} />;
+}
+
+function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Readonly<{
+    gettingStarted: SessionGettingStartedViewModel;
+}>) {
+    const { gettingStarted } = props;
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
-    const showsHome = phoneTabShell && props.storageKind !== 'direct' && gettingStarted.kind === 'connect_machine';
-    useMarkLaunchDestinationBodyMounted(phoneTabShell && presented && !showsHome);
-    // Guidance that cannot tell yet may still decide for Home, unless the Home does not answer.
-    const homeUnavailable = useActiveHomeUnavailable();
-    useArrivalWithoutHome(phoneTabShell && presented && !showsHome
-        && (homeUnavailable || props.storageKind === 'direct' || gettingStarted.kind !== 'loading'));
+    useMarkLaunchDestinationBodyMounted(phoneTabShell && presented);
     const styles = stylesheet;
-
-    // One first run on every device (owner 2026-11-04): with no machine yet the phone's Sessions tab is the
-    // same Home the desktop main pane shows, with its Get set up first step; Home draws the tab shell's line.
-    if (showsHome) {
-        return (
-            <View style={styles.loadingContainerWrapper}>
-                <React.Suspense fallback={<HomeHubLoading testID="home-hub.loading" />}>
-                    <LazyHomeHub />
-                </React.Suspense>
-            </View>
-        );
-    }
 
     const inList = props.fallbackGuidanceVariant === 'sidebar';
     const emptyStateKind = resolveSessionsListEmptyStateKind(gettingStarted.kind, props.storageKind);
@@ -206,15 +200,48 @@ export function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentVi
  * content from its own subscription.
  */
 const SessionsListPaneContentView = React.memo(function SessionsListPaneContentView(props: SessionsListPaneContentViewProps) {
+    const phoneTabShell = usePhoneTabNavRow() !== null;
+    if (phoneTabShell && props.storageKind !== 'direct') {
+        return <PhoneSessionsFirstRun {...props} />;
+    }
+    return <SessionsListPaneBody {...props} />;
+});
+
+function PhoneSessionsFirstRun(props: SessionsListPaneContentViewProps) {
+    const presented = useLayoutPresentationActive();
+    const canShowHome = props.sessionListPaneState.summary.sessionCount === 0;
+    const gettingStarted = useSessionGettingStartedGuidanceBaseModel(presented && canShowHome);
+    // The filtered list can report partial coverage before its first row. First-run guidance
+    // decides when the phone shows Home from the unfiltered Session and Machine inventories.
+    if (canShowHome && gettingStarted.kind === 'connect_machine') {
+        return (
+            <View style={stylesheet.loadingContainerWrapper}>
+                <React.Suspense fallback={<HomeHubLoading testID="home-hub.loading" />}>
+                    <LazyHomeHub />
+                </React.Suspense>
+            </View>
+        );
+    }
+    return <SessionsListPaneBody {...props} gettingStarted={gettingStarted} />;
+}
+
+function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly<{
+    gettingStarted?: SessionGettingStartedViewModel;
+}>) {
     const styles = stylesheet;
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
     const presentsPhoneSessions = phoneTabShell && presented;
     const loading = props.sessionListPaneState.showLoading || props.waitingForSpaces;
-    // The list stands here instead of Home once it says what it holds, or that its Home cannot be reached.
+    // Guidance that cannot tell yet may still decide for Home.
+    const homeMayStandHere = props.gettingStarted?.kind === 'loading' && props.sessionListPaneState.summary.sessionCount === 0;
+    // This tab stands instead of Home once it says what it holds, or that its Home cannot be reached.
     const homeUnavailable = useActiveHomeUnavailable();
-    useArrivalWithoutHome(presentsPhoneSessions && !props.sessionListPaneState.showEmptyState
-        && (homeUnavailable || (!loading && props.sessionListPaneState.queryPresentation?.kind !== 'initial_loading')));
+    useArrivalWithoutHome(presentsPhoneSessions && (homeUnavailable
+        || (!loading && !homeMayStandHere && props.sessionListPaneState.queryPresentation?.kind !== 'initial_loading')));
+    const renderEmptyState = (empty: SessionsListPaneEmptyStateProps) => props.gettingStarted
+        ? <SessionsListPaneEmptyState {...empty} gettingStarted={props.gettingStarted} />
+        : <SessionsListPaneEmptyStateWithGuidance {...empty} />;
 
     if (loading) {
         // The column's own rows arrive with the list, under its title, rather than standing here and then moving.
@@ -242,13 +269,11 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
                 pathname={props.pathname}
                 surfaceOwnership={props.surfaceOwnership}
                 leading={props.leading}
-                emptyBody={(
-                    <SessionsListPaneEmptyState
-                        fallbackGuidanceVariant={props.fallbackGuidanceVariant}
-                        sessionListPaneState={props.sessionListPaneState}
-                        storageKind={props.storageKind}
-                    />
-                )}
+                emptyBody={renderEmptyState({
+                    fallbackGuidanceVariant: props.fallbackGuidanceVariant,
+                    sessionListPaneState: props.sessionListPaneState,
+                    storageKind: props.storageKind,
+                })}
             />
         );
     }
@@ -257,12 +282,12 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
         return (
             <>
                 {props.leading ?? null}
-                <SessionsListPaneEmptyState
-                    fallbackGuidanceVariant={props.fallbackGuidanceVariant}
-                    sessionListPaneState={props.sessionListPaneState}
-                    storageKind={props.storageKind}
-                    drafts={<PhoneEmptyDrafts dataActive={props.surfaceOwnership.dataActive} />}
-                />
+                {renderEmptyState({
+                    fallbackGuidanceVariant: props.fallbackGuidanceVariant,
+                    sessionListPaneState: props.sessionListPaneState,
+                    storageKind: props.storageKind,
+                    drafts: <PhoneEmptyDrafts dataActive={props.surfaceOwnership.dataActive} />,
+                })}
             </>
         );
     }
@@ -278,7 +303,7 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
             leading={props.leading}
         />
     );
-});
+}
 
 export const SessionsListPaneContent = React.memo((props: SessionsListPaneContentProps) => {
     const attentionInteraction = useSessionListAttentionInteractionOwner();
@@ -341,6 +366,7 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
     const attentionInteractionHeld = useSessionListAttentionInteractionHeld(attentionInteraction);
     // Keep the query mounted while the pane is covered, with its demand off and its visible rows retained.
     const sessionListPaneState = useSessionListPaneProjection(storageKind, filterController, {
+        discoverAvailableKinds: isSessionListKindSwitchAvailable(surfaceOwnership, filterController.fixedShow),
         pathname: props.pathname,
         retainedPathname: retainedPaneState?.surfaceRoutePathname ?? null,
         retainedVisibleSessionListIndex: retainedPaneState?.paneState.visibleSessionListIndex ?? null,

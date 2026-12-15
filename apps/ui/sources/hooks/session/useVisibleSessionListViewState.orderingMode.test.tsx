@@ -1077,7 +1077,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
             'bob-session': makeSessionRow('bob-session', { origin: { kind: 'none' }, ownerAccountId: 'bob' }),
         } };
         const hook = await renderHook(() => useVisibleSessionListViewState('all', {
-            workFilter: normalizeSessionListFilterV1({ show: 'sessions', startedBy: ['you'], homeServerIds: [serverId] }),
+            workFilter: normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you'], homeServerIds: [serverId] }),
         }));
         const visibleIds = () => hook.getCurrent().visibleSessionListIndex?.flatMap(item => item.type === 'session' ? [item.sessionId] : []);
         try {

@@ -31,7 +31,7 @@ import {
     useSessionListScrollRetention,
 } from './scroll/useSessionListScrollRetention';
 import { buildSessionListRetentionKey } from './scroll/sessionListRetentionKey';
-import { useVisibleSessionListPaneState, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
+import { useSessionListPaneCommands, useVisibleSessionListPaneState, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
 import { buildSessionListCollapseContextKey } from '@/sync/domains/session/listing/sessionListCollapseState';
 import { sync } from '@/sync/sync';
@@ -41,6 +41,7 @@ import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagno
 import { SyncPerformanceReactProfiler } from '@/components/ui/performance/SyncPerformanceReactProfiler';
 import {
     normalizeSessionListSurfaceOwnership,
+    isSessionListKindSwitchAvailable,
     SESSION_LIST_SURFACE_OWNER_SIDEBAR,
     type SessionListSurfaceOwnership,
 } from './surface/sessionListSurfaceOwnership';
@@ -108,7 +109,7 @@ function buildSessionListViewRetentionKey(params: Readonly<{
 }
 
 export function SessionsList(props: Readonly<{
-    fixedShow?: SessionListFilterV1['show'];
+    fixedShow?: SessionListFilterV1['show'][number];
     storageKind?: SessionListStorageFilter;
     corpusStorage?: SessionListCorpusStorage;
     pathname?: string;
@@ -120,7 +121,7 @@ export function SessionsList(props: Readonly<{
 }
 
 export function SessionsListView(props: Readonly<{
-    fixedShow?: SessionListFilterV1['show'];
+    fixedShow?: SessionListFilterV1['show'][number];
     storageKind?: SessionListStorageFilter;
     corpusStorage?: SessionListCorpusStorage;
     paneState?: VisibleSessionListPaneState;
@@ -242,6 +243,7 @@ function SessionsListViewWithResolvedPaneState(props: Readonly<{
         emptyQuerySelectionComplete: props.filterController.emptyQuerySelectionComplete,
         corpusStorage: props.corpusStorage,
         workFilter: props.filterController.displayFilters,
+        discoverAvailableKinds: isSessionListKindSwitchAvailable(surfaceOwnership, props.filterController.fixedShow),
         spaceMembership: props.filterController.spaceMembership,
         filterControlsRequired: props.filterController.filterControlsRequired,
     });
@@ -369,7 +371,7 @@ function VisibleSessionsListViewContent(
 ) {
     const styles = sessionListStyles;
     const maxWidthStyle = useLayoutMaxWidthStyle();
-    const runsPresentation = props.filterController.displayFilters.show === 'runs';
+    const runsPresentation = !props.filterController.displayFilters.show.includes('sessions');
     const contentContainerStyle = React.useMemo(
         () => [styles.contentContainer, runsPresentation ? null : maxWidthStyle],
         [maxWidthStyle, runsPresentation, styles.contentContainer],
@@ -437,17 +439,11 @@ function VisibleSessionsListViewContent(
         scrollToOffset,
         surfaceActive: surfaceOwnership.dataActive,
     });
+    const paneCommands = useSessionListPaneCommands(props.paneState, props.filterController.displayFilters.show.includes('sessions'));
     const handleLoadMoreSessions = React.useCallback(() => {
         if (!surfaceDataActiveRef.current) return;
-        const runWindow = props.paneState.workflowRunWindow;
-        if (runWindow?.hasMore && !runWindow.loadingMore) runWindow.loadMore();
-        if (props.filterController.displayFilters.show === 'runs') return;
-        const query = props.paneState.query;
-        fireAndForget(
-            query?.active === true ? query.loadNext() : sync.fetchMoreSessions(),
-            { tag: query?.active === true ? 'SessionsList.query.loadNext' : 'SessionsList.fetchMoreSessions' },
-        );
-    }, [props.filterController.displayFilters.show, props.paneState.query, props.paneState.workflowRunWindow]);
+        fireAndForget(paneCommands.loadNext(), { tag: 'SessionsList.loadNext' });
+    }, [paneCommands.loadNext]);
     const handleLoadMoreSessionsForViewport = React.useCallback(() => {
         // End callbacks also fire on mount, restoration and content changes.
         // One real scroll interaction can demand one page; programmatic scroll
@@ -462,29 +458,15 @@ function VisibleSessionsListViewContent(
         refreshingSessionsRef.current = true;
         setRefreshingSessions(true);
         try {
-            const runWindow = props.paneState.workflowRunWindow;
-            if (runWindow?.loadMoreFailed) runWindow.loadMore();
-            else if (
-                runWindow
-                && (props.filterController.displayFilters.show === 'runs'
-                    || runWindow.status === 'failed'
-                    || runWindow.status === 'idle')
-            ) {
-                runWindow.retry();
-            }
             await runRefreshDiagnosticAction(
                 { action: 'pull_to_refresh', screen: 'session_list' },
-                () => props.filterController.displayFilters.show === 'runs'
-                    ? Promise.resolve()
-                    : props.paneState.query?.active === true
-                        ? retryFailedOperation ? props.paneState.query.retry() : props.paneState.query.refresh()
-                        : sync.refreshSessions(),
+                () => paneCommands.refresh(retryFailedOperation),
             );
         } finally {
             refreshingSessionsRef.current = false;
             setRefreshingSessions(false);
         }
-    }, [props.filterController.displayFilters.show, props.paneState.query, props.paneState.workflowRunWindow]);
+    }, [paneCommands.refresh]);
     const handlePullToRefresh = React.useCallback(() => handleRefreshSessions(false), [handleRefreshSessions]);
     const handleRetrySessions = React.useCallback(() => handleRefreshSessions(true), [handleRefreshSessions]);
     const handleClearFilters = React.useCallback(() => {
@@ -690,7 +672,7 @@ function VisibleSessionsListViewContent(
                         onUnregisterTreeRowBounds={viewState.onUnregisterTreeRowBounds}
                         onStopScrollEventPropagationOnWeb={handleStopScrollEventPropagationOnWeb}
                         showDrafts={showDrafts}
-                        showReminders={props.emptyBody == null && props.filterController.displayFilters.show !== 'runs'}
+                        showReminders={props.emptyBody == null && props.filterController.displayFilters.show.includes('sessions')}
                         layout={layout}
                     />
                 </SyncPerformanceReactProfiler>

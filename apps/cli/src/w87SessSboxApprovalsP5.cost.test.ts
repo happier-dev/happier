@@ -128,7 +128,7 @@ describe("W87 CLI Session Create, Sandbox & Approvals P5 cost contracts (Part 1)
     })) as unknown as WorkspaceRefV1[];
     const filter = {
       v: 1 as const,
-      show: "sessions" as const,
+      show: ['sessions'] as const,
       homeServerIds: ["home-w87"],
       audiences: { include: [], exclude: [] },
       tagIds: { include: [], exclude: [] },

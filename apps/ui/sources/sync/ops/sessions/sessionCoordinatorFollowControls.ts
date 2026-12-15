@@ -50,7 +50,7 @@ export function deriveSessionCoordinatorControls(input: Readonly<{
             ? 'unavailable' : receivedRuleCount > 0 ? 'enabled' : 'disabled',
         edit: { kind: 'session_following', address: input.address, tab: 'collaboration', direction: 'following' },
         openAsBoard: { kind: 'session_board', address: input.address, filter: normalizeSessionListFilterV1({
-            scope: 'all_accessible', show: 'both', homeServerIds: [input.address.serverId], underSessionId: input.address.sessionId,
+            scope: 'all_accessible', show: ['sessions', 'runs'], homeServerIds: [input.address.serverId], underSessionId: input.address.sessionId,
         }) },
     };
 }

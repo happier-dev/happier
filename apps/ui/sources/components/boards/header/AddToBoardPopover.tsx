@@ -389,7 +389,6 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
                 loadingLabel: t('common.loading'),
                 moreLabel: t('common.more'),
                 retryLabel: t('common.retry'),
-                endReachedLabel: t('common.done'),
             } : undefined}
             bodyHeader={openingGroups.length > 0 || library.status === 'failed' || runs.status === 'failed' ? (
                 <View style={styles.failures}>

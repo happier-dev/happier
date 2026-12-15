@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { SESSION_LIST_KINDS_V1, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import type { View } from 'react-native';
 import {
   collectionConditionValueLabels,
@@ -61,6 +63,7 @@ export function useSessionListConditionTokens(
   const language = usePreferredLanguage();
   return React.useMemo(() => {
     const labels = buildSessionListFilterEditorLabels();
+    const library = controller.viewContext.kind === 'sessionsLibrary';
     const baseIncludeInactive = baseFilters.includeInactive ?? true;
     const hidden = resolveSessionListBaseConditionFields({
       filters: controller.filters,
@@ -70,12 +73,14 @@ export function useSessionListConditionTokens(
     });
     const choices = buildSessionListConditionBindings({
       editorLabels: labels,
-      copy: labels.conditions,
+      copy: library ? { ...labels.conditions, fields: { ...labels.conditions.fields, sections: t('sessionsList.library.folder') } } : labels.conditions,
       scopesAvailable: resolveSessionListFilterScopeAvailability(controller),
       homes: controller.homeOptions,
       tags: buildSessionListFilterTagOptions({ homeOptions: controller.homeOptions, organizationProjectionsByServerId }),
       projects,
-      ...(controller.filters.sections ? { sections: buildSessionListFilterSectionOptions(controller.homeOptions, organizationProjectionsByServerId) } : {}),
+      ...(controller.filters.sections ? {
+        sections: buildSessionListFilterSectionOptions(controller.homeOptions, organizationProjectionsByServerId, library),
+      } : {}),
       audiences: buildSessionListFilterAudienceOptions(controller.homeOptions, controller.viewContext),
       machines,
       fixedShow: controller.fixedShow,
@@ -127,6 +132,8 @@ export function useSessionListSpaceChrome(
     spaceDropRef: React.RefObject<SessionSpaceDrop | null>;
     /** Distinct matched work and its coverage, from the canonical visible projection (the phone sheet's way back). */
     filterResult?: EntityListFilterResultV1;
+    /** Kinds held by the list owner before the kind selection narrows it. Absent while unknown. */
+    availableKinds?: readonly SessionListKindV1[];
     conditionValueCounts?: CollectionConditionValueCounts;
     onConditionValueCountRequest?: (request: CollectionConditionValueCountRequest | null) => void;
     /** Opens the archived list; the active corpus passes it so Archived sits under Whose. */
@@ -201,14 +208,15 @@ export function useSessionListSpaceChrome(
     setFilterOpen(false);
     openArchivedFromFilter();
   } : undefined, [openArchivedFromFilter]);
-  const titleMode = controller.fixedShow !== 'runs';
+  const library = viewContext.kind === 'sessionsLibrary';
+  const titleMode = !library && controller.fixedShow !== 'runs';
   const editorProps = React.useMemo((): SessionListFilterEditorProps => ({
     conditionValueCounts: input.conditionValueCounts,
     onConditionValueCountRequest: input.onConditionValueCountRequest,
     result: input.filterResult,
     filters: controller.filters,
     includeInactive: controller.includeInactive,
-    inactiveVisibilityAvailable: controller.corpusStorage === 'active',
+    inactiveVisibilityAvailable: !library && controller.corpusStorage === 'active',
     queryEnabled: controller.queryEnabled,
     followingAvailable: controller.followingAvailable,
     sourceAvailable: controller.sourceAvailable,
@@ -232,7 +240,7 @@ export function useSessionListSpaceChrome(
     baseIncludeInactive: controller.contextDefaultFilters.includeInactive ?? true,
     ...(titleMode ? { onSaveAsSpace: openSaveAs } : {}),
   }), [audienceOptions, controller, homeOptions, input.conditionValueCounts, input.filterResult,
-    input.onConditionValueCountRequest, labels, onOpenArchived, openSaveAs, tagOptions, titleMode, viewContext]);
+    input.onConditionValueCountRequest, labels, library, onOpenArchived, openSaveAs, tagOptions, titleMode, viewContext]);
   const filter = useSessionListFilter(editorProps, filterOpen);
 
   const shortcutLabels = useKeyboardShortcutLabels();
@@ -285,9 +293,25 @@ export function useSessionListSpaceChrome(
     <ScopedFilterMenu build={filter.build} trigger="funnel" activeCount={filter.activeCount}
       open={filterOpen} onOpenChange={setFilterOpen} testID="session-list-filter-open" />
   ), [filter.activeCount, filter.build, filterOpen]);
-  // Only what is on: no line at rest.
-  const filterTokens = React.useMemo(() => filter.activeCount === 0 ? null
-    : <ScopedFilterTokens build={filter.build} testIDPrefix="session-list-filter" />, [filter.activeCount, filter.build]);
+  const availableKinds = input.availableKinds;
+  const kinds = React.useMemo(() => {
+    const kindLabels = { sessions: labels.sessions, runs: labels.runs } satisfies Record<SessionListKindV1, string>;
+    return [{ id: 'all', label: t('common.all') }, ...(availableKinds ?? []).map(kind => ({ id: kind, label: kindLabels[kind] }))];
+  }, [availableKinds, labels]);
+  const selectKind = React.useCallback((kind: string) => {
+    controller.updateFilters(current => ({ ...current,
+      show: kind === 'all' ? SESSION_LIST_KINDS_V1 : SESSION_LIST_KINDS_V1.filter(value => value === kind),
+    }));
+  }, [controller.updateFilters]);
+  const showKinds = (availableKinds?.length ?? 0) > 1;
+  const selectedKind = controller.filters.show.length === SESSION_LIST_KINDS_V1.length
+    ? 'all' : controller.filters.show[0] ?? null;
+  // The words and the editor write the same in-memory draft for this space.
+  const filterTokens = React.useMemo(() => !showKinds && filter.activeCount === 0 ? null : <>
+    {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind}
+      testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} segmentSizing="content" /> : null}
+    {filter.activeCount === 0 ? null : <ScopedFilterTokens build={filter.build} testIDPrefix="session-list-filter" />}
+  </>, [filter.activeCount, filter.build, kinds, selectKind, selectedKind, showKinds]);
 
   const selectedIndex = controller.spaces.findIndex((space) => space.id === controller.selectedSpaceId);
   const spaceCount = controller.spaces.length;

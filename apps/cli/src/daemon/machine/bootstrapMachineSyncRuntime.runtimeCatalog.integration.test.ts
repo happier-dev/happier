@@ -583,7 +583,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 sources: [{ sourceSessionId, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1 }],
                 content: { t: 'plain', v: { v: 1, enabled: true,
                     filter: normalizeSessionListFilterV1({ homeServerIds: [target.homeId], scope: 'all_accessible',
-                        show: 'sessions', startedBy: ['you', 'agents', 'triggers'] }), policy: { preset: 'important' } } },
+                        show: ['sessions'], startedBy: ['you', 'agents', 'triggers'] }), policy: { preset: 'important' } } },
             }] }));
             app.get('/v2/account/session-follow-preferences', async () => ({ assigned: false, direct: false, team: false, group: false }));
             app.get(`/v2/sessions/${destinationSessionId}/follows/sessions`, async () => ({ sources: [] }));

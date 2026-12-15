@@ -3,6 +3,7 @@ import {
     CollectionArtifactPresentationSchema,
     CollectionLinesSchema,
     CollectionPluginDetailPreferencesSchema,
+    CollectionSessionsGroupingSchema,
     CollectionTableCardPresentationSchema,
     CollectionWorkflowGroupingSchema,
     CollectionWorkflowRunGroupingSchema,
@@ -44,6 +45,7 @@ const WorkflowRunDisplayPatch = z.strictObject({
 });
 const CollectionDisplayIntentSchema = z.discriminatedUnion('kind', [
     WorkflowDisplayPatch, ArtifactDisplayPatch, SessionDisplayPatch, WorkflowRunDisplayPatch,
+    z.strictObject({ kind: z.literal('sessions'), groupBy: CollectionSessionsGroupingSchema }),
 ]);
 
 type CollectionDisplaySettings = Pick<AccountSettings,
@@ -95,9 +97,14 @@ function changedDetails(current: Readonly<Record<string, boolean | undefined>> |
     return Object.entries(patch ?? {}).some(([key, value]) => value !== undefined && current?.[key] !== value);
 }
 
+export function readSessionsCollectionGroupBy(settings: CollectionDisplaySettings) {
+    return settings.collectionDisplayPreferencesV1.sessions?.groupBy ?? 'none';
+}
+
 function readCollectionDisplay(settings: CollectionDisplaySettings) {
     return {
         ...settings.collectionDisplayPreferencesV1,
+        sessions: { groupBy: readSessionsCollectionGroupBy(settings) },
         sessionWork: readSessionWorkDisplay(settings),
     };
 }
@@ -133,6 +140,10 @@ export const collectionDisplayStorageBinding: PortableAccountSettingBindingV1 = 
             return delta;
         }
         const preferences = settings.collectionDisplayPreferencesV1;
+        if (intent.kind === 'sessions') {
+            if (intent.groupBy === readSessionsCollectionGroupBy(settings)) return {};
+            return { collectionDisplayPreferencesV1: { ...preferences, sessions: { ...preferences.sessions, groupBy: intent.groupBy } } };
+        }
         if (intent.kind === 'artifact') {
             const { presentation } = intent;
             if (presentation === preferences.artifact?.presentation) return {};

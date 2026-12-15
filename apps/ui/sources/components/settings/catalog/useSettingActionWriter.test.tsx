@@ -22,6 +22,7 @@ import { holdNativeConfirmation as holdConfirmation } from '@/dev/testkit/harnes
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { CollectionColumnPreferencesSchema } from '@happier-dev/protocol/actions/settings/collectionColumnSettingBinding';
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWriters';
@@ -225,6 +226,28 @@ describe('declared setting Action writer', () => {
             });
             expect(cell()).toBeNull();
             expect(account.persistedSettings.collectionColumnPreferencesV1).toEqual({ sibling });
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('keeps both column choices when two switches change before React renders again', async () => {
+        const account = await createSecretSettingsTestHarness();
+        const collectionId = 'happier.services.apps';
+        const columns = [
+            { id: 'name', title: 'Name', primary: true },
+            { id: 'usage', title: 'Usage', defaultHidden: true },
+            { id: 'startedBy', title: 'Started by', defaultHidden: true },
+        ];
+        const hook = await renderHook(() => useCollectionColumns(collectionId, columns));
+        try {
+            const { setVisible } = hook.getCurrent();
+            await act(async () => {
+                const first = setVisible('usage', true);
+                const second = setVisible('startedBy', true);
+                expect(await Promise.all([first, second])).toEqual([true, true]);
+            });
+            expect(hook.getCurrent().visibleIds).toEqual(['name', 'usage', 'startedBy']);
+            const persisted = CollectionColumnPreferencesSchema.parse(account.persistedSettings.collectionColumnPreferencesV1[collectionId]);
+            expect(persisted.placements).toEqual({ usage: 'pinned', startedBy: 'pinned' });
         } finally { standardCleanup(); await account.dispose(); }
     });
 

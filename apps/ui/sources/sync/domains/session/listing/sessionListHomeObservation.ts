@@ -63,6 +63,8 @@ export function isSessionListQueryHomeCoverageComplete(input: Readonly<{
     state: SessionListQueryHomeState | undefined;
     requestedQueryKey: string;
     query?: SessionListQueryV1;
+    /** Passive surfaces may read an exhausted, previously applied query during refresh or offline. */
+    acceptRetained?: boolean;
     bot?: SessionBotFilterV1;
     rowsBySessionId?: Readonly<Record<string, Readonly<{ metadata?: unknown }> | undefined>>;
 }>): boolean {
@@ -70,7 +72,7 @@ export function isSessionListQueryHomeCoverageComplete(input: Readonly<{
     return Boolean(
         state
         && state.appliedQueryKey === input.requestedQueryKey
-        && state.phase === 'ready'
+        && (state.phase === 'ready' || input.acceptRetained === true)
         && !state.hasNext
         && !state.attentionHasNext
         && (state.metadataUpgradeRequiredCount ?? 0) === 0

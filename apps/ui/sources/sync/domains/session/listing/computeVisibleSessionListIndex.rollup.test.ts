@@ -72,7 +72,7 @@ describe('visible Session group rollup wiring', () => {
         const runs = [createWorkflowRunSummaryFixture({ id: 'newer', startedBy: 'user', updatedAt: today }),
             createWorkflowRunSummaryFixture({ id: 'older', startedBy: 'user', updatedAt: yesterday })];
         const params = { ...input, source: [], sessionListLayoutChoice: 'recent_activity' as const,
-            workFilter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], show: 'runs' }),
+            workFilter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], show: ['runs'] }),
             viewerAccountIdByServerId: new Map([['home', 'account-1']]),
             workflowRuns: runs.map(summary => ({ serverId: 'home', summary })) };
         const first = computeVisibleSessionListProjection(params);

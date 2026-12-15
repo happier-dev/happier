@@ -189,7 +189,8 @@ function createMemoryActionSpecs() {
     description: 'Search the machines in scope through the connected app conversation-search owner; omitted machineIds selects all machines in scope.',
     sideEffectClass: 'read', safety: 'safe', executionPlacement: 'client', placements: [],
     bindings: { mcpToolName: 'search_conversations', sdkMethod: 'conversationSearch.search' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: false, rpc: false },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    cli: { acceptsServerId: true, commands: [] },
     inputSchema: SearchConversationsInputV1Schema, outputSchema: SearchConversationsResultV1Schema,
     inputHints: { title: 'Search conversations across machines', fields: [
       { path: 'query', title: 'Memory search query', widget: 'json', required: true },

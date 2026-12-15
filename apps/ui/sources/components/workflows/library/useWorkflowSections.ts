@@ -75,19 +75,15 @@ export function resetWorkflowSectionsForTests(): void {
 }
 registerWorkflowSectionsResetForTests(resetWorkflowSectionsForTests);
 
-/** Workflow memberships in the same Account sections used by Sessions. */
-export function useWorkflowSections(focused: boolean, lifetime: ServerAccountScopeLifetime | null, ids: readonly string[]) {
+/** Shared demand and retained Account assignments for saved workflows. */
+export function useWorkflowFolderAssignments(lifetime: ServerAccountScopeLifetime | null, demanded: boolean) {
     const serverId = lifetime?.scope.serverId ?? null;
-    const demanded = focused && ids.length > 0;
     const store = getStorage();
-    const folders = useStorage(state => state.sessionOrganizationFoldersByFolderKey);
     const assignmentsScope = React.useMemo(
         () => ({ organizationWorkflowFolderAssignmentsByServerId: serverId === null ? ([] as readonly string[]) : ([serverId] as const) }),
         [serverId],
     );
     const assignments = useStorage(state => serverId === null ? undefined : state.organizationWorkflowFolderAssignmentsByServerId[serverId], assignmentsScope);
-    const sections = React.useMemo(() => serverId === null ? [] : projectWorkflowSections(serverId, folders), [serverId, folders]);
-    const { executeValue } = useMountedActionExecution(lifetime?.scope);
     React.useEffect(() => {
         if (!demanded || !lifetime) return;
         const activeServerId = lifetime.scope.serverId;
@@ -171,6 +167,17 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
         };
     }, [demanded, lifetime, store]);
 
+    return assignments;
+}
+
+/** Workflow memberships in the same Account sections used by Sessions. */
+export function useWorkflowSections(focused: boolean, lifetime: ServerAccountScopeLifetime | null, ids: readonly string[]) {
+    const serverId = lifetime?.scope.serverId ?? null;
+    const store = getStorage();
+    const folders = useStorage(state => state.sessionOrganizationFoldersByFolderKey);
+    const assignments = useWorkflowFolderAssignments(lifetime, focused && ids.length > 0);
+    const sections = React.useMemo(() => serverId === null ? [] : projectWorkflowSections(serverId, folders), [serverId, folders]);
+    const { executeValue } = useMountedActionExecution(lifetime?.scope);
     const assignmentFor = React.useCallback((id: string) => assignments === undefined ? undefined
         : Object.hasOwn(assignments, id) ? assignments[id] ?? null : null, [assignments]);
     const moveWorkflow = useEventCallback(async (id: string, sourceLabel: string) => {

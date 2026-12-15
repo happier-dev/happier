@@ -17,8 +17,12 @@ export const ScopeActionIdSchema = lazyZodSchema(() => z.enum(SCOPE_ACTION_IDS))
 
 export const SessionListActionViewSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('global') }),
+  z.strictObject({ kind: z.literal('sessionsLibrary') }),
   z.strictObject({ kind: z.literal('team'), serverId: z.string().check(z.trim(), z.minLength(1)), teamId: z.string().check(z.trim(), z.minLength(1)) }),
 ]));
+export const SessionsLibraryTabSchema = z.enum(['active', 'all', 'archived']);
+export type SessionsLibraryTab = z.infer<typeof SessionsLibraryTabSchema>;
+const SessionsLibraryOperationSchema = z.enum(['continue', 'retry']);
 const SessionListViewTargetSchema = lazyZodSchema(() => z.strictObject({
   view: z.optional(SessionListActionViewSchema),
   storage: z.optional(z.enum(['active', 'archived'])),
@@ -49,6 +53,9 @@ export const ScopeActionInputSchemas = {
   'session.list.view.get': SessionListViewTargetSchema,
   'session.list.view.set': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionListViewTargetSchema, {
     filters: lazyZodSchema(() => z.optional(z.partial(SessionListActionFiltersSchema))),
+    tab: z.optional(SessionsLibraryTabSchema),
+    spaceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    operation: z.optional(SessionsLibraryOperationSchema),
   }))),
   'session.list.view.reset': SessionListViewTargetSchema,
   [WORKFLOW_LIBRARY_VIEW_ACTION_IDS.get]: WorkflowViewTargetSchema,
@@ -94,6 +101,8 @@ export const ScopeActionOutputSchemas = {
   'session.list.view.get': z.strictObject({
     view: SessionListActionViewSchema,
     storage: z.enum(['active', 'archived']),
+    tab: z.optional(SessionsLibraryTabSchema),
+    operations: z.optional(z.array(SessionsLibraryOperationSchema)),
     filters: SessionListActionFiltersStoredSchema,
     selectedSpaceId: z.string(), coverage: z.enum(['complete', 'partial', 'unavailable']),
     includeInactive: z.boolean(),

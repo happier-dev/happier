@@ -384,7 +384,7 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
     const filter = React.useMemo(() => enabled && board.source.filter
         ? fromStoredSessionListFilter(board.source.filter, homes.mountedServerIds)
         : null, [board.source.filter, homes.mountedServerIds, enabled]);
-    const includesSessions = filter !== null && filter.show !== 'runs';
+    const includesSessions = filter !== null && filter.show.includes('sessions');
     const includesRuns = filter !== null && canSessionListFilterIncludeRunsV1(filter);
     const readsRuns = includesRuns && homes.activeServerId !== null
         && filter.homeServerIds.some((home) => areServerProfileIdentifiersEquivalent(home, homes.activeServerId));

@@ -6,6 +6,7 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 
 import { COLLECTION_DISPLAY_SETTING_ANCHOR, readSessionWorkDisplay, resolveSessionRowLayout } from './collectionDisplaySettings';
+import { readSessionsCollectionGroupBy } from '@happier-dev/protocol/actions/settings/collectionDisplaySettingBinding';
 
 const DISPLAY_KEYS = ['collectionDisplayPreferencesV1'] as const;
 const readWorkflowPresentation = (settings: Settings) => settings.collectionDisplayPreferencesV1.workflow?.presentation ?? 'table';
@@ -48,6 +49,14 @@ export function projectSessionRowDetailFields(lanes: SessionRowCustomLayout): Se
 
 export function useSessionCollectionGroupBy(): Settings['sessionListLayoutV1'] {
     return useSettingsSelector(readSessionGroupBy, ['sessionListLayoutV1'], 'collection.display.sessionWork.groupBy');
+}
+
+export function useSessionsCollectionDisplayOptions() {
+    const groupBy = useSettingsSelector(readSessionsCollectionGroupBy, DISPLAY_KEYS, 'collection.display.sessions.groupBy');
+    const { setSetting } = useSettingActionFeedback();
+    const setGroupBy = React.useCallback((groupBy: ReturnType<typeof readSessionsCollectionGroupBy>) =>
+        setSetting({ anchor: COLLECTION_DISPLAY_SETTING_ANCHOR }, { kind: 'sessions', groupBy }, { confirmed: true }), [setSetting]);
+    return { groupBy, setGroupBy };
 }
 
 function usePluginDetailOptions(kind: 'workflow' | 'workflowRun', setSetting: DeclaredSettingsWrite) {

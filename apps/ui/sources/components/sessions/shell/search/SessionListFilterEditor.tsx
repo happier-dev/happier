@@ -109,7 +109,7 @@ export type SessionListFilterEditorProps = Readonly<{
     fixedHomeServerIds?: ReadonlySet<string>;
     fixedAudienceKeys?: ReadonlySet<string>;
     /** Fixed destination semantics, for the Workflows Runs sidebar. */
-    fixedShow?: SessionListViewFilters['show'];
+    fixedShow?: SessionListViewFilters['show'][number];
     updateFilters(filters: SessionListViewFilters): void;
     removeAuthoritativelyDeletedSelections(deleted: SessionListFilterDeletedSelections): void;
     setIncludeInactive(includeInactive: boolean): void;
@@ -134,6 +134,8 @@ export type SessionListFilterEditorProps = Readonly<{
 
 /** Session fields whose values keep the editor model's own list (see renderValuePicker). */
 const SESSION_LIST_PICKER_SECTIONS: Readonly<Record<string, string>> = { scope: 'show', audiences: 'audiences' };
+const LIBRARY_FIELDS = new Set(['projects', 'agents', 'machines', 'startedBy', 'updated']);
+const LIBRARY_LOCKED_FIELDS: ReadonlySet<string> = new Set();
 
 /** One Sessions filter: the shared filter's source, and how many conditions it says beyond its base. */
 export type SessionListFilter = Readonly<{ build: CollectionFilterBuilder; activeCount: number }>;
@@ -514,8 +516,9 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         ?? createSessionListViewFilterDefaults({ homeServerIds: props.homes.map((home) => home.serverId) }),
     [props.baseFilters, props.homes]);
     const baseIncludeInactive = props.baseIncludeInactive ?? true;
+    const library = props.teamAudienceContext?.kind === 'sessionsLibrary';
     const localOptions = useSessionListFilterLocalOptions(props.homes, openedFieldId,
-        Boolean(props.filters.sections && props.filters.sections.include.length + props.filters.sections.exclude.length));
+        Boolean(props.filters.sections && props.filters.sections.include.length + props.filters.sections.exclude.length), library);
     const handleValuePickerChange = React.useCallback((request: CollectionConditionValueCountRequest | null) => {
         setOpenedFieldId(request?.fieldId ?? null);
         props.onConditionValueCountRequest?.(request);
@@ -524,7 +527,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
     const machines = useSessionListFilterMachineOptions(props.filters.machines);
     const choices = React.useMemo(() => buildSessionListConditionBindings({
         editorLabels: props.labels,
-        copy: conditionLabels,
+        copy: library ? { ...conditionLabels, fields: { ...conditionLabels.fields, sections: t('sessionsList.library.folder') } } : conditionLabels,
         scopesAvailable: resolveSessionListFilterScopeAvailability(props),
         homes: props.homes,
         tags: props.tags,
@@ -537,18 +540,20 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         inactiveVisibilityAvailable: props.inactiveVisibilityAvailable !== false,
         sourceAvailable: props.sourceAvailable,
         ...(props.evaluator ? { evaluator: props.evaluator } : {}),
-    }), [audiences, conditionLabels, localOptions, machines, projects, props]);
+    }), [audiences, conditionLabels, library, localOptions, machines, projects, props]);
     const fixedShow = props.fixedShow;
+    const addableFieldIds = library ? LIBRARY_FIELDS : choices.addableFieldIds;
     const heldModel = React.useMemo(
         () => buildSessionListConditionModel(props.filters, props.includeInactive, choices.bindings, props.conditionValueCounts),
         [choices.bindings, props.filters, props.includeInactive, props.conditionValueCounts],
     );
     // A fixed destination is the page's, not a condition; inactive Sessions shown narrows nothing.
     const conditionModel = React.useMemo(() => {
-        const rows = heldModel.rows.filter((row) => !(row.fieldId === 'show' && fixedShow !== undefined)
+        const rows = heldModel.rows.filter((row) => (!library || LIBRARY_FIELDS.has(row.fieldId))
+            && !(row.fieldId === 'show' && fixedShow !== undefined)
             && !(row.fieldId === 'includeInactive' && props.includeInactive));
         return rows.length === heldModel.rows.length ? heldModel : { ...heldModel, rows };
-    }, [fixedShow, heldModel, props.includeInactive]);
+    }, [fixedShow, heldModel, library, props.includeInactive]);
     const hiddenFieldIds = React.useMemo(() => {
         const hidden = new Set(resolveSessionListBaseConditionFields({
             filters: props.filters, base: baseFilters, includeInactive: props.includeInactive, baseIncludeInactive,
@@ -638,11 +643,13 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
 
     const activeCount = conditionModel.rows.filter((row) => !hiddenFieldIds.has(row.fieldId)).length;
     const conditionGroups = conditionLabels.groups;
-    const fieldGroups = React.useMemo(() => [
+    const fieldGroups = React.useMemo(() => library ? [
+        { id: 'work', title: conditionGroups.work, fieldIds: [...LIBRARY_FIELDS] },
+    ] : [
         { id: 'work', title: conditionGroups.work, fieldIds: SESSION_LIST_CONDITION_GROUPS.work },
         { id: 'people', title: conditionGroups.people, fieldIds: SESSION_LIST_CONDITION_GROUPS.people },
         { id: 'kind', title: conditionGroups.kind, fieldIds: SESSION_LIST_CONDITION_GROUPS.kind },
-    ], [conditionGroups]);
+    ], [conditionGroups, library]);
     const { onSaveAsSpace, result } = props;
     const doneLabel = props.doneLabel ?? (result?.coverage === 'complete'
         ? t('sessionsList.filterShowCount', { count: result.matchedCount }) : props.labels.done);
@@ -651,10 +658,12 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         labels,
         onChange: handleEdit,
         hiddenFieldIds,
-        lockedFieldIds: SESSION_LIST_LOCKED_CONDITION_FIELDS,
-        addableFieldIds: choices.addableFieldIds,
+        lockedFieldIds: library ? LIBRARY_LOCKED_FIELDS : SESSION_LIST_LOCKED_CONDITION_FIELDS,
+        addableFieldIds,
         fieldGroups,
         formatValue: choices.formatValue,
+        summarizeValues: (field, values) => field.id === 'show' && values.length === 0
+            ? [t('sessionsList.filtersShowNoneSummary')] : null,
         renderValuePicker,
         onValuePickerChange: handleValuePickerChange,
         ...(onSaveAsSpace === undefined ? {} : {
@@ -662,8 +671,8 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         }),
         doneLabel,
         testID: 'session-list-filter-conditions',
-    }), [activeCount, choices.addableFieldIds, choices.formatValue, conditionModel, doneLabel, fieldGroups, handleEdit,
-        handleValuePickerChange, hiddenFieldIds, onSaveAsSpace, renderValuePicker]);
+    }), [activeCount, addableFieldIds, choices.formatValue, conditionModel, doneLabel, fieldGroups, handleEdit,
+        handleValuePickerChange, hiddenFieldIds, library, onSaveAsSpace, renderValuePicker]);
     return React.useMemo(() => ({ build, activeCount }), [activeCount, build]);
 }
 

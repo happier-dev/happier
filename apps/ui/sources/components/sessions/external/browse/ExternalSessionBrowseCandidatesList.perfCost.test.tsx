@@ -45,6 +45,7 @@ describe('ExternalSessionBrowseCandidatesList cost contracts', () => {
         const onLoadMore = vi.fn();
 
         const makeElement = (searchQuery: string) => React.createElement(ExternalSessionBrowseCandidatesList, {
+            interaction: 'pickRemoteSessionId',
             candidates,
             loading: false,
             error: null,
@@ -101,6 +102,7 @@ describe('ExternalSessionBrowseCandidatesList cost contracts', () => {
 
         capturedRootSteps.length = 0;
         await screen.update(React.createElement(ExternalSessionBrowseCandidatesList, {
+            interaction: 'pickRemoteSessionId',
             candidates: instrumentedCandidates,
             loading: false,
             error: null,

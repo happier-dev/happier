@@ -171,8 +171,7 @@ export function SelectionListPaginationFooter(props: Readonly<{
         );
     }
 
-    // A list whose finish has nothing to say (an empty label) simply ends.
-    if (props.pagination.endReachedLabel === '') return null;
+    if (!props.pagination.endReachedLabel) return null;
     const edge = props.pagination.endReachedPlacement === 'edge';
 
     return wrapListboxSupplement(

@@ -1524,7 +1524,8 @@ export async function fetchSessionSnapshotsBatch(params: SessionSnapshotBatchPar
   params.signal?.throwIfAborted();
   const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
   const emptyBody = SessionReadBatchRequestV1Schema.parse({ sessionIds: [], includeSnapshot: true,
-    includeTurns: params.includeTurns ?? false, includeMessages: params.includeMessages ?? false, accessProjectionVersion: params.accessProjectionVersion,
+    includeTurns: params.includeTurns ?? false, includeMessages: params.includeMessages ?? false,
+    ...(params.accessProjectionVersion === undefined ? {} : { accessProjectionVersion: params.accessProjectionVersion }),
     ...(params.underSessionId === undefined ? {} : { underSessionId: params.underSessionId }) });
   const chunks: string[][] = [];
   let chunk: string[] = [];

@@ -2,6 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { listSessionPresentationStatesForWorkStatusFilterV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import {
+  buildCollectionConditionEditorLabels,
+  buildCollectionConditionMenu,
+  resolveCollectionConditionMenuSelection,
+} from '@happier-dev/plugin-ui/components';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { readSessionOrganizationProjectionCached } from '@/sync/store/hooks';
+import type { SessionOrganizationProjection, UiSessionOrganizationFolder } from '@/sync/domains/session/organization/types';
 
 import {
   buildSessionListConditionLabels,
@@ -16,6 +24,7 @@ import {
 } from './sessionListConditionFields';
 import { createSessionListViewFilterDefaults } from './sessionListViewFilters';
 import { toStoredSessionListFilter } from './storedSessionListFilter';
+import { buildSessionListFilterSectionOptions } from './useSessionListFilterLocalOptions';
 
 const base = createSessionListViewFilterDefaults({
   scope: 'my_work',
@@ -54,6 +63,38 @@ const choices = (projects: Parameters<typeof buildSessionListConditionBindings>[
   buildSessionListConditionBindings(choicesInput(projects));
 
 describe('Sessions binding of the shared condition editor', () => {
+  it('carries nested Folder depth into the menu and selects the qualified Home and Folder', () => {
+    const input = choicesInput();
+    const folder = (folderId: string, parentFolderId: string | null): UiSessionOrganizationFolder => ({
+      folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId, sortKey: null,
+      display: null, archivedAt: null, createdAt: 1, updatedAt: 1,
+      displayState: { status: 'available', value: { name: folderId, icon: null } },
+    });
+    const organization = Object.fromEntries(input.homes.map(({ serverId }): [string, SessionOrganizationProjection] => [serverId, {
+      ...readSessionOrganizationProjectionCached(getStorage().getState(), serverId),
+      foldersById: serverId === 'home-a'
+        ? { release: folder('release', null), hotfix: folder('hotfix', 'release') }
+        : { hotfix: folder('hotfix', null) },
+    }]));
+    const sections = buildSessionListFilterSectionOptions(input.homes, organization, true);
+    const { bindings } = buildSessionListConditionBindings({ ...input, sections });
+    const source = {
+      model: buildSessionListConditionModel(base, true, bindings),
+      labels: buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key),
+      onChange: () => {},
+    };
+    const menu = buildCollectionConditionMenu(source, { query: '' });
+    const items = [...menu.items, ...menu.groups.flatMap(group => group.items)]
+      .find(item => item.id === 'collection-filter:["field","sections"]')?.submenu?.items ?? [];
+    const choiceForHome = (serverId: string) => items.find(option => {
+      const edit = resolveCollectionConditionMenuSelection(source, option.id);
+      return edit?.type === 'add' && edit.condition.values.some(value => value !== null && typeof value === 'object'
+        && 'serverId' in value && value.serverId === serverId && 'sectionId' in value && value.sectionId === 'hotfix');
+    });
+    expect(choiceForHome('home-b')).toBeDefined();
+    expect(choiceForHome('home-a')).toMatchObject({ treeDepth: 1 });
+  });
+
   it('offers one Project choice per qualified key and keeps identically keyed Projects from different Homes', () => {
     const project = { serverId: 'home-a', projectKey: 'tools', label: 'Tools' };
     const { bindings } = choices([project, { ...project }, { ...project, serverId: 'home-b', label: 'Home B Tools' }]);

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { BotsEntrySummary } from '@/components/sessions/bots/BotsEntrySummary';
+import { SessionsLibraryMenuCount } from '@/components/sessions/library/SessionsLibraryMenuCount';
 import { orderedBotAccessibilityLabel, useBotsSummary, useOrderedBotNames, useOrderedBots } from '@/components/sessions/bots/botsSummary';
 import type { OrderedBot } from '@/components/sessions/bots/botActivity';
 import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
@@ -28,7 +29,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { destinationRowTestId, useColumnDestinations } from '@/components/appShell/destinations/ColumnDestinationRows';
 import { CompactAppDestinationBadge } from '@/components/appShell/destinations/CompactAppDestinationBadge';
-import { SEARCH_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { SEARCH_DESTINATION_ID, SESSIONS_LIBRARY_DESTINATION_ID, type CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { usePluginAppPagesMenu } from '@/components/appShell/destinations/PluginAppPagesMenu';
 import { PHONE_HOME_ROUTE, useOpenPhoneHome } from '@/components/navigation/shell/PhoneHomeLogoButton';
 import { useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -187,7 +188,8 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
             const fact = destination.kind === 'plugin' && destination.badge
                 ? <CompactAppDestinationBadge destination={destination} />
                 // The phone's one Bots entry carries the faces and what needs you (lab b-rail Ap).
-                : destination.activation === 'botsRoster' ? <BotsEntrySummary /> : undefined;
+                : destination.activation === 'botsRoster' ? <BotsEntrySummary />
+                : open && destination.id === SESSIONS_LIBRARY_DESTINATION_ID ? <SessionsLibraryMenuCount /> : undefined;
             return {
                 id: destination.id,
                 testID: destinationRowTestId(destination),

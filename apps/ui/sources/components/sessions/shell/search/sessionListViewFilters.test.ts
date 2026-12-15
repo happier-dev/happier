@@ -7,9 +7,11 @@ import {
     isSessionListEmptyQuerySelectionComplete,
     buildSessionListSelectionScopeSignature,
     createSessionListViewFilterDefaults,
+    normalizeSessionListViewFilters,
     removeHomeFromSessionListViewFilters,
     removeUnavailableSessionListFilterSelections,
     resolveSessionListFilterOrdinaryPageAdapter,
+    resolveSessionListViewContextDefaults,
     resolveTeamSessionsSurfaceState,
 } from './sessionListViewFilters';
 import * as sessionListViewFiltersModule from './sessionListViewFilters';
@@ -33,6 +35,37 @@ type TeamHomeSelectionResolver = (input: Readonly<{
 >;
 
 describe('sessionListViewFilters', () => {
+    it('retains the Sessions library kind choice within its supported kinds', () => {
+        const view = { kind: 'sessionsLibrary' } as const;
+        const { defaults } = resolveSessionListViewContextDefaults(view, ['home-a'], 'all');
+        expect(normalizeSessionListViewFilters({ ...defaults, show: ['runs'] }, view).show).toEqual(['runs']);
+        expect(normalizeSessionListViewFilters(defaults, view).show).toEqual(['sessions', 'runs']);
+    });
+
+    it('starts the Sessions page with every starter even when My work starts with You', () => {
+        const page = resolveSessionListViewContextDefaults({ kind: 'sessionsLibrary' }, ['home-a'], 'all').defaults;
+        const myWork = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a'], 'all').defaults;
+        expect(page).toMatchObject({
+            scope: 'all_accessible', includeInactive: true, show: ['sessions', 'runs'],
+            startedBy: ['you', 'triggers', 'agents'],
+        });
+        expect(myWork.startedBy).toEqual(['you']);
+    });
+
+    it.each([{ show: ['runs'] as const }, { show: [] as const }])('keeps saved membership Session candidates available before the Kinds projection ($show)', ({ show }) => {
+        const outer = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'], show });
+        const smart = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'], show, source: 'persisted' });
+        const [home] = buildSessionListFilterQueryHomes(outer, {
+            storage: 'active', includeInactive: true, mountedHomeServerIds: ['home-a'],
+            spaceMembership: { filter: smart, membership: { mode: 'filter_or_manual', tags: [] } },
+        });
+        expect(home?.query.membership?.filter).toMatchObject({ scope: 'my_work' });
+        const [sessions] = buildSessionListFilterQueryHomes({ ...outer, show: ['sessions'] }, {
+            storage: 'active', includeInactive: true, mountedHomeServerIds: ['home-a'],
+            spaceMembership: { filter: { ...smart, show: ['sessions'] }, membership: { mode: 'filter_or_manual', tags: [] } },
+        });
+        expect(home?.query).toEqual(sessions?.query);
+    });
     it('keeps manual candidates on a Home excluded by the smart lens while fixed Team stays outside the union', () => {
         const outer = createSessionListViewFilterDefaults({ scope: 'all_accessible', homeServerIds: ['home-a'],
             audiences: { include: [{ serverId: 'home-a', kind: 'team', teamId: 'fixed' }], exclude: [] } });
@@ -107,7 +140,7 @@ describe('sessionListViewFilters', () => {
 
         expect(resolved.contextKey).not.toBe('global');
         expect(resolved.defaults).toEqual({
-            show: 'both',
+            show: ['sessions', 'runs'],
             startedBy: ['you'],
             scope: 'all_accessible',
             attention: 'any',
@@ -250,7 +283,7 @@ describe('sessionListViewFilters', () => {
                 { serverId: 'home-b', tagId: 'urgent' },
             ], exclude: [] },
         })).toEqual({
-            show: 'both',
+            show: ['sessions', 'runs'],
             startedBy: ['you'],
             scope: 'all_accessible',
             attention: 'any',
@@ -617,7 +650,7 @@ describe('sessionListViewFilters', () => {
             eligibleAudiences: [{ serverId: 'home-a', kind: 'team' as const, teamId: 'team-a' }],
             eligibleTagIds: [{ serverId: 'home-a', tagId: 'urgent' }],
         };
-        expect(buildSessionListSelectionScopeSignature({ ...filters, show: 'runs' }, eligibility)).not.toBe(signature);
+        expect(buildSessionListSelectionScopeSignature({ ...filters, show: ['runs'] }, eligibility)).not.toBe(signature);
         expect(buildSessionListSelectionScopeSignature({ ...filters, startedBy: [] }, eligibility)).not.toBe(signature);
         expect(buildSessionListSelectionScopeSignature({ ...filters, startedBy: ['agents', 'triggers'] }, eligibility))
             .toBe(buildSessionListSelectionScopeSignature({ ...filters, startedBy: ['triggers', 'agents'] }, eligibility));

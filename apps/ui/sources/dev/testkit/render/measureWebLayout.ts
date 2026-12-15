@@ -39,6 +39,8 @@ export type WebLayoutRect = Readonly<{
     text?: string;
     /** The rendered line fragments of a box requested through `texts`. */
     textFragments?: readonly WebLayoutRect[];
+    /** The browser's baseline of a single-line text box requested through `textBaselines`. */
+    textBaseline?: number;
     /**
      * Whether a pointer at the box's centre reaches this element (or a descendant): false when another
      * element, even an invisible one, sits on top of it and takes the click.
@@ -211,6 +213,8 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
     viewport: Readonly<{ width: number; height: number }>;
     /** Text whose boxes the test needs (headings without a test id). */
     texts?: readonly string[];
+    /** Single-line strings in `texts` whose actual inline baseline the test needs. */
+    textBaselines?: readonly string[];
     /** Apply real browser focus to the already-rendered control when measuring its visible ring. */
     focusedTestId?: string;
     /** A key pressed once the control holds focus, as a reader does while a landing still holds it. */
@@ -311,6 +315,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
             }
         }
         await page.setContent(serialize(container, options.viewport.width));
+        if (options.textBaselines !== undefined) await page.evaluate(() => document.fonts.ready.then(() => undefined));
         if (options.focusedTestId) await page.getByTestId(options.focusedTestId).focus();
         if (options.keyAfterFocus) await page.keyboard.press(options.keyAfterFocus);
         if (process.env.HAPPIER_TEST_WEB_LAYOUT_DEBUG) {
@@ -324,7 +329,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                 return chain.join('\n  ');
             }).join('\n'), process.env.HAPPIER_TEST_WEB_LAYOUT_DEBUG));
         }
-        const measured = await page.evaluate(({ texts, edgeProbeTestIds }: { texts: readonly string[]; edgeProbeTestIds: readonly string[] }) => {
+        const measured = await page.evaluate(({ texts, textBaselines, edgeProbeTestIds }) => {
             const reaches = (element: Element, x: number, y: number) => {
                 const topmost = document.elementFromPoint(x, y);
                 return topmost !== null && element.contains(topmost);
@@ -359,7 +364,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
             for (const element of Array.from(document.querySelectorAll('[data-testid]'))) {
                 byTestId.push([element.getAttribute('data-testid') ?? '', box(element)]);
             }
-            const byText: Array<[string, ReturnType<typeof box> & Pick<WebLayoutRect, 'textFragments'>]> = [];
+            const byText: Array<[string, ReturnType<typeof box> & Pick<WebLayoutRect, 'textFragments' | 'textBaseline'>]> = [];
             for (const element of Array.from(document.querySelectorAll('body *'))) {
                 const own = Array.from(element.childNodes).filter((node) => node.nodeType === Node.TEXT_NODE)
                     .map((node) => node.textContent ?? '').join('');
@@ -379,12 +384,22 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                                 return Array.from(range.getClientRects(), ({ top, bottom, left, right, width, height }) =>
                                     ({ top, bottom, left, right, width, height }));
                             });
-                        byText.push([own, { ...box(element), textFragments }]);
+                        const originalBox = box(element);
+                        let textBaseline: number | undefined;
+                        if (textBaselines.includes(own) && textFragments.length === 1) {
+                            // The bottom of an empty inline block with no line boxes sits on its enclosing baseline.
+                            const marker = document.createElement('span');
+                            marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+                            element.append(marker);
+                            textBaseline = marker.getBoundingClientRect().bottom;
+                            marker.remove();
+                        }
+                        byText.push([own, { ...originalBox, textFragments, ...(textBaseline === undefined ? {} : { textBaseline }) }]);
                     }
                 }
             }
             return { byTestId, byText };
-        }, { texts: options.texts ?? [], edgeProbeTestIds: options.edgeProbeTestIds ?? [] });
+        }, { texts: options.texts ?? [], textBaselines: options.textBaselines ?? [], edgeProbeTestIds: options.edgeProbeTestIds ?? [] });
         if (options.screenshotPath) await page.screenshot({ path: options.screenshotPath });
         const rects = new Map<string, WebLayoutRect[]>();
         for (const [id, rect] of measured.byTestId) rects.set(id, [...(rects.get(id) ?? []), rect]);

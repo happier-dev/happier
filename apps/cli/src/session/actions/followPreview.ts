@@ -66,9 +66,9 @@ export function createSessionFollowPreview(params: Readonly<{
     const credentials = requester?.credentials ?? params.credentials;
     const viewerAccountId = readAccountIdFromToken(credentials.token) ?? undefined;
     const unservedHome = !sourceSessionId && filter.homeServerIds.some(home => home !== homeServerId);
-    let coverage: 'complete' | 'partial' | 'unavailable' = unservedHome || filter.show !== 'sessions'
+    let coverage: 'complete' | 'partial' | 'unavailable' = unservedHome || filter.show.some(kind => kind !== 'sessions')
       || context.sessionListAccess === 'current_session' ? 'partial' : 'complete';
-    if (filter.show === 'runs') return evaluateFollowRulePreviewV1({ filter, candidates, coverage: 'unavailable' });
+    if (!filter.show.includes('sessions')) return evaluateFollowRulePreviewV1({ filter, candidates, coverage: filter.show.length ? 'unavailable' : 'complete' });
     let projectFacet: 'query' | 'local' = 'local';
     const needsProjectFeatures = Boolean(!sourceSessionId && context.sessionListAccess !== 'current_session'
       && (filter.projects?.include.length || filter.projects?.exclude.length));

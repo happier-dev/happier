@@ -31,6 +31,7 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
         subtitle: item.subtitle,
         disabled: item.disabled || Boolean(item.action && !canCommitActions),
         destructive: item.destructive,
+        treeDepth: item.treeDepth,
         category,
         ...(item.taskStatus !== undefined ? { icon: <TaskStatusGlyph category={item.taskStatus} /> }
             : item.person !== undefined ? { icon: <View aria-hidden importantForAccessibility="no-hide-descendants">

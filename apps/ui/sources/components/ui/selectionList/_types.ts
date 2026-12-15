@@ -502,6 +502,8 @@ export type SelectionListProps = Readonly<{
     pagination?: SelectionListPagination;
     /** Replaces the rows with an owner-supplied loading/error/offline state. */
     contentState?: React.ReactNode;
+    /** A replacement results surface may take vertical navigation from the search input. */
+    onFocusContent?: (direction: 1 | -1) => boolean;
     /**
      * Height policy for the outer list container.
      *

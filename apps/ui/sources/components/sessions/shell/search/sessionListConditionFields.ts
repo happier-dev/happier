@@ -13,6 +13,7 @@ import {
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   normalizeSessionListFilterV1,
+  SESSION_LIST_KINDS_V1,
   sessionWorkFilterFields,
   type SessionListFilterV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -87,7 +88,7 @@ export type SessionListConditionChoices = Readonly<{
   audiences: readonly SessionListFilterAudienceOption[];
   /** Names of the machines the filter holds, from the machine display-name owner; an unnamed one reads as its id. */
   machines?: readonly SessionListFilterMachineOption[];
-  fixedShow?: SessionListViewFilters['show'];
+  fixedShow?: SessionListViewFilters['show'][number];
   attentionAvailable: boolean;
   inactiveVisibilityAvailable: boolean;
   sourceAvailable: boolean;
@@ -150,7 +151,7 @@ export function buildSessionListConditionBindings(
     {
       label: string;
       icon?: HappierIconName;
-      valueOptions?: { value: JsonValue; label: string; disabled?: boolean }[];
+      valueOptions?: CollectionConditionField['valueOptions'];
     }
   > = {
     [whose.id]: whose,
@@ -173,6 +174,7 @@ export function buildSessionListConditionBindings(
       icon: 'list',
       valueOptions: (input.sections ?? []).map(section => ({
         value: { serverId: section.serverId, sectionId: section.sectionId }, label: section.label, disabled: section.disabled,
+        ...(section.treeDepth === undefined ? {} : { treeDepth: section.treeDepth }),
       })),
     },
     // Status is chosen by Work group; the registry gives each group its state vector, this its word.
@@ -213,11 +215,7 @@ export function buildSessionListConditionBindings(
     show: {
       label: label('show'),
       icon: 'board',
-      valueOptions: [
-        { value: 'sessions', label: labels.sessions },
-        { value: 'runs', label: labels.runs },
-        { value: 'both', label: labels.both },
-      ],
+      valueOptions: SESSION_LIST_KINDS_V1.map(value => ({ value, label: labels[value] })),
     },
     coordinator: {
       label: label('coordinator'),

@@ -48,6 +48,7 @@ export type SelectionListKeyPressHandlerArgs = Readonly<{
     onActivate: (optionId: string) => void;
     onCommandActivate?: (optionId: string) => void;
     onAlternateActivate?: (optionId: string) => void;
+    onFocusContent?: (direction: 1 | -1) => boolean;
     canPopStep: boolean;
     inputValue: string;
     onRequestClose: () => void;
@@ -94,6 +95,14 @@ export function createSelectionListKeyPressHandler(
         const eventComposing = Boolean(
             event?.isComposing ?? event?.nativeEvent?.isComposing,
         );
+        if (args.onFocusContent && !eventComposing && (nativeKey === 'ArrowDown' || nativeKey === 'ArrowUp')
+            && !(event.metaKey ?? event.nativeEvent?.metaKey) && !(event.ctrlKey ?? event.nativeEvent?.ctrlKey)
+            && !(event.altKey ?? event.nativeEvent?.altKey) && !(event.shiftKey ?? event.nativeEvent?.shiftKey)
+            && args.onFocusContent(nativeKey === 'ArrowDown' ? 1 : -1)) {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            return;
+        }
         if (eventComposing) {
             // Mirrors the hook's IME guard — Enter / plain Tab / Backspace /
             // ArrowRight / Escape are NOT consumed while composing so the IME

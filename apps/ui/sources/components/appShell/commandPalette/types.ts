@@ -22,6 +22,7 @@ export interface Command {
     emptyQuerySuggested?: boolean;
     title: string;
     subtitle?: string;
+    searchText?: string;
     icon?: IconName;
     /**
      * A product mark drawn in place of `icon` by the Search surface (keeps the mark's art out of the catalog's eager

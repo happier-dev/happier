@@ -34,7 +34,8 @@ const harness = vi.hoisted(() => ({
 }));
 
 
-vi.mock('@/hooks/session/useSessionListSelectionState', () => ({
+vi.mock('@/hooks/session/useSessionListSelectionState', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/hooks/session/useSessionListSelectionState')>()),
     useSessionListSelectionState: () => harness.selection,
 }));
 vi.mock('@/hooks/server/useServerProfilesGeneration', () => ({ useServerProfilesGeneration: () => 1 }));
@@ -146,15 +147,15 @@ describe('useSessionListViewFilterController retention lifetime', () => {
             ['home-a', { kind: 'bound', scope: { serverId: 'home-a', accountId: 'account-a' } }],
             ['home-b', { kind: 'bound', scope: { serverId: 'home-b', accountId: 'account-b' } }],
         ]);
-        const hook = await renderHook((show: 'sessions' | 'runs' | 'both') => useSessionListViewFilterController(
+        const hook = await renderHook(({ show }: { show?: 'sessions' | 'runs' }) => useSessionListViewFilterController(
             'active', { kind: 'global' }, show,
-        ), { initialProps: 'sessions' });
+        ), { initialProps: { show: 'sessions' } });
         expect(hook.getCurrent().includeInactive).toBe(false);
         expect(hook.getCurrent().queryHomes.map((home) => home.query.includeInactive)).toEqual([false, false]);
-        const runs = await hook.rerender('runs');
+        const runs = await hook.rerender({ show: 'runs' });
         expect(runs.includeInactive).toBe(false);
         expect(runs.queryHomes.map((home) => home.query.includeInactive)).toEqual([true, true]);
-        const both = await hook.rerender('both');
+        const both = await hook.rerender({});
         expect(both.includeInactive).toBe(false);
         expect(both.queryHomes.map((home) => home.query.includeInactive)).toEqual([true, true]);
     });

@@ -15,6 +15,31 @@ describe('SelectionListKeyboardInput (R14 extracted)', () => {
         return { handleKey: vi.fn(() => consumed) };
     }
 
+    it('moves from the search input into its replacement results without taking composing or modified arrows', () => {
+        let focused = 'input';
+        const preventDefault = vi.fn();
+        const handler = createSelectionListKeyPressHandler({
+            keyboard: makeKeyboardStub(false),
+            isComposing: false,
+            focusedOptionId: null,
+            onActivate: vi.fn(),
+            canPopStep: false,
+            inputValue: '',
+            onRequestClose: vi.fn(),
+            onFocusContent: direction => {
+                focused = direction === 1 ? 'first result' : 'last result';
+                return true;
+            },
+        });
+        handler({ key: 'ArrowDown', isComposing: true, preventDefault });
+        handler({ key: 'ArrowUp', ctrlKey: true, preventDefault });
+        expect(focused).toBe('input');
+        expect(preventDefault).not.toHaveBeenCalled();
+        handler({ key: 'ArrowDown', preventDefault });
+        expect(focused).toBe('first result');
+        expect(preventDefault).toHaveBeenCalledOnce();
+    });
+
     it('returns silently when the event has no key string', () => {
         const keyboard = makeKeyboardStub(false);
         const handler = createSelectionListKeyPressHandler({

@@ -126,6 +126,7 @@ import { resolveHappierCollectionTrackStyle } from '../presentation/collection/c
 import {
   useHappierCollection,
   type HappierCollectionModel,
+  type HappierCollectionModelInput,
 } from '../presentation/collection/useCollection.js';
 import type { HappierCollectionGrouping } from '../presentation/collection/collectionModel.js';
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
@@ -4215,6 +4216,17 @@ describe('render scope', () => {
       expect(holdsSlot).toBe(true);
     } finally { view.unmount(); }
   });
+  it('draws a one-line row\'s row-aligned meta once, in its end column', () => {
+    const view = mount({
+      presentation: 'list',
+      anatomy: { ...anatomy, where: undefined, reason: undefined, byline: undefined,
+        titleMeta: (entry) => <Text testID={`meta:${entry.id}`}>{entry.repo}</Text>, titleMetaAlign: 'row' },
+    });
+    try {
+      view.measure(520);
+      expect(view.queryAll('meta:a')).toHaveLength(1);
+    } finally { view.unmount(); }
+  });
   it('draws listColumn fields as aligned end columns on a wide page-section list, named once, and leaves them to the byline on a phone', () => {
     const bylineLayouts: Array<boolean | undefined> = [];
     const columnsAnatomy: CollectionAnatomy<Entry> = {
@@ -8003,13 +8015,17 @@ const procAnatomy: CollectionAnatomy<Proc> = {
 };
 
 type TreeHarnessProps = Readonly<{
+  items?: readonly Proc[];
   presentation?: 'table' | 'list';
+  responsiveBranches?: boolean;
   query?: string;
   initialOpen?: readonly string[];
+  branches?: HappierCollectionModelInput<Proc>['branches'];
   sort?: CollectionProps<Proc>['sort'];
   summaryRows?: CollectionProps<Proc>['summaryRows'];
   groupAction?: CollectionProps<Proc>['groupAction'];
-  scroll?: 'page';
+  scroll?: CollectionProps<Proc>['scroll'];
+  scrollTracker?: PluginUiScrollActivityTracker;
   ungrouped?: boolean;
   /** Both groups are parts of one page section. */
   sectioned?: boolean;
@@ -8027,10 +8043,11 @@ function TreeHarness(props: TreeHarnessProps): ReactElement {
     [query],
   );
   const model = useHappierCollection({
-    items: procs,
+    items: props.items ?? procs,
     keyOf: (proc: Proc) => proc.id,
     ...(props.ungrouped ? {} : { groups: props.sectioned ? sectionedProcGroups : procGroups }),
     parentKey: (proc: Proc) => proc.parent,
+    branches: props.branches,
     ...(filter === undefined ? {} : { filter }),
     ...(props.initialOpen === undefined
       ? {}
@@ -8045,6 +8062,7 @@ function TreeHarness(props: TreeHarnessProps): ReactElement {
       anatomy={procAnatomy}
       accessibilityLabel="Processes"
       presentation={props.presentation ?? 'table'}
+      {...(props.responsiveBranches === undefined ? {} : { responsiveBranches: props.responsiveBranches })}
       detail="none"
       minListWidth={240}
       minDetailWidth={400}
@@ -8079,12 +8097,14 @@ function mountTree(options: Omit<TreeHarnessProps, 'onOpenChange'> = {}) {
         },
       }}
     >
-      <TreeHarness
-        {...harness}
-        onOpenChange={(key) => {
-          openChanges.push(key);
-        }}
-      />
+      <PluginUiScrollActivityProvider tracker={harness.scrollTracker ?? null}>
+        <TreeHarness
+          {...harness}
+          onOpenChange={(key) => {
+            openChanges.push(key);
+          }}
+        />
+      </PluginUiScrollActivityProvider>
     </PluginUiProviderInternal>
   );
   const mounted = mountThroughReactNativeWeb(wrap());
@@ -8262,6 +8282,60 @@ describe('Collection nesting', () => {
     phone.measure(360);
     expect(phone.rows()).toEqual(['s1', 's2', 'orphan']);
     phone.unmount();
+  });
+
+  it('discloses a controlled branch in phone rows without activating its parent', async () => {
+    const changes: Array<[string, boolean]> = [];
+    const onOpenChange = (key: string, open: boolean) => { changes.push([key, open]); };
+    const view = mountTree({ responsiveBranches: true, branches: { open: new Set(), onOpenChange } });
+    try {
+      view.measure(390);
+      expect(view.rows()).toEqual(['s1', 's2', 'orphan']);
+      const branch = view.query('proc:s1:branch');
+      expect(branch).not.toBeNull();
+      act(() => { branch!.click(); });
+      expect(changes).toEqual([['s1', true]]);
+      expect(view.openChanges).toEqual([]);
+      expect(view.rows()).not.toContain('shell');
+
+      await view.update({ branches: { open: new Set(['s1']), onOpenChange } });
+      expect(view.rows()).toEqual(['s1', 'agent', 'shell', 'checker', 's2', 'orphan']);
+      expect(view.rowElement('s1').getAttribute('aria-expanded')).toBe('true');
+      act(() => { view.query('proc:s1')!.click(); });
+      expect(view.openChanges).toEqual(['s1']);
+      expect(changes).toEqual([['s1', true]]);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('windows hundreds of responsive branch rows in the positioned phone page', async () => {
+    const tracker = pageTracker(844);
+    const lead = procs[0]!;
+    const reports = Array.from({ length: 400 }, (_, index) => ({
+      ...lead, id: `report-${index}`, title: `Report ${index}`, parent: lead.id,
+    }));
+    const view = mountTree({
+      items: [lead, ...reports], ungrouped: true, presentation: 'list',
+      responsiveBranches: true, scroll: 'page-virtualized', scrollTracker: tracker,
+      initialOpen: [lead.id],
+    });
+    try {
+      view.measure(390, 844);
+      await act(async () => {});
+      const top = view.rows();
+      expect(top).toContain(lead.id);
+      expect(top).toContain('report-0');
+      expect(top.length).toBeLessThan(80);
+
+      await act(async () => { tracker.scrollToOffset(6_000); });
+      const afterScroll = view.rows();
+      expect(afterScroll).not.toContain('report-0');
+      expect(afterScroll.some(id => id.startsWith('report-'))).toBe(true);
+      expect(afterScroll.length).toBeLessThan(80);
+    } finally {
+      view.unmount();
+    }
   });
 
   it('makes sortable column titles buttons that state the active order and leave the data to the caller', () => {

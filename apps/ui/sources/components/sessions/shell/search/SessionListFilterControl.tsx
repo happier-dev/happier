@@ -6,7 +6,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { SelectionListFilter } from '@/components/ui/selectionList';
 
@@ -76,11 +76,10 @@ export function buildSessionListFilterAudienceOptions(
 export function buildSessionListFilterEditorLabels(): SessionListFilterEditorProps['labels'] {
     return {
         search: t('sessionsList.filtersSearch'),
-        show: t('sessionsList.filtersShow'),
+        show: t('sessionsList.conditionKinds'),
         scope: t('sessionsList.filtersScope'),
         sessions: t('sessionsList.filtersShowSessions'),
         runs: t('sessionsList.filtersShowRuns'),
-        both: t('sessionsList.filtersShowBoth'),
         startedBy: t('sessionsList.filtersStartedBy'),
         startedByYou: t('sessionsList.filtersStartedByYou'),
         startedByTriggers: t('sessionsList.filtersStartedByTriggers'),
@@ -159,7 +158,7 @@ export function buildSessionListConditionLabels(): SessionListConditionCopy {
             startedBy: t('sessionsList.filtersStartedBy'),
             audiences: t('sessionsList.filtersSharedWith'),
             homeServerIds: t('sessionsList.conditionHome'),
-            show: t('sessionsList.conditionSessionsAndRuns'),
+            show: t('sessionsList.conditionKinds'),
             coordinator: t('sessionsList.conditionCoordinators'),
             includeInactive: t('sessionsList.filtersInactive'),
             source: t('sessionsList.filtersSource'),
@@ -181,7 +180,9 @@ export function isSessionListWorkFilterDefault(
     controller: Pick<SessionListViewFilterController, 'filters' | 'defaultFilters' | 'fixedShow'>,
 ): boolean {
     const { filters, defaultFilters } = controller;
-    return filters.show === (controller.fixedShow ?? defaultFilters.show)
+    const defaultKinds = controller.fixedShow ? [controller.fixedShow] : defaultFilters.show;
+    return filters.show.length === defaultKinds.length
+        && filters.show.every((kind) => defaultKinds.includes(kind))
         && filters.startedBy.length === defaultFilters.startedBy.length
         && filters.startedBy.every((starter) => defaultFilters.startedBy.includes(starter));
 }
@@ -192,10 +193,10 @@ export function readSessionListWorkFilterSummary(
     const { filters } = controller;
     if (controller.fixedShow !== 'runs' && isSessionListWorkFilterDefault(controller)) return null;
     const labels = buildSessionListFilterEditorLabels();
-    const showLabel = filters.show === 'sessions'
-        ? labels.sessions
-        : filters.show === 'runs' ? labels.runs : t('sessionsList.filtersShowBothSummary');
-    if (filters.show === 'sessions') return showLabel;
+    const showLabel = filters.show.length === 0 ? t('sessionsList.filtersShowNoneSummary')
+        : filters.show.length === 1 ? filters.show[0] === 'sessions' ? labels.sessions : labels.runs
+            : t('sessionsList.filtersShowBothSummary');
+    if (!filters.show.includes('runs')) return showLabel;
     const starterLabels = [
         ['you', labels.startedByYou],
         ['triggers', labels.startedByTriggers],
@@ -238,6 +239,7 @@ export const SessionListFilterControl = React.memo(function SessionListFilterCon
     spaceChrome: SessionListSpaceChrome;
 }>) {
     const { controller, spaceChrome } = props;
+    const language = usePreferredLanguage();
     const spaceNavigation = spaceChrome.navigation;
     const setSpacesEnabled = useSetCollectionSpacesEnabled('sessionWork');
     const titleMode = controller.fixedShow !== 'runs';
@@ -255,9 +257,9 @@ export const SessionListFilterControl = React.memo(function SessionListFilterCon
         contextKey: `${controller.retentionScopeKey}:${controller.viewContextKey}:${controller.corpusStorage}`,
         openFilter,
     });
-    const actionController = { ...controller, coverage: props.filterResult?.coverage ?? 'unavailable' as const };
+    const actionController = { ...controller, selectSpace: spaceNavigation.selectSpace, coverage: props.filterResult?.coverage ?? 'unavailable' as const };
     // The common filters live in the title menu, one press each (lab `spfield`).
-    const facets = React.useMemo(() => buildSessionListFacets(controller), [controller]);
+    const facets = React.useMemo(() => buildSessionListFacets(controller), [controller, language]);
     const controllerRef = React.useRef(actionController);
     React.useLayoutEffect(() => { controllerRef.current = actionController; });
     React.useEffect(() => registerSessionListScopeActionOwner(() => controllerRef.current),

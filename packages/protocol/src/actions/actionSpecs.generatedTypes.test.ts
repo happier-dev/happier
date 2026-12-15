@@ -426,7 +426,7 @@ describe('ActionSpec-generated plugin action types', () => {
 
   it('keeps plugin Session sends on the closed canonical admission result', () => {
     expectTypeOf<SessionTargetV1>().toMatchTypeOf<NonNullable<PluginActionInputById['session.message.send']['sessionId']>>();
-    const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], show: 'sessions' });
+    const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['sessions'] });
     const target: SessionTargetV1 = { selector: 'matching', filter: Object.freeze({ ...filter,
       startedBy: Object.freeze([...filter.startedBy]), homeServerIds: Object.freeze([...filter.homeServerIds]),
     }) };

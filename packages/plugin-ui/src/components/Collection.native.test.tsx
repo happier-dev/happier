@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -11,7 +11,11 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios', select: <T,>(values: { ios?: T; native?: T; default?: T }) => values.ios ?? values.native ?? values.default },
   Easing: { bezier: () => (value: number) => value },
   PanResponder: { create: (handlers: Record<string, unknown>) => ({ panHandlers: handlers }) },
-  StyleSheet: { hairlineWidth: 0.5, create: <T,>(styles: T) => styles },
+  StyleSheet: {
+    hairlineWidth: 0.5,
+    create: <T,>(styles: T) => styles,
+    flatten: (style: unknown) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean)),
+  },
   I18nManager: { isRTL: false },
   FlatList: function NativeFlatList(props: { data: readonly unknown[]; renderItem: (input: { item: unknown; index: number }) => React.ReactNode }) {
     return <>{props.data.map((item, index) => <React.Fragment key={index}>{props.renderItem({ item, index })}</React.Fragment>)}</>;
@@ -69,6 +73,35 @@ it('keeps a native Collection row readable when its timestamp hint has no Relati
     .toBe(new intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(at));
 });
 
+it('exposes native branch disclosure separately from activation and announces the expanded state', () => {
+  const context = createSurfaceContext({ platform: 'ios' });
+  const activations: Array<string | null> = [];
+  function NestedList() {
+    const [open, setOpen] = React.useState<ReadonlySet<string>>(new Set());
+    const model = useHappierCollection({
+      items: ['lead', 'report'], keyOf: item => item,
+      parentKey: item => item === 'report' ? 'lead' : null,
+      branches: { open, onOpenChange: (key, expanded) => setOpen(expanded ? new Set([key]) : new Set()) },
+      openKey: null, onOpenChange: key => { activations.push(key); },
+    });
+    return <HostCollection model={model} presentation="list" responsiveBranches detail="none" scroll="page" accessibilityLabel="Sessions"
+      anatomy={{ glyph: () => null, title: item => item, accessibilityLabel: item => item,
+        testID: item => item, columnTitles: { title: 'Session' } }} />;
+  }
+  act(() => {
+    renderer = create(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}><NestedList /></PluginUiProvider>);
+  });
+  const pressable = (id: string) => renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === id);
+  const branch = pressable('lead:branch');
+  expect(branch.props.accessibilityRole).toBe('button');
+  expect(branch.props.accessibilityState.expanded).toBe(false);
+  expect(renderer!.root.findAll(node => node.type === 'Pressable' && node.props.testID === 'report')).toHaveLength(0);
+  act(() => { branch.props.onPress(); });
+  expect(branch.props.accessibilityState.expanded).toBe(true);
+  expect(pressable('report')).toBeDefined();
+  expect(activations).toEqual([]);
+});
+
 it('mounts the native task-detail layout through the current HappierStack owner', () => {
   const context = createSurfaceContext({ platform: 'ios' });
   act(() => {
@@ -95,9 +128,8 @@ it('sizes a page-scrolling table to its rows on native, in a content-sized paren
   act(() => {
     renderer = create(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}><View><ColumnsTable /></View></PluginUiProvider>);
   });
-  const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
-  const root = flat(renderer!.root.find(node => node.type === 'View' && node.props.testID === 'columns').props.style);
-  const scroller = flat(renderer!.root.find(node => node.type === 'ScrollView').props.style);
+  const root = StyleSheet.flatten(renderer!.root.find(node => node.type === 'View' && node.props.testID === 'columns').props.style);
+  const scroller = StyleSheet.flatten(renderer!.root.find(node => node.type === 'ScrollView').props.style);
   for (const style of [root, scroller]) {
     expect(style.flex).toBeUndefined();
     expect(style).toMatchObject({ flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minHeight: 0 });

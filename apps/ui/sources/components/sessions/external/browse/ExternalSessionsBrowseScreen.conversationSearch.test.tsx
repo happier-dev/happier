@@ -8,6 +8,7 @@ import { DEFAULT_MEMORY_SETTINGS } from '@happier-dev/protocol/memory/memorySett
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createDeferred, createMachineFixture, flushHookEffects, PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -22,7 +23,12 @@ const rpc = vi.hoisted(() => vi.fn());
 const homes = createHomeGovernanceHarness();
 let serverId: string;
 let connection: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').restoreServerAccountForTest>> | undefined;
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+// Browse results are a Collection table; its rows mount through the captured FlatList like a platform list.
+vi.mock('react-native', async () => {
+    const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return { ...await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+        ...createCapturingFlatListMock({ renderItemLimit: 20 }).module };
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -650,6 +656,8 @@ describe('History unified conversation search', () => {
         expect(list.props.candidateActionsDisabled).toBe(false);
         expect(list.props.contentScanAvailable).toBe(false);
         expect(rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST)).toBe(false);
+        // Results are a Collection table, which lays rows out at its first measured width.
+        await measureMountedCollections(screen);
         await screen.pressByTestIdAsync(`direct-session-candidate:${readExternalSessionBrowseCandidateKey(list.props.candidates[0])}`);
         await flush();
         expect(handoff.current?.peekChatCurrent({ sessionId: 'happy-session', serverId })).toEqual({

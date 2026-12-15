@@ -2,14 +2,14 @@ import type { SessionListBackgroundWorkAttentionMode } from './sessionListBackgr
 import { nestSessionListReports, resolveWorkflowRunParentSessionId } from './nestSessionListReports';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { mergeWorkflowRunGroups, type WorkflowRunGroup } from './mergeWorkflowRunGroups';
-import { canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1, type SessionListKindV1, SESSION_LIST_KINDS_V1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { compileSessionListRowLocalFilter, compileSessionListSpaceFilter, compileWorkflowRunSessionListFilter, type SessionListSpaceMembership } from './sessionListWorkFilter';
 import type { SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { withMachineContributionRegistryScopeResolver } from '@/sync/ops/machineContributionRegistryProjectionRevision';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { buildSessionListDateGroups } from './sessionListDateGroups';
 import { t } from '@/text';
 import { isTerminalWorkflowRunState, isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
@@ -56,7 +56,8 @@ import { buildProjectGroupDisplayIndex, projectGroupIdentityKey } from '@/sync/d
 import { buildSessionProjectGroupingIdentity, resolveSessionProjectGroupingKeyParts, sessionProjectGroupingIdentityKey } from './sessionListProjectGroupingKeys';
 import { buildSessionWorkspaceFallbackOrderKey, readSessionWorkspaceFallbackIdentity } from './sessionWorkspaceOrderKeys';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
-import { normalizeSessionFolderWorkspaceRef } from '@/sync/domains/session/folders/workspaceRefs';
+import { buildSessionFolderWorkspaceRefKey, normalizeSessionFolderWorkspaceRef } from '@/sync/domains/session/folders/workspaceRefs';
+import { applySessionFolderTreeToSessionListIndex, type SessionListFolderTreeProjection } from '@/sync/domains/session/folders/sessionListFolders';
 import {
     buildSessionListSessionOrderingKey,
     compareSessionListSessionOrderingKeys,
@@ -115,11 +116,16 @@ export type ComputeVisibleSessionListIndexParams = Readonly<{
     storageFilter?: SessionListStorageFilter;
     nowMs?: number;
     workFilter?: SessionListFilterV1;
+    /** The visible kind switch requests discovery through this existing projection. */
+    discoverAvailableKinds?: boolean;
+    workKindOptions?: readonly SessionListKindV1[];
     spaceMembership?: SessionListSpaceMembership;
     workspaceRefs?: readonly WorkspaceRefV1[];
     workspaceRefsServerId?: string;
     viewerAccountIdByServerId?: ReadonlyMap<string, string>;
     workflowRuns?: readonly Readonly<{ serverId: string; summary: WorkflowRunSummaryV1 }>[];
+    workflowFolderAssignments?: Readonly<{ serverId: string; assignments: Readonly<Record<string, string | null>> }>;
+    foldersByHome?: SessionListFolderTreeProjection['foldersByHome'];
     workflowRunUnderSessionId?: string;
     sessionFolderAssignmentsBySessionKey?: Readonly<Record<string, string | null>>;
     sessionTagIdsBySessionKey?: Readonly<Record<string, readonly string[]>>;
@@ -159,6 +165,7 @@ type RunMembership = Readonly<{
 export type SessionListWorkMembershipProjection = Readonly<{
     filter: SessionListFilterV1;
     filterInput: SessionListFilterV1 | undefined;
+    discoverAvailableKinds?: boolean;
     spaceMembership: SessionListSpaceMembership | undefined;
     workspaceRefs: readonly WorkspaceRefV1[] | undefined;
     workspaceRefsServerId: string | undefined;
@@ -176,7 +183,13 @@ export type SessionListWorkMembershipProjection = Readonly<{
     conditionValueCountProjection?: SessionListConditionValueCountProjection;
 }>;
 
+const AVAILABLE_NO_KINDS: readonly SessionListKindV1[] = Object.freeze([]);
+const AVAILABLE_SESSION_KIND: readonly SessionListKindV1[] = Object.freeze(['sessions']);
+const AVAILABLE_RUN_KIND: readonly SessionListKindV1[] = Object.freeze(['runs']);
+
 export type VisibleSessionListProjection = Readonly<{
+    /** Held, eligible kinds before the draft Kinds selection, after other Space clauses. */
+    availableKinds?: readonly SessionListKindV1[];
     items: SessionListIndexItem[] | null;
     filterResult: EntityListFilterResultV1;
     matchedEntityIds: ReadonlySet<string>;
@@ -324,7 +337,8 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         startedBy: ['you', 'triggers', 'agents'],
         homeServerIds: [...defaultHomeIds],
     }));
-    const sameFilter = previous?.filter === filter && previous?.spaceMembership === params.spaceMembership;
+    const sameFilter = previous?.filter === filter && previous?.spaceMembership === params.spaceMembership
+        && (previous?.discoverAvailableKinds === true) === (params.discoverAvailableKinds === true);
     const readsSourceKind = filter.source !== 'all'
         || (params.storageFilter !== undefined && params.storageFilter !== 'all');
     const sameProjects = previous?.workspaceRefs === params.workspaceRefs
@@ -384,7 +398,9 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         const sameProof = sectionProof === previousProof || Boolean(sectionProof && previousProof
             && sectionProof.length === previousProof.length && sectionProof.every((id, index) => id === previousProof[index]));
         const retained = sameFilter && sameProof ? previous?.sessionPredicates.get(serverId) : undefined;
-        return retained ?? (params.spaceMembership ? compileSessionListSpaceFilter(filter, serverId, params.spaceMembership, sectionProof)
+        return retained ?? (params.spaceMembership ? compileSessionListSpaceFilter(filter, serverId, params.discoverAvailableKinds
+            ? { ...params.spaceMembership, filter: { ...params.spaceMembership.filter, show: SESSION_LIST_KINDS_V1 } }
+            : params.spaceMembership, sectionProof)
             : compileSessionListRowLocalFilter(filter, serverId, sectionProof));
     };
 
@@ -484,10 +500,10 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         for (const item of params.attentionSource ?? []) admit(item, false);
     }
     const runPredicate = previous && sameFilter && previous.workflowRunUnderSessionId === params.workflowRunUnderSessionId ? previous.runPredicate : (() => {
-        const refinement = compileWorkflowRunSessionListFilter(filter);
+        const refinement = compileWorkflowRunSessionListFilter(params.discoverAvailableKinds ? { ...filter, show: SESSION_LIST_KINDS_V1 } : filter);
         const space = params.spaceMembership;
         if (!space) return refinement;
-        const smart = compileWorkflowRunSessionListFilter(space.filter);
+        const smart = compileWorkflowRunSessionListFilter(params.discoverAvailableKinds ? { ...space.filter, show: SESSION_LIST_KINDS_V1 } : space.filter);
         const predicate: ReturnType<typeof compileWorkflowRunSessionListFilter> = (summary, serverId, viewerAccountId, underProven) => {
             if (space.membership.mode === 'manual_only') return 'miss';
             const outer = refinement(summary, serverId, viewerAccountId, underProven);
@@ -511,7 +527,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         runFactsUnavailable ||= match === 'unavailable';
         runs.set(key, unchanged ? old : { serverId: run.serverId, summary: run.summary, viewerAccountId, match });
     }
-    return { filter, filterInput: params.workFilter, spaceMembership: params.spaceMembership, workspaceRefs: params.workspaceRefs,
+    return { filter, filterInput: params.workFilter, discoverAvailableKinds: params.discoverAvailableKinds === true, spaceMembership: params.spaceMembership, workspaceRefs: params.workspaceRefs,
         workspaceRefsServerId: params.workspaceRefsServerId, projectKeyResolver: sessionProjectKeyResolver, nowMs,
         querySectionIdsByServerId: params.querySectionIdsByServerId, workflowRunUnderSessionId: params.workflowRunUnderSessionId,
         sessions, runs, sessionPredicates, runPredicate, runFactsUnavailable };
@@ -1058,11 +1074,11 @@ function flushPendingFolderHeaders(params: Readonly<{
 
 /**
  * Drops headers with nothing under them. Account Section headers retain their assignment/count context
- * even when members are off-window or displayed under a lead, except in a Runs-only projection.
+ * even when members are off-window or displayed under a lead, if the view shows All kinds.
  */
 export function pruneOrphanHeaders(
     items: ReadonlyArray<SessionListIndexItem>,
-    options: Readonly<{ keepEmptyFolders?: boolean }> = {},
+    options: Readonly<{ keepEmptyFolders?: boolean; keepSessionsHeader?: boolean }> = {},
 ): SessionListIndexItem[] {
     const out: SessionListIndexItem[] = [];
     const headerState = createVisibleSessionListHeaderState();
@@ -1071,7 +1087,7 @@ export function pruneOrphanHeaders(
     for (const item of items) {
         if (item.type === 'header') {
             // The single-section "Sessions" label would sit over Runs it does not hold.
-            if (keepEmptyFolders === false && item.headerKind === 'sessions') continue;
+            if (options.keepSessionsHeader === false && item.headerKind === 'sessions') continue;
             flushPendingFolderHeaders({ out, headerState, keepEmptyFolders });
             if (item.headerKind === 'server') {
                 headerState.pendingServerHeader = item;
@@ -1090,7 +1106,11 @@ export function pruneOrphanHeaders(
             } else {
                 // Only a folder can extend a pending ancestor's context. Peer
                 // Project/date bands followed by another band own no rows.
-                if (keepEmptyFolders === false || item.headerKind !== 'folder') headerState.pendingGroupHeaders = [];
+                if (item.headerKind !== 'folder') headerState.pendingGroupHeaders = [];
+                else if (keepEmptyFolders === false) {
+                    headerState.pendingGroupHeaders = headerState.pendingGroupHeaders.filter(pending => pending.headerKind === 'project'
+                        || (pending.headerKind === 'folder' && (pending.folderDepth ?? 0) < (item.folderDepth ?? 0)));
+                }
                 headerState.pendingGroupHeaders.push(item);
             }
             continue;
@@ -1102,6 +1122,16 @@ export function pruneOrphanHeaders(
         if (headerState.pendingSectionHeader) {
             out.push(headerState.pendingSectionHeader);
             headerState.pendingSectionHeader = null;
+        }
+        if (keepEmptyFolders === false) {
+            const pending = headerState.pendingGroupHeaders;
+            let lastFolder = pending.length - 1;
+            for (; lastFolder >= 0; lastFolder -= 1) {
+                const header = pending[lastFolder];
+                if (header?.headerKind === 'folder' && header.groupKey === item.groupKey) break;
+            }
+            headerState.pendingGroupHeaders = lastFolder >= 0 ? pending.slice(0, lastFolder + 1)
+                : pending.filter(header => header.headerKind !== 'folder');
         }
         if (headerState.pendingGroupHeaders.length > 0) {
             out.push(...headerState.pendingGroupHeaders);
@@ -1525,6 +1555,7 @@ const projectedRunRowBySummary = new WeakMap<WorkflowRunSummaryV1, Readonly<{
     viewerAccountId: string | undefined;
     fallbackTitles: string;
     attentionPlacement: boolean;
+    folderHeader: WorkflowRunGroup['header'] | undefined;
     groupKey: string;
     row: Extract<SessionListIndexItem, { type: 'workflow_run' }>;
     header: WorkflowRunGroup['header'];
@@ -1534,6 +1565,7 @@ function projectWorkflowRunRows(
     visible: SessionListIndexItem[],
     params: ComputeVisibleSessionListIndexParams,
     membership: SessionListWorkMembershipProjection,
+    headerOptions: Parameters<typeof pruneOrphanHeaders>[1],
 ): SessionListIndexItem[] {
     const storageFilter = params.storageFilter ?? 'all';
     if (!params.workFilter && !params.workflowRuns && storageFilter === 'all') {
@@ -1564,13 +1596,53 @@ function projectWorkflowRunRows(
     const attentionPlacement = params.sessionListAttentionPlacementV1 !== 'inPlace' && params.attentionPlacement?.mode === 'global';
     const resolveScopeId = createCachedScopeIdResolver(params.resolveServerScopeId);
     const viewerAccountIdFor = (serverId: string) => params.viewerAccountIdByServerId?.get(resolveScopeId(serverId));
+    const filing = params.workflowFolderAssignments;
+    const filingHome = filing && resolveScopeId(filing.serverId);
+    const assignedToRun = (serverId: string, summary: WorkflowRunSummaryV1) => summary.sourceArtifactId && filing
+        && resolveScopeId(serverId) === filingHome ? filing.assignments[summary.sourceArtifactId] : undefined;
+    const folderHeaders = new Map<string, WorkflowRunGroup['header']>();
+    const addFolderHeader = (item: SessionListIndexItem) => {
+        if (item.type === 'header' && item.headerKind === 'folder' && item.folderId && item.serverId
+            && resolveScopeId(item.serverId) === filingHome) folderHeaders.set(item.folderId, item);
+    };
+    if (filing && runs.length > 0) {
+        sessionItems.forEach(addFolderHeader);
+        const catalog = params.foldersByHome?.get(filing.serverId) ?? (filingHome ? params.foldersByHome?.get(filingHome) : undefined);
+        const missingProjects = new Map<string, WorkflowRunGroup['header']>();
+        for (const { serverId, summary } of runs) {
+            const folderId = assignedToRun(serverId, summary);
+            const workspace = folderId && !folderHeaders.has(folderId) ? catalog?.get(folderId)?.workspace : undefined;
+            if (!workspace) continue;
+            const key = buildSessionFolderWorkspaceRefKey(workspace);
+            if (missingProjects.has(key)) continue;
+            const projectKey = workspace.t === 'workspaceRef' ? { serverId, projectKey: workspace.workspaceRefId } : undefined;
+            const fallback = workspace.t === 'workspaceScope' ? { machineId: workspace.machineId ?? undefined, path: workspace.rootPath } : null;
+            const groupKey = projectKey ? projectGroupIdentityKey(projectKey) : fallback
+                ? sessionProjectGroupingIdentityKey(buildSessionProjectGroupingIdentity(serverId, resolveSessionProjectGroupingKeyParts(fallback))) : key;
+            missingProjects.set(key, { type: 'header', headerKind: 'project', serverId, workspace, groupKey,
+                ...(projectKey ? { projectKey } : {}), title: projectDisplay.get(groupKey)?.title ?? fallback?.path ?? t('common.loading') });
+        }
+        if (catalog && missingProjects.size > 0) {
+            // A Project can have a filed Run before any of its Sessions have paged in.
+            const seeded = applySessionFolderTreeToSessionListIndex({
+                source: [...missingProjects.values()],
+                folders: { v: 1, folders: [...catalog.values()].filter(folder => folder.workspace !== null) },
+                assignmentsBySessionKey: {}, collapsedGroupKeys: {},
+            }).items;
+            seeded.forEach(item => { addFolderHeader(item); sessionItems.push(item); });
+        }
+    }
+    const filedRuns = new Set<string>();
     for (const { serverId, summary } of runs) {
-        // A Run whose summary and Project inputs are unchanged keeps its row and group header.
+        const folderId = assignedToRun(serverId, summary);
+        const folderHeader = folderId ? folderHeaders.get(folderId) : undefined;
+        if (folderHeader) filedRuns.add(encodeSessionPairKey(serverId, summary.id));
+        // A Run whose summary and placement inputs are unchanged keeps its row and group header.
         const retained = projectedRunRowBySummary.get(summary);
         if (retained && retained.serverId === serverId && retained.resolver === resolveRunProject
             && retained.workspaceRefs === params.workspaceRefs && retained.censusServerId === params.workspaceRefsServerId
             && retained.viewerAccountId === viewerAccountIdFor(serverId) && retained.fallbackTitles === fallbackTitles
-            && retained.attentionPlacement === attentionPlacement) {
+            && retained.attentionPlacement === attentionPlacement && retained.folderHeader === folderHeader) {
             const group = runGroups.get(retained.groupKey);
             if (group) group.rows.push(retained.row);
             else runGroups.set(retained.groupKey, { rows: [retained.row], header: retained.header });
@@ -1600,27 +1672,29 @@ function projectWorkflowRunRows(
         const needsYou = attentionPlacement && isWorkStatusNeedsYou(resolveWorkStatusTone({
             kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary),
         }));
-        const groupKey = needsYou ? ATTENTION_PLACEMENT_GROUP_KEY_V1 : projectGroupKey;
+        const groupKey = needsYou ? ATTENTION_PLACEMENT_GROUP_KEY_V1 : folderHeader?.groupKey ?? projectGroupKey;
         const fallbackIdentity = project ? null : readSessionWorkspaceFallbackIdentity(projectGroupKey);
         const workspace = reference ?? scope;
         const baseline = project ? projectDisplay.get(projectGroupKey)?.baseline : null;
         const row: Extract<SessionListIndexItem, { type: 'workflow_run' }> = {
-            type: 'workflow_run', runId: summary.id, serverId, groupKey, groupKind: needsYou ? 'attention' : 'project', section,
+            type: 'workflow_run', runId: summary.id, serverId, groupKey,
+            groupKind: needsYou ? 'attention' : folderHeader ? 'folder' : 'project', section,
+            ...(folderHeader ? { folderId: folderHeader.folderId, folderDepth: (folderHeader.folderDepth ?? 0) + 1 } : {}),
             ...(workspace ? { workspace } : {}),
         };
         const header: WorkflowRunGroup['header'] = needsYou ? {
             type: 'header', headerKind: 'attention', groupKey, title: describeWorkStatusBucket('needs_you'),
-        } : { type: 'header', headerKind: 'project', groupKey,
+        } : folderHeader ?? { type: 'header', headerKind: 'project', groupKey,
             workspaceKey: fallbackIdentity ? buildSessionWorkspaceFallbackOrderKey(fallbackIdentity) : groupKey, serverId,
             title: project ? projectDisplay.get(groupKey)?.title ?? t('common.loading') : where?.directory ?? t('workflows.title'),
             ...(project ? { projectKey: project } : {}), ...(workspace ? { workspace } : {}),
-            ...(project ? { workspaceScopeHint: baseline
+            ...(project ? { workspaceScopeHint: baseline && !isManagedWorkspaceRefV2(baseline)
                 ? { serverId, machineId: baseline.machineId, rootPath: baseline.rootPath } : null }
                 : where ? { workspaceScopeHint: { serverId, machineId: where.machineId, rootPath: where.directory } } : {}),
         };
         projectedRunRowBySummary.set(summary, { serverId, resolver: resolveRunProject, workspaceRefs: params.workspaceRefs,
             censusServerId: params.workspaceRefsServerId, viewerAccountId: viewerAccountIdFor(serverId), fallbackTitles,
-            attentionPlacement, groupKey, row, header });
+            attentionPlacement, folderHeader, groupKey, row, header });
         const group = runGroups.get(groupKey);
         if (group) group.rows.push(row);
         else runGroups.set(groupKey, { rows: [row], header });
@@ -1675,10 +1749,12 @@ function projectWorkflowRunRows(
                 ...group.items.map((item) => ({ ...item, groupKey: `recent:day:${group.dateKey}`, groupKind: 'date' as const }))]), ...loading];
     }
     const nested = nestSessionListReports(arranged, params.resolveSessionRow, (serverId, runId) => {
-        const summary = summaryByKey.get(encodeSessionPairKey(serverId, runId));
+        const key = encodeSessionPairKey(serverId, runId);
+        if (filedRuns.has(key)) return null;
+        const summary = summaryByKey.get(key);
         return resolveWorkflowRunParentSessionId(summary);
     });
-    return pruneOrphanHeaders(nested, { keepEmptyFolders: filter.show !== 'runs' });
+    return pruneOrphanHeaders(nested, headerOptions);
 }
 
 function matchesSessionListStorageFilter(entry: SessionMembership | undefined, storageFilter?: SessionListStorageFilter): boolean {
@@ -1689,7 +1765,7 @@ function sessionListItemMatchesWorkFilter(entry: SessionMembership | undefined, 
     const step = entry?.row?.origin?.kind === 'run_step';
     // A step represents an admitted native Run; only its Run's protected starter
     // is filtered. The nesting owner removes a step when its Run is absent.
-    return entry?.match === 'match' && (step ? filter.show !== 'sessions' : filter.show !== 'runs');
+    return entry?.match === 'match' && (step ? filter.show.includes('runs') : filter.show.includes('sessions'));
 }
 
 function admitSupplementalAttention(params: ComputeVisibleSessionListIndexParams,
@@ -1705,7 +1781,7 @@ function admitSupplementalAttention(params: ComputeVisibleSessionListIndexParams
         const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
         if (!key) continue;
         sourceKeys.add(key);
-        if (sessionListItemMatchesWorkFilter(entry, params.workFilter)) ordinaryKeys.add(key);
+        if (params.discoverAvailableKinds ? entry.match === 'match' : sessionListItemMatchesWorkFilter(entry, params.workFilter)) ordinaryKeys.add(key);
     }
     const supplementalKeys = new Set<string>();
     for (const key of params.supplementalNeedsYouSessionKeys ?? []) {
@@ -1755,12 +1831,17 @@ function seedRunsOnlyProjectGroups(items: readonly SessionListIndexItem[],
 
 function projectVisibleSessionListRows(visible: SessionListIndexItem[], params: ComputeVisibleSessionListIndexParams,
     membership: SessionListWorkMembershipProjection): SessionListIndexItem[] {
-    const withRuns = projectWorkflowRunRows(visible, params, membership);
+    const includesSessions = membership.filter.show.includes('sessions');
+    const headerOptions = {
+        keepEmptyFolders: (params.workKindOptions ?? SESSION_LIST_KINDS_V1).every(kind => membership.filter.show.includes(kind)),
+        keepSessionsHeader: includesSessions,
+    };
+    const withRuns = projectWorkflowRunRows(visible, params, membership, headerOptions);
     const projected = (params.sessionListLayoutChoice ?? 'projects') === 'projects'
         ? completeSessionProjectGroupOrder({ source: withRuns,
             // Runs-only shows no Session: its folders are seeded by the Runs it shows, newest
             // first (the window's server order), not by a Sessions corpus it does not present.
-            creationSeed: membership.filter.show === 'runs' ? seedRunsOnlyProjectGroups(withRuns, params.workflowRuns ?? []) : params.source ?? [],
+            creationSeed: !membership.filter.show.includes('sessions') ? seedRunsOnlyProjectGroups(withRuns, params.workflowRuns ?? []) : params.source ?? [],
             previousPresentedIndex: params.previousPresentedIndex, savedOrder: params.sessionWorkspaceOrderV1 ?? {} })
         : withRuns;
     if (params.sessionListAttentionPlacementV1 === 'top') {
@@ -1770,7 +1851,7 @@ function projectVisibleSessionListRows(visible: SessionListIndexItem[], params: 
         return pruneOrphanHeaders(projected.filter(item => item.type !== 'session'
             || item.occurrenceRole === 'needsYou' || item.occurrenceRole === 'working'
             || item.reportsParent === true
-            || !promoted.has(normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey)));
+            || !promoted.has(normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey)), headerOptions);
     }
     return params.sessionListAttentionPlacementV1 === 'inPlace' && params.supplementalNeedsYouSessionKeys?.size
         ? restoreSessionListContextHeaders(reconcileSupplementalSessionListAttention({ source: projected,
@@ -1894,7 +1975,7 @@ function isSameSessionMembershipEntry(left: SessionMembership | undefined, right
  */
 export function keepVisibleSessionListProjectionForRowChanges(input: Readonly<{
     params: ComputeVisibleSessionListIndexParams;
-    previous: Pick<VisibleSessionListProjection, 'items' | 'membership' | 'filterResult' | 'matchedEntityIds' | 'attentionSupplementEntityIds' | 'conditionValueCounts'>;
+    previous: Pick<VisibleSessionListProjection, 'items' | 'membership' | 'filterResult' | 'matchedEntityIds' | 'attentionSupplementEntityIds' | 'conditionValueCounts' | 'availableKinds'>;
     changedSessionIds: ReadonlySet<string>;
     resolvePreviousSessionRow: ComputeVisibleSessionListIndexParams['resolveSessionRow'];
 }>): VisibleSessionListProjection | null {
@@ -1915,7 +1996,7 @@ export function keepVisibleSessionListProjectionForRowChanges(input: Readonly<{
 function keepVisibleSessionListProjectionForRowChangesScoped(
     input: Readonly<{
         params: ComputeVisibleSessionListIndexParams;
-        previous: Pick<VisibleSessionListProjection, 'items' | 'membership' | 'filterResult' | 'matchedEntityIds' | 'attentionSupplementEntityIds' | 'conditionValueCounts'>;
+        previous: Pick<VisibleSessionListProjection, 'items' | 'membership' | 'filterResult' | 'matchedEntityIds' | 'attentionSupplementEntityIds' | 'conditionValueCounts' | 'availableKinds'>;
         changedSessionIds: ReadonlySet<string>;
         resolvePreviousSessionRow: ComputeVisibleSessionListIndexParams['resolveSessionRow'];
     }>,
@@ -1995,7 +2076,7 @@ function computeVisibleSessionListProjectionScoped(
     membership = { ...membership, conditionValueCountProjection };
     let attentionFactsUnavailable = false;
     const liveSupplementKeys = params.includeNeedsYouEverywhere ? new Set<string>() : undefined;
-    if (params.includeNeedsYouEverywhere && membership.filter.show !== 'runs') {
+    if (params.includeNeedsYouEverywhere && membership.filter.show.includes('sessions')) {
         const keys = new Set(params.supplementalNeedsYouSessionKeys);
         const appended: SessionListIndexItem[] = [];
         const seen = new Set<string>();
@@ -2028,13 +2109,18 @@ function computeVisibleSessionListProjectionScoped(
             supplementalNeedsYouSessionKeys: keys };
     }
     const matchedEntityIds = new Set<string>();
+    let hasSessions = false;
+    let hasRuns = false;
     let items = computeVisibleSessionListIndexWithMembership(params, membership, eligibleItems => {
-        if (membership.filter.show === 'runs') return;
+        if (!params.discoverAvailableKinds && !membership.filter.show.includes('sessions')) return;
         for (const item of eligibleItems) {
             if (item.type !== 'session') continue;
             const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
             if (entry?.ordinary && entry.match === 'match' && entry.row?.origin?.kind !== 'run_step'
-                && matchesSessionListStorageFilter(entry, params.storageFilter)) matchedEntityIds.add(buildSessionListIndexEntityId(item));
+                && matchesSessionListStorageFilter(entry, params.storageFilter)) {
+                hasSessions = true;
+                if (membership.filter.show.includes('sessions')) matchedEntityIds.add(buildSessionListIndexEntityId(item));
+            }
         }
     });
     const attentionSupplementEntityIds = new Set<string>();
@@ -2053,14 +2139,17 @@ function computeVisibleSessionListProjectionScoped(
     let unavailable = attentionFactsUnavailable;
     for (const entry of membership.sessions.values()) {
         if (!entry.ordinary || !matchesSessionListStorageFilter(entry, params.storageFilter)) continue;
-        if (membership.filter.show === 'runs' || entry.row?.origin?.kind === 'run_step') continue;
+        if (!membership.filter.show.includes('sessions') || entry.row?.origin?.kind === 'run_step') continue;
         if (entry.match === 'unavailable') unavailable = true;
     }
-    if (params.corpusStorage !== 'archived' && params.storageFilter !== 'direct' && canSessionListFilterIncludeRunsV1(membership.filter)) {
+    if (params.corpusStorage !== 'archived' && params.storageFilter !== 'direct'
+        && (params.discoverAvailableKinds || canSessionListFilterIncludeRunsV1(membership.filter))) {
+        const includesRuns = canSessionListFilterIncludeRunsV1(membership.filter);
         for (const entry of membership.runs.values()) {
-            if (entry.match === 'unavailable') unavailable = true;
+            if (includesRuns && entry.match === 'unavailable') unavailable = true;
             if (entry.match === 'match') {
-                matchedEntityIds.add(buildSessionListIndexEntityId({ type: 'workflow_run', serverId: entry.serverId, runId: entry.summary.id }));
+                hasRuns = true;
+                if (includesRuns) matchedEntityIds.add(buildSessionListIndexEntityId({ type: 'workflow_run', serverId: entry.serverId, runId: entry.summary.id }));
             }
         }
     }
@@ -2121,7 +2210,10 @@ function computeVisibleSessionListProjectionScoped(
         items = groupRollups.items;
         membership = { ...membership, groupSubjects: derivedSubjects, groupRollups };
     }
-    return { items, membership, conditionValueCounts: conditionValueCountProjection?.result, matchedEntityIds, attentionSupplementEntityIds, filterResult: { matchedCount, attentionSupplementCount: attentionSupplementEntityIds.size,
+    const availableKinds = !params.discoverAvailableKinds || items === null ? undefined
+        : hasSessions ? hasRuns ? SESSION_LIST_KINDS_V1 : AVAILABLE_SESSION_KIND
+        : hasRuns ? AVAILABLE_RUN_KIND : AVAILABLE_NO_KINDS;
+    return { items, membership, availableKinds, conditionValueCounts: conditionValueCountProjection?.result, matchedEntityIds, attentionSupplementEntityIds, filterResult: { matchedCount, attentionSupplementCount: attentionSupplementEntityIds.size,
         coverage: unavailable ? matchedCount > 0 ? 'partial' : 'unavailable' : items === null ? 'unavailable' : 'complete' } };
 }
 

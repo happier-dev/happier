@@ -720,13 +720,15 @@ function useToolsStyles(insetPx: number | undefined) {
       untitledFilters: { ...untitledFiltersStyle, marginHorizontal: insetPx },
     }, [insetPx]);
 }
-// The strip starts on the title's text edge (its first tab under the title's first letter), like Sessions.
+// Outside the title grid, the band keeps its existing content edge.
 const stripStyle: ViewStyle = { paddingLeft: M.contentInset, paddingRight: M.rowInset, marginBottom: M.headerGap };
 // Directly under the title row the band (its strip row and the conditions line under it) is one slot on the rail grid.
 const bandSlotStyle: ViewStyle = { paddingLeft: M.contentInset, paddingRight: M.rowInset, ...resolveHappierColumnBandSlotStyle() };
+// A titled strip supplies its own tab inset; accessory-only bands keep the grid's content edge.
+const titledStripBandSlotStyle: ViewStyle = { ...bandSlotStyle, paddingLeft: M.rowInset };
 const bandLinesStyle: ViewStyle = { paddingLeft: M.contentInset, paddingRight: M.rowInset };
 const stripWithAccessoryStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: TITLE_ACCESSORY_GAP };
-// The band packs from the title's leading text edge: a yielded control follows the strip, never pushed to the far edge.
+// A yielded control follows the strip, never pushed to the far edge.
 const stripLeadStyle: ViewStyle = { flexShrink: 1, minWidth: 0 };
 const scrollerStyle: HappierPortableStyle = { paddingTop: 0 };
 const footerStyle: ViewStyle = { height: HAPPIER_COLLECTION_LIST_METRICS.endSpacing };
@@ -939,7 +941,7 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
       {/* A control that yielded the title row ends the strip's row, or takes a row of its own without one; the
           band's further lines take the lines under it. */}
       {band ? (
-        <View style={bandOnGrid ? bandSlotStyle : stripStyle}>
+        <View style={bandOnGrid ? (props.strip != null ? titledStripBandSlotStyle : bandSlotStyle) : stripStyle}>
           {accessoryYielded ? (
             <View style={stripWithAccessoryStyle}>
               {props.strip != null ? <View style={stripLeadStyle}>{props.strip}</View> : null}

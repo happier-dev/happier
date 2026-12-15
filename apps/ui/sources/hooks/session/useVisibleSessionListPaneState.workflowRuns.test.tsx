@@ -161,7 +161,7 @@ function installPageAnswer(targetServerId: string, featureServerId = targetServe
     } });
 }
 
-function filter(show: 'runs' | 'both' | 'sessions' = 'runs') {
+function filter(show: readonly ('sessions' | 'runs')[] = ['runs']) {
     return normalizeSessionListFilterV1({ homeServerIds: [serverId], show });
 }
 
@@ -208,7 +208,7 @@ describe('the mounted unified list feed', () => {
             return { body };
         } });
         const hook = await renderHook(({ pathname }: { pathname: string }) =>
-            useVisibleSessionListPaneState('all', { pathname, workFilter: filter('both') }),
+            useVisibleSessionListPaneState('all', { pathname, workFilter: filter(['sessions', 'runs']) }),
         { initialProps: { pathname: '/' } });
         await flushHookEffects();
         console.info('Workflow viewport transfer', { corpusRows: runs.length,
@@ -237,7 +237,7 @@ describe('the mounted unified list feed', () => {
         const row = createSessionListRenderableSessionFixture({ id: 'quiet-session', active: false,
             metadata: { path: '/repo' } });
         storage.getState().applyServerScopedSessionListRows(serverId, [row], { source: 'ordinary', mode: 'replace' });
-        const options = { workFilter: filter('sessions') };
+        const options = { workFilter: filter(['sessions']) };
         let publications = 0;
         const hook = await renderHook(() => {
             const pane = useVisibleSessionListPaneState('all', options);
@@ -281,7 +281,7 @@ describe('the mounted unified list feed', () => {
             </InjectedAuthProvider>,
         );
         const controller = screen.findByType(SessionsListViewWithFilterController).props.filterController as ReturnType<typeof useSessionListViewFilterController>;
-        await act(async () => { controller.updateFilters(current => ({ ...current, show: 'runs', startedBy: [starter] })); });
+        await act(async () => { controller.updateFilters(current => ({ ...current, show: ['runs'], startedBy: [starter] })); });
         await flushHookEffects();
         const selectedRunId = starter === 'you' ? 'user-run' : 'trigger-run';
         const excludedRunId = starter === 'you' ? 'trigger-run' : 'user-run';
@@ -291,13 +291,35 @@ describe('the mounted unified list feed', () => {
         ]);
         expect(screen.findByTestId(`workflow-run-row:${selectedRunId}`)).toBeTruthy();
         expect(screen.findByTestId(`workflow-run-row:${excludedRunId}`)).toBeNull();
-        await act(async () => { controller.updateFilters(current => ({ ...current, show: 'sessions' })); });
+        await act(async () => { controller.updateFilters(current => ({ ...current, show: ['sessions'] })); });
         await flushHookEffects();
         expect(screen.findByTestId(`workflow-run-row:${selectedRunId}`)).toBeNull();
         const sessionsPane = screen.findByType(SessionsListViewWithFilterController).props.paneState;
         expect(sessionsPane.visibleSessionListIndex.filter((item: { type: string }) => item.type !== 'header')).toEqual([
             expect.objectContaining({ type: 'session', sessionId: 'session-1', serverId }),
         ]);
+    });
+
+    it('discovers held Kinds only when the visible kind switch requests them', async () => {
+        readPage.mockResolvedValue({ runs: [runFixture({ startedBy: 'user' })] });
+        storage.getState().mergeSessionListRowsForServerScope(serverId, [createSessionListRenderableSessionFixture()]);
+        storage.setState({
+            ordinarySessionListMembershipByServerId: { [serverId]: ['session-1'] },
+            sessionListIndexByServerId: { [serverId]: [{ type: 'session', serverId, sessionId: 'session-1', groupKey: 'sessions', groupKind: 'project' }] },
+        });
+        let discoverAvailableKinds = false;
+        const hook = await renderHook(() => useVisibleSessionListPaneState('all', {
+            workFilter: filter(['sessions']), discoverAvailableKinds,
+        }));
+        await flushHookEffects();
+        expect(home.requestsFor(route)).toEqual([]);
+        discoverAvailableKinds = true;
+        await hook.rerender();
+        await flushHookEffects();
+        expect(home.requestsFor(route)).toHaveLength(1);
+        expect(hook.getCurrent().availableKinds).toEqual(['sessions', 'runs']);
+        expect(hook.getCurrent().workflowRunWindow).toBeUndefined();
+        expect(hook.getCurrent().visibleSessionListIndex?.filter(item => item.type === 'workflow_run')).toEqual([]);
     });
 
     it('renders and counts a loaded Run while the Sessions source is null', async () => {
@@ -342,11 +364,11 @@ describe('the mounted unified list feed', () => {
         expect(ids()).not.toContain('user-run');
     });
 
-    it('issues no Run read for an inactive, archived or Sessions-only surface', async () => {
+    it('issues no Run read for an inactive, archived or fixed Sessions-only surface', async () => {
         for (const options of [
             { workFilter: filter(), sessionListSurfaceDataActive: false },
             { workFilter: filter(), corpusStorage: 'archived' as const },
-            { workFilter: filter('sessions') },
+            { workFilter: filter(['sessions']) },
         ]) {
             const hook = await renderHook(() => useVisibleSessionListPaneState('all', options));
             await flushHookEffects();
@@ -408,9 +430,9 @@ describe('the mounted unified list feed', () => {
 
     it('qualifies a Run by portable Home identity when the filter names its saved alias', async () => {
         await connection?.dispose();
-        const id = await home.addHome({ serverUrl: 'http://unified-list-alias.test', name: 'Alias Home', accountId: 'account-a' });
-        const profile = { id, serverUrl: 'http://unified-list-alias.test' };
         const portableId = 'srv_unified-list-alias';
+        const id = await home.addHome({ serverUrl: 'http://unified-list-alias.test', name: 'Alias Home', accountId: 'account-a', serverIdentityId: portableId });
+        const profile = { id, serverUrl: 'http://unified-list-alias.test' };
         const identified = await setServerProfileIdentityForUrl(profile.serverUrl, portableId);
         expect(identified).not.toBeNull();
         expect(identified?.serverIdentityId).toBe(portableId);
@@ -424,7 +446,7 @@ describe('the mounted unified list feed', () => {
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         expect(getActiveServerAccountScope()).toEqual({ serverId: portableId, accountId: 'account-a' });
         readPage.mockResolvedValue({ runs: [runFixture({ startedBy: 'user' })] });
-        const workFilter = normalizeSessionListFilterV1({ homeServerIds: [profile.id], show: 'runs' });
+        const workFilter = normalizeSessionListFilterV1({ homeServerIds: [profile.id], show: ['runs'] });
         const hook = await renderHook(() => useVisibleSessionListPaneState('all', { workFilter }));
         await flushHookEffects();
         expect(hook.getCurrent().visibleSessionListIndex).toEqual(expect.arrayContaining([
@@ -442,7 +464,7 @@ describe('the mounted unified list feed', () => {
             readPage.mockResolvedValue({ runs: [
                 runFixture({ startedBy: 'user' }),
             ] });
-            const workFilter = normalizeSessionListFilterV1({ show: 'runs', homeServerIds: [serverId, other.id] });
+            const workFilter = normalizeSessionListFilterV1({ show: ['runs'], homeServerIds: [serverId, other.id] });
             const hook = await renderHook(() => ({
                 selection: useSessionListSelectionState(),
                 pane: useVisibleSessionListPaneState('all', { workFilter }),

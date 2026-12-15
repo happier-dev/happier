@@ -446,6 +446,7 @@ export function buildCommandPaletteCommands(
         ...(builtin?.suggested ? { emptyQuerySuggested: true } : {}),
         title: destination.title,
         subtitle: resolveCompactAppDestinationCommandSubtitle(destination),
+        ...(destination.searchText === undefined ? {} : { searchText: destination.searchText }),
         icon: destination.icon,
         category: t('commandPalette.commands.navigationCategory'),
         ...(destination.shortcut ? { shortcut: params.shortcutLabels?.[destination.shortcut] } : {}),

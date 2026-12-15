@@ -471,6 +471,14 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         expect(screen.findByType(MainAppTabBar).props.activeTab).toBe('workflows');
         expect(screen.findByTestId('phone-launcher-button')).toBeTruthy();
     });
+    it('dismisses the main tab bar while the Sessions library is pushed over My work', async () => {
+        const screen = await renderScreen(<Harness />);
+        expect(screen.findByTestId('phone-launcher-button')).toBeTruthy();
+        await navigateTo('/sessions');
+        expect(screen.findHostByTestId('mobile-bottom-chrome-bar')).toBeNull();
+        await finishAnimations();
+        expect(screen.findHostByTestId('phone-launcher-button')).toBeNull();
+    });
     it.each(['ios', 'android', 'web'] as const)('paints Home when directly linked to the composer on %s', async os => {
         native.os = os; route.pathname = '/new';
         const screen = await renderScreen(<Harness />);

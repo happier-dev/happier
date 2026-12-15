@@ -112,6 +112,12 @@ export function useProjectAccountWorkspaceRefs(enabled: boolean): readonly Works
     return useProjectAccountRows(rows => readProjectAccountWorkspaceRefs({ projectAccountRows: rows }), enabled);
 }
 
+/** Read Project names from the same complete, retained census as checkout associations. */
+export function useProjectAccountOrganizations(enabled: boolean): readonly ProjectOrganizationRow[] | undefined {
+    return useProjectAccountRows(rows => rows && readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) !== undefined
+        ? rows.organizations : undefined, enabled);
+}
+
 export const NO_PINNED_ENVIRONMENTS: readonly string[] = Object.freeze([]);
 /** The opened Home's pinned services (Services column → Pinned); an unrelated Project push keeps the same array. */
 export function usePinnedEnvironmentIds(serverId: string | null): readonly string[] {

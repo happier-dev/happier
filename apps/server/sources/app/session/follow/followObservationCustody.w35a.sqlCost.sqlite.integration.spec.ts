@@ -618,7 +618,7 @@ describe('W35-A Session Follow observation & stalled-rule SQL cost contracts (SQ
         // Create 40 valid follow rules with NO stalled entries
         const now = Date.now();
         const validFilter = {
-            show: 'both' as const,
+            show: ['sessions', 'runs'] as const,
             startedBy: ['you' as const],
             scope: 'all_accessible' as const,
             attention: 'any' as const,

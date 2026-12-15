@@ -144,6 +144,18 @@ function pick(source: CollectionConditionSource, id: string) {
 }
 
 describe('the filter menu (polish lab filters:menu)', () => {
+  it('lets Kinds reach an empty set and select a kind again through the same checkbox menu', () => {
+    const kinds = list(sessionWorkFilterFields, normalizeSessionListFilterV1({ show: ['runs'] }), {
+      fields: { show: { label: 'Kinds', valueOptions: [
+        { value: 'sessions', label: 'Sessions' }, { value: 'runs', label: 'Runs' },
+      ] } },
+    });
+    const options = () => row(buildCollectionConditionMenu(kinds.source(), { query: '' }).items, 'Kinds').submenu!.items;
+    pick(kinds.source(), row(options(), 'Runs').id);
+    expect(kinds.read().show).toEqual([]);
+    pick(kinds.source(), row(options(), 'Sessions').id);
+    expect(kinds.read().show).toEqual(['sessions']);
+  });
   it('uses distinct menu ids for a Project in search and its submenu while applying the same condition', () => {
     const project = { serverId: 'home-a', projectKey: 'tools' };
     const { source } = list(sessionWorkFilterFields, normalizeSessionListFilterV1({}), {

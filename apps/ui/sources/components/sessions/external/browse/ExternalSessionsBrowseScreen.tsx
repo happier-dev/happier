@@ -78,6 +78,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -148,6 +149,8 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime;
     onPickRemoteSessionId?: (remoteSessionId: string) => void;
     onRequestClose?: () => void;
+    /** The route supplies a page heading. Modal and picker hosts name themselves. */
+    page?: boolean;
     /**
      * Put a close button in the search band, for a host with no chrome of its own (the web modal
      * route). Without it the host owns close (native header, card modal, Escape).
@@ -1094,6 +1097,63 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         ? t('externalSessions.browseSearchAgentPlaceholder', { agent: agentName })
         : t('externalSessions.browseSearchPlaceholder');
 
+    const browseList = (
+        <FloatingChromeClearedFrame style={styles.root}>
+            <ExternalSessionBrowseCandidatesList
+                candidates={candidates}
+                loading={loading}
+                error={error}
+                offline={selectedMachineIsOffline}
+                nextCursor={nextCursor}
+                paginationRequestKey={paginationRequestKey}
+                loadingMore={loadingMore}
+                searchAugmenting={searchAugmenting}
+                searchIncomplete={searchIncomplete}
+                annotationsIncomplete={annotationsIncomplete}
+                cancelled={cancelled}
+                linkingSessionId={linkingSessionId}
+                deletingCandidateKey={deletingCandidateKey}
+                candidateDeleteSupported={candidateDeleteSupported}
+                candidateActionsDisabled={!candidateActionsAllowed}
+                interaction={interaction}
+                agentIdentity={selectedAgentIdentity}
+                agentLabel={selectedAgentProjection?.title ?? null}
+                machineLabel={selectedMachineLabel}
+                machineHomeDir={selectedMachineHomeDir}
+                sourceLabel={selectedSourceLabel}
+                projectionPhase={daemonMergedProjection.phase === 'idle'
+                    ? 'ready'
+                    : daemonMergedProjection.phase}
+                projectionFailureReason={daemonMergedProjection.failureReason}
+                browseCapabilityAvailable={browseProviderIds.length > 0}
+                scope={browseScope}
+                filters={filters}
+                bandTrailing={bandTrailing}
+                searchTargetRow={phone ? searchTargetControl : undefined}
+                searchPlaceholder={searchPlaceholder}
+                alternativeAgent={alternativeAgent}
+                searchQuery={searchQuery}
+                searchTarget={searchTarget}
+                contentSearchSupported={contentSearchSupported || contentIndexReady || contentCandidates.length > 0}
+                contentSearchExplicitlyUnsupported={contentSearchCapability === false && !contentIndexReady}
+                contentSearchSubmitted={contentSearchSubmitted}
+                contentScanAvailable={contentScanAvailable}
+                {...(contentOnDemandOff ? { onOpenContentSearchSettings: handleOpenContentSearchSettings } : {})}
+                contentCoverageLabel={contentCoverageLabel}
+                contentCoverage={contentCoverage}
+                onSearchSubmit={handleContentSearchSubmit}
+                onSearchQueryChange={handleSearchQueryChange}
+                selectionAuthorityGeneration={candidateActionAuthorityGeneration}
+                onSelectCandidate={handleSelectCandidateProp}
+                {...(candidateDeleteSupported ? { onDeleteCandidate: handleDeleteCandidateProp } : {})}
+                onLoadMore={handleLoadMoreProp}
+                onStopContentSearch={stopContentSearch}
+                onRetry={searchTarget === 'content' && contentFailure?.retryable === false ? undefined : handleRetryProp}
+                onRequestClose={onRequestClose}
+            />
+        </FloatingChromeClearedFrame>
+    );
+
     return (
         <PopoverScope boundaryRef={popoverBoundaryRef}>
             <View
@@ -1103,70 +1163,17 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 // The band has no title; the dialog keeps its name.
                 accessibilityLabel={t('externalSessions.browseHeaderTitle')}
             >
-                {/* A phone destination has no tab strip to name it: the page header names it and places its one Back,
-                    in the destination's bar when that bar shows the title (even on a deep link with no history), else on
-                    the header's own line (lab abrowse P1). Wide hosts keep the tab's title or the dialog's name. */}
-                {phoneBack ? (
+                {props.page ? (
                     <NavigationBackChromeProvider control={phoneBack}>
-                        <PageHeader testID="external-sessions-browse:title" title={t('externalSessions.browseHeaderTitle')} alwaysShowBack />
+                        <PageHeader testID="external-sessions-browse:title"
+                            title={t('externalSessions.browseHeaderTitle')}
+                            description={t('externalSessions.browseHeaderDescription')}
+                            alwaysShowTitle alwaysShowBack={phoneBack !== null} />
                     </NavigationBackChromeProvider>
                 ) : null}
-                {/* The list owns its scrolling, so on a phone its rows and key hints stop above the floating tab bar
-                    (in a dialog this clears nothing). */}
-                <FloatingChromeClearedFrame style={styles.root}>
-                    <ExternalSessionBrowseCandidatesList
-                        candidates={candidates}
-                        loading={loading}
-                        error={error}
-                        offline={selectedMachineIsOffline}
-                        nextCursor={nextCursor}
-                        paginationRequestKey={paginationRequestKey}
-                        loadingMore={loadingMore}
-                        searchAugmenting={searchAugmenting}
-                        searchIncomplete={searchIncomplete}
-                        annotationsIncomplete={annotationsIncomplete}
-                        cancelled={cancelled}
-                        linkingSessionId={linkingSessionId}
-                        deletingCandidateKey={deletingCandidateKey}
-                        candidateDeleteSupported={candidateDeleteSupported}
-                        candidateActionsDisabled={!candidateActionsAllowed}
-                        interaction={interaction}
-                        agentIdentity={selectedAgentIdentity}
-                        agentLabel={selectedAgentProjection?.title ?? null}
-                        machineLabel={selectedMachineLabel}
-                        machineHomeDir={selectedMachineHomeDir}
-                        sourceLabel={selectedSourceLabel}
-                        projectionPhase={daemonMergedProjection.phase === 'idle'
-                            ? 'ready'
-                            : daemonMergedProjection.phase}
-                        projectionFailureReason={daemonMergedProjection.failureReason}
-                        browseCapabilityAvailable={browseProviderIds.length > 0}
-                        scope={browseScope}
-                        filters={filters}
-                        bandTrailing={bandTrailing}
-                        searchTargetRow={phone ? searchTargetControl : undefined}
-                        searchPlaceholder={searchPlaceholder}
-                        alternativeAgent={alternativeAgent}
-                        searchQuery={searchQuery}
-                        searchTarget={searchTarget}
-                        contentSearchSupported={contentSearchSupported || contentIndexReady || contentCandidates.length > 0}
-                        contentSearchExplicitlyUnsupported={contentSearchCapability === false && !contentIndexReady}
-                        contentSearchSubmitted={contentSearchSubmitted}
-                        contentScanAvailable={contentScanAvailable}
-                        {...(contentOnDemandOff ? { onOpenContentSearchSettings: handleOpenContentSearchSettings } : {})}
-                        contentCoverageLabel={contentCoverageLabel}
-                        contentCoverage={contentCoverage}
-                        onSearchSubmit={handleContentSearchSubmit}
-                        onSearchQueryChange={handleSearchQueryChange}
-                        selectionAuthorityGeneration={candidateActionAuthorityGeneration}
-                        onSelectCandidate={handleSelectCandidateProp}
-                        {...(candidateDeleteSupported ? { onDeleteCandidate: handleDeleteCandidateProp } : {})}
-                        onLoadMore={handleLoadMoreProp}
-                        onStopContentSearch={stopContentSearch}
-                        onRetry={searchTarget === 'content' && contentFailure?.retryable === false ? undefined : handleRetryProp}
-                        onRequestClose={onRequestClose}
-                    />
-                </FloatingChromeClearedFrame>
+                {/* The list owns scrolling and stops above the floating tab bar. As a page, it shares the
+                    title's column edge (DESIGN.md: one set of measures); in a dialog it fills the card. */}
+                {props.page ? <PageContentColumn style={styles.root}>{browseList}</PageContentColumn> : browseList}
             </View>
         </PopoverScope>
     );

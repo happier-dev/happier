@@ -1,9 +1,9 @@
 import * as React from 'react';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { usePaneGeometry } from '@/sync/domains/state/paneGeometryUiState';
 import { t } from '@/text';
@@ -26,14 +26,11 @@ const stylesheet = StyleSheet.create(() => ({
 }));
 
 export function ExternalSessionsEmptyState(props: ExternalSessionsEmptyStateProps) {
-    const router = useRouter();
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const sidebarWidthPx = usePaneGeometry('sidebarWidthPx');
     const primaryPaneMaxWidth = typeof sidebarWidthPx === 'number' && sidebarWidthPx > 0 ? sidebarWidthPx : 320;
-    const handleBrowse = React.useCallback(() => {
-        router.push('/external/browse');
-    }, [router]);
+    const handleBrowse = useOpenUnscopedExternalSessionsBrowse();
 
     // Inside the session list (the rail or the phone list) emptiness is one quiet line with a link;
     // the main pane keeps the page state, where there is room for it.
@@ -46,11 +43,11 @@ export function ExternalSessionsEmptyState(props: ExternalSessionsEmptyStateProp
                     layout="line"
                     titleTestID="direct-sessions-empty-state-title"
                     title={t('externalSessions.emptyStateTitle')}
-                    primaryAction={{
+                    primaryAction={handleBrowse ? {
                         label: browseLabel,
                         onPress: handleBrowse,
                         testID: 'direct-sessions-empty-state-browse',
-                    }}
+                    } : undefined}
                 />
             </View>
         );
@@ -72,7 +69,7 @@ export function ExternalSessionsEmptyState(props: ExternalSessionsEmptyStateProp
                 )}
                 title={t('externalSessions.emptyStateTitle')}
                 subtitle={t('externalSessions.emptyStateDescription')}
-                action={(
+                action={handleBrowse ? (
                     <RoundButton
                         testID="direct-sessions-empty-state-browse"
                         size="normal"
@@ -80,7 +77,7 @@ export function ExternalSessionsEmptyState(props: ExternalSessionsEmptyStateProp
                         accessibilityLabel={t('externalSessions.browseOpenExisting')}
                         onPress={handleBrowse}
                     />
-                )}
+                ) : undefined}
             />
         </View>
     );

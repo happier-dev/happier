@@ -232,7 +232,7 @@ it('withholds private Managed by candidates and masks a retained manager without
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [{
         ruleId: 'daily-rule', version: 1, receiver: { kind: 'session', sessionId: receiver.id },
         content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'important' },
-            filter: normalizeSessionListFilterV1({ show: 'sessions', startedBy: ['you'], scope: 'all_accessible', homeServerIds: [serverId] }) } },
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', homeServerIds: [serverId] }) } },
     }] } });
     const screen = await renderScreen(<MakeCoordinatorDialog serverId={serverId} sessionId="coordinator" onClose={() => {}} />);
     const managed = () => screen.findAll(node => node.props.testID === 'make-coordinator-managed-by' && Array.isArray(node.props.items))[0];

@@ -45,7 +45,7 @@ function buildVoiceBrief(input: Parameters<typeof buildBrief>[0]) {
         hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
         sessionListAttentionPlacementV1: 'both', attentionPlacement: { mode: 'global' },
         presentation: { enabled: false, presentation: 'grouped' }, nowMs: 1_000,
-        workflowRuns, workFilter: normalizeSessionListFilterV1({ show: 'both',
+        workflowRuns, workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'],
             homeServerIds: [...new Set([...candidates.map(candidate => candidate.address.serverId), ...workflowRuns.map(run => run.serverId)])] }),
         viewerAccountIdByServerId: new Map(workflowRuns.map(run => [run.serverId, run.summary.ownerAccountId])),
     });

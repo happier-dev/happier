@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import {
   CollectionFoldedSearchContext,
   formatHappierPageCount,
+  HAPPIER_COLLECTION_LIST_METRICS,
   HappierPageCountLine,
   type HappierPageCountLineTextRender,
   type HappierPageCountPart,
@@ -41,6 +42,13 @@ const LazyPhoneMainTabLine = retryableLazy(
   () => import('./PhoneMainTabLine').then((module) => ({ default: module.PhoneMainTabLine })),
 );
 
+/** Spaces supply their tab inset. The header seats the strip on the same gutter as a column. */
+export function MainScreenHeaderStrip({ children }: Readonly<{ children: React.ReactNode }>) {
+  return <View style={{
+    marginStart: HAPPIER_COLLECTION_LIST_METRICS.rowInset - resolveItemGroupContentHorizontalInsetPx(),
+  }}>{children}</View>;
+}
+
 /** The search a main screen keeps behind the magnifier on its title row. */
 export type MainScreenSearch = Readonly<{
   value: string;
@@ -59,7 +67,8 @@ export type MainScreenHeaderProps = Readonly<{
   /** The title as a control ("Artifacts ⌄", a saved space's "All workflows ⌄"): its scope and filters. */
   titleControl?: React.ReactNode;
   alwaysShowTitle?: boolean;
-  description?: string;
+  /** The page's purpose: words, or a sentence that carries an inline link. */
+  description?: PageHeaderProps['description'];
   details?: React.ReactNode;
   meta?: PageHeaderProps['meta'];
   /** The page's identity mark (`PageHeaderMarkIcon`) before the title; the purpose and facts start on the content edge. */

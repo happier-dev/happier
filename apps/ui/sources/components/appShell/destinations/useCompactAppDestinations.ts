@@ -7,6 +7,7 @@ import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/workflowsDestinationAccess';
 import { useOptionalBotsRosterRuntime } from '@/components/sessions/bots/BotsRosterRuntime';
 import {
+    BROWSE_EXISTING_SESSIONS_DESTINATION_ID, useActivateAppDestination,
     commitCompactAppDestinationSources, readCommittedCompactAppDestinations, isCompactDestinationSourcePublished, isAppDestinationRootPath,
     subscribeCompactAppDestinations, type AppDestinationActivationOwners, type AppBuiltinDestinationAvailability,
     type CompactAppDestinationSources, type CompactAppDestination,
@@ -76,6 +77,15 @@ export function useCompactAppDestinationCatalog(owners: AppDestinationActivation
 export function useCompactAppDestinations(owners: AppDestinationActivationOwners = {}): readonly CompactAppDestination[] {
     const { subscribe, read } = useCompactDestinationSource(owners);
     return React.useSyncExternalStore(subscribe, read, read);
+}
+
+/** Opens Browse without a Machine or Agent anchor using the shell's admitted destination. */
+export function useOpenUnscopedExternalSessionsBrowse(): (() => void) | undefined {
+    const destinations = useCompactAppDestinations();
+    const activate = useActivateAppDestination();
+    const browse = destinations.find(destination => destination.id === BROWSE_EXISTING_SESSIONS_DESTINATION_ID
+        && destination.availability === 'available');
+    return React.useMemo(() => browse ? () => { activate(browse); } : undefined, [activate, browse]);
 }
 
 /** Whether the page at `pathname` is a main screen ({@link isAppDestinationRootPath}); the one answer every page head reads. */

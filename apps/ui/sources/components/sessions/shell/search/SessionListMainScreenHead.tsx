@@ -3,7 +3,7 @@ import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
+import { MainScreenHeader, MainScreenHeaderStrip } from '@/components/navigation/shell/MainScreenHeader';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
   CollectionSpaceSwipeTitle,
@@ -98,7 +98,7 @@ export const SessionListMainScreenHead = React.memo(
     ) : null;
     const band = spaceChrome ? (
       <>
-        {props.spacesStrip}
+        {props.spacesStrip == null ? null : <MainScreenHeaderStrip>{props.spacesStrip}</MainScreenHeaderStrip>}
         {props.filterTokens}
       </>
     ) : props.filterSummary || (props.filterChips?.length ?? 0) > 0 ? (

@@ -1,0 +1,380 @@
+import * as React from 'react';
+import { StyleSheet } from 'react-native-unistyles';
+import { CollectionCellText, HostCollection as Collection, resolveHappierCollectionTreeShown, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { CollectionSessionsGroupingSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+
+import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
+import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { formatElapsedDuration } from '@/components/machines/durationWords';
+import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
+import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
+import { useSessionListSpaceChrome } from '@/components/sessions/shell/search/useSessionListSpaceChrome';
+import { useSessionListBranches } from '@/components/sessions/shell/useSessionListBranches';
+import { useSessionListFoldCommands } from '@/components/sessions/shell/useSessionListFoldCommands';
+import { buildSessionListProjectHeaderViewModels } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
+import { filterSessionListItemsForHeaderControls } from '@/components/sessions/shell/sessionListFilters';
+import { readSessionListDisplayModelId, readSessionListEndedDurationMs, readSessionListScmFacts } from '@/components/sessions/shell/sessionListRowViewModels';
+import { sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
+import { resolveSessionListViewEmptyState } from '@/components/sessions/shell/sessionListViewEmptyStateModel';
+import { useSessionListSearchTextByKey } from '@/components/sessions/shell/useSessionListSearchTextByKey';
+import { SessionListSurfaceDataActiveProvider } from '@/components/sessions/shell/surface/sessionListSurfaceDataActive';
+import { ActionListSection } from '@/components/ui/lists/ActionListSection';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { useSessionsCollectionDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { useTabBarNewSessionPress } from '@/components/ui/navigation/TabBarNewSessionButton';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
+import { useSessionListPaneCommands, useVisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
+import { registerSessionListScopeActionOwner, type SessionListScopeActionController } from '@/sync/ops/actions/scopeActionFamily';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListOrderingRules';
+import { isSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
+import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
+import { resolveOrdinarySessionListContinuation } from '@/sync/engine/sessions/ordinarySessionListFrontier';
+import { useProjectAccountOrganizations } from '@/sync/domains/workspaces/projectAccountRows';
+import { useAccountInventoryDemand, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/store/hooks';
+import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
+import { t, usePreferredLanguage } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { formatCachedDateTime } from '@/components/workflows/presentation/workflowDateFormatCache';
+import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { readSessionListStartedByV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+
+import { useSessionsLibraryRows, type SessionsLibraryRow } from './sessionsLibraryRows';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { toStoredSessionListFilter } from '../shell/search/storedSessionListFilter';
+import { composeSessionsLibraryScene, type SessionsLibraryTab } from './sessionsLibraryState';
+import { SESSIONS_LIBRARY_VIEW, useSessionsLibraryCoverage } from './useSessionsLibraryCoverage';
+import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
+import { SessionsLibraryUsage } from './SessionsLibraryUsage';
+import { SessionsLibraryAge, SessionsLibraryGlyph, SessionsLibraryLeadStatus, SessionsLibraryMachine, SessionsLibraryStatus } from './SessionsLibraryCells';
+
+const COLLECTION_ID = 'happier.sessions';
+const EMPTY = Object.freeze([]);
+const NO_TAG_SELECTION = { include: EMPTY, exclude: EMPTY };
+const NO_ORGANIZATION = Object.freeze({});
+const passThroughPageScroller = (children: React.ReactNode) => children;
+const rowKey = (row: SessionsLibraryRow) => row.key;
+const parentKey = (row: SessionsLibraryRow) => row.parentKey;
+const groupKey = (row: SessionsLibraryRow) => row.groupKey;
+const byUpdated = (left: SessionsLibraryRow, right: SessionsLibraryRow) => {
+    if (left.item.type === 'header') return right.item.type === 'header' ? 0 : -1;
+    if (right.item.type === 'header') return 1;
+    return readSessionListMeaningfulActivityAt(right.session) - readSessionListMeaningfulActivityAt(left.session);
+};
+
+function SessionsLibraryScm({ row, field }: Readonly<{ row: SessionsLibraryRow; field: 'pullRequest' | 'changes' }>) {
+    const snapshotValue = useSessionProjectScmSummarySelection(
+        row.session?.id ?? null, row.item.serverId, snapshot => {
+            const facts = readSessionListScmFacts(snapshot, row.session?.metadata?.branch, field === 'pullRequest', field === 'changes');
+            if (field === 'pullRequest') return facts?.pullRequestNumber ? `#${facts.pullRequestNumber}` : null;
+            return facts?.changedFiles ? t('detailsSurface.history.filesChanged', { count: facts.changedFiles }) : null;
+        },
+    );
+    return snapshotValue === null ? null : <CollectionCellText>{snapshotValue}</CollectionCellText>;
+}
+
+export function SessionsLibrary() {
+    const title = t('tabs.sessions');
+    useDestinationPageTitle(title);
+    const language = usePreferredLanguage();
+    const phone = useDeviceType() === 'phone';
+    const [tab, setTab] = React.useState<SessionsLibraryTab>('active');
+    const focused = useIsFocused();
+    const presented = useLayoutPresentationActive();
+    const active = focused && presented;
+    const corpusStorage = tab === 'archived' ? 'archived' : 'active';
+    const activeFilters = useSessionListViewFilterController('active', SESSIONS_LIBRARY_VIEW);
+    const archivedFilters = useSessionListViewFilterController('archived', SESSIONS_LIBRARY_VIEW);
+    const filtersForTab = (next: SessionsLibraryTab) => next === 'archived' ? archivedFilters : activeFilters;
+    const filters = filtersForTab(tab);
+    const display = useSessionsCollectionDisplayOptions();
+    const pane = useVisibleSessionListPaneState('all', {
+        corpusStorage,
+        layout: 'projects',
+        workFilter: filters.displayFilters,
+        queryHomes: filters.pagingHomes,
+        emptyQuerySelectionComplete: filters.emptyQuerySelectionComplete,
+        sessionListSurfaceDataActive: active,
+        queryOnly: true,
+    });
+    const commands = useSessionListPaneCommands(pane, true);
+    const rowsByHome = useSessionListRowsByServerId(active ? filters.displayFilters.homeServerIds : EMPTY);
+    const readSession = React.useCallback((serverId: string, sessionId: string) =>
+        readSessionListRowForServerId(rowsByHome, serverId, sessionId), [rowsByHome]);
+    const items = pane.visibleSessionListIndex ?? EMPTY;
+    const searchQuery = filters.filters.searchQuery;
+    const searching = searchQuery.trim().length > 0;
+    const searchText = useSessionListSearchTextByKey(items, active && searching);
+    const searchedItems = React.useMemo(() => searching ? filterSessionListItemsForHeaderControls(items, {
+        ...searchText, searchQuery, selectedTagIds: NO_TAG_SELECTION,
+    }) : items, [items, searchQuery, searchText, searching]);
+    useAccountInventoryDemand(['projectRows'], active);
+    const workspaceRefs = useWorkspaceRefs(active);
+    const projectOrganizations = useProjectAccountOrganizations(active);
+    const projectHeaders = React.useMemo(() => buildSessionListProjectHeaderViewModels({
+        listItems: items,
+        workspaceRefs,
+        projectOrganizations,
+    }), [items, workspaceRefs, projectOrganizations]);
+    const grouped = display.groupBy !== 'none';
+    const narrowed = filters.isSpaceModified || searching;
+    const pruneForLibraryFilters = searching || (filters.isSpaceModified && !sameStrictJsonValue(
+        toStoredSessionListFilter({ ...filters.filters, show: filters.defaultFilters.show }), toStoredSessionListFilter(filters.defaultFilters),
+    ));
+    const projection = useSessionsLibraryRows(
+        searchedItems,
+        readSession,
+        tab === 'active',
+        projectHeaders,
+        pane.folderProjection, grouped, pruneForLibraryFilters,
+    );
+    const branches = useSessionListBranches(active ? items : null, filters.viewerAccountIdByServerId, active ? projection.folderBranches : undefined);
+    const groups = React.useMemo(() => display.groupBy === 'none' ? undefined : {
+        axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
+    }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
+    const router = useRouter();
+    const navigateToSession = useNavigateToSession();
+    const open = React.useCallback((key: string | null) => {
+        if (key === null) return;
+        const row = projection.rowsByKey.get(key);
+        if (!row || row.item.type === 'header') return;
+        if (row.item.type === 'session') {
+            void navigateToSession(row.item.sessionId, { serverId: row.item.serverId });
+        } else {
+            router.push({ pathname: '/workflows/runs/[runId]', params: { runId: row.item.runId, serverId: row.item.serverId } });
+        }
+    }, [navigateToSession, projection.rowsByKey, router]);
+    const model = useHappierCollection({
+        items: projection.rows,
+        keyOf: rowKey,
+        parentKey,
+        branches,
+        groups,
+        order: byUpdated,
+        openKey: null,
+        onOpenChange: open,
+    });
+    const anatomy = React.useMemo((): CollectionAnatomy<SessionsLibraryRow> => {
+        const runById = new Map(pane.workflowRunWindow?.rows.map(run => [run.id, run]));
+        const runOf = (row: SessionsLibraryRow) => row.item.type === 'workflow_run' && row.item.serverId === pane.workflowRunWindow?.serverId
+            ? runById.get(row.item.runId) : undefined;
+        const titleOf = (row: SessionsLibraryRow) => row.item.type === 'header' ? row.item.title : row.session ? getSessionName(row.session, row.item.serverId, { snapshotOnly: true })
+            : row.item.type === 'workflow_run' ? formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(runOf(row)?.metadata), runOf(row)?.summary?.state)
+            : t('sessionsList.sessionFallbackLabel');
+        const date = (timestamp: number | undefined) => timestamp ? formatCachedDateTime(timestamp, language, { dateStyle: 'short' }) : null;
+        return {
+        title: titleOf,
+        accessibilityLabel: titleOf,
+        glyph: row => row.session ? <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} /> : null,
+        columnTitles: { title: t('sessionsList.library.session') },
+        byline: row => row.session?.metadata?.path ? formatSessionPath(row.session.metadata.path, row.session.metadata.homeDir ?? undefined)
+            : row.session ? t(row.session.active ? 'common.active' : 'common.inactive') : null,
+        titleSuffix: row => row.session ? <SessionsLibraryLeadStatus session={row.session} occurrenceId={row.key} /> : null,
+        testID: row => `sessions-library-row:${row.key}`,
+        fields: [
+            { key: 'status', title: t('sessionsList.filtersStatus'), minWidth: 96, priority: 5, render: row => row.session
+                ? <SessionsLibraryStatus session={row.session} testID={`sessions-library-status-${row.key}`} /> : null },
+            { key: 'project', title: t('sessionsList.library.project'), minWidth: 100, priority: 4, render: row => row.projectTitle },
+            { key: 'machine', title: t('sessionsList.library.machine'), minWidth: 100, priority: 2, render: row => row.session && row.item.serverId
+                ? <SessionsLibraryMachine serverId={row.item.serverId} machineId={row.session.metadata?.machineId ?? undefined}
+                    host={row.session.metadata?.host ?? undefined} /> : null },
+            { key: 'startedBy', title: t('sessionsList.library.startedBy'), minWidth: 100, priority: 2, render: row => {
+                if (!row.session || !row.item.serverId) return null;
+                const starter = readSessionListStartedByV1({ origin: row.session.origin ?? undefined, ownerAccountId: row.session.ownerAccountId ?? undefined,
+                    viewerAccountId: filters.viewerAccountIdByServerId?.get(row.item.serverId) });
+                return starter ? t(`sessionsList.library.starter.${starter}`) : null;
+            } },
+            { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 72, priority: 3, align: 'end', render: row => {
+                const at = readSessionListMeaningfulActivityAt(row.session) || runOf(row)?.updatedAt;
+                return at ? <SessionsLibraryAge at={at} /> : null;
+            } },
+            { key: 'engine', title: t('sessionsList.library.engineAndModel'), minWidth: 110, priority: 1, defaultHidden: true, render: row => {
+                if (!row.session) return null;
+                const engine = row.session.metadata?.flavor;
+                const model = readSessionListDisplayModelId(row.session);
+                return engine && model ? `${engine} · ${model}` : engine ?? model;
+            } },
+            { key: 'branch', title: t('sessionsList.library.branch'), minWidth: 100, priority: 1, defaultHidden: true, render: row => row.session?.metadata?.branch },
+            { key: 'pullRequest', title: t('sessionsList.library.pullRequest'), minWidth: 95, priority: 1, defaultHidden: true, visibleOnly: true,
+                render: row => <SessionsLibraryScm row={row} field="pullRequest" /> },
+            { key: 'changes', title: t('sessionsList.library.changes'), minWidth: 80, priority: 1, defaultHidden: true, visibleOnly: true,
+                render: row => <SessionsLibraryScm row={row} field="changes" /> },
+            { key: 'duration', title: t('sessionsList.library.duration'), minWidth: 80, priority: 1, defaultHidden: true, render: row => {
+                if (row.session) {
+                    const elapsed = readSessionListEndedDurationMs(row.session);
+                    return elapsed === null ? null : formatElapsedDuration(elapsed);
+                }
+                const summary = runOf(row)?.summary;
+                return summary?.finishedAt ? formatElapsedDuration(Date.parse(summary.finishedAt) - Date.parse(summary.createdAt)) : null;
+            } },
+            { key: 'tags', title: t('sessionsList.library.tags'), minWidth: 100, priority: 1, defaultHidden: true, render: row => {
+                if (!row.session || !row.item.serverId) return null;
+                const tags = pane.sessionTags?.[sessionTagKey(row.item.serverId, row.session.id)];
+                return tags?.map(tag => tag.display.status === 'available' ? tag.display.value : t('common.unavailable')).join(', ');
+            } },
+            { key: 'created', title: t('sessionsList.library.created'), minWidth: 95, priority: 1, defaultHidden: true, render: row => date(row.session?.createdAt) },
+            ...(!grouped ? [{ key: 'folder', title: t('sessionsList.library.folder'), minWidth: 140, priority: 1, defaultHidden: true,
+                render: (row: SessionsLibraryRow) => {
+                    const path = row.folder?.path.map(segment => segment.title).join(' / ');
+                    return path && row.folder?.withLead ? t('sessionsList.library.folderWithLead', { path }) : path;
+                } }] : []),
+            { key: 'usage', title: t('sessionsList.library.usage'), minWidth: 155, align: 'end', priority: 1, defaultHidden: true, visibleOnly: true, render: row => {
+                const { serverId } = row.item;
+                const accountId = serverId ? filters.viewerAccountIdByServerId?.get(serverId) : undefined;
+                return row.item.type === 'session' && serverId && accountId ? <SessionsLibraryUsage
+                    key={row.key + ':' + accountId} serverId={serverId} accountId={accountId} sessionId={row.item.sessionId} /> : null;
+            } },
+        ],
+        };
+    }, [filters.viewerAccountIdByServerId, grouped, language, pane.sessionTags, pane.workflowRunWindow?.rows, pane.workflowRunWindow?.serverId]);
+    const foldBranches = React.useMemo(() => {
+        const tree = model.tree;
+        if (!tree) return undefined;
+        const rows = new Map(projection.rows.filter(row =>
+            (tree.get(row.key)?.childCount ?? 0) > 0 && resolveHappierCollectionTreeShown(tree, model.openBranches, row.key),
+        ).map(row => [row.key, row]));
+        return {
+            items: [...rows.values()].map(row => row.item),
+            ...branches,
+            title: (item: SessionsLibraryRow['item']) => {
+                if (item.type === 'session') return branches.title(item);
+                const row = rows.get(buildSessionListIndexNodeId(item));
+                return row ? anatomy.title(row) : undefined;
+            },
+        };
+    }, [anatomy, branches, model.openBranches, model.tree, projection.rows]);
+    useSessionListFoldCommands({ branches: foldBranches, collapseContextKey: filters.retentionScopeKey, active });
+    const [fittedColumns, setFittedColumns] = React.useState<readonly string[] | null>(null);
+    const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
+        { id: 'title', title: anatomy.columnTitles.title }, grouped ? [...anatomy.fields ?? [], {
+            key: 'folder', title: t('sessionsList.library.folder'), defaultHidden: true, description: t('sessionsList.library.folderShownInTree'),
+        }] : anatomy.fields ?? [],
+    ), [anatomy, grouped]);
+    const spaceDropRef = React.useRef(null);
+    const chrome = useSessionListSpaceChrome({
+        controller: filters,
+        organizationProjectionsByServerId: pane.organizationProjectionsByServerId ?? NO_ORGANIZATION,
+        spaceDropRef,
+        filterResult: pane.filterResult,
+        conditionValueCounts: pane.conditionValueCounts,
+        onConditionValueCountRequest: pane.onConditionValueCountRequest,
+    });
+    const startSession = useTabBarNewSessionPress();
+    const openBrowse = useOpenUnscopedExternalSessionsBrowse();
+    // The page's purpose, then where sessions started outside Happier live (lab row 33), when Browse is available.
+    const description = React.useMemo(() => (
+        <Text variant="reading" style={styles.description}>
+            {t('sessionsList.library.pageDescription')}
+            {openBrowse ? <>
+                {' '}{t('sessionsList.library.externalBefore')}
+                <Text variant="reading" accessibilityRole="link" onPress={openBrowse} style={styles.link}
+                    testID="sessions-library:external-link">{t('externalSessions.browseHeaderTitle')}</Text>
+                {t('sessionsList.library.externalAfter')}
+            </> : null}
+        </Text>
+    ), [openBrowse]);
+    const query = pane.query;
+    const presentation = pane.queryPresentation;
+    const hasNext = Object.values(query?.statesByServerId ?? {}).some(
+        home => home !== undefined && resolveOrdinarySessionListContinuation(home) !== null,
+    ) || pane.workflowRunWindow?.hasMore === true;
+    const pending = pane.showLoading || presentation?.kind === 'initial_loading' || presentation?.kind === 'refreshing';
+    const recovery = presentation && (presentation.kind === 'error' || presentation.kind === 'partial'
+        || presentation.kind === 'ready' && !presentation.complete)
+        ? resolveSessionListViewEmptyState({
+            presentation, visibleSessionCount: projection.rows.length,
+            filters: filters.filters, defaults: filters.defaultFilters, viewContext: filters.viewContext,
+            includeInactive: true, hasHiddenInactiveSessions: false,
+        }) : null;
+    const lifetime = useActiveServerAccountScopeLifetime(active);
+    const mountedActionController: SessionListScopeActionController = {
+        ...filters,
+        coverage: pane.filterResult?.coverage ?? 'unavailable',
+        library: {
+            lifetime,
+            tab,
+            selectTab: setTab,
+            filtersForTab,
+            continue: hasNext ? commands.loadNext : undefined,
+            retry: recovery?.mode !== 'none' && recovery?.action === 'retry' ? () => commands.refresh(true) : undefined,
+        },
+    };
+    const actionController = React.useRef(mountedActionController);
+    React.useLayoutEffect(() => { actionController.current = mountedActionController; });
+    React.useLayoutEffect(() => {
+        if (!active) return;
+        return registerSessionListScopeActionOwner(() => actionController.current);
+    }, [active, filters.corpusStorage, filters.retentionScopeKey]);
+    const visibleWorkCount = projection.rows.filter(row => row.item.type !== 'header').length;
+    const showEmptyFolders = grouped && !pruneForLibraryFilters && tab !== 'active'
+        && (projection.folderBranches.size > 0 || projection.groups.some(group => isSessionSectionGroupKey(group.key)));
+    const base = useSessionsLibraryCoverage(active, !narrowed && tab !== 'archived' ? query?.statesByServerId : undefined);
+    const { scene, showCreate } = composeSessionsLibraryScene({ tab, rows: visibleWorkCount, pending, hasNext, narrowed, base,
+        incomplete: presentation?.kind !== 'ready' || !presentation.complete });
+    const state = scene === 'noMatch' ? <SurfaceStateCard kind="empty" scene={scene} title={t('common.noMatches')}
+        action={{ label: t('usage.board.page.clearFiltersLabel'), onPress: filters.resetFilters, testID: 'sessions-library:clear-filters' }} testID="sessions-library:no-match" />
+        : scene === 'archiveEmpty' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.library.archiveEmpty')} testID="sessions-library:archive-empty" />
+        : scene === 'agentFinished' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.library.noActiveSessions')} testID="sessions-library:active-empty"
+            // Show all only points to where the sessions are, so it is drawn bordered, not as the page's primary.
+            action={{ label: t('sessionsList.library.showAll'), invitation: false, onPress: () => setTab('all'), testID: 'sessions-library:show-all' }} />
+        : scene === 'firstRun' ? <SurfaceStateCard kind="empty" scene={scene} title={t('sessionsList.emptyState.title')} testID="sessions-library:first-run"
+            reason={t('sessionsList.emptyState.firstRunLine')}
+            action={{ label: t('commandPalette.commands.newSessionTitle'), onPress: startSession }}
+            secondaryAction={openBrowse ? { label: t('externalSessions.browseOpenExisting'), onPress: openBrowse } : undefined} />
+        : scene === 'loading' ? <SurfaceStateCard kind="loading" title={t('common.loading')} /> : null;
+    return (
+        <ItemList pageColumn="wide" testID="sessions-library">
+            <MainScreenHeader title={title} alwaysShowTitle description={description}
+                create={showCreate ? { label: t('commandPalette.commands.newSessionTitle'), onPress: startSession, testID: 'sessions-library:new' } : null}
+                search={{ value: filters.filters.searchQuery, onChangeText: filters.setSearchQuery, placeholder: t('sessionsList.searchSessionsPlaceholder'), testID: 'sessions-library:search' }}
+                actions={<>{chrome.filterMenu}<CollectionColumnsMenuButton testID="sessions-library:view" trigger="labelled" phoneSheet
+                    label={t('workflows.destination.columns.view')} collectionId={COLLECTION_ID} columns={menuColumns} fittedIds={fittedColumns}
+                    beforeColumns={<ActionListSection title={t('workflows.destination.display.groupBy')} actions={CollectionSessionsGroupingSchema.options.map(groupBy => ({
+                        id: groupBy, testID: `sessions-library:group:${groupBy}`, selected: groupBy === display.groupBy,
+                        label: groupBy === 'none' ? t('sessionsList.library.groupNone') : t('sessionsList.library.sectionsAndFolders'),
+                        onPress: () => { void display.setGroupBy(groupBy); },
+                    }))} />} /></>}
+                band={<SegmentedTabBar<SessionsLibraryTab> testIDPrefix="sessions-library:tab" tabs={[
+                    { id: 'active', label: t('common.active') }, { id: 'all', label: t('common.all') },
+                    { id: 'archived', label: t('sessionsList.library.archived') },
+                ]} activeTabId={tab} onSelectTab={setTab} accessibilityLabel={title} segmentSizing="content" />}
+                conditions={chrome.filterTokens}
+            />
+            {chrome.overlays}
+            <PageContentColumn>
+                <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
+                    <SessionListSurfaceDataActiveProvider dataActive={active}>
+                    {state}
+                    {(!state || showEmptyFolders) && <Collection model={model} anatomy={anatomy} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
+                        detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }}
+                        onColumnsFit={setFittedColumns} minListWidth={320} minDetailWidth={320} preferredListRatio={1} />}
+                    </SessionListSurfaceDataActiveProvider>
+                    {recovery && recovery.mode !== 'none' && recovery.titleKey !== 'sessionsList.querySpaceEmptyTitle'
+                        ? <SurfaceStateCard size="line" kind="warning" title={t(recovery.titleKey)}
+                            reason={recovery.descriptionKey ? t(recovery.descriptionKey) : undefined}
+                            action={recovery.action === 'retry'
+                                ? { label: t('common.retry'), onPress: () => { void commands.refresh(true); }, testID: 'sessions-library:retry' }
+                                : recovery.action === 'clear_filters'
+                                    ? { label: t('sessionsList.filtersClear'), onPress: filters.resetFilters, testID: 'sessions-library:clear-filters' }
+                                    : undefined} /> : null}
+                    {hasNext ? <ActionListSection actions={[{ id: 'next', testID: 'sessions-library:continue',
+                        label: t('common.loadMore'), onPress: () => { void commands.loadNext(); } }]} /> : null}
+                </CoreCollectionScope>
+            </PageContentColumn>
+        </ItemList>
+    );
+}
+
+const styles = StyleSheet.create(theme => ({
+    description: { color: theme.colors.text.secondary },
+    link: { color: theme.colors.text.primary, textDecorationLine: 'underline' },
+}));

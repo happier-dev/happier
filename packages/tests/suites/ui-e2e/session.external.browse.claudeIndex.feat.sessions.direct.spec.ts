@@ -99,10 +99,13 @@ async function createClaudeCandidateCorpus(params: Readonly<{
   });
 }
 
-async function openClaudeBrowse(page: Page): Promise<void> {
-  const browseAction = page.getByTestId('external-sessions-browse-button');
-  await expect(browseAction).toHaveCount(1, { timeout: 120_000 });
-  await browseAction.click();
+async function openClaudeBrowse(page: Page, baseUrl: string, entry: 'direct' | 'more'): Promise<void> {
+  if (entry === 'direct') {
+    await gotoDomContentLoadedWithRetries(page, `${baseUrl}/external/browse`, 180_000);
+  } else {
+    await page.getByTestId('app-rail-more.trigger').filter({ visible: true }).click({ timeout: 120_000 });
+    await page.getByTestId('app-rail-more:browseExistingSessions').click();
+  }
   await expect(page.getByTestId('direct-sessions-browse-modal')).toHaveCount(1, {
     timeout: 60_000,
   });
@@ -116,65 +119,34 @@ async function openClaudeBrowse(page: Page): Promise<void> {
   await claudeOption.click();
 }
 
-async function closeBrowse(page: Page): Promise<void> {
-  const close = page.getByTestId('external-sessions-browse-close');
-  await expect(close).toHaveCount(1, { timeout: 60_000 });
-  await close.click();
-  await expect(page.getByTestId('direct-sessions-browse-modal')).toHaveCount(0, {
-    timeout: 60_000,
-  });
-}
-
 async function expectOrderedBrowsePages(page: Page, expectedOrder: readonly number[]): Promise<void> {
-  const rows = page.locator('[data-testid^="direct-session-candidate:"]');
+  const collection = page.getByTestId('external-session-browse-collection:stage');
+  const rows = collection.locator('[data-testid^="direct-session-candidate:"]');
   const firstCandidate = rows.getByText(candidateTitle(expectedOrder[0]!), { exact: true });
   const searchInput = page.getByTestId('direct-session-candidates-search-input');
-  const scrollOwner = page.getByTestId('direct-session-candidates:bodyVirtualizedList');
 
   await expect(firstCandidate, 'the first native page is visible').toBeVisible({ timeout: 180_000 });
   await expect(searchInput).toBeVisible();
-  await expect(scrollOwner).toBeVisible();
   await searchInput.focus();
-
-  const readActiveCandidate = () => searchInput.evaluate((input) => {
-    const activeId = input.getAttribute('aria-activedescendant');
-    const active = activeId ? document.getElementById(activeId) : null;
-    const match = active?.textContent?.match(/E10 candidate (\d{5})/);
-    return {
-      ordinal: match ? Number(match[1]) : null,
-      setSize: Number(active?.getAttribute('aria-setsize') ?? '0'),
-    };
+  await searchInput.press('ArrowDown');
+  const readActiveCandidate = () => collection.evaluate((stage) => {
+    const active = document.activeElement?.closest('[data-testid^="direct-session-candidate:"]');
+    return active && stage.contains(active) ? active.textContent?.match(/E10 candidate (\d{5})/)?.[1] : undefined;
   });
 
-  // Keyboard navigation exercises the actual visible order and the virtualized
-  // window. Crossing into the next page must preserve focus and scroll.
+  // Follow Collection’s focused cells. Reaching the first window’s end loads the native cursor.
   for (const [index, ordinal] of expectedOrder.entries()) {
     if (index === candidatePageSize) {
-      await expect.poll(async () => (await readActiveCandidate()).setSize, {
-        message: 'the next native page is appended',
-        timeout: 120_000,
-      }).toBe(candidatePageSize * 2);
+      await collection.hover();
+      await page.mouse.wheel(0, await collection.evaluate(stage => stage.clientHeight));
+      await expect(rows.getByText(candidateTitle(ordinal), { exact: true })).toBeVisible({ timeout: 120_000 });
     }
-
-    const scrollBefore = index === candidatePageSize
-      ? await scrollOwner.evaluate((node) => node.scrollTop)
-      : null;
-    await searchInput.press('ArrowDown');
-    await expect.poll(async () => (await readActiveCandidate()).ordinal, {
-      message: `keyboard row ${index + 1} matches native Browse order`,
-    }).toBe(ordinal);
-
-    if (index === 0) {
-      expect((await readActiveCandidate()).setSize).toBe(candidatePageSize);
-    }
-    if (scrollBefore !== null) {
-      expect(await scrollOwner.evaluate((node) => node.scrollTop)).toBeGreaterThanOrEqual(scrollBefore);
-    }
+    if (index > 0) await page.keyboard.press('ArrowDown');
+    await expect.poll(readActiveCandidate, { message: `keyboard row ${index + 1} matches native Browse order` })
+      .toBe(String(ordinal).padStart(5, '0'));
   }
 
-  await expect(searchInput).toBeFocused();
-  expect(await scrollOwner.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
-  expect(await rows.count()).toBeLessThan(candidatePageSize * 2);
+  await expect(rows.getByText(candidateTitle(expectedOrder.at(-1)!), { exact: true })).toBeInViewport();
 }
 
 test.describe('ui e2e: authenticated Claude Browse ordered pages', () => {
@@ -187,7 +159,6 @@ test.describe('ui e2e: authenticated Claude Browse ordered pages', () => {
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
-  let uiBaseUrl: string | null = null;
   let daemon: StartedDaemon | null = null;
   let cliLogin: StartedCliTerminalConnect | null = null;
 
@@ -223,7 +194,6 @@ test.describe('ui e2e: authenticated Claude Browse ordered pages', () => {
       },
       skipWorkspacePrebuild: true,
     });
-    uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
   });
 
   test.afterAll(async () => {
@@ -239,7 +209,9 @@ test.describe('ui e2e: authenticated Claude Browse ordered pages', () => {
     page,
   }) => {
     test.setTimeout(900_000);
-    if (!server || !uiBaseUrl) throw new Error('missing server/UI fixtures');
+    if (!server || !ui) throw new Error('missing server/UI fixtures');
+    const serverUrl = server.baseUrl;
+    const uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
 
     const testDir = resolve(join(suiteDir, 'authenticated-claude-order'));
     await mkdir(testDir, { recursive: true });
@@ -250,7 +222,7 @@ test.describe('ui e2e: authenticated Claude Browse ordered pages', () => {
     cliLogin = await startCliAuthLoginForTerminalConnect({
       testDir,
       cliHomeDir,
-      serverUrl: server.baseUrl,
+      serverUrl,
       webappUrl: uiBaseUrl,
       waitForConnectUrlReady: false,
       env: {
@@ -280,8 +252,8 @@ test.describe('ui e2e: authenticated Claude Browse ordered pages', () => {
         HOME: cliHomeDir,
         CI: '1',
         HAPPIER_HOME_DIR: cliHomeDir,
-        HAPPIER_SERVER_URL: server!.baseUrl,
-        HAPPIER_WEBAPP_URL: uiBaseUrl!,
+        HAPPIER_SERVER_URL: serverUrl,
+        HAPPIER_WEBAPP_URL: uiBaseUrl,
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_VARIANT: 'dev',
         HAPPIER_CLAUDE_CONFIG_DIR: claudeConfigDir,
@@ -299,12 +271,12 @@ test.describe('ui e2e: authenticated Claude Browse ordered pages', () => {
     const expectedOrder = initialExpectedOrder();
     try {
       await test.step('Browse the first page and continue in exact native order', async () => {
-        await openClaudeBrowse(page);
+        await openClaudeBrowse(page, uiBaseUrl, 'direct');
         await expectOrderedBrowsePages(page, expectedOrder.slice(0, candidatePageSize + 1));
       });
 
       await test.step('Replace the daemon after adding a native Session to the same source', async () => {
-        await closeBrowse(page);
+        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/`, 180_000);
         if (!daemon) throw new Error('missing running daemon fixture');
         const originalDaemonPid = daemon.state.pid;
         await daemon.stop();
@@ -322,7 +294,7 @@ test.describe('ui e2e: authenticated Claude Browse ordered pages', () => {
 
       await test.step('Reopen Browse and see the new native head followed by the same ordered Sessions', async () => {
         await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/`, 180_000);
-        await openClaudeBrowse(page);
+        await openClaudeBrowse(page, uiBaseUrl, 'more');
         await expectOrderedBrowsePages(page, [
           corpusSize,
           ...expectedOrder.slice(0, candidatePageSize + 1),

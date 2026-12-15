@@ -155,13 +155,14 @@ const VISIBLE_INDEX: readonly SessionListIndexItem[] = [
 function buildPaneState(
     state: SessionListQueryHomeState,
     serverId = HOME,
+    index?: readonly SessionListIndexItem[],
 ): VisibleSessionListPaneState {
-    const visibleIndex: readonly SessionListIndexItem[] = serverId === HOME
+    const visibleIndex = index ?? (serverId === HOME
         ? VISIBLE_INDEX
         : [
             { type: 'header', title: 'Today', headerKind: 'date', groupKey: 'group-a', serverId },
             { type: 'session', sessionId: 'in-view', serverId, groupKey: 'group-a', groupKind: 'date' },
-        ];
+        ]);
     return {
         summary: { sessionsReady: true, sessionCount: 1 },
         visibleSessionListIndex: visibleIndex,
@@ -251,6 +252,7 @@ async function renderMainListViewState(
     state: SessionListQueryHomeState,
     filterController = buildFilterController(),
     serverId = HOME,
+    index?: readonly SessionListIndexItem[],
 ) {
     const observed: {
         renders: number;
@@ -267,7 +269,7 @@ async function renderMainListViewState(
         observed.renders += 1;
         const viewState = useSessionListViewStateFromPaneState(
             'all',
-            buildPaneState(state, serverId),
+            buildPaneState(state, serverId, index),
             filterController,
             {
                 pathname: '/',
@@ -333,6 +335,41 @@ describe('main-list contextual search structural membership', () => {
         } finally {
             await act(async () => storage.setState({ profile: initialProfile }));
         }
+    });
+
+    it.each([
+        { branch: 'no parent', hasParent: false, otherHome: TEAM_HOME, otherSession: 'team-other-match' },
+        { branch: 'one parent', hasParent: true, otherHome: HOME, otherSession: 'stale-a' },
+    ])('does not render the list for unrelated Session ticks with $branch', async ({ hasParent, otherHome, otherSession }) => {
+        const index: readonly SessionListIndexItem[] = hasParent ? [
+            ...VISIBLE_INDEX,
+            {
+                type: 'session',
+                sessionId: 'hidden-by-filters',
+                serverId: HOME,
+                reportsParentNodeId: sessionNodeId(HOME, 'in-view'),
+            },
+        ] : VISIBLE_INDEX;
+        const filters = { ...buildFilterController().filters, searchQuery: '' };
+        const { observed } = await renderMainListViewState(
+            homeState(APPLIED_QUERY_KEY, hasParent ? ['in-view', 'hidden-by-filters'] : ['in-view']),
+            buildFilterController({
+                filters,
+                viewerAccountIdByServerId: new Map([[HOME, 'account-a'], [TEAM_HOME, 'account-b']]),
+            }),
+            HOME,
+            index,
+        );
+        const before = observed.renders;
+        for (let tick = 1; tick <= 20; tick += 1) {
+            await act(async () => storage.getState().mergeSessionListRowsForServerScope(otherHome, [{
+                ...renderableSession(otherSession, 'needle unrelated'),
+                activeAt: tick + 10,
+                updatedAt: tick + 10,
+                thinking: tick % 2 === 1,
+            }]));
+        }
+        expect(observed.renders - before).toBe(0);
     });
 
     it('keeps the filter control mounted when no selected Home serves filtered listing or Source', async () => {

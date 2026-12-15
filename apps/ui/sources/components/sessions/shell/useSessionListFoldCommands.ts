@@ -10,9 +10,8 @@ import { resolveSessionListHeaderCollapseKey, resolveSessionListHeaderViewState 
 import type { SessionListProjectHeaderViewModel } from './sessionListProjectHeaderViewModels';
 
 /**
- * The one writer for a Sessions-list group's fold: the device-local key qualified by the list's context
- * (Home/Account/Team, archive, layout, space). The group chevron, the reports disclosure and the mounted
- * fold command all write here; `session.list.collapsedGroups` reads and replaces the same store.
+ * Persists a fold choice under its device-local context key. Presenters select the same context
+ * for disclosure and commands, including the shared Home and Account context for Folder branches.
  */
 export function writeSessionListGroupCollapsed(contextKey: string, groupKey: string, collapsed: boolean): void {
     collapsedGroupsState.set(buildSessionListCollapseKey(contextKey, groupKey), collapsed);
@@ -31,9 +30,10 @@ export function useSessionListFoldCommands(input: Readonly<{
         items: readonly SessionListIndexItem[];
         collapsedKeys: Readonly<Record<string, boolean>>;
         projectHeaderViewModelByGroupKey: ReadonlyMap<string, SessionListProjectHeaderViewModel>;
+        setCollapsed: (key: string, value: boolean) => void;
     }>;
     /** A presenter passes only the branches it draws. */
-    leads?: Readonly<{
+    branches?: Readonly<{
         items: readonly SessionListIndexItem[];
         collapsed: Readonly<Record<string, boolean>>;
         setCollapsed: (key: string, value: boolean) => void;
@@ -42,7 +42,7 @@ export function useSessionListFoldCommands(input: Readonly<{
     collapseContextKey: string;
     active: boolean;
 }>): void {
-    const { headers, leads, collapseContextKey, active } = input;
+    const { headers, branches, collapseContextKey, active } = input;
     // Only the drawn headers, their titles and fold state decide the published commands.
     const groups = React.useMemo(() => {
         if (!active || !headers) return [];
@@ -71,30 +71,32 @@ export function useSessionListFoldCommands(input: Readonly<{
     }, [active, headers]);
     const commands = React.useMemo((): readonly CurrentUiContextLocalCommand[] => {
         if (!active) return EMPTY_COMMANDS;
-        const result = groups.map(group => {
+        const result = headers ? groups.map(group => {
             const operation = group.collapsed ? 'expand' : 'collapse';
             return {
                 key: `session.list.group.${operation}:${group.collapseKey}`,
                 title: `${t(`common.${operation}`)} · ${group.title}`,
-                invoke: () => writeSessionListGroupCollapsed(collapseContextKey, group.collapseKey, !group.collapsed),
+                invoke: () => headers.setCollapsed(group.collapseKey, !group.collapsed),
             };
-        });
-        for (const item of leads?.items ?? NO_HEADERS) {
-            if (item.type !== 'session' && item.type !== 'workflow_run') continue;
+        }) : [];
+        if (!branches) return result;
+        for (const item of branches.items) {
+            // The sidebar's Folder commands were registered above with its group keys.
+            if (item.type === 'header' && (headers || item.headerKind !== 'folder')) continue;
             const key = buildSessionListIndexNodeId(item);
-            const collapsed = leads?.collapsed[key];
+            const collapsed = branches.collapsed[key];
             if (collapsed === undefined) continue;
-            const title = leads?.title(item);
+            const title = item.type === 'header' ? item.title : branches.title(item);
             if (!title) continue;
             const operation = collapsed ? 'expand' : 'collapse';
             result.push({
                 key: `session.list.group.${operation}:${key}`,
                 title: `${t(`common.${operation}`)} · ${title}`,
-                invoke: () => leads?.setCollapsed(key, !collapsed),
+                invoke: () => branches.setCollapsed(key, !collapsed),
             });
         }
         return result;
-    }, [active, collapseContextKey, groups, leads]);
+    }, [active, branches, groups, headers]);
     // Unchanged titles keep their command addresses; the definitions owner dedupes by key and title.
     useCurrentUiContextLocalCommands(commands, { contextKey: collapseContextKey });
 }

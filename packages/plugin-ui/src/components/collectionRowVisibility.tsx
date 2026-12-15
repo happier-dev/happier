@@ -3,10 +3,18 @@ import { Platform, View, type ViewStyle } from 'react-native';
 import { useOptionalPluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
 
 const layerStyle: ViewStyle = { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 };
+const centeredStyle: ViewStyle = { justifyContent: 'center' };
+const endStyle: ViewStyle = { alignItems: 'flex-end' };
 const subscribeWithoutViewport = () => () => {};
 
 /** The moving highlight observes its own row-sized layer; it never owns or changes scrolling. */
-export function CollectionRowVisibility(props: Readonly<{ children: ReactNode; testID?: string }>) {
+export function CollectionRowVisibility(props: Readonly<{
+  children: ReactNode;
+  testID?: string;
+  centered?: boolean;
+  /** The column's alignment: an end-aligned field keeps its value at the column's end inside the row-sized layer. */
+  align?: 'start' | 'end';
+}>) {
   const target = useRef<View | null>(null);
   const tracker = useOptionalPluginUiScrollActivityTracker();
   const [visible, setVisible] = useState(false);
@@ -51,7 +59,7 @@ export function CollectionRowVisibility(props: Readonly<{ children: ReactNode; t
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  return <View ref={target} pointerEvents="none" collapsable={false} style={layerStyle} onLayout={() => measure.current()}
+  return <View ref={target} pointerEvents="none" collapsable={false} style={[layerStyle, props.centered ? centeredStyle : null, props.align === 'end' ? endStyle : null]} onLayout={() => measure.current()}
     testID={props.testID === undefined ? undefined : `${props.testID}:viewport`}>
     {(Platform.OS === 'web' ? visible : nativeVisible) ? props.children : null}
   </View>;

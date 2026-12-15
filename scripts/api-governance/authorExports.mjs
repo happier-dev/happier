@@ -7,7 +7,7 @@ export const AUTHOR_EXCLUDED_ENTRYPOINT_ROOTS = Object.freeze({
 // The host root also carries these deliberate host adapters. Keep this
 // classification beside the namespace exclusions, never in individual reports.
 const HOST_ROOT_EXPORTS = Object.freeze({
-  '@happier-dev/plugin-ui': Object.freeze(['HostCollection', 'HostCollectionProps']),
+  '@happier-dev/plugin-ui': Object.freeze(['CollectionCellText', 'HostCollection', 'HostCollectionProps', 'resolveHappierCollectionTreeShown']),
 });
 
 export function isAuthorPackageSymbol(packageName, { specifier, exportName }) {

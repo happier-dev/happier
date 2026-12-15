@@ -186,7 +186,7 @@ describe('listSessions', () => {
       fetchSessionsPage.mockResolvedValueOnce({ sessions: rows.slice(offset, end),
         nextCursor: end < rows.length ? encodeV2SessionListCursorV1(`offset-${end}`) : null, hasNext: end < rows.length });
     }
-    const filter = normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: ['home'],
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: ['home'],
       startedBy: ['you'], projects: { include: [{ serverId: 'home', projectKey: 'payments' }], exclude: [] } });
     const candidates: FollowRulePreviewCandidateV1[] = [];
     // Instrument the real crypto boundary without replacing opening or internal projection logic.
@@ -221,7 +221,7 @@ describe('listSessions', () => {
     });
     expect(candidates).toHaveLength(3);
     const preview = evaluateFollowRulePreviewV1({ candidates, coverage: 'complete', filter: normalizeSessionListFilterV1({
-      homeServerIds: ['home'], show: 'sessions', scope: 'all_accessible',
+      homeServerIds: ['home'], show: ['sessions'], scope: 'all_accessible',
       projects: { include: [{ serverId: 'home', projectKey: 'payments' }], exclude: [] },
     }) });
     expect(preview).toMatchObject({ coverage: 'partial', matchCount: 1, matches: [{ serverId: 'home', source: { kind: 'session', sessionId: 'matching' } }] });

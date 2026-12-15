@@ -4,8 +4,9 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
+import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { useSessionListRowsByServerId, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
-import { projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
+import { projectSessionFolderPickerRows, projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
 import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
 import { useSessionListAgentTargetDemand } from '@/sync/domains/session/listing/useSessionListAgentTargetDemand';
 import { t } from '@/text';
@@ -36,11 +37,16 @@ export function readSessionListFilterAgentLabel(key: string): string {
 }
 
 export function buildSessionListFilterSectionOptions(homes: readonly SessionListFilterHomeOption[],
-    organization: Readonly<Record<string, SessionOrganizationProjection>>): SessionListFilterSectionOption[] {
-    return homes.flatMap(home => {
+    organization: Readonly<Record<string, SessionOrganizationProjection>>, folderTree = false): SessionListFilterSectionOption[] {
+    return homes.flatMap<SessionListFilterSectionOption>(home => {
         const projection = organization[home.serverId];
         if (!projection) return [];
         const sections = projectSessionOrganizationSections(home.serverId, projection);
+        if (folderTree) return projectSessionFolderPickerRows(sections, home.serverId, {}, { includeAllProjects: true }).map(row => buildSessionFolderSelectionListOption({
+            ...row.section.address,
+            label: qualifySessionListFilterOptionLabel({ label: row.title,
+                serverId: home.serverId, homeOptions: homes }),
+        }, row.depth));
         const labels = readSessionSectionChoiceLabels(sections, home.serverId, t('common.unavailable'));
         return sections.map(section => ({ ...section.address,
             label: qualifySessionListFilterOptionLabel({ label: labels.get(section.address.sectionId) ?? t('common.unavailable'),
@@ -52,7 +58,7 @@ export function buildSessionListFilterSectionOptions(homes: readonly SessionList
 
 /** Agent choices demand current private target facts only while their value picker is open. */
 export function useSessionListFilterLocalOptions(homes: readonly SessionListFilterHomeOption[], openedFieldId: string | null,
-    hasSelectedSections: boolean): Readonly<{
+    hasSelectedSections: boolean, folderTree = false): Readonly<{
     agents: readonly SessionListFilterAgentOption[];
     sections: readonly SessionListFilterSectionOption[];
 }> {
@@ -64,7 +70,7 @@ export function useSessionListFilterLocalOptions(homes: readonly SessionListFilt
     return React.useMemo(() => {
         const agents = agentKeys.map(key => ({ agentTargetKey: key, label: readSessionListFilterAgentLabel(key) }));
         // A visible picked condition still needs its current name after its picker closes.
-        const sections = openedFieldId === 'sections' || hasSelectedSections ? buildSessionListFilterSectionOptions(homes, organization) : [];
+        const sections = openedFieldId === 'sections' || hasSelectedSections ? buildSessionListFilterSectionOptions(homes, organization, folderTree) : [];
         return { agents: agents.sort((left, right) => left.label.localeCompare(right.label)), sections };
-    }, [agentKeys, homes, openedFieldId, hasSelectedSections, organization]);
+    }, [agentKeys, homes, openedFieldId, hasSelectedSections, organization, folderTree]);
 }

@@ -1,3 +1,14 @@
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { randomUUID } from 'node:crypto';
+import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
+import { sessionListOccurrenceId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
+import { writeUsageEvent } from '../../src/testkit/usageAnalytics';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { parseTerminalConnectLinkV4Parameters } from '@happier-dev/protocol/auth/terminalConnectLinkV4';
 import { writeFile } from 'node:fs/promises';
@@ -363,6 +374,269 @@ test('J4 | phone signup lands at the root tab shell', async ({ page }) => {
     await expect(nav.getByTestId('main-header-account-avatar')).toBeVisible();
     await expect(page.getByTestId('tabbar-start-new-session')).toBeVisible();
     await expect(page.getByTestId('home-back')).toBeHidden();
+});
+
+test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser }) => {
+    test.skip(liveStack, 'Uses the lane-owned disposable Home fixture');
+    if (!server) throw new Error('Missing first-open Home fixture');
+    const baseUrl = server.baseUrl;
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openApp(page);
+    await waitForWelcomeMethods(page);
+    const [signup] = await Promise.all([
+        page.waitForResponse(response => response.url() === new URL('/v1/auth', baseUrl).href
+            && response.request().method() === 'POST' && response.ok()),
+        page.getByTestId('welcome-primary-start').click(),
+    ]);
+    const { token } = await signup.json();
+    if (typeof token !== 'string') throw new Error('First-open fixture did not receive an Account token');
+    await expectHome(page);
+
+    await test.step('firstOpen.05.F2 | Kinds stay with their Space until reload', async () => {
+        const title = page.getByTestId('session-list-space-title').filter({ visible: true });
+        const selectFromTitle = async (testId: string) => {
+            await title.click();
+            await page.getByTestId(testId).filter({ visible: true }).click();
+        };
+        const openKinds = async () => {
+            await selectFromTitle('session-list-space-menu-filter');
+            await page.locator('[data-happy-popover-portal-host]')
+                .getByText('Kinds', { exact: true }).filter({ visible: true }).click();
+        };
+        const kind = (value: 'sessions' | 'runs') => page
+            .getByTestId(`dropdown-option-collection-filter___value___show_____${value}____null_`)
+            .filter({ visible: true });
+        const closeKinds = async () => {
+            await page.keyboard.press('Escape');
+            await page.keyboard.press('Escape');
+        };
+
+        await selectFromTitle('session-list-space-menu-new');
+        await page.getByTestId('session-list-space-name').fill('Kinds fixture');
+        await page.getByTestId('session-list-space-submit').click();
+        await expect(title.getByText('Kinds fixture', { exact: true }), 'Creating the Space selects its title').toBeVisible();
+        const savedTab = page.getByRole('tab', { name: /Kinds fixture/ }).filter({ visible: true });
+        const savedSpaceId = (await savedTab.getAttribute('data-testid'))?.replace(/^session-list-spaces:/, '');
+        if (!savedSpaceId) throw new Error('Missing fixture Space tab identity');
+
+        const writes = countRequests(page, '/v2/account/settings', 'POST');
+        try {
+            await openKinds();
+            await expect(kind('sessions')).toHaveAttribute('aria-checked', 'true');
+            await expect(kind('runs')).toHaveAttribute('aria-checked', 'true');
+            await kind('sessions').click();
+            await expect(kind('sessions')).toHaveAttribute('aria-checked', 'false');
+            await closeKinds();
+
+            await selectFromTitle('session-list-space-menu:my-work');
+            await expect(title.getByText('My work', { exact: true })).toBeVisible();
+            await selectFromTitle(`session-list-space-menu:${savedSpaceId}`);
+            await expect(title.getByText('Kinds fixture', { exact: true }), 'Switching back restores the saved Space title').toBeVisible();
+            await openKinds();
+            await expect(kind('sessions')).toHaveAttribute('aria-checked', 'false');
+            await expect(kind('runs')).toHaveAttribute('aria-checked', 'true');
+            expect(writes.value()).toBe(0);
+        } finally {
+            writes.stop();
+        }
+
+        await page.reload({ waitUntil: 'commit' });
+        await expectHome(page);
+        await expect(title.getByText('Kinds fixture', { exact: true }), 'Reload restores the saved Space title').toBeVisible();
+        await openKinds();
+        await expect(kind('sessions')).toHaveAttribute('aria-checked', 'true');
+        await expect(kind('runs')).toHaveAttribute('aria-checked', 'true');
+        await closeKinds();
+    });
+
+    await test.step('firstOpen.05.F4 | More opens the Sessions page independently of My work', async () => {
+        await page.getByTestId('app-rail-more.trigger').filter({ visible: true }).click();
+        await page.getByTestId('app-rail-more:sessionsLibrary').click();
+        await expect(page).toHaveURL(/\/sessions(?:[?#]|$)/);
+        await expect(page.getByTestId('sessions-library')).toBeVisible();
+        const library = page.getByTestId('sessions-library');
+        await expect(library.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible();
+        await expect(library.getByTestId('sessions-library:first-run')).toBeVisible();
+        await expect(library.getByTestId('sessions-library:tab:active')).toBeVisible();
+        await expect(library.getByTestId('sessions-library:tab:all')).toBeVisible();
+        await expect(library.getByTestId('sessions-library:tab:archived')).toBeVisible();
+        await expect(library.getByTestId('sessions-library:search:toggle')).toBeVisible();
+        await expect(library.getByTestId('session-list-filter-open')).toBeVisible();
+        await expect(library.getByTestId('sessions-library:view')).toBeVisible();
+        await expect(library.getByTestId('sessions-library:new:header')).toBeHidden();
+    });
+
+    await test.step('firstOpen.05.F4 | Filters, disclosure, grouping and visible Usage on populated Sessions', async () => {
+        const headers = { authorization: `Bearer ${token}` };
+        const accountEncryption = await page.request.get(new URL('/v1/account/encryption', baseUrl).href, { headers });
+        const { mode } = AccountEncryptionModeResponseSchema.parse(await accountEncryption.json());
+        const recovery = mode === 'e2ee' ? parseRecoveryKey(await revealRecoveryKey(page)) : null;
+        if (recovery?.ok === false) throw new Error('Invalid recovery key for the encrypted fixture');
+        const seedSession = async (name: string): Promise<{ sessionId: string }> => {
+            const metadata = { name, path: '/work/library', homeDir: '/work', flavor: 'claude' };
+            if (recovery?.ok) return createSessionWithCiphertexts({ baseUrl, token,
+                metadataCiphertextBase64: encryptLegacyBase64(metadata, recovery.bytes),
+            });
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('The plain Session fixture did not produce owner metadata');
+            const response = await page.request.post(new URL('/v1/sessions', baseUrl).href, { headers, data: {
+                tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
+                ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+                agentState: null, dataEncryptionKey: null,
+            } });
+            expect(response.status()).toBe(200);
+            return { sessionId: (await response.json()).session.id };
+        };
+        const lead = await seedSession('Library lead');
+        const report = await seedSession('Library report');
+        const manager = await page.request.post(new URL(`/v1/sessions/${encodeURIComponent(report.sessionId)}/manager`, baseUrl).href, {
+            headers,
+            data: { managerSessionId: lead.sessionId, expectedManagerSessionId: null },
+        });
+        expect(manager.status()).toBe(200);
+        const serverId = await resolveCanonicalServerIdForUi(baseUrl);
+        const leadId = `sessions-library-row:${sessionListOccurrenceId(serverId, lead.sessionId)}`;
+        const reportId = `sessions-library-row:${sessionListOccurrenceId(serverId, report.sessionId)}`;
+        await test.step('firstOpen.05.F6 | Phone Sessions discloses a report separately from opening its lead', async () => {
+            const phone = await browser.newContext({
+                viewport: { width: 390, height: 844 }, hasTouch: true,
+                storageState: await page.context().storageState(), reducedMotion: 'reduce',
+            });
+            try {
+                const phonePage = await phone.newPage();
+                await openApp(phonePage);
+                await setUiFeatureToggle({
+                    page: phonePage, baseUrl: uiBaseUrl, featureId: 'sessions.direct', enabled: true, reloadUrl: phonePage.url(),
+                });
+                const more = phonePage.getByTestId('phone-launcher-button').filter({ visible: true });
+                await more.tap();
+                await phonePage.getByTestId('compact-app-destination:sessionsLibrary').tap();
+                await expect(phonePage).toHaveURL(url => url.pathname === '/sessions');
+                const library = phonePage.getByTestId('sessions-library');
+                const back = phonePage.getByTestId('sessions-library-back');
+                await expect(back).toBeVisible();
+                await expect(phonePage.getByTestId('phone-launcher-button')).toBeHidden();
+                await library.getByTestId('sessions-library:tab:all').tap();
+                await expect(library.getByRole('tablist', { name: 'Sessions' }).getByRole('tab'))
+                    .toHaveText(['Active', 'All', 'Archived']);
+                await library.getByTestId('sessions-library:view').tap();
+                const viewSheet = phonePage.getByTestId('popover-phone-sheet');
+                await expect(viewSheet).toBeVisible();
+                await expect(viewSheet.getByTestId('sessions-library:group:none')).toBeVisible();
+                await expect(viewSheet.getByTestId('sessions-library:view.column:branch')).toBeVisible();
+                await viewSheet.getByTestId('popover-sheet.close').tap();
+                await expect(viewSheet).toBeHidden();
+                await library.getByTestId('sessions-library:new:header').tap({ trial: true });
+                const branch = library.getByTestId(`${leadId}:branch`);
+                const reportRow = library.getByTestId(reportId);
+                await expect(branch).toBeVisible();
+                if (await branch.getAttribute('aria-expanded') === 'true') await branch.tap();
+                await expect(reportRow).toBeHidden();
+                await expect(branch).toHaveAttribute('aria-expanded', 'false');
+                const title = library.getByText('Library lead', { exact: true });
+                const byline = library.getByTestId(leadId).getByText('~/library', { exact: true });
+                await expect(title).toBeVisible();
+                await expect(byline).toBeVisible();
+                const [titleBox, bylineBox] = await Promise.all([title.boundingBox(), byline.boundingBox()]);
+                expect(bylineBox!.y).toBeGreaterThan(titleBox!.y);
+
+                await branch.tap();
+                await expect(branch).toHaveAttribute('aria-expanded', 'true');
+                await expect(reportRow).toBeVisible();
+                await expect(phonePage).toHaveURL(url => url.pathname === '/sessions');
+                await library.getByTestId(leadId).tap();
+                await expect(phonePage).toHaveURL(url => url.pathname === `/session/${lead.sessionId}`);
+                await phonePage.goBack();
+                await expect(library).toBeVisible();
+                await back.tap();
+                await expect(phonePage).toHaveURL(url => url.pathname === '/');
+
+                await more.tap();
+                await phonePage.getByTestId('external-sessions-browse-button').filter({ visible: true }).tap();
+                await expect(phonePage).toHaveURL(url => url.pathname === '/external/browse');
+                await expect(phonePage.getByTestId('direct-session-candidates-search-input')).toBeVisible();
+                await phonePage.getByTestId('external-sessions-browse:back').tap();
+                await expect(phonePage).toHaveURL(url => url.pathname === '/');
+                await expect(phonePage.getByTestId('tabbar-tab-sessions').filter({ visible: true })).toBeVisible();
+
+                const direct = await phone.newPage();
+                await openApp(direct, '/sessions');
+                await expect(direct.getByTestId('sessions-library')).toBeVisible();
+                await expect(direct.getByTestId('phone-launcher-button')).toBeHidden();
+                await direct.getByTestId('sessions-library-back').tap();
+                await expect(direct).toHaveURL(url => url.pathname === '/');
+            } finally {
+                await phone.close();
+            }
+        });
+        await writeUsageEvent({ baseUrl, token, request: {
+            sessionId: lead.sessionId, observedAt: Date.now(), agentId: 'claude', source: 'claude_sdk', scope: 'turn_delta',
+            externalKey: 'library-session-accounting', isCumulative: false,
+            tokens: { input: 24, output: 13, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 37 },
+            cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' },
+        } });
+
+        const reads = countRequests(page, '/v2/usage/query-batch', 'POST');
+        try {
+            await openApp(page, '/sessions');
+            await expect(page.getByTestId('sessions-library:active-empty')).toBeVisible();
+            await page.getByTestId('sessions-library:show-all').click();
+            const library = page.getByTestId('sessions-library');
+            const leadRow = library.getByTestId(leadId);
+            const reportRow = library.getByTestId(reportId);
+            const branch = library.getByTestId(`${leadId}:branch`);
+            await expect(leadRow).toBeVisible();
+            await expect(reportRow).toBeVisible();
+
+            await library.getByTestId('sessions-library:tab:archived').click();
+            await expect(library.getByTestId('sessions-library:archive-empty')).toBeVisible();
+            await library.getByTestId('sessions-library:tab:all').click();
+            await expect(reportRow).toBeVisible();
+
+            await branch.click();
+            await expect(reportRow).toBeHidden();
+            await branch.click();
+            await expect(reportRow).toBeVisible();
+            expect(reads.value()).toBe(0);
+
+            await page.getByTestId('sessions-library:search:toggle').click();
+            await library.getByRole('textbox').fill('zz-unmatched-library-session');
+            await expect(library.getByTestId('sessions-library:no-match')).toBeVisible();
+            await library.getByTestId('sessions-library:clear-filters').click();
+            await expect(reportRow).toBeVisible();
+
+            await library.getByTestId('sessions-library:view').click();
+            await page.getByTestId('sessions-library:group:sectionsAndFolders').click();
+            await expect(reportRow).toBeVisible();
+            await page.getByTestId('sessions-library:view.column:branch').click();
+            await page.getByTestId('sessions-library:view.column:usage').click();
+            await page.keyboard.press('Escape');
+            await expect(leadRow.getByTestId('sessions-library:usage')).toBeVisible();
+            await expect(leadRow.getByTestId('sessions-library:usage')).toContainText(/\b37\b/);
+            expect(reads.value()).toBeGreaterThan(0);
+
+            const usagePage = await page.context().newPage();
+            try {
+                await openApp(usagePage, `/session/${encodeURIComponent(lead.sessionId)}/usage`);
+                await expect(usagePage.getByTestId('usage-page').getByText(/\b37\b/).filter({ visible: true }).first()).toBeVisible();
+            } finally {
+                await usagePage.close();
+            }
+
+            const archived = await page.request.post(new URL(`/v2/sessions/${encodeURIComponent(lead.sessionId)}/archive`, baseUrl).href, {
+                headers, data: {},
+            });
+            expect(archived.status()).toBe(200);
+            await expect(leadRow).toBeHidden();
+            await expect(reportRow).toBeVisible();
+            await library.getByTestId('sessions-library:tab:archived').click();
+            await expect(leadRow).toBeVisible();
+            await expect(reportRow).toBeHidden();
+        } finally {
+            reads.stop();
+        }
+    });
 });
 
 test('firstOpen.F13.terminal reads the CLI request at Accept and stops URL-only legacy links before transport', async ({ page }, testInfo) => {

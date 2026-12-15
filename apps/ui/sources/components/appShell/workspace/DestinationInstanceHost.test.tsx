@@ -216,6 +216,20 @@ describe('DestinationInstanceHost', () => {
         expect(screen.findByTestId('workspace-destination-header')).not.toBeNull();
         expect(screen.getTextContent()).toContain(t('sessionHistory.title'));
     });
+    it.each([true, false])('gives pushed phone Sessions its route bar and Back (has history: %s)', async canGoBack => {
+        const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => canGoBack };
+        const screen = await renderScreen(<DestinationInstanceHost tabId="library-phone" phone
+            ref={{ kind: 'sessionsLibrary', params: {} }} pathname="/sessions" focused visible navigation={navigation}>
+            <PageHeader title="Sessions" alwaysShowTitle actionsPlacement="page"
+                actions={React.createElement('SessionsViewAction', { testID: 'sessions-view-action' })} />
+        </DestinationInstanceHost>);
+        expect(screen.findByTestId('workspace-destination-header')).not.toBeNull();
+        expect(screen.findByTestId('sessions-view-action')).not.toBeNull();
+        await screen.pressByTestIdAsync('sessions-library-back');
+        if (canGoBack) expect(navigation.back).toHaveBeenCalledOnce();
+        else expect(navigation.replace).toHaveBeenCalledWith('/');
+        await screen.unmount();
+    });
     it('claims no Back on a phone page that draws no bar, so the page keeps its own way back', async () => {
         const { useNavigationChromeShowsBack } = await import('@/components/ui/layout/navigationTitleChrome');
         let showsBack: boolean | undefined;

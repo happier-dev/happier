@@ -31,7 +31,7 @@ it('keeps the settled rail line across navigation and shares it with a newly mou
         ...(holding ? { respondAfter: gate.promise } : {}),
     }) });
     const board = { ...createWorkBoardV1({ id: 'retained', name: 'Retained work' }), source: { picked: [],
-        filter: normalizeSessionListFilterV1({ show: 'sessions', scope: 'all_accessible', homeServerIds: [serverId],
+        filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId],
             branches: { include: ['main'], exclude: [] } }),
     } };
     boundary.http.artifacts(serverId).replaceStoredRow({

@@ -111,7 +111,7 @@ describe('root route identity ownership', () => {
     // Owner 2026-11-17: a tab shows its screen directly. Every destination the phone bar can hold (the catalog's
     // rail destinations, pinned from More) and every Project page tab switches with no stack slide.
     it('switches every tab-bar destination and Project page tab in place, with no push slide', async () => {
-        const { isCompactAppDestinationVisible, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { isCompactAppDestinationVisible, isPushedPhoneDestination, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
         const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
         const { PROJECT_PAGES } = await import('@/components/workspaceCockpit/project/projectCockpitState');
         const options = createRootStackRouteOptions('auto');
@@ -120,7 +120,7 @@ describe('root route identity ownership', () => {
         } });
         const tabRoutes = [
             ...catalog.filter(destination => destination.placement.kind === 'rail' && destination.activation === 'navigate'
-                && isCompactAppDestinationVisible(destination)).map(destination => destination.routePath),
+                && !isPushedPhoneDestination(destination) && isCompactAppDestinationVisible(destination)).map(destination => destination.routePath),
             ...PROJECT_PAGES.map(page => `/projects/p1/${page}`),
         ];
         const animations = Object.fromEntries(tabRoutes.map((path) => {

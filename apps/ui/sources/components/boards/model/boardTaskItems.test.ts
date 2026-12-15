@@ -120,7 +120,7 @@ describe('Board public work-item reader', () => {
         expect(result.items.get(buildWorkBoardItemKeyV1(foreign))).toBeNull();
         const session = { kind: 'session', qualifiedId: { serverId: 'home', id: 'worker' } } as const;
         const board = { ...createWorkBoardV1({ id: 'external-board', name: 'External work' }), source: {
-            picked: input.refs, filter: normalizeSessionListFilterV1({ scope: 'all_accessible', show: 'both',
+            picked: input.refs, filter: normalizeSessionListFilterV1({ scope: 'all_accessible', show: ['sessions', 'runs'],
                 homeServerIds: ['home'], underSessionId: 'coordinator' }),
         } };
         const sources: BoardMembershipSources = { isHomeMounted: () => true, sections: {}, filtered: [session, ...result.linkedRefs],

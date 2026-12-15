@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
-const routerPushSpy = vi.hoisted(() => vi.fn());
+const routerNavigateSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
-        router: { push: routerPushSpy },
+        router: { navigate: routerNavigateSpy },
     }).module;
 });
 
@@ -29,7 +29,7 @@ vi.mock('@/text', async () => {
 
 describe('ExternalSessionsEmptyState', () => {
     beforeEach(() => {
-        routerPushSpy.mockReset();
+        routerNavigateSpy.mockReset();
     });
 
     afterEach(() => {
@@ -46,7 +46,7 @@ describe('ExternalSessionsEmptyState', () => {
 
         await screen.pressByTestIdAsync('direct-sessions-empty-state-browse');
 
-        expect(routerPushSpy).toHaveBeenCalledWith('/external/browse');
+        expect(routerNavigateSpy).toHaveBeenCalledWith('/external/browse');
     });
 
     it('says it in one line inside the session list and keeps the page state for the main pane', async () => {
@@ -55,7 +55,7 @@ describe('ExternalSessionsEmptyState', () => {
         expect(rail.findByTestId('direct-sessions-empty-state-line')).toBeTruthy();
         expect(rail.findByTestId('direct-sessions-empty-state-description')).toBeNull();
         await rail.pressByTestIdAsync('direct-sessions-empty-state-browse');
-        expect(routerPushSpy).toHaveBeenCalledWith('/external/browse');
+        expect(routerNavigateSpy).toHaveBeenCalledWith('/external/browse');
         await rail.unmount();
 
         const pane = await renderScreen(<ExternalSessionsEmptyState surface="primaryPane" />);

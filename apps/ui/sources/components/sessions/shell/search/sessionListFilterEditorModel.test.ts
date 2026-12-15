@@ -12,8 +12,8 @@ import {
 } from './sessionListViewFilters';
 
 const labels = {
-    search: 'Search filters', show: 'Show', myWork: 'My work', assignedToMe: 'Assigned to me',
-    scope: 'Scope', sessions: 'Sessions', runs: 'Runs', both: 'Both', startedBy: 'Started by',
+    search: 'Search filters', show: 'Kinds', myWork: 'My work', assignedToMe: 'Assigned to me',
+    scope: 'Scope', sessions: 'Sessions', runs: 'Runs', startedBy: 'Started by',
     startedByYou: 'You', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
     following: 'Following', involvingMe: 'Involving me', allAccessible: 'All accessible',
     attention: 'Attention', anyAttention: 'Any', needsMyAttention: 'Only sessions that need me',
@@ -82,7 +82,9 @@ describe('sessionListFilterEditorModel', () => {
             sourceAvailable: true,
         });
 
-        expect(model.selection.selectedIds.has('show:both')).toBe(true);
+        expect(model.selection.selectedIds.has('show:sessions')).toBe(true);
+        expect(model.selection.selectedIds.has('show:runs')).toBe(true);
+        expect(model.selection.selectedIds.has('show:both')).toBe(false);
         expect(model.selection.selectedIds.has('started-by:you')).toBe(true);
         expect(model.selection.selectedIds.has('scope:assigned_to_me')).toBe(true);
         expect(model.selection.selectedIds.has('inactive:hide')).toBe(true);
@@ -414,7 +416,7 @@ describe('sessionListFilterEditorModel', () => {
         });
 
         it('offers no Session Project facts for Runs', () => {
-            const model = build(createSessionListViewFilterDefaults({ homeServerIds: ['home-a'], show: 'runs' }));
+            const model = build(createSessionListViewFilterDefaults({ homeServerIds: ['home-a'], show: ['runs'] }));
             expect(section(model, 'projects')).toBeUndefined();
         });
     });

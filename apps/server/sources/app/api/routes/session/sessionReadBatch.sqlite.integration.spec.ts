@@ -796,7 +796,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const rule = await setAccountFollowRule({ accountId: owner.id, ruleId,
             authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }),
             mutation: { expectedVersion: -1, receiver: { kind: 'account' }, content: { t: 'plain', v: {
-                v: 1, enabled: true, filter: normalizeSessionListFilterV1({ show: 'sessions' }), policy: { preset: 'important' },
+                v: 1, enabled: true, filter: normalizeSessionListFilterV1({ show: ['sessions'] }), policy: { preset: 'important' },
             } } } });
         expect(rule.ok).toBe(true);
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -1180,7 +1180,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 } });
             for (const request of [
                 { actionId: 'session.list', input: {} },
-                { actionId: 'follow.preview', input: { receiver: { kind: 'account' }, filter: normalizeSessionListFilterV1({ show: 'sessions' }) } },
+                { actionId: 'follow.preview', input: { receiver: { kind: 'account' }, filter: normalizeSessionListFilterV1({ show: ['sessions'] }) } },
                 { actionId: 'discussion.candidates.list', input: { source: 'sessions' } },
                 { actionId: 'session.status.get', input: { sessionId: { selector: 'self', of: source.id } } },
                 { actionId: 'session.targets.resolve', input: { actionId: 'session.goal.get', target: { selector: 'workers', of: source.id } } },

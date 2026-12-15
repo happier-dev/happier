@@ -56,7 +56,8 @@ function buildOption(command: Command, previous?: SelectionListOption, titleQuer
     const presentation = (previous as CommandOption | undefined)?.[commandPresentation];
     const themeMark = typeof command.mark === 'object' ? command.mark : null;
     if (previous && presentation && previous.label === command.title
-        && previous.subtitle === subtitle && sameQueryMarks(command.title, previous.labelHighlightQuery, titleQuery)
+        && previous.subtitle === subtitle && previous.searchText === command.searchText
+        && sameQueryMarks(command.title, previous.labelHighlightQuery, titleQuery)
         && presentation.icon === icon && presentation.mark === command.mark && presentation.shortcut === shortcut
         && presentation.loadCommands === command.loadCommands && presentation.chooseTarget === command.chooseTarget
         && presentation.shortcutCommandId === command.shortcutCommandId && presentation.actions === actions) return previous;
@@ -70,6 +71,7 @@ function buildOption(command: Command, previous?: SelectionListOption, titleQuer
         // The typed query tints its matches in the command's name, as in every other Search row.
         ...(titleQuery ? { labelHighlightQuery: titleQuery } : {}),
         ...(subtitle ? { subtitle } : {}),
+        ...(command.searchText === undefined ? {} : { searchText: command.searchText }),
         ...(command.mark === 'askHappier' ? { icon: () => <AskHappierMark size={ICON_SIZE.md} /> }
             : themeMark ? { icon: () => <ThemeCommandMark miniature={themeMark.miniature} /> }
             : icon ? { icon: () => <Icon name={icon} size={ICON_SIZE.md} /> } : {}),

@@ -20,6 +20,7 @@ import {
 import { t } from '@/text/i18n';
 import { en } from '@/text/translations/en';
 import { buildSessionListActiveFilterChips } from '@/components/sessions/shell/search/SessionListFilterControl';
+import { SESSION_LIST_KINDS_V1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import {
     CurrentUiContextProvider,
     useCurrentUiContextMountPublisher,
@@ -303,7 +304,7 @@ describe('W64-WEB-FLAMES-B runtime hotpath cost contracts', () => {
 
     it('SessionListFilterControl: default filter chips return a stable frozen empty array reference', () => {
         const controller = {
-            filters: { scope: 'all_accessible', show: 'all', source: 'all', tagIds: [] } as any,
+            filters: { scope: 'all_accessible', show: SESSION_LIST_KINDS_V1, source: 'all', tagIds: [] } as any,
             updateFilters: vi.fn(),
         };
         const first = buildSessionListActiveFilterChips(controller, null);

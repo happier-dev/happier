@@ -124,7 +124,7 @@ describe('Sessions list fold commands', () => {
     replacePersistentUiStateForTest(collapsedGroupsState, {
       [unrelated]: true,
     });
-    const { useSessionListFoldCommands } =
+    const { useSessionListFoldCommands, writeSessionListGroupCollapsed } =
       await import('./useSessionListFoldCommands');
     // The list's own reader: the stored map projected to this context.
     function MountedList(props: Readonly<{ active: boolean }>) {
@@ -136,7 +136,10 @@ describe('Sessions list fold commands', () => {
         [stored],
       );
       useSessionListFoldCommands({
-        headers: { items, collapsedKeys, projectHeaderViewModelByGroupKey: new Map() },
+        headers: {
+          items, collapsedKeys, projectHeaderViewModelByGroupKey: new Map(),
+          setCollapsed: (key, value) => writeSessionListGroupCollapsed(CONTEXT, key, value),
+        },
         collapseContextKey: CONTEXT,
         active: props.active,
       });

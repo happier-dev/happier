@@ -26,7 +26,7 @@ export type SessionCoordinatorSetupV1 = Readonly<{
 }>;
 
 function isHomeWide(filter: SessionListFilterV1, serverId: string): boolean {
-  if (filter.show === 'runs') return false;
+  if (!filter.show.includes('sessions')) return false;
   const origins = new Set(filter.startedBy);
   if (!(origins.size === 1 && origins.has('you'))
     && !(origins.size === 3 && origins.has('you') && origins.has('triggers') && origins.has('agents'))) return false;
@@ -79,7 +79,7 @@ export function prepareSessionCoordinatorSetupV1(input: Readonly<{
     ruleSuggestions.push(SessionCoordinatorRuleSuggestionV1Schema.parse({
       source: { kind: 'rule', ruleId }, expectedVersion: -1,
       ruleDefinition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({
-        show: 'sessions', startedBy: ['you'], scope: 'all_accessible', homeServerIds: [serverId],
+        show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', homeServerIds: [serverId],
         ...(projectScope ? { projects: { include: [projectScope], exclude: [] } } : {}),
       }) },
     }));

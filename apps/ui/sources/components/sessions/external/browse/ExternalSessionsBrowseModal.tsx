@@ -64,7 +64,7 @@ export const ExternalSessionsBrowseSurface = React.memo(function ExternalSession
         webPlacement: COMMAND_SURFACE_WEB_PLACEMENT,
     }), [modalProps]);
     if (hosted || Platform.OS !== 'web') {
-        return <ExternalSessionsBrowseScreen lockScope={props.lockScope} onRequestClose={props.onRequestClose} />;
+        return <ExternalSessionsBrowseScreen page lockScope={props.lockScope} onRequestClose={props.onRequestClose} />;
     }
     return <CustomModal visible config={config} onClose={props.onRequestClose} />;
 });

@@ -1,12 +1,13 @@
 import { Platform } from 'react-native';
 import type { Stack } from 'expo-router';
-import type { ComponentProps } from 'react';
+import { createElement, type ComponentProps } from 'react';
 import type { WebRouteModalOptions } from './routeModal/WebRouteModalPresenter';
 import { t } from '@/text';
 import type { NewSessionPresentationModeV1 } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
 import { createFriendsStackScreenOptions, createInboxStackScreenOptions } from '@/utils/navigation/createSocialStackScreenOptions';
 import { resolveNewSessionPickerRoutePresentation, resolveNewSessionPickerWebModalStyle, resolveNewSessionSecretRequirementRoutePresentation } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { createSessionPageScreenOptions } from '@/components/navigation/sessionRouteScreenOptions';
+import { SessionsFallbackBackButton } from './sessionsFallbackBack';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
 
 export type StackScreenOptions = Exclude<NonNullable<ComponentProps<typeof Stack.Screen>['options']>, (...args: never[]) => unknown>
@@ -231,6 +232,10 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
     })();
     const routes: Record<string, StackScreenOptions> = {
         'index': options.index,
+        'sessions': {
+            ...options.visibleBlankBack,
+            headerLeft: ({ tintColor }) => createElement(SessionsFallbackBackButton, { testID: 'sessions-library-back', tintColor }),
+        },
         'inbox/index': options.inboxIndex,
         'friends/index': options.friendsIndex,
         'discussions/index': options.hiddenHeader,

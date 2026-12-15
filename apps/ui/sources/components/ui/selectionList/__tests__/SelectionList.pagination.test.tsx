@@ -245,7 +245,6 @@ describe('SelectionList pagination contract', () => {
                 loadingLabel: 'Loading more sessions',
                 moreLabel: 'Load more sessions',
                 retryLabel: 'Retry loading sessions',
-                endReachedLabel: '',
             },
         })} />);
         // A quiet end has no empty live region or group taking space below the rows.

@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import { Button, Collection, CollectionToolbar, Item as PluginItem, ItemGroup as PluginItemGroup, RowStatusLine, Select, Text as PluginText, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS, HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
@@ -12,7 +12,7 @@ import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/m
 import { HeaderActionsScope, useStackHeaderActionsPublisher } from '@/components/navigation/stackHeaderActions';
 import { renderPluginNavigationActions } from '@/components/plugins/surfaces/pluginPageHeaderActions';
 import { PluginMachineExecutionChipFitContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
-import { SelectionListFilterChip } from '@/components/ui/selectionList';
+import { SelectionList, SelectionListFilterChip } from '@/components/ui/selectionList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -29,8 +29,47 @@ import { CoreCollectionScope } from './CoreCollectionScope';
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@/dev/reactNativeReanimatedStub', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock(),
+);
 
 installWebLayoutBridge();
+
+const pickerRecord = [{ id: 'result', title: 'Search result' }];
+
+function PickerCollectionResult() {
+    const model = useHappierCollection({ items: pickerRecord, keyOf: row => row.id, openKey: null, onOpenChange: () => {} });
+    return <CoreCollectionScope>
+        <Collection model={model} presentation="list" detail="none" minListWidth={300} minDetailWidth={300} preferredListRatio={0.5} accessibilityLabel="Results" anatomy={{
+            title: row => row.title,
+            accessibilityLabel: row => row.title,
+            columnTitles: { title: 'Name' },
+            byline: () => 'Work folder',
+            glyph: () => <View testID="picker-result-glyph" style={{ width: 16, height: 16 }} />,
+        }} />
+    </CoreCollectionScope>;
+}
+
+it('aligns a phone picker Collection with the search glyph', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    try {
+        await act(async () => root.render(<View style={{ width: 390, height: 600 }}>
+            <SelectionList rootStep={{ id: 'root', inputPlaceholder: 'Search', emptyStateLabel: 'No matches', sections: [] }}
+                testID="picker" onSelect={() => {}} onRequestClose={() => {}} disableTransitions fillAvailableSpace
+                contentState={<PickerCollectionResult />} />
+        </View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 }, settle: act });
+        const searchIcon = layout.rect('picker:header:leading:search-icon');
+        expect(layout.rect('picker-result-glyph').left).toBeCloseTo(searchIcon.left, 0);
+    } finally {
+        await act(async () => root.unmount());
+        dimensions.mockRestore();
+        host.remove();
+    }
+});
 
 it.each([390, 1440])('keeps a source status together and aligns wrapped actions at %i px', async (width) => {
     const host = document.createElement('div');

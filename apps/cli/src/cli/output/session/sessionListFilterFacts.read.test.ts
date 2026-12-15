@@ -161,7 +161,7 @@ describe('captured Account current filter facts', () => {
   });
   it('does not read supplemental Project or tag facts for predicates already excluded by known Session facts', async () => {
     const { get, post } = boundary();
-    const excluded = normalizeSessionListFilterV1({ ...project('bob-project'), show: 'runs',
+    const excluded = normalizeSessionListFilterV1({ ...project('bob-project'), show: ['runs'],
       tagIds: { include: [{ serverId: 'home', tagId: 'bob-tag' }], exclude: [] } });
     const facts = await readCliSessionListFilterFactsV1(input([excluded]));
     expect(facts).not.toBeNull();
@@ -171,7 +171,7 @@ describe('captured Account current filter facts', () => {
   });
   it('still reads current supplemental facts for eligible predicates alongside known misses', async () => {
     const { get, post } = boundary();
-    const excluded = normalizeSessionListFilterV1({ ...tag('bob-tag'), show: 'runs' });
+    const excluded = normalizeSessionListFilterV1({ ...tag('bob-tag'), show: ['runs'] });
     const eligible = project('bob-project');
     const facts = await readCliSessionListFilterFactsV1(input([excluded, eligible]));
     expect(matchSessionListFilterV1(excluded, facts!)).toBe('miss');

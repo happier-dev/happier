@@ -383,7 +383,7 @@ export function normalizeSessionFollowDefaultRulesV1(input: Readonly<{
   const rules: SessionFollowDefaultRuleV1[] = [];
   const pendingKeys: SessionAutoFollowTriggerV1[] = [];
   if (input.hasPersistentFollow === true) return { rules, pendingKeys };
-  const filter = normalizeSessionListFilterV1({ homeServerIds: [input.serverId], show: 'sessions',
+  const filter = normalizeSessionListFilterV1({ homeServerIds: [input.serverId], show: ['sessions'],
     scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'] });
   for (const key of SESSION_AUTO_FOLLOW_TRIGGERS_V1) {
     if (!input.preferences[key]) continue;

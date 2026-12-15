@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it } from 'vitest';
 
 import {
   mutateUiE2eScopedAccountSettings,
@@ -23,23 +24,14 @@ function createLocalStorage(values: Map<string, string>): Storage {
 }
 
 function createPage(values: Map<string, string>) {
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    value: {
-      localStorage: createLocalStorage(values),
-    },
-  });
-
+  const window = { localStorage: createLocalStorage(values) };
   return {
-    evaluate: async <Result>(fn: (args: unknown) => Result | Promise<Result>, args: unknown) => fn(args),
+    evaluate: async (fn: (args: unknown) => unknown, args: unknown): Promise<unknown> =>
+      runInNewContext(`(${fn.toString()})(args)`, { window, args }),
   };
 }
 
 describe('scopedAccountSettingsStorage', () => {
-  afterEach(() => {
-    Reflect.deleteProperty(globalThis, 'window');
-  });
-
   it('merges settings patches into persisted and pending scoped account settings', async () => {
     const values = new Map<string, string>();
     const settingsKey = 'mmkv.default\\account-settings:v2:8:server-a9:account-a';

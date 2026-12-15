@@ -1,5 +1,8 @@
 import axios from 'axios';
+import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { signExternalActionMachineRequestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCompactSessionListRowFixture as compactRow, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -113,6 +116,40 @@ describe('compact Session list document demand', () => {
     expect(post).toHaveBeenCalledExactlyOnceWith('https://home.example.test/v2/sessions/read-batch', {
       sessionIds: sessions.map(session => session.id), includeSnapshot: true, includeTurns: false, includeMessages: false,
     }, expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token' }) }));
+  });
+
+  it('hydrates a Machine-authorized Session list with a valid signature over the batch on the wire', async () => {
+    const session = createSessionRecordFixture({ id: 'signed-session' });
+    const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const binding = {
+      authorizationToken: 'session-list-token', effectActionId: 'session.list',
+      target: { kind: 'machine', machineId: 'machine' }, installationId: 'installation', requestId: 'request',
+    } as const;
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+      sessions: [compactRow(session)], nextCursor: null, hasNext: false,
+    } });
+    const batch = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      const signed = typeof signature === 'string' && verifyExternalActionMachineRequestV1({
+        ...binding, method: 'POST', path: new URL(url).pathname, body: JSON.parse(JSON.stringify(body)),
+        signature, publicKey: key.publicKey,
+      });
+      return signed
+        ? batchResponse([{ sessionId: session.id, detail: { status: 200, body: { session } } }])
+        : { status: 401, data: { error: 'invalid_machine_signature' } };
+    });
+
+    const page = await runWithServerHttpBaseUrl('https://home.example.test', () => fetchSessionsPage({
+      token: binding.authorizationToken,
+      resolveAuthorizationHeaders: request => ({
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+          ...binding, ...request, privateKey: key.secretKey,
+        }),
+      }),
+    }));
+
+    expect(page.sessions).toEqual([session]);
+    expect(batch).toHaveBeenCalledTimes(1);
   });
 
   it.each([401, 403, 404, 409, 503])('keeps a per-session %s refusal observable rather than returning an empty document', async status => {

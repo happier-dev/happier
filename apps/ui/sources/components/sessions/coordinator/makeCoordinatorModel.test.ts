@@ -38,7 +38,7 @@ function homeWideRule(
             enabled: true,
             policy: { preset: 'important' },
             filter: normalizeSessionListFilterV1({
-                show: 'sessions',
+                show: ['sessions'],
                 startedBy: ['you'],
                 scope: 'all_accessible',
                 homeServerIds: [SERVER],

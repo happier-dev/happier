@@ -6,7 +6,7 @@ import { TextInput } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 import { SelectionListInputMirror } from './SelectionListInputMirror';
-import { SelectionListSearchHeaderLeadingSlot } from './SelectionListSearchHeaderLeadingSlot';
+import { SELECTION_LIST_SEARCH_GLYPH_SLOT_INSET_PX, SelectionListSearchHeaderLeadingSlot } from './SelectionListSearchHeaderLeadingSlot';
 import { SelectionListStartEllipsisInputValue } from './SelectionListStartEllipsisInputValue';
 import { selectionListTestId } from './_shared';
 import type { SelectionListA11yPattern } from './buildSelectionListOptionA11yProps';
@@ -65,11 +65,16 @@ const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: theme.space.s12,
+        paddingStart: theme.space.s12,
+        paddingEnd: theme.space.s12,
         paddingVertical: theme.space.s8,
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.border.default,
         backgroundColor: theme.colors.surface.base,
+    },
+    // The projected plugin-ui theme uses s16 for a page-inset Collection row.
+    searchGlyphOnPageEdge: {
+        paddingStart: theme.space.s16 - SELECTION_LIST_SEARCH_GLYPH_SLOT_INSET_PX,
     },
     // Trailing controls (close, a filter) stand side by side on the field's line, the head row's icon-button rhythm.
     rightAdornment: {
@@ -440,7 +445,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
     return (
         <Animated.View
             testID={props.testID}
-            style={[styles.container, props.style, shakeStyle]}
+            style={[styles.container, !showBack && props.leadingSearchIcon !== false && styles.searchGlyphOnPageEdge, props.style, shakeStyle]}
         >
             {props.leadingSearchIcon === false && !showBack ? null : <SelectionListSearchHeaderLeadingSlot
                 rootTestID={props.testID}

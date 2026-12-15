@@ -242,7 +242,7 @@ describe('visible session-list retained attention through real state', () => {
         const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
         await getSyncSingleton().refreshSessions({ awaitSessionListHydration: true });
         const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], scope: 'all_accessible', includeInactive: true });
-        const request = { fieldId: 'show', options: [{ value: 'sessions' }, { value: 'runs' }, { value: 'both' }] } as const;
+        const request = { fieldId: 'show', options: [{ value: 'sessions' }, { value: 'runs' }] } as const;
         const hook = await renderHook(() => useVisibleSessionListPaneState('all', { workFilter: filter }));
         try {
             await flushHookEffects();
@@ -252,7 +252,7 @@ describe('visible session-list retained attention through real state', () => {
             await act(async () => hook.getCurrent().onConditionValueCountRequest!(request));
             await flushHookEffects();
             expect(hook.getCurrent().conditionValueCounts).toEqual({ fieldId: 'show', options: [
-                { value: 'sessions', count: 2 }, { value: 'runs', count: 0 }, { value: 'both', count: 2 },
+                { value: 'sessions', count: 2 }, { value: 'runs', count: 0 },
             ] });
             expect(hook.getCurrent().visibleSessionListIndex).toBe(ordinary);
             const counts = hook.getCurrent().conditionValueCounts;
@@ -654,7 +654,7 @@ describe('visible session-list retained attention through real state', () => {
                 storage.getState().sessionListRowsByServerId[serverId]![session.id]!), { source: 'ordinary', mode: 'replace' });
         };
         publish([a]);
-        const workFilter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: 'sessions', includeInactive: true });
+        const workFilter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: ['sessions'], includeInactive: true });
         const initialProps: { context?: string } = { context: 'space-a' };
         const hook = await renderHook(({ context }: { context?: string }) => useVisibleSessionListViewState('all', {
             collapseContextKey: context, workFilter,
@@ -720,7 +720,7 @@ describe('visible session-list retained attention through real state', () => {
             .toBe('permission_required');
         const space = { id: 'failed-space', name: 'Failed', entityKind: 'sessionWork' as const,
             icon: { kind: 'icon' as const, name: 'list' as const },
-            filter: normalizeSessionListFilterV1({ homeServerIds: [serverId], show: 'sessions', statuses: { include: ['failed'], exclude: [] }, includeInactive: true }),
+            filter: normalizeSessionListFilterV1({ homeServerIds: [serverId], show: ['sessions'], statuses: { include: ['failed'], exclude: [] }, includeInactive: true }),
             includeNeedsYouEverywhere: true };
         storage.getState().applySettingsLocal({ collectionSpacesV1: { v: 1, spaces: [space] } });
         selectCollectionSpace({ serverId, accountId: 'u1' }, 'sessionWork', space.id);
@@ -810,7 +810,7 @@ describe('visible session-list retained attention through real state', () => {
         snapshotResponse.resolve();
         const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
         await getSyncSingleton().refreshSessions({ awaitSessionListHydration: true });
-        const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: 'sessions', includeInactive: true });
+        const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: ['sessions'], includeInactive: true });
         storage.getState().applySettingsLocal({ sessionListLayoutV1: 'projects', hideInactiveSessions: false,
             sessionListAttentionPlacementV1: 'inPlace', collectionSpacesV1: { v: 1, spaces: ['space-a', 'space-b'].map(id => ({
                 id, name: id, entityKind: 'sessionWork' as const, icon: { kind: 'icon' as const, name: 'list' as const }, filter,

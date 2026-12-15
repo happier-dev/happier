@@ -59,7 +59,7 @@ it('keeps mounted rule counts current after source changes without restarting us
     const page = (ids: string[]) => createSessionListSourceFixture({ sessions: ids.map(member),
         hasNext: false, nextCursor: null, attentionHasNext: false, attentionNextCursor: null });
     homes.answer(serverId, '/v2/sessions/query', { body: page(['first']) });
-    const filter = normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId], scope: 'all_accessible',
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId], scope: 'all_accessible',
         startedBy: ['you', 'agents', 'triggers'], projects: { include: [{ serverId, projectKey: 'payments' }], exclude: [] } });
     const rules = [{ key: 'payments', filter }];
     const hook = await renderHook(({ enabled }: { enabled: boolean }) => useFollowRuleMatchCounts(enabled ? serverId : null, 'receiver', rules),
@@ -161,7 +161,7 @@ it.each(['cold', 'newer-row', 'provenance-filter'] as const)('settles Matching f
         return { body: createSessionListSourceFixture({ sessions: rows.slice(offset, end),
             hasNext: nextCursor !== null, nextCursor, attentionHasNext: false, attentionNextCursor: null }) };
     } });
-    const filter = normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId], scope: 'all_accessible',
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId], scope: 'all_accessible',
         startedBy: state === 'provenance-filter' ? ['you'] : ['you', 'agents', 'triggers'], projects: { include: [{ serverId, projectKey: 'payments' }], exclude: [] } });
     if (state === 'newer-row') {
         // Establish the newer row through its real admission and hydration owner.
@@ -238,7 +238,7 @@ it('resolves matching through the complete corpus at the transport page bound wi
     const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], scope: 'all_accessible',
         startedBy: ['you', 'agents', 'triggers'], projects: { include: [{ serverId, projectKey: 'payments' }], exclude: [] } });
     const executor = createDefaultActionExecutor();
-    const preview = await executor.execute('follow.preview', { receiver: { kind: 'account' }, filter: { ...filter, show: 'sessions' } },
+    const preview = await executor.execute('follow.preview', { receiver: { kind: 'account' }, filter: { ...filter, show: ['sessions'] } },
         { surface: 'ui', serverId, expectedAccountId: 'alice' });
     expect(pages[0]).toMatchObject({ limit: SESSION_LIST_PAGE_MAX_LIMIT, includeAttention: false });
     expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true, result: { coverage: 'complete', matchCount: 2 } });
@@ -271,7 +271,7 @@ it('previews portable-Home rules and Matching against the same captured local Ho
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
     homes.answer(serverId, '/v2/sessions/query', { body: createSessionListSourceFixture({ sessions: [queryRow(candidate)],
         hasNext: false, nextCursor: null, attentionHasNext: false, attentionNextCursor: null }) });
-    const filter = normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [portable], scope: 'all_accessible',
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [portable], scope: 'all_accessible',
         startedBy: ['you', 'agents', 'triggers'], projects: { include: [{ serverId: portable, projectKey: 'payments' }], exclude: [] } });
     const executor = createDefaultActionExecutor();
     const context = { surface: 'ui' as const, serverId, expectedAccountId: 'alice' };
@@ -285,7 +285,7 @@ it('previews portable-Home rules and Matching against the same captured local Ho
 it.each(['network', 'repeated_cursor', 'metadata_unavailable'] as const)('refuses matching for %s incompleteness', async reason => {
     const serverId = await addAppliedHome('Incomplete', 'https://incomplete-preview.test');
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
-    const filter = normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId], scope: 'all_accessible',
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId], scope: 'all_accessible',
         startedBy: ['you', 'agents', 'triggers'] });
     const executor = createDefaultActionExecutor();
     const cursor = encodeV2SessionListCursorV1('next');
@@ -322,7 +322,7 @@ it('previews rules from current authorized query rows without admitting unrelate
         sessions: [queryRow(session)], hasNext: false, nextCursor: null,
         attentionHasNext: false, attentionNextCursor: null,
     }) });
-    const filter = normalizeSessionListFilterV1({ show: 'sessions', homeServerIds: [serverId], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'],
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'],
         projects: { include: [{ serverId, projectKey: 'payments' }], exclude: [] } });
     const result = await createDefaultActionExecutor().execute('follow.preview', { receiver: { kind: 'account' }, filter },
         { surface: 'ui', serverId, expectedAccountId: 'alice' });
@@ -405,7 +405,7 @@ it('previews native loaded Runs only in their captured Home and Account', async 
     }))], { serverId, accountId: 'alice' });
     getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'foreign', ownerAccountId: 'bob' }))], { serverId, accountId: 'bob' });
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
-    const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: 'runs', scope: 'all_accessible', startedBy: ['you'] });
+    const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: ['runs'], scope: 'all_accessible', startedBy: ['you'] });
     const executor = createDefaultActionExecutor();
     expect(await executor.execute('follow.preview', { receiver: { kind: 'account' }, filter }, { surface: 'ui', serverId }))
         .toMatchObject({ ok: true, result: { coverage: 'partial', matchCount: 1,
@@ -455,7 +455,7 @@ it('previews an Under Run only from server-proved descendant membership', async 
         return { body: operation.request.cursor ? { runs: [run], acceptedEnvelopesByRunId: { [run.id]: envelope },
             keyCensusByRunId: { [run.id]: census } } : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, nextCursor: 'next-run-page' } };
     } });
-    const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: 'runs', underSessionId: 'manager',
+    const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: ['runs'], underSessionId: 'manager',
         scope: 'all_accessible', startedBy: ['you'] });
     expect(await createDefaultActionExecutor().execute('follow.preview', { receiver: { kind: 'account' }, filter },
         { surface: 'ui', serverId, expectedAccountId: 'alice' }))

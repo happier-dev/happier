@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 const labels = {
-    search: 'Search filters', show: 'Show', myWork: 'My work', assignedToMe: 'Assigned to me',
+    search: 'Search filters', show: 'Kinds', myWork: 'My work', assignedToMe: 'Assigned to me',
     following: 'Following', involvingMe: 'Involving me', allAccessible: 'All accessible',
     attention: 'Attention', anyAttention: 'Any', needsMyAttention: 'Only sessions that need me',
     needsMeOnly: 'Needs me only', needsMeOnlyDescription: 'Sessions waiting on you',
@@ -52,7 +52,7 @@ const labels = {
     done: 'Done', archived: 'Archived',
     moreTags: (count: number) => `+ ${count} more`,
     conditions: buildSessionListConditionLabels(),
-    scope: 'Scope', sessions: 'Sessions', runs: 'Runs', both: 'Both', startedBy: 'Started by',
+    scope: 'Scope', sessions: 'Sessions', runs: 'Runs', startedBy: 'Started by',
     startedByYou: 'You', startedByTriggers: 'Triggers', startedByAgents: 'Agents',
     runsNeedingYouAlwaysShow: 'Runs that need you always show',
     onlyCoordinators: 'Only coordinators', onlyCoordinatorsDescription: 'Sessions coordinating other work',
@@ -103,7 +103,7 @@ describe('the Sessions filter menu', () => {
         await act(async () => owner!.updateFilters(filters => ({ ...filters, startedBy: ['you', 'triggers'] })));
         expect(screen.getTextContent()).toContain('Runs · You, Triggers');
         await screen.pressByTestIdAsync('session-list-filter-summary-reset');
-        expect(screen.getTextContent()).toContain('"show":"runs","startedBy":["you"]');
+        expect(screen.getTextContent()).toContain('"show":["runs"],"startedBy":["you"]');
         expect(screen.getTextContent()).toContain('Runs · You');
     });
     it('shows a quiet active-filter summary without search and Reset reaches the retained owner', async () => {
@@ -131,11 +131,11 @@ describe('the Sessions filter menu', () => {
         }
         const screen = await renderScreen(<FilterSummaryHarness />);
         expect(screen.findByTestId('session-list-filter-summary')).toBeNull();
-        await act(async () => owner!.updateFilters((filters) => ({ ...filters, show: 'runs', startedBy: ['you', 'triggers'] })));
+        await act(async () => owner!.updateFilters((filters) => ({ ...filters, show: ['runs'], startedBy: ['you', 'triggers'] })));
         expect(screen.getTextContent()).toContain('Runs · You, Triggers');
         await screen.pressByTestIdAsync('session-list-filter-summary-reset');
         expect(screen.findByTestId('session-list-filter-summary')).toBeNull();
-        expect(screen.getTextContent()).toContain('"show":"both","startedBy":["you"]');
+        expect(screen.getTextContent()).toContain('"show":["sessions","runs"],"startedBy":["you"]');
     });
 
     it('refreshes the mounted Sessions title and source filter when the locale changes', async () => {
@@ -168,7 +168,7 @@ describe('the Sessions filter menu', () => {
         // The Sessions column's title is the space's menu, not a filter trigger (lab `clfilter`).
         expect(screen.findByTestId('session-list-filter-trigger')).toBeNull();
         expect(screen.findByTestId('session-list-space-title')?.props.accessibilityLabel).toContain('My work');
-        expect(screen.getTextContent()).toContain('External');
+        expect(screen.findAllByProps({ accessibilityLabel: `${t('sessionsList.filtersSource')}: ${t('sessionsList.filtersSourceDirect')}` })).not.toHaveLength(0);
         const previousLanguage = getPreferredLanguage();
         await preloadTranslationsForSettings('zh-Hans');
         try {
@@ -176,12 +176,12 @@ describe('the Sessions filter menu', () => {
             const localizedTitle = t('sessionsList.filtersMyWork');
             expect(localizedTitle).not.toBe('My work');
             expect(screen.findByTestId('session-list-space-title')?.props.accessibilityLabel).toContain(localizedTitle);
-            expect(screen.getTextContent()).toContain(t('sessionsList.filtersSourceDirect'));
+            expect(screen.findAllByProps({ accessibilityLabel: `${t('sessionsList.filtersSource')}: ${t('sessionsList.filtersSourceDirect')}` })).not.toHaveLength(0);
         } finally {
             await act(async () => setPreferredLanguageFromSettings(previousLanguage));
         }
         // A fixed Run window says what it shows, and pressing that line opens the same filter menu.
-        const runs = { ...controller, fixedShow: 'runs' as const, filters: { ...defaults, show: 'runs' as const } };
+        const runs = { ...controller, fixedShow: 'runs' as const, filters: { ...defaults, show: ['runs'] as const } };
         await act(async () => screen.update(<SessionListFilterControl spaceChrome={chrome} controller={runs} />));
         expect(screen.findByTestId('session-list-filter-trigger')?.props.accessibilityLabel).toBe('Runs · You');
         await screen.pressByTestIdAsync('session-list-filter-trigger');
@@ -190,13 +190,20 @@ describe('the Sessions filter menu', () => {
         expect(screen.findByTestId('session-list-filter-trigger')?.props.accessibilityLabel).not.toBe('Runs · You');
     });
 
-    it('adds Sessions and runs and Started by as conditions over retained state; a token × returns its field to the base', async () => {
+    it('toggles Kinds independently, retains an empty selection and saves the same kind set', async () => {
         const menu = await mountFilter((owner) => editorProps({ ...owner }), { retained: 'filter-panel' });
         // At the base nothing narrows: no token, Whose included.
         expect(menu.tokens()).toEqual([]);
 
-        await menu.check('show', 'Runs');
+        await menu.check('show', 'Sessions');
         expect(menu.tokens()).toEqual([{ fieldId: 'show', value: 'Runs', removable: true }]);
+        expect(menu.current().filters.show).toEqual(['runs']);
+        await menu.check('show', 'Runs');
+        expect(menu.current().filters.show).toEqual([]);
+        expect(menu.tokens()).toEqual([{ fieldId: 'show', value: t('sessionsList.filtersShowNoneSummary'), removable: true }]);
+        await menu.check('show', 'Runs');
+        const saved = toStoredSessionListFilter(menu.current().filters);
+        expect(fromStoredSessionListFilter(saved, ['home-a']).show).toEqual(['runs']);
 
         await menu.check('startedBy', 'Triggers');
         expect(menu.tokens().map((token) => token.fieldId)).toEqual(['show', 'startedBy']);
@@ -211,7 +218,7 @@ describe('the Sessions filter menu', () => {
     it('keeps the Runs destination fixed while leaving its Started by field available', async () => {
         const menu = await mountFilter(() => editorProps({
             fixedShow: 'runs',
-            filters: { ...createSessionListViewFilterDefaults(), show: 'runs' },
+            filters: { ...createSessionListViewFilterDefaults(), show: ['runs'] },
         }));
         expect(menu.field('show')).toBeUndefined();
         expect(menu.field('startedBy')).toBeDefined();

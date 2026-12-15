@@ -8,6 +8,7 @@ import { useVisibleSessionListSummaryState } from './useVisibleSessionListSummar
 import { useVisibleSessionListViewState, type VisibleSessionListViewState, type VisibleSessionListViewStateOptions } from './useVisibleSessionListViewState';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { sync } from '@/sync/sync';
 import type { VisibleSessionListSourceStateOptions } from './useVisibleSessionListSourceState';
 import {
     resolveSessionListQueryPresentation,
@@ -20,12 +21,16 @@ export type VisibleSessionListPaneState = Readonly<{
         sessionCount: number;
     }>;
     visibleSessionListIndex: ReadonlyArray<SessionListIndexItem> | null;
+    sessionTags?: VisibleSessionListViewState['sessionTags'];
     filterResult?: EntityListFilterResultV1;
     conditionValueCounts?: CollectionConditionValueCounts;
+    availableKinds?: VisibleSessionListViewState['availableKinds'];
     onConditionValueCountRequest?: (request: CollectionConditionValueCountRequest | null) => void;
     filterMatchedEntityIds?: ReadonlySet<string>;
     filterAttentionSupplementEntityIds?: ReadonlySet<string>;
     hasHiddenInactiveSessions: boolean;
+    folderProjection?: VisibleSessionListViewState['folderProjection'];
+    organizationProjectionsByServerId?: VisibleSessionListViewState['organizationProjectionsByServerId'];
     folderFeatureEnabledServerIds: VisibleSessionListViewState['folderFeatureEnabledServerIds'];
     showLoading: boolean;
     showEmptyState: boolean;
@@ -35,6 +40,7 @@ export type VisibleSessionListPaneState = Readonly<{
 }>;
 
 export type VisibleSessionListPaneStateOptions = Readonly<{
+    layout?: VisibleSessionListViewStateOptions['layout'];
     collapseContextKey?: string;
     pathname?: string;
     retainedPathname?: string | null;
@@ -50,12 +56,38 @@ export type VisibleSessionListPaneStateOptions = Readonly<{
     emptyQuerySelectionComplete?: boolean;
     corpusStorage?: 'active' | 'archived';
     workFilter?: SessionListFilterV1;
+    discoverAvailableKinds?: boolean;
+    workKindOptions?: VisibleSessionListViewStateOptions['workKindOptions'];
     spaceMembership?: VisibleSessionListViewStateOptions['spaceMembership'];
     /** The filter controller keeps search and narrowing recovery on the mounted list. */
     filterControlsRequired?: boolean;
     /** The opened Bots leaf uses ordinary rows/query paging with Bot-only, inactive-inclusive presentation. */
     botsRoster?: true;
+    /** A query-owned pane needs only its admitted query corpus. */
+    queryOnly?: true;
 }>;
+
+/** Both Sessions presenters advance and recover their admitted sources here. */
+export function useSessionListPaneCommands(
+    pane: Pick<VisibleSessionListPaneState, 'query' | 'workflowRunWindow'>,
+    sessionsEnabled: boolean,
+) {
+    const { query, workflowRunWindow: runs } = pane;
+    const loadNext = React.useCallback(async () => {
+        if (runs?.hasMore && !runs.loadingMore) runs.loadMore();
+        if (!sessionsEnabled) return;
+        if (query?.active) await query.loadNext();
+        else await sync.fetchMoreSessions();
+    }, [query, runs, sessionsEnabled]);
+    const refresh = React.useCallback(async (failedOnly: boolean) => {
+        if (runs?.loadMoreFailed) runs.loadMore();
+        else if (runs && (!sessionsEnabled || runs.status === 'failed')) runs.retry();
+        if (!sessionsEnabled) return;
+        if (query?.active) await (failedOnly ? query.retry() : query.refresh());
+        else await sync.refreshSessions();
+    }, [query, runs, sessionsEnabled]);
+    return { loadNext, refresh };
+}
 
 function countVisibleSessions(index: ReadonlyArray<SessionListIndexItem> | null): number {
     if (!index) return 0;
@@ -76,9 +108,10 @@ export function useVisibleSessionListPaneState(
     // demand, never rows; a closed/hidden value list adds no fact work or reads.
     const [conditionValueCountRequest, setConditionValueCountRequest] = React.useState<CollectionConditionValueCountRequest | null>(null);
     const { summary: ordinarySummary } = useVisibleSessionListSummaryState(
-        storageFilter, options.sessionListSurfaceDataActive !== false,
+        storageFilter, options.sessionListSurfaceDataActive !== false && !options.queryOnly,
     );
-    const { visibleSessionListIndex, filterResult: localFilterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
+    const { visibleSessionListIndex, folderProjection, organizationProjectionsByServerId, sessionTags, filterResult: localFilterResult, conditionValueCounts, availableKinds, filterMatchedEntityIds, filterAttentionSupplementEntityIds, hasHiddenInactiveSessions, folderFeatureEnabledServerIds, query, workflowRunWindow, workflowRunUnavailableHomes } = useVisibleSessionListViewState(storageFilter, {
+        layout: options.layout,
         conditionValueCountRequest: options.sessionListSurfaceDataActive === false ? undefined : conditionValueCountRequest ?? undefined,
         collapseContextKey: options.collapseContextKey,
         pathname: options.pathname,
@@ -93,6 +126,8 @@ export function useVisibleSessionListPaneState(
         emptyQuerySelectionComplete: options.emptyQuerySelectionComplete,
         corpusStorage: options.corpusStorage,
         workFilter: options.workFilter,
+        discoverAvailableKinds: options.discoverAvailableKinds,
+        workKindOptions: options.workKindOptions,
         spaceMembership: options.spaceMembership,
         botsRoster: options.botsRoster,
     });
@@ -107,7 +142,7 @@ export function useVisibleSessionListPaneState(
             statesByServerId: query?.statesByServerId ?? {},
             coverageComplete: query?.active === true ? query.coverageComplete : ordinarySummary.sessionsReady,
             retainedRowCount: visibleSessionCount,
-            sessionsEnabled: options.botsRoster === true || options.workFilter?.show !== 'runs',
+            sessionsEnabled: options.botsRoster === true || (options.workFilter?.show.includes('sessions') ?? true),
             workflowRunWindow,
             workflowRunUnavailableHomes,
             settlingHomeServerId,
@@ -143,12 +178,16 @@ export function useVisibleSessionListPaneState(
     return React.useMemo(() => ({
         summary,
         visibleSessionListIndex,
+        sessionTags,
         filterResult,
         conditionValueCounts,
+        availableKinds,
         onConditionValueCountRequest: setConditionValueCountRequest,
         filterMatchedEntityIds,
         filterAttentionSupplementEntityIds,
         hasHiddenInactiveSessions,
+        folderProjection,
+        organizationProjectionsByServerId,
         folderFeatureEnabledServerIds,
         // Query loading stays inside the mounted canonical list so search focus,
         // filters, and virtualizer identity survive query changes.
@@ -160,5 +199,5 @@ export function useVisibleSessionListPaneState(
         query,
         queryPresentation,
         workflowRunWindow,
-    }), [conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, hasHiddenInactiveSessions, query, queryActive, queryPresentation, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow]);
+    }), [availableKinds, conditionValueCounts, filterResult, filterMatchedEntityIds, filterAttentionSupplementEntityIds, folderFeatureEnabledServerIds, folderProjection, hasHiddenInactiveSessions, organizationProjectionsByServerId, query, queryActive, queryPresentation, sessionTags, showEmptyState, summary, visibleSessionListIndex, workflowRunWindow]);
 }

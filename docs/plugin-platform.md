@@ -14177,12 +14177,15 @@ can supply root-first `breadcrumb` labels through Collection or `DetailsPane`;
 title and facts above its tabs. These are author props consumed by bundled plugins
 or promised by the [authoring guide](../apps/docs/content/docs/plugins/ui/react-native.mdx).
 The host's Workflow interaction anchors use `HostCollection.retainedRowKeys`
-through the host entry, excluded from the governed author barrel; the renderer is
-the same Collection owner. API governance classifies `HostCollection` and
-`HostCollectionProps` as host-only in `scripts/api-governance/authorExports.mjs`.
-The prepared-declaration projector omits them from author records in both source
-and extracted-candidate checks; unclassified root exports still require an author
-source spec. Author `Form` hints omit `allowCustomValue`; the host's
+through the host entry, using the same Collection renderer. A host field that
+renders its own node, such as a status mark beside a value, uses
+`CollectionCellText` to keep its text on the same baseline as adjacent cells.
+`HostCollection`, `HostCollectionProps`, `CollectionCellText` and
+`resolveHappierCollectionTreeShown` are host-only root exports classified in
+`scripts/api-governance/authorExports.mjs`. The prepared-declaration projector
+omits them from author records in both source and extracted-candidate checks.
+Unclassified root exports require an author source spec. Author `Form` hints
+omit `allowCustomValue`; the host's
 shared input controls retain that canonical Action hint for custom-entry choices.
 Cards show only supplied descriptions and have no divided footer band. Truly
 title-only cards remain compact. Existing `WidgetFrame` exposes independent

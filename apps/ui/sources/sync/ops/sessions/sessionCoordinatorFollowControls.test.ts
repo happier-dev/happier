@@ -39,7 +39,7 @@ describe('nonvisual coordinator controls', () => {
         expect(controls.stop).toBe('enabled');
         expect(controls.edit).toEqual({ kind: 'session_following', address, tab: 'collaboration', direction: 'following' });
         expect(controls.openAsBoard.filter).toEqual(normalizeSessionListFilterV1({
-            scope: 'all_accessible', show: 'both', homeServerIds: ['home'], underSessionId: 'worker',
+            scope: 'all_accessible', show: ['sessions', 'runs'], homeServerIds: ['home'], underSessionId: 'worker',
         }));
     });
     it('does not enable Stop for a manager-only coordinator', () => {
