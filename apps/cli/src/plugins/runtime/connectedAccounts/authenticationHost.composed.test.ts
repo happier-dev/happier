@@ -5,7 +5,7 @@ import { PLUGIN_MANIFEST as MUSE_MANIFEST } from '@happier-dev/plugins-muse/mani
 import { PLUGIN_MANIFEST as GEMINI_MANIFEST } from '@happier-dev/plugins-gemini/manifest';
 import { PLUGIN_MANIFEST as VERCEL_MANIFEST } from '@happier-dev/plugins-machine-vercel/manifest';
 import * as undici from 'undici';
-import { expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import type { ActionId } from '@happier-dev/protocol';
@@ -23,11 +23,24 @@ import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRu
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { prepareSourceCliPluginUiArtifacts } from '../../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 
 // Genuine vendor HTTP boundary. Keep native dispatcher and TLS owners real.
 vi.mock('undici', async importOriginal => {
     const runtime = await importOriginal<typeof undici>();
     return { ...runtime, fetch: vi.fn(runtime.fetch) };
+});
+
+// Bundled sign-in reads each plugin's Account runtime from its package dist, which
+// source-test trees do not build. Run the real CLI source producer for exactly
+// the bundled plugins these cases sign in to, before any locator read caches them.
+beforeAll(async () => {
+    const prepared = await prepareSourceCliPluginUiArtifacts({
+        repoRoot: resolve(import.meta.dirname, '../../../../../..'),
+        workspaceNames: ['plugins-deployment-neon', 'plugins-deployment-supabase', 'plugins-machine-railway',
+            'plugins-machine-boat', 'plugins-linear'],
+    });
+    expect(prepared?.pluginFailures).toEqual([]);
 });
 
 it('agrees with begin admission when the catalog lists daemon-only Slack authentication without a Machine', async () => {
@@ -432,10 +445,11 @@ it('routes required attempt configuration through the selected physical host and
             const readsBeforeConfiguration = fixture.addressedAttemptReads;
             expect(await execute('connectedServices.configuration.get', { target }))
                 .toMatchObject({ configuration: { missingFieldIds: ['region'] } });
-            // The shared configuration owner reads the stored values and their
-            // revision. The physical adapter adds one addressed routing read.
+            // The shared configuration owner reads the stored record once; its
+            // revision is checked again only by a later replace. The physical
+            // adapter adds one addressed routing read.
             expect(fixture.addressedAttemptReads - readsBeforeConfiguration,
-                'one routing read plus the existing two configuration storage reads').toBe(3);
+                'one routing read plus one configuration storage read').toBe(2);
             const replacement = await execute('connectedServices.configuration.replace', { target, expectedRevision: null,
                 values: { region: 'fixture-region' }, secretValues: {} });
             expect(replacement).toMatchObject({ applied: true, revision: expect.any(String) });
