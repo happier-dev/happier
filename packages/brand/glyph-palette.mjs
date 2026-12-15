@@ -1,9 +1,8 @@
 /**
- * Canonical grey ink palette for the Happier Loading mark and website intro field.
+ * Canonical grey ink palette for the website's intro mark and the field it stands on.
  *
- * Mirrors the app theme ink roles (text.primary, text.secondary, text.tertiary, background.canvas)
- * so every surface that draws the grey Loading mark or its matching field shares one owner instead
- * of duplicating hex literals.
+ * The website draws both on its own background, so these values belong to the brand and don't follow
+ * the app theme. The app's Loading mark takes its colours from the theme (text roles on background.canvas).
  */
 
 export const LOADING_MARK_INK_HEX = Object.freeze({
