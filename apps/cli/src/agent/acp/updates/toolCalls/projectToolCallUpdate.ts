@@ -72,6 +72,8 @@ function buildSnapshotPatch(params: Readonly<{
   const providerMeta = asRecord(update._meta);
   const autoReview = providerMeta ? params.transport.readToolCallAutoReview?.(providerMeta) ?? null : null;
   if (autoReview) patch.autoReview = autoReview;
+  const providerToolName = providerMeta ? params.transport.readToolCallName?.(providerMeta) ?? null : null;
+  if (providerToolName) patch.providerToolName = providerToolName;
   if (status !== undefined) patch.status = status;
   if (hasOwn(update, 'title')) patch.title = update.title ?? null;
   if (hasOwn(update, 'locations')) patch.locations = update.locations ?? null;

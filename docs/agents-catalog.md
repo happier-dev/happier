@@ -627,6 +627,7 @@ They live in:
 
 Tool normalization (if the agent emits tools):
 - Ensure the CLI normalizes provider tool calls/results into canonical V2 tool shapes (so the app can render them).
+- An agent that reports its exact tool identity in the tool-call `_meta` instead of a specific ACP `kind` exposes it through the transport's `readToolCallName` hook; the tool-call lifecycle keeps that name across later updates. goose is the reference: `apps/cli/src/backends/goose/acp/transport.ts` reads `_meta.goose.toolCall`, and its catalog entry stays the generic catalog-defined ACP entry with only that transport supplied.
 - See: `docs/tool-normalization.md` (V2 schemas + normalization entrypoints + trace/fixtures workflow).
 
 ### Step 3 — export one catalog entry and wire it into the CLI catalog

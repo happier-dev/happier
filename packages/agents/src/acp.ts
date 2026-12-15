@@ -183,6 +183,30 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     // no Happier permission mode, as for Claude); Plan is the one agent mode.
     agentModeIds: ['plan'],
   },
+  goose: {
+    agentId: 'goose',
+    launcher: { command: providerLauncherCommand('goose'), args: ['acp'] },
+    transportProfile: 'generic',
+    supportsLoadSession: true,
+    supportsModes: 'yes',
+    supportsModels: 'yes',
+    promptImageSupport: 'yes',
+    mcpServers: 'pass',
+    // Mode ids advertised by goose 1.63.0 `session/new`: auto, approve, smart_approve.
+    permissionModeMapping: {
+      // Keep the user's configured GOOSE_MODE unless Happier explicitly overrides it.
+      default: null,
+      // goose has no deny-writes mode; `approve` asks before every tool call that has no
+      // explicit per-tool rule in the user's goose permission config.
+      'read-only': 'approve',
+      'safe-yolo': 'smart_approve',
+      yolo: 'auto',
+      // goose advertises no planning mode over ACP; do not send an invalid mode id.
+      plan: null,
+    },
+    // Its auto/approve/smart_approve modes are all approval levels: Mode is hidden.
+    agentModeIds: [],
+  },
 });
 
 export function hasBuiltInAcpConfig(agentId: AgentId): boolean {

@@ -124,6 +124,26 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
     expect(JSON.stringify(getProviderCliRuntimeSpec('droid').manualInstallRecipes)).toContain('app.factory.ai/cli');
   });
 
+  it('declares goose as a system-first CLI installed and updated by its official release tooling', () => {
+    const goose = getProviderCliRuntimeSpec('goose');
+    expect(goose).toMatchObject({
+      id: 'goose',
+      binaryName: 'goose',
+      sourcePreferenceDefault: 'system-first',
+      managedInstall: null,
+      manualInstallKind: 'vendor_recipe',
+      githubReleaseRepo: 'aaif-goose/goose',
+      nativeUpdate: { args: ['update'], installPaths: ['.local/bin/goose', '.local/bin/goose.exe'] },
+    });
+    // The official scripts run the interactive `goose configure` unless CONFIGURE=false.
+    for (const platform of ['darwin', 'linux', 'win32'] as const) {
+      const recipe = JSON.stringify(goose.manualInstallRecipes?.[platform]);
+      expect(recipe).toContain('aaif-goose/goose');
+      expect(recipe).toMatch(/CONFIGURE=.?false/);
+    }
+    expect(goose.knownCommandCandidates).toContainEqual({ kind: 'homeBinDir', relativeDir: '.local/bin' });
+  });
+
   it('declares CodeBuddy Code as a system-first CLI Happier can install from its npm package', () => {
     expect(getProviderCliRuntimeSpec('codebuddy')).toMatchObject({
       id: 'codebuddy',

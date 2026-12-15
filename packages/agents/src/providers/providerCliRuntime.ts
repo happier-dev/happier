@@ -129,6 +129,11 @@ function powershellInstall(command: string): ProviderCliInstallCommand {
   };
 }
 
+const GOOSE_UNIX_INSTALL: ProviderCliInstallCommand = {
+  cmd: 'bash',
+  args: ['-lc', 'curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash'],
+};
+
 export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRuntimeSpec>> = {
   claude: {
     id: 'claude',
@@ -556,6 +561,34 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
     acceptsJavaScriptFileOverride: false,
     installGuideUrl: 'https://www.codebuddy.ai/docs/cli/quickstart',
     docsUrl: 'https://www.codebuddy.ai/docs/cli/acp',
+  },
+  goose: {
+    id: 'goose',
+    title: 'goose CLI',
+    binaryName: 'goose',
+    // The official installers place the binary in ~/.local/bin (download_cli.sh) and
+    // %USERPROFILE%\.local\bin (download_cli.ps1).
+    knownCommandCandidates: [{ kind: 'homeBinDir', relativeDir: '.local/bin' }],
+    sourcePreferenceDefault: 'system-first',
+    managedInstall: null,
+    manualInstallKind: 'vendor_recipe',
+    // CONFIGURE=false: the scripts otherwise end in the interactive `goose configure`.
+    manualInstallRecipes: {
+      darwin: [GOOSE_UNIX_INSTALL],
+      linux: [GOOSE_UNIX_INSTALL],
+      win32: [powershellInstall(
+        "$env:CONFIGURE='false'; Invoke-RestMethod https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1 | Invoke-Expression",
+      )],
+    },
+    acceptsJavaScriptFileOverride: false,
+    installGuideUrl: 'https://goose-docs.ai/docs/getting-started/installation',
+    docsUrl: 'https://goose-docs.ai/docs/guides/goose-cli-commands',
+    githubReleaseRepo: 'aaif-goose/goose',
+    // `goose update` (goose 1.63.0 `goose --help`) replaces the release binary in place.
+    nativeUpdate: {
+      args: ['update'],
+      installPaths: ['.local/bin/goose', '.local/bin/goose.exe'],
+    },
   },
 } as const;
 

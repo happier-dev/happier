@@ -200,6 +200,11 @@ export const AGENT_LOCAL_CLI_CONFIG: Readonly<Record<AgentId, AgentLocalCliConfi
       initialInput: '/login\r',
     }],
   }),
+  goose: createAgentLocalCliConfig('goose', {
+    machineLoginKey: 'goose',
+    authSupport: 'login_terminal',
+    authLaunches: [{ kind: 'primary', args: ['configure'] }],
+  }),
 });
 
 export function getAgentLocalCliConfig(agentId: AgentId): AgentLocalCliConfig {
