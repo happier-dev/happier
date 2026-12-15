@@ -1200,16 +1200,16 @@ jobs:
           DATABASE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports[5432] }}/happier?sslmode=disable
         run: yarn --cwd apps/server test:server:db-contract
 
-  cli:
-    if: ${{ always() && !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_cli) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_cli == 'true')) }}
-    needs: [ci_plan, trusted_ref_guard, build-cli]
-    name: CLI Tests (unit + integration) / part ${{ matrix.part }}/2
+  cli-unit:
+    if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_cli) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_cli == 'true')) }}
+    needs: [ci_plan, trusted_ref_guard]
+    name: CLI Tests (unit) / part ${{ matrix.part }}/4
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3, 4]
     runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
     timeout-minutes: 60
     env:
@@ -1218,41 +1218,38 @@ jobs:
       # GitHub Actions token rather than requiring extra secrets.
       GH_TOKEN: ${{ github.token }}
       HAPPIER_GITHUB_TOKEN: ${{ github.token }}
-      HAPPIER_CLI_TMUX_INTEGRATION: "1"
-      HAPPIER_CLI_DAEMON_REATTACH_INTEGRATION: "1"
       HAPPIER_NO_BROWSER_OPEN: "1"
       HAPPIER_CLI_VITEST_PART: ${{ matrix.part }}
-      HAPPIER_CLI_VITEST_PARTS: "2"
+      HAPPIER_CLI_VITEST_PARTS: "4"
       TMPDIR: /tmp
     steps:
-      - name: Checkout
+      - &cli_checkout
+        name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Node (GitHub Actions)
+      - &cli_setup_node_github_actions
+        name: Setup Node (GitHub Actions)
         if: env.ACT != 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
 
-      - name: Setup Node (act)
+      - &cli_setup_node_act
+        name: Setup Node (act)
         if: env.ACT == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
 
-      - name: Enable Corepack
+      - &cli_enable_corepack
+        name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
 
-      - name: Setup Bun for the Codex transport regression
-        if: matrix.part == 1
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.4
-
-      - name: Install system dependencies
+      - &cli_install_system_dependencies
+        name: Install system dependencies
         run: |
           export DEBIAN_FRONTEND=noninteractive
           APT_FLAGS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
@@ -1279,16 +1276,19 @@ jobs:
           fi
           tmux -V
 
-      - name: Install Sapling
+      - &cli_install_sapling
+        name: Install Sapling
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           bash scripts/ci/install_sapling_ubuntu22.sh
 
-      - name: Verify Sapling CLI
+      - &cli_verify_sapling_cli
+        name: Verify Sapling CLI
         run: sl --version
 
-      - name: Install dependencies
+      - &cli_install_dependencies
+        name: Install dependencies
         env:
           YARN_PRODUCTION: "false"
           npm_config_production: "false"
@@ -1296,7 +1296,8 @@ jobs:
         with:
           args: --frozen-lockfile --ignore-engines
 
-      - name: Disable remote logging for CI (avoid hanging test process)
+      - &cli_disable_remote_logging_for_ci_avoid_hanging_test_process
+        name: Disable remote logging for CI (avoid hanging test process)
         run: |
           set -euo pipefail
           if [ -f apps/cli/.env.integration-test ]; then
@@ -1316,56 +1317,87 @@ jobs:
         continue-on-error: true
         run: yarn workspace @happier-dev/cli test:import-cycles
 
+      - name: Require all selected CLI unit checks
+        if: always()
+        env:
+          CLI_PART: ${{ matrix.part }}
+          UNIT_TESTS_OUTCOME: ${{ steps.unit-tests.outcome }}
+          IMPORT_CYCLES_OUTCOME: ${{ steps.import-cycles.outcome }}
+        run: |
+          if [ "$UNIT_TESTS_OUTCOME" != "success" ] || { [ "$CLI_PART" = "1" ] && [ "$IMPORT_CYCLES_OUTCOME" != "success" ]; }; then
+            echo "CLI unit checks failed: unit=$UNIT_TESTS_OUTCOME import_cycles=$IMPORT_CYCLES_OUTCOME" >&2
+            exit 1
+          fi
+
+  cli:
+    if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && needs.build-cli.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_cli) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_cli == 'true')) }}
+    needs: [ci_plan, trusted_ref_guard, build-cli]
+    name: CLI Tests (integration + slow)
+    permissions:
+      contents: read
+    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    timeout-minutes: 60
+    env:
+      HAPPIER_CLI_TEST_SKIP_BUILD: "1"
+      # Some CLI tests fetch/inspect GitHub Release assets. Prefer the built-in
+      # GitHub Actions token rather than requiring extra secrets.
+      GH_TOKEN: ${{ github.token }}
+      HAPPIER_GITHUB_TOKEN: ${{ github.token }}
+      HAPPIER_CLI_TMUX_INTEGRATION: "1"
+      HAPPIER_CLI_DAEMON_REATTACH_INTEGRATION: "1"
+      HAPPIER_NO_BROWSER_OPEN: "1"
+      TMPDIR: /tmp
+    steps:
+      - *cli_checkout
+      - *cli_setup_node_github_actions
+      - *cli_setup_node_act
+      - *cli_enable_corepack
+
+      - name: Setup Bun for the Codex transport regression
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+
+      - *cli_install_system_dependencies
+      - *cli_install_sapling
+      - *cli_verify_sapling_cli
+      - *cli_install_dependencies
+      - *cli_disable_remote_logging_for_ci_avoid_hanging_test_process
+
       - name: Download shared CLI build
         id: cli-build
-        if: ${{ !cancelled() && needs.build-cli.result == 'success' }}
-        continue-on-error: true
         uses: ./.github/actions/download-ci-cli-build
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}ci-cli-build-${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
 
       - name: Test root CLI common dist admission owner
         id: cli-common-dist
-        if: ${{ matrix.part == 1 && !cancelled() && steps.cli-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.cli-build.outcome == 'success' }}
         continue-on-error: true
         run: node --test scripts/ensureCliCommonDistModule.test.mjs
 
       - name: Run integration tests
         id: integration-tests
-        if: ${{ matrix.part == 1 && !cancelled() && steps.cli-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.cli-build.outcome == 'success' }}
         continue-on-error: true
-        env:
-          # Integration runs once, unlike the two-part unit matrix.
-          HAPPIER_CLI_VITEST_PART: "1"
-          HAPPIER_CLI_VITEST_PARTS: "1"
-        run: |
-          yarn --cwd apps/cli vitest run --config vitest.integration.config.ts src/backends/codex/appServer/client/createCodexUnixWebSocket.bun.integration.test.ts
-          yarn workspace @happier-dev/cli test:integration
+        run: yarn workspace @happier-dev/cli test:integration
 
       - name: Run slow tests
         id: slow-tests
-        if: ${{ matrix.part == 1 && !cancelled() && steps.cli-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.cli-build.outcome == 'success' }}
         continue-on-error: true
         run: yarn workspace @happier-dev/cli test:slow
 
-      - name: Require all cli test lanes
+      - name: Require all artifact-dependent CLI checks
         if: always()
         env:
-          CLI_PART: ${{ matrix.part }}
-          CLI_BUILD_RESULT: ${{ needs.build-cli.result }}
-          CLI_BUILD_OUTCOME: ${{ steps.cli-build.outcome }}
-          UNIT_TESTS_OUTCOME: ${{ steps.unit-tests.outcome }}
-          IMPORT_CYCLES_OUTCOME: ${{ steps.import-cycles.outcome }}
           CLI_COMMON_DIST_OUTCOME: ${{ steps.cli-common-dist.outcome }}
           INTEGRATION_TESTS_OUTCOME: ${{ steps.integration-tests.outcome }}
           SLOW_TESTS_OUTCOME: ${{ steps.slow-tests.outcome }}
         run: |
-          if [ "$UNIT_TESTS_OUTCOME" != "success" ] || { [ "$CLI_PART" = "1" ] && [ "$IMPORT_CYCLES_OUTCOME" != "success" ]; } || { [ "$CLI_BUILD_RESULT" = "success" ] && [ "$CLI_BUILD_OUTCOME" != "success" ]; } || { [ "$CLI_PART" = "1" ] && [ "$CLI_BUILD_OUTCOME" = "success" ] && { [ "$CLI_COMMON_DIST_OUTCOME" != "success" ] || [ "$INTEGRATION_TESTS_OUTCOME" != "success" ] || [ "$SLOW_TESTS_OUTCOME" != "success" ]; }; }; then
-            echo "One or more cli test lanes failed: unit=$UNIT_TESTS_OUTCOME import_cycles=$IMPORT_CYCLES_OUTCOME build=$CLI_BUILD_RESULT download=$CLI_BUILD_OUTCOME common_dist=$CLI_COMMON_DIST_OUTCOME integration=$INTEGRATION_TESTS_OUTCOME slow=$SLOW_TESTS_OUTCOME" >&2
+          if [ "$CLI_COMMON_DIST_OUTCOME" != "success" ] || [ "$INTEGRATION_TESTS_OUTCOME" != "success" ] || [ "$SLOW_TESTS_OUTCOME" != "success" ]; then
+            echo "CLI artifact checks failed: common_dist=$CLI_COMMON_DIST_OUTCOME integration=$INTEGRATION_TESTS_OUTCOME slow=$SLOW_TESTS_OUTCOME" >&2
             exit 1
-          fi
-          if [ "$CLI_BUILD_RESULT" != "success" ]; then
-            echo "Artifact-dependent CLI checks skipped: build-cli=$CLI_BUILD_RESULT"
           fi
 
   stack:
@@ -3045,13 +3077,13 @@ jobs:
   unit-summary:
     name: ${{ matrix.name }}
     if: ${{ always() && (!inputs.select_jobs_explicitly || inputs.run_cli || inputs.run_ui) }}
-    needs: [ci_plan, trusted_ref_guard, cli, ui-unit]
+    needs: [ci_plan, trusted_ref_guard, cli-unit, ui-unit]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - lane: cli
+          - lane: cli-unit
             name: CLI Unit Tests
             selection: run_cli
           - lane: ui-unit
@@ -3270,7 +3302,7 @@ jobs:
   ci_summary:
     name: CI result summary (all lanes)
     if: always()
-    needs: [native-runtime-policy, process-identity-windows, pre-release-packaged-cli, pre-release-mobile-native, ci_plan, network-transfer, ui-e2e, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, shared-packages-unit, server, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress, build-windows-service-launcher, build-cli, unit-summary]
+    needs: [native-runtime-policy, process-identity-windows, pre-release-packaged-cli, pre-release-mobile-native, ci_plan, network-transfer, ui-e2e, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, shared-packages-unit, server, server-db-contract, cli, cli-unit, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress, build-windows-service-launcher, build-cli, unit-summary]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -3335,7 +3367,7 @@ jobs:
             REQUEST_RUN_SHARED_PACKAGES: ['shared-packages-unit', 'process-identity-windows'],
             REQUEST_RUN_SERVER: ['server'],
             REQUEST_RUN_SERVER_DB_CONTRACT: ['server-db-contract'],
-            REQUEST_RUN_CLI: ['cli'],
+            REQUEST_RUN_CLI: ['cli', 'cli-unit'],
             REQUEST_RUN_STACK: ['stack'],
             REQUEST_RUN_RELEASE_CONTRACTS: ['release-contracts'],
             REQUEST_RUN_INSTALLERS_SMOKE: ['installers-smoke-linux', 'installers-smoke-macos', 'installers-smoke-windows'],
@@ -3363,7 +3395,7 @@ jobs:
             run_ui: ['ui-unit', 'ui-integration', 'ui'],
             run_shared_packages: ['shared-packages-unit', 'process-identity-windows'],
             run_server: ['server'],
-            run_cli: ['cli'],
+            run_cli: ['cli', 'cli-unit'],
             run_stack: ['stack'],
             run_ui_e2e: ['ui-e2e'],
             run_network_transfer: ['network-transfer'],
@@ -3396,6 +3428,7 @@ jobs:
           ];
           const laneById = new Map(lanes.map((lane) => [lane.id, lane]));
           const cliBuildConsumers = new Set([
+            'cli',
             'binary-smoke', 'installers-smoke-linux', 'installers-smoke-macos',
             'installers-smoke-windows', 'e2e-core', 'e2e-core-slow', 'cli-daemon-e2e',
           ]);

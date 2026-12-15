@@ -17,6 +17,7 @@ test('tests workflow keeps slow CI jobs above the observed timeout floor', async
   const uiUnitJob = extractJobBlock(raw, 'ui-unit');
   const uiIntegrationJob = extractJobBlock(raw, 'ui-integration');
   const serverJob = extractJobBlock(raw, 'server');
+  const cliUnitJob = extractJobBlock(raw, 'cli-unit');
   const cliJob = extractJobBlock(raw, 'cli');
   const stackJob = extractJobBlock(raw, 'stack');
   const installerSmokeWindowsJob = extractJobBlock(raw, 'installers-smoke-windows');
@@ -44,11 +45,9 @@ test('tests workflow keeps slow CI jobs above the observed timeout floor', async
     'Server Tests should reserve enough time for dependency installation plus unit and integration suites',
   );
 
-  assert.match(
-    cliJob,
-    /name:\s*CLI Tests \(unit \+ integration\)[\s\S]*?timeout-minutes:\s*60\b/,
-    'CLI Tests should reserve enough time for bounded unit and integration shards',
-  );
+  for (const job of [cliUnitJob, cliJob]) {
+    assert.match(job, /timeout-minutes:\s*60\b/, 'retain the existing CLI test job timeout');
+  }
 
   assert.match(
     stackJob,
@@ -84,7 +83,7 @@ test('UI unit and integration suites run independently before the stable aggrega
 test('combined package jobs collect unit and integration outcomes before failing', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8');
 
-  for (const jobName of ['server', 'cli', 'stack']) {
+  for (const jobName of ['server', 'stack']) {
     const job = extractJobBlock(raw, jobName);
     for (const id of ['unit-tests', 'integration-tests']) {
       assert.match(job, new RegExp(`id:\\s*${id}[\\s\\S]*?continue-on-error:\\s*true`));

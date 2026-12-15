@@ -172,7 +172,7 @@ test('stable unit checks fail closed on admission failures and selected matrix s
   assert.equal(job.name, '${{ matrix.name }}');
   assert.equal(job.strategy['fail-fast'], false);
   assert.deepEqual(job.strategy.matrix.include, [
-    { lane: 'cli', name: 'CLI Unit Tests', selection: 'run_cli' },
+    { lane: 'cli-unit', name: 'CLI Unit Tests', selection: 'run_cli' },
     { lane: 'ui-unit', name: 'UI Unit Tests', selection: 'run_ui' },
   ]);
   for (const { lane } of job.strategy.matrix.include) assert.ok(job.needs.includes(lane));
