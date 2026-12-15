@@ -8,6 +8,7 @@ import { WidgetSurfaceRefV1Schema, WidgetSurfaceReadV1Schema, readWidgetActionSu
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { widgetProvidedContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { readAdmittedWidgetAreaLayout, type WidgetAreaPort } from './useWidgetAreaLayout';
 import { createWidgetAreaSelectionReadHandoff, useWidgetAreaLayoutSelectionOwner } from './widgetAreaLayoutSelection';
@@ -17,6 +18,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 /** A core page supplies defaults and context, while the existing Account area owner keeps its edits. */
 export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(input: Readonly<{
     serverId: string; pageId: string; area: string; preset?: WidgetAreaPresetV1; presets?: readonly WidgetAreaPresetV1[]; context: C;
+    /** A qualified destination supplies the lifetime already admitted by its route. */
+    authority?: ServerAccountScopeLifetime | null;
     /** Route intent is admitted before the first read, never applied as a later visual selection. */
     initialLayoutId?: string | null;
     /** A route may record the acknowledged selection; it is not another selected-layout owner. */
@@ -30,7 +33,8 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
     selectLayout(layoutId: string, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult>;
     executeLayoutAction(actionId: Extract<ActionId, `widgets.area.layout.${string}`>, args: unknown, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult>;
 }> {
-    const lifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime(input.authority === undefined);
+    const lifetime = input.authority === undefined ? activeLifetime : input.authority;
     const viewer = lifetime?.scope ?? null;
     const [selected, setSelected] = React.useState<Readonly<{ serverId: string; accountId: string; pageId: string; area: string; layoutId?: string; routeLayoutId?: string | null }> | null>(null);
     const layoutId = selected && viewer && areServerProfileIdentifiersEquivalent(selected.serverId, viewer.serverId) && selected.accountId === viewer.accountId
@@ -72,7 +76,8 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
         };
         const executeLayoutAction = (actionId: Extract<ActionId, `widgets.area.layout.${string}`>, args: unknown, callerContext?: ActionExecutorContext) =>
             execute(actionId, args, callerContext?.signal, input.context, isSelectionCurrent, callerContext);
-        const port: WidgetAreaPort | null = surface ? { surface, presets, execute: async (operation, signal, admitted) => {
+        const port: WidgetAreaPort | null = surface && lifetime ? { surface, presets,
+            ...(input.authority === undefined ? {} : { accountLifetime: lifetime }), execute: async (operation, signal, admitted) => {
             const target = admitted?.surface ?? surface;
             if (!sameStrictJsonValue(widgetAreaLayoutBaseSurface(target), widgetAreaLayoutBaseSurface(surface)))
                 return { ok: false, errorCode: 'widget_area_owner_mismatch', error: 'widget_area_owner_mismatch' };
@@ -125,7 +130,7 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
             },
             executeLayoutAction,
             undoReset: (capture: WidgetAreaPresetUndoV1) => execute('widgets.area.layout.undo', { capture }) };
-    }, [bindingIdentity, handoffBinding, readHandoff, selectionIdentity, input.area, input.context, input.initialLayoutId, input.onSelectLayout, input.pageId, input.preset, input.presets, lifetime, surface]);
+    }, [bindingIdentity, handoffBinding, readHandoff, selectionIdentity, input.area, input.authority, input.context, input.initialLayoutId, input.onSelectLayout, input.pageId, input.preset, input.presets, lifetime, surface]);
     const currentLayoutAction = React.useRef(binding.executeLayoutAction);
     currentLayoutAction.current = binding.executeLayoutAction;
     // The inventory addresses the base area across selected views. Keep its executor

@@ -24,7 +24,7 @@ import { useWidgetDefinition, type MountedWidgetDefinitionV1 } from '@/sync/doma
 import { useWidgetInstanceDescriptor } from './useWidgetInstanceDescriptor';
 import { useWidgetDefinitionOthersCanWrite } from './useWidgetDefinitionOthersCanWrite';
 import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { HostedHtmlSurfaceAdapter } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { useSessionCallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
 import type { ConfiguredWidgetTargetResolution } from '@/sync/domains/widgets/widgetBinding';
@@ -43,6 +43,7 @@ export type WidgetSurfaceProps = Readonly<{
     scope: WidgetSurfaceRefV1;
     /** Captured only by the layout host after its actual Artifact read admits this viewer. */
     admittedViewer?: ServerAccountScope;
+    accountLifetime?: ServerAccountScopeLifetime;
     /** From the layout host's own read: someone besides the owner can change this surface. */
     othersCanWrite?: boolean;
     /** Exact containing document admission, supplied by its canonical layout host. */

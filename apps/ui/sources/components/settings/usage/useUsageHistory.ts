@@ -4,10 +4,8 @@ import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActio
 import type { UsageHistoryReadInput, UsageHistoryReadState } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { captureUiUsageQueryAccountContext, getUiUsageHistoryState, subscribeUiUsageHistory } from '@/sync/api/account/usageQueryResource';
+import { getUiUsageHistoryState, subscribeUiUsageHistory, type UsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { UsageWidgetQueryIdentity } from './useUsageWidgetResource';
@@ -21,16 +19,14 @@ export type UsageHistoryModel = Readonly<{
 
 /** Passive progress subscription; only the shared Action can admit or cancel a read. */
 export function useUsageHistory(input: Readonly<{
-    credentials: AuthCredentials | null;
+    accountContext: UsageQueryAccountContext | null;
     query: UsageWidgetQueryIdentity | null;
     active?: boolean;
 }>): UsageHistoryModel {
     const presented = useLayoutPresentationActive() && input.active !== false;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    const context = React.useMemo(() => input.credentials && input.query && lifetime?.isCurrent()
-        && areServerAccountScopesEqual(input.query.authority, lifetime.scope)
-        ? captureUiUsageQueryAccountContext(input.credentials) : null,
-    [input.credentials, lifetime, input.query?.authority.serverId, input.query?.authority.accountId]);
+    const lifetime = input.accountContext?.accountLifetime;
+    const context = input.query && lifetime?.isCurrent()
+        && areServerAccountScopesEqual(input.query.authority, lifetime.scope) ? input.accountContext : null;
     const key = input.query ? getUsageQueryKey(input.query.query) : null;
     const query = React.useMemo(() => input.query ? normalizeUsageQuery(input.query.query) : null, [key]);
     // Widget registration may briefly remove the selected query during a view switch.

@@ -9,7 +9,7 @@ import { readWidgetDescriptor, describeAuthoredWidgetDefinitionV1, type WidgetCa
 import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope, useProfile, useSession } from '@/sync/domains/state/storage';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -103,9 +103,11 @@ const NOOP_READ_SESSION: Parameters<typeof resolveConfiguredWidgetTarget>[0]['re
 });
 
 /** Narrow hook path for app-targeted builtin widgets (e.g. all 31 Usage settings widgets). */
-export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTargetOptions): ConfiguredWidgetTargetResolution {
+export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTargetOptions & Readonly<{
+    accountLifetime?: ServerAccountScopeLifetime;
+}>): ConfiguredWidgetTargetResolution {
     const enabled = input.enabled !== false;
-    const viewer = useActiveServerAccountScope();
+    const viewer = useActiveServerAccountScope(undefined, input.accountLifetime === undefined);
     const inheritedInstance = React.useMemo(
         () => inheritWidgetGroupViewerBindingsV1(input.instance, input.groupBindings, input.descriptor.inputs?.fields ?? EMPTY_WIDGET_INPUT_FIELDS),
         [input.instance, input.groupBindings, input.descriptor.inputs?.fields],
@@ -131,9 +133,11 @@ export function useConfiguredAppBuiltinWidgetTarget(input: ConfiguredWidgetTarge
             : EMPTY_EFFECTIVE_INPUT_FIELDS,
         [enabled, bound, input.descriptor.inputs],
     );
-    const currentViewer = !!viewer && (input.appRuntime.accountLifetime?.isCurrent() ?? true)
-        && areServerProfileIdentifiersEquivalent(input.scope.serverId, viewer.serverId)
-        && (input.scope.accountId === viewer.accountId || areServerAccountScopesEqual(viewer, input.admittedViewer));
+    const currentViewer = input.accountLifetime
+        ? input.accountLifetime.isCurrent() && areServerAccountScopesEqual(input.accountLifetime.scope, input.scope)
+        : !!viewer && (input.appRuntime.accountLifetime?.isCurrent() ?? true)
+            && areServerProfileIdentifiersEquivalent(input.scope.serverId, viewer.serverId)
+            && (input.scope.accountId === viewer.accountId || areServerAccountScopesEqual(viewer, input.admittedViewer));
     const currentDefinition = isSameWidgetDefinitionV1(inheritedInstance.definition, widgetCandidateDefinitionV1(input.descriptor));
     const draftInput = bound.status === 'ready' ? bound.input : EMPTY_DRAFT_INPUT;
     return React.useMemo<ConfiguredWidgetTargetResolution>(() => {

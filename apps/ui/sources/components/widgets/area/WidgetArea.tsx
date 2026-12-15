@@ -262,10 +262,12 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
         && (props.area === undefined || (item.area ?? 'main') === props.area)) === true;
     const coarsePrimaryPointer = useCoarsePrimaryPointer();
     const canOrganize = canAdd && (hasGroup || (ready?.placements.length ?? 0) > 1 && (Platform.OS !== 'web' || coarsePrimaryPointer));
-    const viewer = useActiveServerAccountScope();
+    const accountLifetime = props.port.accountLifetime;
+    const viewer = useActiveServerAccountScope(undefined, accountLifetime === undefined);
     const focused = useIsFocused();
-    const current = ready !== null && focused && !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
-        && (viewer.accountId === ready.surface.accountId || ready.admittedViewer?.serverId === viewer.serverId && ready.admittedViewer.accountId === viewer.accountId);
+    const current = ready !== null && focused && (accountLifetime ? accountLifetime.isCurrent()
+        : !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
+            && (viewer.accountId === ready.surface.accountId || ready.admittedViewer?.serverId === viewer.serverId && ready.admittedViewer.accountId === viewer.accountId));
     const movement = useWidgetMovementAdmission(current ? ready?.surface ?? null : null, ready?.placements, props.port.movement);
     const drop = useSessionSurfaceEntityDrag(current && ready ? {
         scope: ready.surface, title: props.surfaceName, getItem: () => null, isCurrent: () => current,
@@ -800,6 +802,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     parent?: WidgetAreaGroupChild;
 }>) {
     const { placement, surface, write, context, geometry } = props;
+    const accountLifetime = props.port?.accountLifetime;
     const instance = placement.instance;
     // A phone stacks a Project's Overview as one page, so each widget is a section of it, titled as one (owner P1 11-15).
     const phone = useDeviceType() === 'phone';
@@ -1051,6 +1054,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             <WidgetSurface
                 scope={surface}
                 admittedViewer={props.admittedViewer ?? undefined}
+                accountLifetime={accountLifetime}
                 othersCanWrite={props.othersCanWrite}
                 isCurrent={props.isCurrent}
                 isReadPending={props.isReadPending}
@@ -1079,7 +1083,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             </View>
             </PluginSurfaceFocusEligibilityProvider>
         ) : <View testID={`${testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />,
-    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, scopeSaidByPage, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, props.othersCanWrite, props.isCurrent, props.isReadPending]);
+    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, scopeSaidByPage, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, accountLifetime, props.othersCanWrite, props.isCurrent, props.isReadPending]);
 
     if (switchedOff) return null;
     return (

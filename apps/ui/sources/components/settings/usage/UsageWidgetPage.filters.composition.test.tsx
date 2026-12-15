@@ -87,7 +87,7 @@ import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema,
     type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { createUsageSessionFactRecordsV1, projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { ClientActionReverseRuntime } from '@/components/appShell/runtime/ClientActionReverseRuntime';
@@ -1032,6 +1032,81 @@ describe('mounted Usage page scope commands', () => {
             await invoke(t('usage.presets.costs'));
             await waitForHomeGovernance(() => expect(screen.findByType(WidgetAreaLayoutBar).props.selectedId).toBe('costs'));
             expect(reader!.readCurrentUiContext()!.detail).toContain('costs');
+        }
+    });
+
+    it('reads the opened Session Usage route from its qualified Home with the same Session id on two Accounts', async () => {
+        const sessionId = 'same-usage-session';
+        const amounts = { alpha: 37, beta: 82 } as const;
+        socketBoundary = installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+        const artifacts = {
+            alpha: createArtifactStoreBoundary({ ownerAccountId: () => 'account-alpha', encryptionMode: 'plain' }),
+            beta: createArtifactStoreBoundary({ ownerAccountId: () => 'account-beta', encryptionMode: 'plain' }),
+        };
+        home = await serveActionHomes({ homes: [
+            { key: 'alpha', serverUrl: 'https://qualified-usage-alpha.test', accountId: 'account-alpha' },
+            { key: 'beta', serverUrl: 'https://qualified-usage-beta.test', accountId: 'account-beta' },
+        ], route: request => {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (request.path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({
+                id: sessionId, metadata: { name: `Session on ${request.home}`, path: '/repo', host: 'dev' },
+            })));
+            if (request.path === `/v1/sessions/${sessionId}/turns`) return Response.json({ v: 1, sessionId, updatedAt: 1, turns: [] });
+            if (request.path === `/v1/sessions/${sessionId}/messages` || request.path === `/v2/sessions/${sessionId}/messages`)
+                return Response.json({ messages: [], nextCursor: null, hasNext: false });
+            if (request.path === '/v2/usage/query') {
+                expect(request.accountId).toBe(`account-${request.home}`);
+                expect(UsageAnalyticsQueryRequestSchema.parse(request.body).filters?.sessionIds).toEqual([sessionId]);
+                const tokens = request.home === 'alpha' ? amounts.alpha : amounts.beta;
+                return Response.json({ v: 1, totals: { ...totals, tokens: { ...totals.tokens, input: tokens, output: 0, total: tokens } } });
+            }
+            const accountArtifacts = request.home === 'alpha' ? artifacts.alpha : artifacts.beta;
+            return accountArtifacts.handle(request.url.toString(), { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
+                ?? createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                    { method: request.method, headers: request.headers }) ?? undefined;
+        } });
+        const { alpha, beta } = home.homes;
+        if (!alpha || !beta) throw new Error('Both Session Usage fixture Homes must be available');
+        publishAppliedActiveServerSnapshot({ serverId: beta.id, serverUrl: beta.serverUrl, generation: 0 });
+        publishAppliedActiveServerRuntimeAvailability(true);
+        const { default: SessionUsageRoute } = await import('@/app/(app)/session/[id]/usage');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(beta.serverUrl);
+        if (!credentials) throw new Error('The focused Usage fixture Account is unavailable');
+        const route = (serverId: string) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <DestinationInstanceHost key={serverId} tabId="qualified-session-usage"
+                    ref={{ kind: 'sessionDetails', params: { id: sessionId, serverId, metric: 'tokens' } }}
+                    pathname={`/session/${sessionId}/usage`} focused visible stackOwned>
+                    <SessionUsageRoute />
+                </DestinationInstanceHost>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const renderedTotals = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType(WidgetFrame)
+            .find(frame => frame.props.title === t('usage.widgets.usage_session_value'))
+            ?.findAllByType(HappierDataMetric).map(metric => String(metric.props.value));
+        for (const [name, server] of [['alpha', alpha], ['beta', beta]] as const) {
+            const first = home.requests.length;
+            const firstHttp = home.httpRequests.length;
+            const screen = await renderScreen(route(server.id), {
+                createNodeMock: (node: Readonly<{ props: Record<string, unknown> }>) => {
+                    const content = { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 0, 1000, 300) };
+                    return node.props.testID === 'usage-page' ? { getInnerViewRef: () => content } : content;
+                },
+            });
+            try {
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId('usage-page')).not.toBeNull());
+                await act(async () => screen.findByTestId('usage-page')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 900 } } }));
+                const reads = () => home!.requests.slice(first).filter(request => request.path === '/v2/usage/query');
+                await waitForHomeGovernance(() => expect(reads().map(read => `${read.home}:${read.accountId}`),
+                    screen.getTextContent()).toContain(`${name}:account-${name}`));
+                const batches = home!.httpRequests.slice(firstHttp).filter(request => request.path === '/v2/usage/query-batch');
+                expect(new Set(batches.map(read => `${read.home}:${read.accountId}`))).toEqual(new Set([`${name}:account-${name}`]));
+                expect(new Set(reads().map(read => `${read.home}:${read.accountId}`))).toEqual(new Set([`${name}:account-${name}`]));
+                await waitForHomeGovernance(() => expect(renderedTotals(screen)).toContainEqual(expect.stringContaining(String(amounts[name]))));
+            } finally { await screen.unmount(); }
         }
     });
 

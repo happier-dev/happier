@@ -26,6 +26,8 @@ import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSu
 export type WidgetAreaPort = Readonly<{
     /** A selected destination replaces the prior document with its loading shell. Same-document refreshes retain it. */
     surface?: WidgetSurfaceRefV1;
+    /** A route-qualified area carries the lifetime its host already admitted. */
+    accountLifetime?: ServerAccountScopeLifetime;
     /** Core-page defaults participate in the admitted layout even before an Artifact exists. */
     presets?: readonly WidgetAreaPresetV1[];
     /** Writes name the still-displayed admission, not a different selection awaiting its read. */
@@ -175,7 +177,8 @@ function reconcile<C>(previous: WidgetAreaLayoutState<C>, next: WidgetAreaLayout
  */
 export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: WidgetAreaPort, context: C): WidgetAreaLayout<C> {
     const { pending: hostPending, revision: hostRevision } = usePluginHostReadiness();
-    const lifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime(port.accountLifetime === undefined);
+    const lifetime = port.accountLifetime ?? activeLifetime;
     const ownerLifetime = lifetime ? readServerAccountScopeOwnerLifetime(lifetime) : null;
     const requestedId = port.surface ? port.surface.artifactId ?? buildWidgetSurfaceArtifactIdV1(port.surface) : null;
     const interest = React.useMemo(() => ({ controller: new AbortController() }), [port, context, lifetime]);
@@ -225,8 +228,8 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
     const read = React.useCallback(async (signal?: AbortSignal) => {
         if (binding.current.port !== port || binding.current.context !== context) return;
         const capturedBinding = binding.current;
-        const admittedViewer = getActiveServerAccountScope();
-        const admittedLifetime = captureActiveServerAccountScopeLifetime();
+        const admittedLifetime = port.accountLifetime ?? captureActiveServerAccountScopeLifetime();
+        const admittedViewer = port.accountLifetime?.scope ?? getActiveServerAccountScope();
         const current = ++generation.current;
         const hasAuthority = () => mounted.current && (admittedLifetime ? admittedLifetime.isCurrent() : getActiveServerAccountScope() === null);
         const readPendingFor = (surface: WidgetSurfaceRefV1) => {
@@ -317,7 +320,7 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
         const shown = displayed.current;
         if (previous.pending === hostPending && previous.revision === hostRevision
             && shown.status === 'ready' && shown.context === context && shown.isCurrent()
-            && readAdmittedWidgetAreaLayout(port.surface, context, captureActiveServerAccountScopeLifetime(), port.presets)) return;
+            && readAdmittedWidgetAreaLayout(port.surface, context, port.accountLifetime ?? captureActiveServerAccountScopeLifetime(), port.presets)) return;
         const controller = new AbortController();
         void read(controller.signal);
         return () => controller.abort();

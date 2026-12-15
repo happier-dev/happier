@@ -8,6 +8,7 @@ import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionI
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
 import { useHydrateSessionForRoute } from '@/hooks/session/useHydrateSessionForRoute';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { isSessionRouteHydrationAvailable, isSessionRouteHydrationMissing } from '@/sync/domains/session/sessionRouteHydrationState';
 
@@ -27,6 +28,12 @@ export function SessionUsageScreenRoute() {
         routeScope.hydrationOptions,
     );
 
+    // The destination supplies this exact Home's binding when hosted. A standalone
+    // deep link resolves the same credential owner after route hydration admits the Home.
+    const { binding: authority } = useServerCredentialAccountScopeBinding(
+        routeHydrationState.kind === 'available' ? routeHydrationState.serverId : undefined,
+    );
+
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
         return <SessionInvalidLinkFallback />;
     }
@@ -35,7 +42,7 @@ export function SessionUsageScreenRoute() {
         return <ActivitySpinner size="small" />;
     }
 
-    return <UsageWidgetPage sessionId={sessionId} initialFilters={initialFilters} onFiltersChange={handleFiltersChange} />;
+    return <UsageWidgetPage sessionId={sessionId} authority={authority} initialFilters={initialFilters} onFiltersChange={handleFiltersChange} />;
 }
 
 export { SessionUsageScreenRoute as WorkspaceRouteBody };

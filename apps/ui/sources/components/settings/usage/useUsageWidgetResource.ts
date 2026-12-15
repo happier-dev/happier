@@ -9,8 +9,8 @@ import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveU
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime, ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost, type UsageQueryResourceEntry } from '@/sync/api/account/usageQueryResource';
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost, resolveUiUsageQueryAccountContext, type UsageQueryAccountContext, type UsageQueryResourceEntry } from '@/sync/api/account/usageQueryResource';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { UsageWidgetQueryPlan } from './usageWidgetQueries';
@@ -80,9 +80,39 @@ function getPeriodAdjustedUsageQueryKey(previous: UsageQuery, query: UsageQuery)
         ...(followsPeriodGranularity ? { granularity: query.granularity } : {}) });
 }
 
+function useFocusedUsageWidgetAccountContext(credentials: AuthCredentials | null) {
+    const lifetime = useActiveServerAccountScopeLifetime(credentials !== null);
+    return React.useMemo(() => lifetime && credentials ? captureUiUsageQueryAccountContext(credentials) : null,
+        [lifetime, credentials]);
+}
+
+/** Reuse the qualified Usage reader's credential owner for a Session destination. */
+export function useUsageWidgetAccountContext(credentials: AuthCredentials | null,
+    authority?: ServerAccountScopeLifetime | null): UsageQueryAccountContext | null {
+    const activeContext = useFocusedUsageWidgetAccountContext(authority === undefined ? credentials : null);
+    const [qualified, setQualified] = React.useState<Readonly<{
+        authority: ServerAccountScopeLifetime; context: UsageQueryAccountContext;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!authority?.isCurrent()) return;
+        let mounted = true;
+        void resolveUiUsageQueryAccountContext(authority.scope).then(context => {
+            if (mounted && authority.isCurrent() && context?.accountLifetime.isCurrent()) {
+                setQualified({ authority, context });
+            }
+        }, () => {});
+        return () => { mounted = false; };
+    }, [authority]);
+    if (authority === undefined) return activeContext;
+    return authority?.isCurrent() && qualified?.authority === authority && qualified.context.accountLifetime.isCurrent()
+        ? qualified.context : null;
+}
+
 /** One canonical batch Resource per mounted page; bodies select its already decoded slices. */
 export function useUsageWidgetResource(input: Readonly<{
     credentials: AuthCredentials | null; enabled: boolean; plan: UsageWidgetQueryPlan;
+    /** A page shares one admitted reader between its batch and history. */
+    accountContext?: UsageQueryAccountContext | null;
     /** A mounted dashboard owns admitted reads while viewport membership changes. */
     retainPendingDemand?: boolean;
     callerContext?: ActionExecutorContext;
@@ -90,11 +120,10 @@ export function useUsageWidgetResource(input: Readonly<{
     callerQuery?: UsageQuery;
 }>): UsageWidgetResource {
     const presented = useLayoutPresentationActive();
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    const context = React.useMemo(() => input.enabled && input.credentials && lifetime?.isCurrent()
-        && areServerAccountScopesEqual(input.plan.scope, lifetime.scope)
-        ? captureUiUsageQueryAccountContext(input.credentials) : null,
-    [input.enabled, input.credentials, lifetime, input.plan.scope.serverId, input.plan.scope.accountId]);
+    const activeContext = useFocusedUsageWidgetAccountContext(input.enabled && input.accountContext === undefined ? input.credentials : null);
+    const candidate = input.accountContext === undefined ? activeContext : input.accountContext;
+    const context = input.enabled && candidate?.accountLifetime.isCurrent()
+        && areServerAccountScopesEqual(input.plan.scope, candidate.accountLifetime.scope) ? candidate : null;
     const consumedOrigin = React.useRef<UsageQuery | ActionExecutorContext | undefined>(undefined);
     const entry = React.useMemo(() => {
         if (!context || !input.plan.input) return null;

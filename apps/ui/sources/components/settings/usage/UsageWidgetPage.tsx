@@ -9,7 +9,7 @@ import {
   flattenWidgetLayoutWidgetsV1,
 } from '@happier-dev/protocol/widgets';
 import { HAPPIER_FRESHNESS_LINE_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT } from '@happier-dev/plugin-ui/presentation';
-import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { HomeReachabilityGate, useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CurrentUiContextCommandsProvider, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -40,7 +40,8 @@ import {
   type WidgetAreaLayoutLabels,
 } from '@/components/widgets/area/WidgetAreaLayoutBar';
 import { useCorePageWidgetAreaLayoutBar } from '@/components/widgets/area/useCorePageWidgetAreaLayoutBar';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/domains/usage/usageCalendarPresentation';
 import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
@@ -118,6 +119,8 @@ const PRESET_NAME_KEYS = {
 export type UsageWidgetPageProps = Readonly<{
   /** Supplied only by the Session route after its own scope/hydration admission. */
   sessionId?: string;
+  /** Null represents a qualified destination whose Account is currently unavailable. */
+  authority?: ServerAccountScopeLifetime | null;
   initialFilters?: UsageWidgetPageInitialFilters;
   onFiltersChange?: (filters: UsageWidgetPageInitialFilters) => void;
   contentBottomInset?: number;
@@ -135,8 +138,8 @@ export function UsageWidgetPage(
 ): React.ReactElement {
   const scrollRef = React.useRef<ScrollView | null>(null);
   const [scrollTracker] = React.useState(() => createScrollViewNearViewportTracker(scrollRef, false, { initialViewportHeight: 0 }));
-  const viewer = useActiveServerAccountScope();
-  const authority = useActiveServerAccountScopeLifetime();
+  const activeAuthority = useActiveServerAccountScopeLifetime(props.authority === undefined);
+  const authority = props.authority === undefined ? activeAuthority : props.authority;
   const page = useUsageWidgetPageContext({
     authority,
     initialFilters: props.initialFilters,
@@ -151,7 +154,8 @@ export function UsageWidgetPage(
     [],
   );
   const binding = useUsageWidgetAreaBinding({
-    serverId: viewer?.serverId ?? '',
+    serverId: authority?.scope.serverId ?? '',
+    authority: props.authority,
     providedContext: page.providedContext,
     queryOverrides: page.queryOverrides,
     sessionId: props.sessionId,
@@ -195,6 +199,7 @@ export function UsageWidgetPage(
                 names={names}
                 sessionId={props.sessionId}
                 authority={authority}
+                qualifiedAuthority={props.authority}
               />
             ) : (
               <>
@@ -226,7 +231,8 @@ type UsagePageDocumentProps = Readonly<{
     page: UsageWidgetPageContextState;
     names: Readonly<Record<UsageWidgetPresetId, string>>;
     sessionId?: string;
-    authority: ReturnType<typeof useActiveServerAccountScopeLifetime>;
+    authority: ServerAccountScopeLifetime | null;
+    qualifiedAuthority?: ServerAccountScopeLifetime | null;
 }>;
 
 function UsagePageDocument(props: UsagePageDocumentProps) {
@@ -263,7 +269,7 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
   const { visitMetric } = props.page;
   const clauses = React.useMemo(() => visitMetric === undefined ? queryOverrides : { ...queryOverrides, metric: visitMetric },
     [queryOverrides, visitMetric]);
-  return <UsageWidgetBatchProvider enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
+  return <UsageWidgetBatchProvider authority={props.qualifiedAuthority} enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
     queryWidgetIds={queryWidgetIds} retainedWidgetIds={omissions?.retained}>
     {/* The route's Session is the host fact bodies read; a widget's Session pin is not (J-B58). */}
     <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period}
@@ -500,7 +506,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       invoke: (context?: ActionExecutorContext) => setPageScope({ session: null }, context) }] : []),
   ], [scopeFilters, setPageScope, linkedSession]);
   const pageReadRetry = useUsageWidgetPageRetry();
-  const homeUnavailable = useActiveHomeUnavailable();
+  const serverId = props.authority?.scope.serverId;
+  const homeIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
+  const homeUnavailable = useFailureExplainedByUnreachableHome(homeIds);
   const historyRead = useUsageWidgetBatchHistory(props.admittedPeriod, props.sessionId);
   const { publication, selectLayout, selectVisitMetric, selectPeriod, selectCostBasis, selectFilter, retryRead, retryLayouts, history } = usePublishUsageWidgetPageContext({
     page,
@@ -616,7 +624,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
         appsShown={appsShown} pageUnread={pageUnread} dependencies={cardsWithdrawn ? NO_PAGE_DEPENDENCIES : dependencyReasons}
         homeUnavailable={homeUnavailable} outcomesOwnUnreachable={outcomesOwnUnreachable} phone={phone} onChangeScope={changeScopeField ? changeScope : undefined}
         layouts={layoutsFact} {...(props.sessionId
-          ? { sessionId: props.sessionId, serverId: props.authority?.scope.serverId } : {})} />
+          ? { sessionId: props.sessionId, serverId } : {})} />
       {/* One Session is one view: the Account's named views (Plans, Sources…) mean nothing here. A phone chooses a
           view through the bar's folded picker, which also names the current one (USAGE-ACCEPT 1122 #30: without it the
           other views were unreachable); arranging (+ and ⋯: create, rename, reorder, delete) stays desktop work (D23). */}
@@ -928,7 +936,7 @@ function UsagePageHeader(
     if (props.homeUnavailable) return (
       <SurfaceFreshnessOnSheetProvider>
         <View style={styles.headerLine}>
-          <HomeReachabilityGate variant="line" presentation="inline" asOf={observedAtMs}>{null}</HomeReachabilityGate>
+          <HomeReachabilityGate variant="line" presentation="inline" asOf={observedAtMs} relevantServerIds={props.serverId ? [props.serverId] : undefined}>{null}</HomeReachabilityGate>
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );

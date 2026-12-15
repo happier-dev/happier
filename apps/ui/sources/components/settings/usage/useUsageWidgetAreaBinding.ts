@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useCorePageWidgetAreaBinding } from '@/components/widgets/area/useCorePageWidgetAreaBinding';
 import { createUsageSessionWidgetPresets, createUsageWidgetPresets, USAGE_SESSION_WIDGET_AREA, USAGE_WIDGET_PRESET_IDS, type UsageWidgetPresetId } from './usageWidgetPresets';
 import { t } from '@/text';
@@ -10,6 +11,7 @@ const EMPTY_QUERY_OVERRIDES: UsageWidgetQueryOverrides = {};
 /** Thin host composition; named views, revisions, Reset/Undo and Artifact custody remain platform-owned. */
 export function useUsageWidgetAreaBinding(input: Readonly<{
     serverId: string;
+    authority?: ServerAccountScopeLifetime | null;
     providedContext: WidgetBindingResolutionInputV1['context'];
     queryOverrides?: UsageWidgetQueryOverrides;
     /** Only the admitted Session route declares a Session editor slot. */
@@ -36,7 +38,8 @@ export function useUsageWidgetAreaBinding(input: Readonly<{
     const context = React.useMemo(() => ({
         ...usageWidgetSurfaceContext(input.providedContext, input.sessionId), queryOverrides,
     }), [input.providedContext, input.sessionId, queryOverrides]);
-    const binding = useCorePageWidgetAreaBinding({ serverId: input.serverId, pageId: 'usage', area: session ? USAGE_SESSION_WIDGET_AREA : 'main', presets, context,
+    const binding = useCorePageWidgetAreaBinding({ serverId: input.serverId, authority: input.authority,
+        pageId: 'usage', area: session ? USAGE_SESSION_WIDGET_AREA : 'main', presets, context,
         initialLayoutId: session ? null : input.initialLayoutId, onSelectLayout: session ? undefined : input.onLayoutChange });
     return React.useMemo(() => ({ ...binding, presets }), [binding, presets]);
 }

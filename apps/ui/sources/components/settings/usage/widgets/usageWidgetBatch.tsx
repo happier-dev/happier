@@ -21,7 +21,7 @@ import {
 import { projectUsagePageCost, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { useAuth } from '@/auth/context/AuthContext';
-import { decodeUsageQueryResource } from '@/sync/api/account/usageQueryResource';
+import { decodeUsageQueryResource, type UsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
 import { resolveAvailableCostModes } from '@/sync/api/account/usageAnalytics';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
@@ -35,7 +35,7 @@ import {
   type UsageWidgetDemand,
 } from './usageWidgetQueryDemandHost';
 import { readUsageChartSources, readUsageSourceStates } from './usageSourceSelection';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { UsageWidgetQueryPlan } from '../usageWidgetQueries';
 import { useUsageHistory, type UsageHistoryModel } from '../useUsageHistory';
 import {
@@ -43,6 +43,7 @@ import {
   type UsageWidgetQueryOverrides,
 } from '../usageWidgetPageContext';
 import {
+  useUsageWidgetAccountContext,
   useUsageWidgetQueryModel,
   useUsageWidgetQuerySliceSelection,
   useUsageWidgetQuerySliceWithAnswer,
@@ -116,6 +117,7 @@ const NO_WIDGET_QUERIES: readonly Registration[] = Object.freeze([]);
 
 type UsageWidgetBatch = Readonly<{
   resource: UsageWidgetResource;
+  accountContext: UsageQueryAccountContext | null;
   inventoryQuery: UsageQuery | undefined;
   inventoryCollecting: boolean;
   placementRows: ReadonlyMap<string, BoundRegistration>;
@@ -163,6 +165,7 @@ const EMPTY_WIDGET_ROWS: ReadonlyMap<string, BoundRegistration> = new Map();
 export function UsageWidgetBatchProvider(
   props: Readonly<{
     clauses: UsageWidgetBatchClauses;
+    authority?: ServerAccountScopeLifetime | null;
     /** Only an admitted layout may demand reads from its registered bodies. */
     enabled?: boolean;
     callerContext?: ActionExecutorContext;
@@ -178,8 +181,10 @@ export function UsageWidgetBatchProvider(
   }>,
 ) {
   const auth = useAuth();
-  const viewer = useActiveServerAccountScope();
-  const hasPrivatePriceOverrides = useStorage(readHasPrivatePriceOverrides, PRICE_OVERRIDE_SETTINGS);
+  const accountContext = useUsageWidgetAccountContext(auth.credentials, props.authority);
+  const scope = accountContext?.accountLifetime.scope ?? null;
+  const selectPrivatePriceOverrides = React.useCallback((state: StorageState) => readHasPrivatePriceOverrides(state, scope), [scope]);
+  const hasPrivatePriceOverrides = useStorage(selectPrivatePriceOverrides, PRICE_OVERRIDE_SETTINGS);
   const [rows, setRows] = React.useState<ReadonlyMap<string, BoundRegistration>>(
     () => new Map(),
   );
@@ -227,13 +232,6 @@ export function UsageWidgetBatchProvider(
     },
     [],
   );
-  const scope = React.useMemo(
-    () =>
-      viewer
-        ? { serverId: viewer.serverId, accountId: viewer.accountId }
-        : null,
-    [viewer?.serverId, viewer?.accountId],
-  );
   const inventoryQuery = React.useMemo(() => props.inventoryQuery
     ? buildUsageChartInventoryQuery(props.inventoryQuery) : undefined, [props.inventoryQuery]);
   // Keep the admitted cohort while visible bindings collect. A dependency-only frame can leave the grid
@@ -262,17 +260,18 @@ export function UsageWidgetBatchProvider(
   const plan = React.useMemo(() => buildUsageWidgetQueryPlan(scope, planRows, planInventory, collecting),
     [scope, planRows, planInventory, collecting]);
   const resource = useUsageWidgetResource({
-    credentials: auth.credentials,
-    enabled: props.enabled !== false && auth.credentials != null,
+    credentials: null,
+    accountContext,
+    enabled: props.enabled !== false,
     retainPendingDemand: true,
     callerContext: props.callerContext,
     callerQuery: props.callerQuery,
     plan,
   });
-  const inventoryCollecting = collecting && scope !== null && props.enabled !== false && auth.credentials != null;
+  const inventoryCollecting = collecting && scope !== null && props.enabled !== false;
   const value = React.useMemo(
-    () => ({ resource, inventoryQuery, inventoryCollecting, placementRows: planRows, retainedWidgetIds }),
-    [resource, inventoryQuery, inventoryCollecting, planRows, retainedWidgetIds],
+    () => ({ resource, accountContext, inventoryQuery, inventoryCollecting, placementRows: planRows, retainedWidgetIds }),
+    [resource, accountContext, inventoryQuery, inventoryCollecting, planRows, retainedWidgetIds],
   );
   const { entry, lifetime } = resource;
   // Bodies already own their registration. Only batch admission changes their shared Resource.
@@ -365,10 +364,11 @@ export function usesUsageModelFlow(breakdown: JsonValue | undefined): boolean {
 
 const PRICE_OVERRIDE_SETTINGS = { profileScope: true, settingsScope: true, settings: ['usageModelPriceOverridesV1'] } as const;
 const noPrivatePriceOverrides = () => false;
-function readHasPrivatePriceOverrides({ profileScope, settingsScope, settings }: StorageState): boolean {
-  if (!profileScope) return false;
+function readHasPrivatePriceOverrides({ profileScope, settingsScope, settings }: StorageState,
+  scope: ServerAccountScope | null = profileScope): boolean {
+  if (!scope) return false;
   const { usageModelPriceOverridesV1 } = readAccountSettingsForScope({
-    scope: profileScope, focusedScope: settingsScope, focusedSettings: settings,
+    scope, focusedScope: settingsScope, focusedSettings: settings,
   });
   return Object.keys(usageModelPriceOverridesV1).length > 0;
 }
@@ -636,7 +636,6 @@ export function useUsageWidgetBatchSlices(): readonly UsageQueryResultSlice[] {
  * evidence), limited to the route Session when present, then preferring the page period and transcript evidence.
  */
 export function useUsageWidgetBatchHistory(admittedPeriod?: UsageQuery['period'], sessionId?: string): UsageHistoryModel {
-    const auth = useAuth();
     const batch = React.useContext(UsageWidgetBatchContext);
     const plan = batch?.resource.plan;
     const pagePeriod = admittedPeriod ?? batch?.inventoryQuery?.period;
@@ -649,7 +648,7 @@ export function useUsageWidgetBatchHistory(admittedPeriod?: UsageQuery['period']
                 || Number(b.query.includeTranscriptEvidence) - Number(a.query.includeTranscriptEvidence) || a.key.localeCompare(b.key));
         return rows[0] ? { query: rows[0].query, authority: plan.scope } : null;
     }, [plan, pagePeriod, sessionId]);
-    return useUsageHistory({ credentials: auth.credentials, query });
+    return useUsageHistory({ accountContext: batch?.accountContext ?? null, query });
 }
 
 /** Select inventory facts before React through the page's canonical request, lifetime and Resource owner. */
