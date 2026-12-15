@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   bundleInstalledPackageWithRuntimeDependencies as canonicalBundleInstalledPackageWithRuntimeDependencies,
+  bundleWorkspacePackageWithRuntimeDependencies,
 } from '../../../../packages/cli-common/src/workspaces/index';
 import { createTempDirSync } from '../../src/testkit/fs/tempDir';
 import { packTarball as packTarballImpl, resolveCliPackManagedRuntimeStaging } from '../packTarball.mjs';
@@ -83,10 +84,12 @@ function createRealArtifactFsAdapter(packageRoot: string) {
 function createArtifactWorkspaceManifestAdmissionAttempt({
   manifests,
   packageFiles = {},
+  publishFromSource = false,
   onPackSnapshot,
 }: Readonly<{
   manifests: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   packageFiles?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  publishFromSource?: boolean;
   onPackSnapshot?: (snapshotRoot: string) => void;
 }>) {
   const repoRoot = createTempDirSync('happier-cli-prepublication-artifact-admission-repo-');
@@ -108,13 +111,17 @@ function createArtifactWorkspaceManifestAdmissionAttempt({
         'node_modules',
         ...packageName.split('/'),
       );
-      const artifactManifestPath = join(artifactPackagePath, 'package.json');
+      const input = publishFromSource ? join(repoRoot, 'packages', packageName) : artifactPackagePath;
+      const artifactManifestPath = join(input, 'package.json');
       mkdirSync(join(artifactManifestPath, '..'), { recursive: true });
       writeFileSync(artifactManifestPath, `${JSON.stringify(manifest)}\n`, 'utf8');
       for (const [relativePath, contents] of Object.entries(packageFiles[packageName] ?? {})) {
-        const artifactFilePath = join(artifactPackagePath, ...relativePath.split('/'));
+        const artifactFilePath = join(input, ...relativePath.split('/'));
         mkdirSync(dirname(artifactFilePath), { recursive: true });
         writeFileSync(artifactFilePath, contents, 'utf8');
+      }
+      if (publishFromSource) {
+        bundleWorkspacePackageWithRuntimeDependencies({ packageName, srcDir: input, destDir: artifactPackagePath });
       }
     }
   });
@@ -1281,6 +1288,50 @@ describe('packTarball (npmExecpath)', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it.each(['deployment-protocol', 'analytics'])('packs the workspace copier output for %s', async (workspace) => {
+    const packageName = `@happier-dev/${workspace}`;
+    const manifest = JSON.parse(readFileSync(new URL(`../../../../packages/${workspace}/package.json`, import.meta.url), 'utf8'));
+    const { result, spawn } = createArtifactWorkspaceManifestAdmissionAttempt({
+      manifests: { [packageName]: manifest },
+      packageFiles: { [packageName]: { 'dist/index.js': 'export {};', 'README.md': 'fixture' } },
+      publishFromSource: true,
+      onPackSnapshot(snapshotRoot) {
+        expect(readFileSync(join(snapshotRoot, 'node_modules', packageName, 'README.md'), 'utf8')).toBe('fixture');
+      },
+    });
+    await expect(result).resolves.toMatchObject({ tarballName: 'artifact.tgz' });
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  it('packs a private native inventory expanded by the workspace copier', async () => {
+    const name = '@happier-dev/iroh-native';
+    const { result, spawn } = createArtifactWorkspaceManifestAdmissionAttempt({
+      manifests: { [name]: { name, version: '0.0.0', files: ['dist', 'package.json', 'native/*.node'] } },
+      packageFiles: { [name]: { 'dist/index.js': 'export {};', 'native/linux.node': 'binary' } },
+      publishFromSource: true,
+      onPackSnapshot(snapshotRoot) {
+        expect(readFileSync(join(snapshotRoot, 'node_modules', name, 'native/linux.node'), 'utf8')).toBe('binary');
+      },
+    });
+    await expect(result).resolves.toMatchObject({ tarballName: 'artifact.tgz' });
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['missing dist', ['dist']],
+    ['an unmatched native pattern', ['native/*.node']],
+    ['a duplicate entry', ['package.json', 'package.json']],
+    ['a malformed entry', ['../package.json']],
+    ['a non-array declaration', 'package.json'],
+  ])('refuses private workspace files with %s before npm pack', async (_description, files) => {
+    const name = '@happier-dev/iroh-native';
+    const { result, spawn } = createArtifactWorkspaceManifestAdmissionAttempt({
+      manifests: { [name]: { name, version: '0.0.0', files } },
+    });
+    await expect(result).rejects.toThrow(/unsanitized.*artifact workspace publication.*files/i);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('admits marked flattened prepublication SDK and UI manifests before npm pack', async () => {
     const sdkPackageName = '@happier-dev/plugin-sdk';
     const uiPackageName = '@happier-dev/plugin-ui';
@@ -1304,7 +1355,7 @@ describe('packTarball (npmExecpath)', () => {
       ],
       happier: {
         publicSdkRelease: {
-          posture: 'prepublish_hold',
+          posture: 'developer_preview',
           supportPolicy: 'README.md#public-sdk-release-posture',
           externalPublicationRequiresApproval: true,
         },
@@ -1320,7 +1371,7 @@ describe('packTarball (npmExecpath)', () => {
       files: ['dist', 'package.json', 'api-declarations.md'],
       happier: {
         publicSdkRelease: {
-          posture: 'prepublish_hold',
+          posture: 'developer_preview',
           supportPolicy: 'README.md#plugin-ui-release-posture',
           externalPublicationRequiresApproval: true,
         },
@@ -1362,7 +1413,7 @@ describe('packTarball (npmExecpath)', () => {
           '@happier-dev',
           'plugin-sdk',
           'package.json',
-        ), 'utf8')).toContain('prepublish_hold');
+        ), 'utf8')).toContain('developer_preview');
         expect(existsSync(join(
           snapshotRoot,
           'node_modules',
@@ -1393,7 +1444,7 @@ describe('packTarball (npmExecpath)', () => {
 
   it.each([
     ['a traversal entry', ['dist', '../outside.md'], { 'dist/index.js': 'export {};\n' }],
-    ['a glob entry', ['dist', 'examples/**'], { 'dist/index.js': 'export {};\n' }],
+    ['a glob entry with a physical match', ['dist', 'examples/*.ts'], { 'dist/index.js': 'export {};\n', 'examples/demo.ts': 'export {};\n' }],
     ['a missing entry', ['dist', 'API.md'], { 'dist/index.js': 'export {};\n' }],
   ])('fails closed before npm pack when a marked preserved inventory has %s', async (_description, files, packageFiles) => {
     const packageName = '@happier-dev/plugin-sdk';
@@ -1405,7 +1456,7 @@ describe('packTarball (npmExecpath)', () => {
           files,
           dependencies: {},
           bundledDependencies: [],
-          happier: { publicSdkRelease: { posture: 'prepublish_hold' } },
+          happier: { publicSdkRelease: { posture: 'developer_preview' } },
         },
       },
       packageFiles: { [packageName]: packageFiles },
@@ -1424,7 +1475,7 @@ describe('packTarball (npmExecpath)', () => {
           version: '0.2.10',
           dependencies: { '@happier-dev/protocol': '0.0.0' },
           bundledDependencies: ['@happier-dev/protocol'],
-          happier: { publicSdkRelease: { posture: 'prepublish_hold' } },
+          happier: { publicSdkRelease: { posture: 'developer_preview' } },
         },
       },
     });
@@ -1447,7 +1498,7 @@ describe('packTarball (npmExecpath)', () => {
             [cliCommonPackageName]: '0.0.0',
           },
           bundledDependencies: [protocolPackageName],
-          happier: { publicSdkRelease: { posture: 'prepublish_hold' } },
+          happier: { publicSdkRelease: { posture: 'developer_preview' } },
         },
         [protocolPackageName]: {
           name: protocolPackageName,
@@ -1475,7 +1526,7 @@ describe('packTarball (npmExecpath)', () => {
           version: '0.2.10',
           dependencies: { '@happier-dev/plugin-sdk': '0.0.0' },
           bundledDependencies: [],
-          happier: { publicSdkRelease: { posture: 'prepublish_hold' } },
+          happier: { publicSdkRelease: { posture: 'developer_preview' } },
         },
       },
     });
@@ -1493,6 +1544,15 @@ describe('packTarball (npmExecpath)', () => {
         dependencies: { '@happier-dev/plugin-sdk': '0.0.0' },
         optionalDependencies: { '@happier-dev/protocol': '0.0.0' },
         bundledDependencies: ['@happier-dev/protocol'],
+      },
+    },
+    {
+      name: 'a retired author marker carrying bundled metadata',
+      manifest: {
+        name: '@happier-dev/plugin-sdk',
+        version: '0.2.10',
+        bundledDependencies: [],
+        happier: { publicSdkRelease: { posture: 'prepublish_hold' } },
       },
     },
     {
@@ -1515,7 +1575,7 @@ describe('packTarball (npmExecpath)', () => {
           zod: '4.3.6',
         },
         bundledDependencies: ['@happier-dev/protocol', 'zod'],
-        happier: { publicSdkRelease: { posture: 'prepublish_hold' } },
+        happier: { publicSdkRelease: { posture: 'developer_preview' } },
       },
     },
     {
@@ -1525,7 +1585,7 @@ describe('packTarball (npmExecpath)', () => {
         version: '0.2.10',
         dependencies: { '@happier-dev/protocol': '' },
         bundledDependencies: ['@happier-dev/protocol'],
-        happier: { publicSdkRelease: { posture: 'prepublish_hold' } },
+        happier: { publicSdkRelease: { posture: 'developer_preview' } },
       },
     },
   ])('fails closed before npm pack for $name', async ({ manifest }) => {

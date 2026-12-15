@@ -11,6 +11,11 @@ import { sanitizePackageArtifactEnv } from '../../../scripts/pipeline/npm/saniti
 import { assertCliManagedRuntimeTarballPublication } from '../../../scripts/pipeline/npm/cli-managed-runtime-tarball.mjs';
 import { createWorkspaceChildBuildEnv } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
+import {
+  collectWorkspacePackageDeclaredFileEntries,
+  isPrepublicationAuthorPackage,
+  resolveWorkspacePackageDeclaredFileEntries,
+} from '../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { readHappyCliRuntimeInputFreshness } from '../../stack/scripts/utils/proc/cli_runtime_inputs.mjs';
 import {
   bundleWorkspaceDeps as runCanonicalBundleWorkspaceDeps,
@@ -705,16 +710,6 @@ function assertArtifactWorkspaceManifestSanitized({
       && !/[\\*?[\]{}]/u.test(packageSegments[1])
     );
   };
-  const hasPrepublicationAuthoringMarker = (rawManifest) => {
-    const publicSdkRelease = rawManifest?.happier?.publicSdkRelease;
-    return (
-      isRecord(rawManifest?.happier)
-      && Object.keys(rawManifest.happier).length === 1
-      && Object.prototype.hasOwnProperty.call(rawManifest.happier, 'publicSdkRelease')
-      && isRecord(publicSdkRelease)
-      && publicSdkRelease.posture === 'prepublish_hold'
-    );
-  };
   const readFlatArtifactWorkspaceSiblingManifest = (dependencyName) => {
     const siblingPackagePath = resolve(artifactNodeModulesRoot, ...dependencyName.split('/'));
     const siblingPackageJsonPath = resolve(siblingPackagePath, 'package.json');
@@ -729,7 +724,7 @@ function assertArtifactWorkspaceManifestSanitized({
       return null;
     }
   };
-  const preservesPrepublicationAuthoringMetadata = hasPrepublicationAuthoringMarker(rawPackageJson);
+  const preservesPrepublicationAuthoringMetadata = isPrepublicationAuthorPackage(rawPackageJson);
   const violations = [];
   if (rawPackageJson?.name !== packageName) {
     violations.push(`name=${JSON.stringify(rawPackageJson?.name)}`);
@@ -738,16 +733,16 @@ function assertArtifactWorkspaceManifestSanitized({
     'scripts',
     'devDependencies',
     'bundleDependencies',
-    ...(preservesPrepublicationAuthoringMetadata ? [] : ['files']),
     ...(preservesPrepublicationAuthoringMetadata ? [] : ['bundledDependencies']),
   ]) {
     if (Object.prototype.hasOwnProperty.call(rawPackageJson ?? {}, forbiddenField)) {
       violations.push(forbiddenField);
     }
   }
-  if (preservesPrepublicationAuthoringMetadata && rawPackageJson?.files !== undefined) {
+  if (rawPackageJson?.files !== undefined) {
     const declaredFiles = rawPackageJson.files;
     const declaredFileNames = new Set();
+    const pattern = /[*?{}[\]]/u;
     let physicalPackagePath = '';
     try {
       physicalPackagePath = fs.realpathSync(packagePath);
@@ -769,23 +764,33 @@ function assertArtifactWorkspaceManifestSanitized({
           || path.isAbsolute(declaredFile)
           || path.win32.isAbsolute(declaredFile)
           || segments.some((segment) => !segment || segment === '.' || segment === '..')
-          || /[*?{}[\]]/u.test(declaredFile)
+          || (preservesPrepublicationAuthoringMetadata && pattern.test(declaredFile))
           || declaredFileNames.has(declaredFile)
         ) {
           violations.push(`files=${JSON.stringify(rawDeclaredFile)}`);
           continue;
         }
         declaredFileNames.add(declaredFile);
-        if (!physicalPackagePath) continue;
+      }
 
-        const declaredFilePath = resolve(packagePath, ...segments);
+      // Private native packages declare patterns. Expand only copier-owned entries;
+      // dist and package.json still require their own physical checks.
+      if (declaredFileNames.size === declaredFiles.length && declaredFiles.some(entry => pattern.test(entry))) {
+        for (const entry of collectWorkspacePackageDeclaredFileEntries(rawPackageJson)) {
+          if (pattern.test(entry)) declaredFileNames.delete(entry);
+        }
+        for (const entry of resolveWorkspacePackageDeclaredFileEntries(packagePath)) declaredFileNames.add(entry);
+      }
+      for (const declaredFile of declaredFileNames) {
+        if (!physicalPackagePath) continue;
+        const declaredFilePath = resolve(packagePath, declaredFile);
         const lexicalRelativePath = path.relative(packagePath, declaredFilePath);
         if (
           lexicalRelativePath === '..'
           || lexicalRelativePath.startsWith(`..${path.sep}`)
           || path.isAbsolute(lexicalRelativePath)
         ) {
-          violations.push(`files=${JSON.stringify(rawDeclaredFile)}`);
+          violations.push(`files=${JSON.stringify(declaredFile)}`);
           continue;
         }
         try {
@@ -803,7 +808,7 @@ function assertArtifactWorkspaceManifestSanitized({
             throw new Error('escapes the package root');
           }
         } catch {
-          violations.push(`files=${JSON.stringify(rawDeclaredFile)}=missing_or_uncontained`);
+          violations.push(`files=${JSON.stringify(declaredFile)}=missing_or_uncontained`);
         }
       }
     }
@@ -861,7 +866,7 @@ function assertArtifactWorkspaceManifestSanitized({
         if (!siblingManifest) {
           violations.push(`bundledDependencies.${dependencyName}=missing_flat_sibling`);
         }
-      } else if (!siblingManifest || !hasPrepublicationAuthoringMarker(siblingManifest)) {
+      } else if (!siblingManifest || !isPrepublicationAuthorPackage(siblingManifest)) {
         violations.push(`internalDependency.${dependencyName}=unclassified`);
       }
     }
