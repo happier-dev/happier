@@ -1893,10 +1893,16 @@ index f187154defa8e3c1a310c3ada7703c6c63df744b..71214ac4232248cc876fd8d866e2e467
  
  - (instancetype)initWithRendererFactory:(id)rendererFactory config:(__unused id)config
 diff --git a/ios/renderer/EmphasisRenderer.m b/ios/renderer/EmphasisRenderer.m
-index c6eaca6b623aa573639a1e6c44838efd82d25cd9..319f4664400aeebf3b792bc50c6c3ab47c81726f 100644
+index c6eaca6b623aa573639a1e6c44838efd82d25cd9..77eddcebd296121cad88ba355751c4ba5c5a5c24 100644
 --- a/ios/renderer/EmphasisRenderer.m
 +++ b/ios/renderer/EmphasisRenderer.m
-@@ -7,7 +7,7 @@
+@@ -1,4 +1,5 @@
+ #import "EmphasisRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "MarkdownASTNode.h"
+ #import "RenderContext.h"
+@@ -7,7 +8,7 @@
  #import <React/RCTFont.h>
  
  @implementation EmphasisRenderer {
@@ -1905,6 +1911,18 @@ index c6eaca6b623aa573639a1e6c44838efd82d25cd9..319f4664400aeebf3b792bc50c6c3ab4
    StyleConfig *_config;
  }
  
+@@ -50,7 +51,10 @@
+                                 attrs[NSFontAttributeName] ?: cachedFontFromBlockStyle(blockStyle, context);
+                             UIFont *resolvedFont = nil;
+ 
+-                            if (emphasisFontFamily.length > 0) {
++                            // Code keeps its own face and inherits only a configured slant, as on web.
++                            if (attrs[CodeAttributeName] && useNormalStyle) {
++                              resolvedFont = currentFont;
++                            } else if (emphasisFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               resolvedFont = [RCTFont updateFont:currentFont
+                                                       withFamily:emphasisFontFamily
+                                                             size:nil
 diff --git a/ios/renderer/HeadingRenderer.m b/ios/renderer/HeadingRenderer.m
 index 2639759eb077d57136ab72a09ce81e6252ea005d..b84f50b86bbbe2da72045dcc9c2f97578b6381a5 100644
 --- a/ios/renderer/HeadingRenderer.m
@@ -1919,10 +1937,14 @@ index 2639759eb077d57136ab72a09ce81e6252ea005d..b84f50b86bbbe2da72045dcc9c2f9757
  }
  
 diff --git a/ios/renderer/LinkRenderer.m b/ios/renderer/LinkRenderer.m
-index 8c37b26dcf22fc3f313970f6607c276821ccf240..a634821ed4a31bcb40cf7c269be04f54c1700a2b 100644
+index 8c37b26dcf22fc3f313970f6607c276821ccf240..cd303c9dc8427695413e1f8ec196157d4f3b6f46 100644
 --- a/ios/renderer/LinkRenderer.m
 +++ b/ios/renderer/LinkRenderer.m
-@@ -4,9 +4,10 @@
+@@ -1,12 +1,14 @@
+ #import "LinkRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "RenderContext.h"
  #import "RendererFactory.h"
  #import "StyleConfig.h"
  #import <React/RCTFont.h>
@@ -1934,7 +1956,7 @@ index 8c37b26dcf22fc3f313970f6607c276821ccf240..a634821ed4a31bcb40cf7c269be04f54
    StyleConfig *_config;
  }
  
-@@ -35,6 +36,18 @@
+@@ -35,6 +37,18 @@
  
    // 2. Extract configuration
    NSString *url = node.attributes[@"url"] ?: @"";
@@ -1953,6 +1975,15 @@ index 8c37b26dcf22fc3f313970f6607c276821ccf240..a634821ed4a31bcb40cf7c269be04f54
    RCTUIColor *linkColor = [_config linkColor];
    NSNumber *underlineStyle = @([_config linkUnderline] ? NSUnderlineStyleSingle : NSUnderlineStyleNone);
    NSString *linkFontFamily = [_config linkFontFamily];
+@@ -59,7 +73,7 @@
+                               newAttributes[NSUnderlineStyleAttributeName] = underlineStyle;
+                             }
+ 
+-                            if (linkFontFamily.length > 0) {
++                            if (linkFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               UIFont *currentFont = attrs[NSFontAttributeName];
+                               if (currentFont) {
+                                 UIFont *linkFont = [RCTFont updateFont:currentFont
 diff --git a/ios/renderer/ListItemRenderer.m b/ios/renderer/ListItemRenderer.m
 index 3d31558532dc7cb2e38758c96ff805cf4a3bfa94..755c070d88e884e45ac6e55da46b57f63bbb19b4 100644
 --- a/ios/renderer/ListItemRenderer.m
@@ -2018,10 +2049,16 @@ index a4b653c696660ee21801ae9fa0537a6e2d34696d..804cf8c30db49125d1c72c9d4d395f8c
  }
  
 diff --git a/ios/renderer/StrongRenderer.m b/ios/renderer/StrongRenderer.m
-index 393b28895373d8b451ff406e0b4aac4c0ab5b453..9f8fbb768512fdca2604a35566332bc17adc27c7 100644
+index 393b28895373d8b451ff406e0b4aac4c0ab5b453..f5fe2b4dc6cd1f5a100bdd5d81034fac7ca1c8b0 100644
 --- a/ios/renderer/StrongRenderer.m
 +++ b/ios/renderer/StrongRenderer.m
-@@ -7,7 +7,7 @@
+@@ -1,4 +1,5 @@
+ #import "StrongRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "MarkdownASTNode.h"
+ #import "RenderContext.h"
+@@ -7,7 +8,7 @@
  #import <React/RCTFont.h>
  
  @implementation StrongRenderer {
@@ -2030,6 +2067,18 @@ index 393b28895373d8b451ff406e0b4aac4c0ab5b453..9f8fbb768512fdca2604a35566332bc1
    StyleConfig *_config;
  }
  
+@@ -48,7 +49,10 @@
+ 
+                             UIFont *resolvedFont = currentFont;
+ 
+-                            if (strongFontFamily.length > 0) {
++                            // Code keeps its own face and inherits only a configured weight, as on web.
++                            if (attrs[CodeAttributeName] && useNormalWeight) {
++                              resolvedFont = currentFont;
++                            } else if (strongFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               NSString *weight = useNormalWeight ? nil : @"bold";
+                               resolvedFont = [RCTFont updateFont:currentFont
+                                                       withFamily:strongFontFamily
 diff --git a/ios/renderer/UnderlineRenderer.m b/ios/renderer/UnderlineRenderer.m
 index 7bceb5369b1051b373cc2ca21e359bafcd8b435e..15266dc5d15ea0fffdd15e94f6c3c97cba12329f 100644
 --- a/ios/renderer/UnderlineRenderer.m
@@ -5814,9 +5863,10 @@ index dea6f0d0c72697540e275bbb9d337d545b3641b7..f6ebd2ec71ff8d823b46115de1661860
 +  return { ...node, children };
  }
 diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
+index d638126817960c905d011e72fcc4d90531aa0410..b7a9772c132fc47681906dd398982933a6404259 100644
 --- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
 +++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
-@@ -1,12 +1,13 @@
+@@ -1,12 +1,15 @@
  package com.swmansion.enriched.markdown.renderer
  
  import android.content.Context
@@ -5824,14 +5874,16 @@ diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/Rend
 +import android.text.Spannable
  import android.text.SpannableStringBuilder
  import com.swmansion.enriched.markdown.parser.MarkdownASTNode
++import com.swmansion.enriched.markdown.spans.CodeSpan
  import com.swmansion.enriched.markdown.spans.ImageSpan
++import com.swmansion.enriched.markdown.spans.LinkSpan
  import com.swmansion.enriched.markdown.spans.MarginBottomSpan
  import com.swmansion.enriched.markdown.styles.StyleConfig
 +import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
  
  class Renderer {
    private var cachedFactory: RendererFactory? = null
-@@ -35,7 +36,7 @@
+@@ -35,7 +38,7 @@ class Renderer {
      document: MarkdownASTNode,
      onLinkPress: ((String) -> Unit)? = null,
      onLinkLongPress: ((String) -> Unit)? = null,
@@ -5840,7 +5892,20 @@ diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/Rend
      val factory =
        requireNotNull(cachedFactory) {
          "Renderer must be configured with a style before calling renderDocument."
-@@ -52,7 +53,8 @@
+@@ -48,11 +51,21 @@ class Renderer {
+     val builder = SpannableStringBuilder()
+ 
+     renderNode(document, builder, onLinkPress, onLinkLongPress, factory)
++    // Keep the link's decoration and the code's font in both measurement and drawing.
++    for (code in builder.getSpans(0, builder.length, CodeSpan::class.java)) {
++      val start = builder.getSpanStart(code)
++      val end = builder.getSpanEnd(code)
++      if (builder.getSpans(start, end, LinkSpan::class.java).isEmpty()) continue
++      val flags = builder.getSpanFlags(code)
++      builder.removeSpan(code)
++      builder.setSpan(code.withLinkColor(), start, end, flags)
++    }
+ 
      // Remove trailing margin from last block element
      removeTrailingMargin(builder)
  
@@ -5991,3 +6056,28 @@ new file mode 100644
 +
 +  override fun toString(): String = buffer.toString()
 +}
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt b/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
+index 24a42af9d2d2f1bf9980d62469ccf27fbc9a7039..a86e0c5641b8a0a4edc82662353c9b01bd97e619 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
+@@ -9,16 +9,19 @@ import com.swmansion.enriched.markdown.renderer.SpanStyleCache
+ class CodeSpan(
+   private val styleCache: SpanStyleCache,
+   private val blockStyle: BlockStyle,
++  private val linked: Boolean = false,
+ ) : MetricAffectingSpan() {
+   override fun updateDrawState(tp: TextPaint) {
+     applyMonospacedFont(tp)
+-    tp.color = styleCache.codeColor
++    tp.color = if (linked) styleCache.linkColor else styleCache.codeColor
+   }
+ 
+   override fun updateMeasureState(tp: TextPaint) {
+     applyMonospacedFont(tp)
+   }
+ 
++  fun withLinkColor(): CodeSpan = CodeSpan(styleCache, blockStyle, linked = true)
++
+   private fun applyMonospacedFont(paint: TextPaint) {
+     paint.textSize = if (styleCache.codeFontSize > 0) styleCache.codeFontSize else blockStyle.fontSize
+     val preservedStyle = (paint.typeface?.style ?: 0) and (Typeface.BOLD or Typeface.ITALIC)
