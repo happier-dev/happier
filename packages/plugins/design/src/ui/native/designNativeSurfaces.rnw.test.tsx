@@ -402,6 +402,28 @@ describe('Design Home (native)', () => {
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
   });
 
+  it.each(['light', 'dark'] as const)('keeps two editable Work covers across the phone catalog in %s', async (colorScheme) => {
+    const view = await mount(renderHome, catalog, { colorScheme });
+    const card = (id: string) => document.querySelector<HTMLElement>(`[data-testid="design.home.work.${id}:card"]`)!;
+    // The existing desktop readable measure stays intact when the folder rail sits beside the catalog.
+    expect(Number.parseFloat(card('pricing').style.width)).toBeGreaterThanOrEqual(220);
+    // The host's layout event reaches the real Collection geometry; catalog data alone cannot prove phone density.
+    for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]')) {
+      const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
+      if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
+    }
+    await view.settle();
+    const pricing = card('pricing');
+    const scratch = card('scratch');
+    expect(pricing).not.toBeNull();
+    expect(scratch).not.toBeNull();
+    expect(pricing.parentElement).toBe(scratch.parentElement);
+    expect(Number.parseFloat(pricing.style.width)).toBeGreaterThan(0);
+    expect(Number.parseFloat(pricing.style.width)).toBeLessThan(195);
+    await view.pressStarting('Pricing');
+    expect(view.opened).toEqual([studio('work/pricing')]);
+  });
+
   it('lists Works and Design systems from the host Artifact listing and names a linked Project by its folder', async () => {
     const view = await mount(renderHome, catalog);
     expect(

@@ -34,8 +34,10 @@ import {
   Tree,
   defineUiSurface,
   useHappierCollection,
+  useHappierCollectionLayout,
   useSurfaceContext,
   type CollectionAnatomy,
+  type CollectionProps,
   type CollectionRowActions,
   type IconName,
   type MenuGroup,
@@ -405,8 +407,16 @@ function HomeFolderRail(props: Readonly<{
 
 /** The narrowest design card before the Works grid gives up a column. */
 const HOME_CARD_MIN_WIDTH = 220;
+/** Two covers share the phone catalog's row (lab home-home-390). */
+const HOME_PHONE_CARD_MIN_WIDTH = 160;
 /** The narrowest folder card (a mark, a name and a count): two still share a phone's row (lab home-home-390). */
 const HOME_FOLDER_MIN_WIDTH = 150;
+
+/** Home's enclosing folder split owns when the catalog fills the phone; Collection still owns its grid geometry. */
+function HomeCatalog(props: Omit<CollectionProps<DesignCatalogRow>, 'minCardWidth'>) {
+  const layout = useHappierCollectionLayout();
+  return <Collection {...props} minCardWidth={layout?.mode === 'stacked' ? HOME_PHONE_CARD_MIN_WIDTH : HOME_CARD_MIN_WIDTH} />;
+}
 
 /** The folders inside the open place, before its designs (lab Home "Folders N"): one press opens a folder. */
 function HomeFolderCards(props: Readonly<{
@@ -1068,7 +1078,7 @@ export function DesignHomePage({
   const catalogFor = (kind: DesignCatalogKind) =>
     kind === 'work' ? works : systems;
   const catalog = (
-    <Collection
+    <HomeCatalog
       title="Design"
       testID="design.home"
       accessibilityLabel="Design works and systems"
@@ -1080,7 +1090,6 @@ export function DesignHomePage({
       minListWidth={320}
       minDetailWidth={320}
       preferredListRatio={1}
-      minCardWidth={HOME_CARD_MIN_WIDTH}
       loading={
         rows.length === 0 && (works.catalog.pending || systems.catalog.pending)
       }
