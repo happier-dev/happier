@@ -447,6 +447,56 @@ test('a live coherence comparison releases its worker when compiler inputs reach
   assert.equal(stopped, 1);
 });
 
+test('coherence verdicts skip the dependency snapshot while preserving importer diagnostics', { skip: process.platform !== 'linux' }, async t => {
+  const { repo, git, write, commitOnly } = await checkout(t);
+  const base = git('rev-parse', 'HEAD').trim();
+  await write('producer.ts', 'export const original = "broken";\n');
+  const tree = commitOnly('producer.ts');
+  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+  const entry = new URL('./checkCommitTypeCoherence.mjs', import.meta.url);
+  const preload = join(repo, 'observe-snapshots.mjs');
+  const trace = join(repo, 'snapshot-count');
+  // The native API installs its bound method on first access. Count calls
+  // through that real method while leaving Git and all compiler results intact.
+  await writeFile(preload, `
+import { createRequire } from 'node:module';
+import { writeFileSync } from 'node:fs';
+const { API } = createRequire(${JSON.stringify(entry.href)})('@typescript/native/sync');
+const { get } = Object.getOwnPropertyDescriptor(API.prototype, 'createSnapshot');
+let count = 0;
+Object.defineProperty(API.prototype, 'createSnapshot', { get() {
+  const create = get.call(this);
+  const observed = params => { count++; return create(params); };
+  Object.defineProperty(this, 'createSnapshot', { value: observed });
+  return observed;
+} });
+process.on('exit', () => writeFileSync(${JSON.stringify(trace)}, String(count)));
+`);
+  const run = async (...args) => {
+    const result = spawnSync(process.execPath, ['--import', preload, ...args],
+      { cwd: repo, env: native.env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    return { output: result.stdout.trim(), snapshots: Number(await readFile(trace, 'utf8')) };
+  };
+  const full = await run('--input-type=module', '-e', `
+    import { checkCommitTypeCoherence } from ${JSON.stringify(entry.href)};
+    const { fresh, groups } = checkCommitTypeCoherence(${JSON.stringify({ repo, base, tree })});
+    console.log(JSON.stringify({ fresh, paths: groups.flatMap(group => group.paths) }));
+  `);
+  const { fresh, paths } = JSON.parse(full.output);
+  assert.ok(paths.includes('consumer.ts'));
+  assert.deepEqual(fresh.map(row => [row.file, row.code]), [['consumer.ts', 2322]]);
+  const args = [fileURLToPath(entry), '--compiler-admitted', `--base=${base}`, `--tree=${tree}`];
+  const worker = await run(...args, '--worker-coherence-result');
+  const cli = await run(...args, '--diagnostics');
+  const { COMMIT_COHERENCE_RESULT } = await import('./commitPackageTypecheck.mjs');
+  assert.ok(worker.output.startsWith(COMMIT_COHERENCE_RESULT));
+  assert.deepEqual(JSON.parse(worker.output.slice(COMMIT_COHERENCE_RESULT.length)).fresh, fresh);
+  assert.deepEqual(JSON.parse(cli.output).fresh, fresh);
+  t.diagnostic(`native snapshots: with dependencies=${full.snapshots}, worker=${worker.snapshots}, diagnostics=${cli.snapshots}`);
+  assert.deepEqual([worker.snapshots, cli.snapshots], [full.snapshots - 1, full.snapshots - 1]);
+});
+
 test('verdict dependencies omit unrelated modules while retaining configured global and module augmentations', async t => {
   const { repo, write, commitOnly } = await checkout(t);
   await write('ambient.d.ts', 'interface Error { ambientValue: number }\n');

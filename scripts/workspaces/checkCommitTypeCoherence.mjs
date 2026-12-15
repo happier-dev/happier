@@ -554,7 +554,9 @@ function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources })
 export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPaths, beforeCompiler }) {
   const request = prepareCoherence({ repo, base, tree, rootPaths });
   if (request.scope) beforeCompiler?.(request.projects, request.scope);
-  return compileCoherence(request, { repo, onlyGroups, rootPaths });
+  // Only the programmatic checker returns dependency groups. CLI verdicts
+  // consume the same diagnostics without needing the additional snapshot.
+  return compileCoherence(request, { repo, onlyGroups, rootPaths, captureDependencies: !rootPaths });
 }
 
 function openCompiler(API, repo, scope) {
@@ -573,7 +575,7 @@ function openCompiler(API, repo, scope) {
   }
 }
 
-function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths }) {
+function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths, captureDependencies = false }) {
   if (!git) return { ...result, ms: Date.now() - started };
   const { base, tree } = result;
   ts ??= require('typescript');
@@ -619,7 +621,6 @@ function compileCoherence({ git, result, started, slice, changed, treeIndex, pre
     // second, diagnostic-free view through the same compiler, retaining every declaration,
     // script and augmentation from the complete program as global context. This also keeps
     // ambient declarations reached only through an unrelated root's imports.
-    const captureDependencies = !rootPaths && !bundledPluginSources;
     const dependencyConfigs = {};
     for (const project of captureDependencies ? headSnapshot.getProjects() : []) {
       const selected = head.configs.get(project.configFileName);
