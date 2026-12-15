@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createTypescriptModuleInspectionSession,
+  inspectTypescriptModule,
+  withTypescriptModuleInspectionSession,
 } from './typescriptModuleInspection.ts';
 
 const fixtureRoots: string[] = [];
@@ -30,6 +32,37 @@ async function createFixture(): Promise<string> {
 }
 
 describe('per-Plugin TypeScript inspection worker', () => {
+  it('starts workers only for scopes that inspect authored modules and retires unused scopes', async () => {
+    const root = await createFixture();
+    const runtime = join(root, 'packages/cli-common');
+    const starts = join(root, 'starts');
+    const authored = join(root, 'plug#in', 'identity.mjs');
+    await mkdir(runtime, { recursive: true });
+    await writeFile(starts, '');
+    // Record actual child starts at the captured workspace's preload boundary.
+    await writeFile(join(runtime, 'registerSourceRuntime.mjs'),
+      `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(starts)}, '1');`);
+    await writeFile(authored, 'export const pid = process.pid;');
+    const options = { workspaceRoot: root };
+    const inspect = () => inspectTypescriptModule(authored);
+    let resume!: () => void;
+    const released = new Promise<void>(resolve => { resume = resolve; });
+    const { late } = await withTypescriptModuleInspectionSession(async () => ({
+      late: released.then(inspect),
+    }), options);
+    resume();
+    await expect(late).rejects.toThrow(/closed/u);
+    expect(await readFile(starts, 'utf8')).toBe('');
+
+    await withTypescriptModuleInspectionSession(async () => {
+      const [first, second] = await Promise.all([inspect(), inspect()]);
+      expect(second).toEqual(first);
+      expect(await withTypescriptModuleInspectionSession(inspect, options)).not.toEqual(first);
+      expect(await inspect()).toEqual(first);
+    }, options);
+    expect(await readFile(starts, 'utf8')).toBe('11');
+  });
+
   // IMPL-01C 2026-11-17: the worker sat in futex wait beside a defunct esbuild
   // child. tsx's synchronous transform waits on esbuild's service thread with
   // no deadline; when that thread dies (here: a binary whose version does not

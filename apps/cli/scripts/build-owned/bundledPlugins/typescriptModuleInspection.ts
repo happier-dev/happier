@@ -251,11 +251,11 @@ export function createTypescriptModuleInspectionSession({
   });
 }
 
-const activeInspectionSession = new AsyncLocalStorage<TypescriptModuleInspectionSession>();
+const activeInspectionSession = new AsyncLocalStorage<TypescriptModuleInspectionSession['inspect']>();
 
 export async function inspectTypescriptModule(path: string, options?: TypescriptModuleInspectionOptions): Promise<unknown> {
   const active = activeInspectionSession.getStore();
-  if (active) return await active.inspect(path, options);
+  if (active) return await active(path, options);
   const session = createTypescriptModuleInspectionSession();
   try {
     return await session.inspect(path, options);
@@ -268,10 +268,19 @@ export async function withTypescriptModuleInspectionSession<T>(
   operation: () => Promise<T>,
   options?: Readonly<{ workspaceRoot?: string }>,
 ): Promise<T> {
-  const session = createTypescriptModuleInspectionSession(options);
+  // Serialized declarations can finish without any authored module reads.
+  // Async work may retain this scope after its owner has returned.
+  let session: TypescriptModuleInspectionSession | undefined;
+  let closed = false;
+  const inspect: TypescriptModuleInspectionSession['inspect'] = (path, request) => {
+    if (closed) throw new Error(`Failed to inspect TypeScript module ${path}: inspection worker is closed`);
+    session ??= createTypescriptModuleInspectionSession(options);
+    return session.inspect(path, request);
+  };
   try {
-    return await activeInspectionSession.run(session, operation);
+    return await activeInspectionSession.run(inspect, operation);
   } finally {
-    await session.close();
+    closed = true;
+    await session?.close();
   }
 }
