@@ -7,7 +7,6 @@ import {
 import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
-import { openSqliteConnection } from './sqlite.js';
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
 
@@ -76,7 +75,10 @@ export async function openDatabaseConnection(input: Readonly<{
                 const { openMysqlConnection } = await import('./mysql.js');
                 return { engine, ...facts, ...await openMysqlConnection(input.connectionString, input.signal) };
             }
-            case 'sqlite': return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(input.connectionString)), { readOnly: input.access === 'read' }) };
+            case 'sqlite': {
+                const { openSqliteConnection } = await import('./sqlite.js');
+                return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(input.connectionString)), { readOnly: input.access === 'read' }) };
+            }
         }
     } catch (error) {
         if (isPluginError(error)) throw error;

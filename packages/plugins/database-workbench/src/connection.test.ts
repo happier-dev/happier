@@ -33,6 +33,30 @@ it('describes database endpoints without loading any network driver modules', as
     expect(loadedNetworkDriverModules).toHaveLength(0);
 });
 
+it('describes a SQLite connection without loading its driver', async () => {
+    const sourceRuntime = new URL('../../../cli-common/registerSourceRuntime.mjs', import.meta.url);
+    const entry = new URL('./connection.ts', import.meta.url);
+    const script = `
+        import { registerHooks } from 'node:module';
+        let driverLoads = 0;
+        const hooks = registerHooks({ load(url, context, next) {
+            if (url === new URL('./sqlite.ts', ${JSON.stringify(entry.href)}).href) driverLoads++;
+            return next(url, context);
+        } });
+        try {
+            const { describeDatabaseConnection } = await import(${JSON.stringify(entry.href)});
+            const descriptor = describeDatabaseConnection('file:///private/billing.sqlite');
+            console.log(JSON.stringify({ engine: descriptor.engine, driverLoads }));
+        } finally {
+            hooks.deregister();
+        }
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+        '--conditions=happier-source', '--import', sourceRuntime.href, '--input-type=module', '-e', script,
+    ]);
+    expect(JSON.parse(stdout.trim())).toEqual({ engine: 'sqlite', driverLoads: 0 });
+}, 120_000);
+
 it('parses the selected builtin connection once to describe its engine and public endpoint', () => {
     const NativeURL = URL;
     let parses = 0;
