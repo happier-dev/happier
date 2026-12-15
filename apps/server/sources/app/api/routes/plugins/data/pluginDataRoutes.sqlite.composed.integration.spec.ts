@@ -8,6 +8,7 @@ import { encodePluginCollectionLogicalValueV1, type PluginCollectionLogicalValue
 import { PLUGIN_MANIFEST as CHANNELS_MANIFEST, collectionMigrations as channelsCollectionMigrations } from '../../../../../../../../packages/plugins/channels/src/manifest';
 import { CHANNEL_STATE_FIELD, CHANNEL_STATE_INDEX_ID } from '../../../../../../../../packages/plugins/channels/src/collections';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PluginCollectionMutationResultV1Schema, PluginCollectionRowV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginCollectionPresenceResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
@@ -3148,6 +3149,61 @@ describe("plugin collection UI query route", () => {
                 });
             } finally {
                 racedSnapshot.restore();
+            }
+        });
+    });
+
+    it("reads scalar and recency pages without unused recipient keys or a second row read", async () => {
+        const accountId = "account-query-read-cost";
+        const { ref } = await seedCurrentCollectionAccount({
+            accountId,
+            rows: [{ rowId: "task-a", status: "open", title: "First", revision: 1 }],
+        });
+
+        await withPluginDataApp(async (app) => {
+            const headers = { ...V3_HEADERS, "x-test-user-id": accountId };
+            const transportParses = vi.spyOn(PluginCollectionUiQueryTransportResultV1Schema._zod, "run");
+            const scalarParses = vi.spyOn(PluginCollectionUiQueryResultV1Schema._zod, "run");
+            let keyReads = 0;
+            let rowReads = 0;
+            const restore = observeSqliteRequests({ before: ({ model, action }) => {
+                if (action !== "findMany") return;
+                if (model === "PluginCollectionKeyEnvelope") keyReads += 1;
+                if (model === "PluginCollectionRow") rowReads += 1;
+            } });
+            try {
+                const scalar = await app.inject({
+                    method: "POST", url: "/v1/plugins/data/ui-query", headers,
+                    payload: queryRequest({ readerContext: ref }),
+                });
+                const scalarCost = {
+                    keyReads,
+                    validations: transportParses.mock.calls.length + scalarParses.mock.calls.length,
+                };
+                expect(scalar.statusCode, scalar.body).toBe(200);
+                expect(PluginCollectionUiQueryTransportResultV1Schema.parse(scalar.json()).rows).toMatchObject([
+                    { fields: { status: "open", title: "First" } },
+                ]);
+
+                keyReads = 0;
+                rowReads = 0;
+                const recency = await app.inject({
+                    method: "POST", url: "/v1/plugins/data/query", headers,
+                    payload: { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, readerContext: ref,
+                        indexId: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: "desc", prefix: [], limit: 1 },
+                });
+                expect(recency.statusCode, recency.body).toBe(200);
+                expect(PluginCollectionQueryResultV1Schema.parse(recency.json()).rows).toMatchObject([
+                    { rowId: "task-a", projection: { status: "open", title: "First" } },
+                ]);
+                expect({ scalar: scalarCost, recency: { keyReads, rowReads } }).toEqual({
+                    scalar: { keyReads: 0, validations: 1 },
+                    recency: { keyReads: 0, rowReads: 1 },
+                });
+            } finally {
+                restore();
+                transportParses.mockRestore();
+                scalarParses.mockRestore();
             }
         });
     });

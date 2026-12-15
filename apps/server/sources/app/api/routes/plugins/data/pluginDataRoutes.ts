@@ -481,10 +481,11 @@ export function pluginDataRoutes(app: Fastify): void {
             );
         }
         try {
-            return await reply.send(await queryPluginCollectionUiQuery({
+            const result = await queryPluginCollectionUiQuery({
                 accountId: request.userId,
                 request: request.body,
-            }));
+            });
+            return await reply.serializer(JSON.stringify).send(result);
         } catch (error) {
             if (error instanceof PluginCollectionUiQueryOperationError) {
                 return await reply.code(statusForReadError(error.code)).send({ error: error.code });
