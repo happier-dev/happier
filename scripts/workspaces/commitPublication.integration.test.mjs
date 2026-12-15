@@ -171,7 +171,7 @@ test('SDK projections follow source publication without a publication worker', a
 });
 
 
-for (const outcome of ['passes', 'generator fails', 'publishing is interrupted', 'unrelated parent change', 'renderer input change']) {
+for (const outcome of ['passes', 'authored syntax fails', 'generated syntax fails', 'generator fails', 'publishing is interrupted', 'unrelated parent change', 'renderer input change']) {
   test('local runtime projections when ' + outcome, async t => {
     allowFixtureCapture(t);
     const policy = 'packages/protocol/src/actions/actionSpecs.ts';
@@ -230,6 +230,7 @@ for (const outcome of ['passes', 'generator fails', 'publishing is interrupted',
         export async function projectCatalogMetadata({ repoRoot }) {
           const policy = readFileSync(join(repoRoot, ${JSON.stringify(policy)}), 'utf8');
           if (policy.includes('unrenderable')) throw new Error('fixture Action catalog failure');
+          if (policy.includes('malformed')) return { outputs: new Map([[join(repoRoot, ${JSON.stringify(approval)}), 'export const broken = ;']]) };
           const output = policy.includes('"safe"') ? '["fixture"]' : '[]';
           return { outputs: new Map([[join(repoRoot, ${JSON.stringify(approval)}),
             'export const autoApprovedNames = ' + output + ';\\n']]) };
@@ -243,14 +244,24 @@ for (const outcome of ['passes', 'generator fails', 'publishing is interrupted',
     });
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
-    const safety = outcome === 'generator fails' ? 'unrenderable' : 'require_approval';
+    const safety = outcome === 'generator fails' || outcome === 'authored syntax fails' ? 'unrenderable'
+      : outcome === 'generated syntax fails' ? 'malformed' : 'require_approval';
     commit(policy, 'export const safety = ' + JSON.stringify(safety) + ';\n');
     commit(toolchainInput, 'export const version = 2;\n');
+    if (outcome === 'authored syntax fails') commit('apps/ui/fixture.test.tsx', "import { t } from './one';\nimport { t } from './two';\n");
     const candidate = commit(authored, 'export const newName = 1;\n');
     const interrupted = outcome === 'publishing is interrupted';
     const publish = () => finalizeFrozenCommit({ repo, candidate, ref }, interrupted
       ? () => { throw new Error('fixture publication interrupted'); }
       : undefined);
+    if (outcome === 'authored syntax fails' || outcome === 'generated syntax fails') {
+      const result = await publish();
+      assert.equal(result.gate?.check, 'syntax');
+      assert.ok(result.gate.findings.some(finding => finding.includes(
+        outcome === 'authored syntax fails' ? 'Duplicate import binding: t' : approval)));
+      assert.equal(git('rev-parse', ref), base);
+      return;
+    }
     if (outcome === 'generator fails') {
       const result = await publish();
       assert.equal(result.gate?.check, 'runtime generated outputs');

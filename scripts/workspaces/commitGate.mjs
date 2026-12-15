@@ -114,7 +114,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
   }
 }
 
-export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit',
+export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
   cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   if (replay) delete replay.failedImports;
@@ -143,9 +143,9 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
       const sourcePaths = new Set(sources.map(({ path }) => path));
       const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
       const sameSyntax = sameSourceSlice && !treeChanges.some(({ path }) => sourcePaths.has(path));
-      if (!sameSyntax) {
+      if (!sameSyntax && syntaxBase !== tree) {
         const started = performance.now();
-        const syntax = await commitSourceSyntax({ repo, base, tree });
+        const syntax = await commitSourceSyntax({ repo, base: syntaxBase, tree });
         onCheck?.('syntax', Math.round(performance.now() - started));
         if (syntax.findings.length) return refusal('syntax', syntax.findings);
       }
@@ -258,8 +258,7 @@ export const supportsRollingGeneratedOutputs = true;
 export async function finalizeFrozenCommit(options, beforePublish, withPublicationLock = withCommitLock) {
   const { repo, candidate, publication, ref = 'HEAD', rollingGeneratedOutputs } = options;
   const target = gitIn(repo)(['rev-parse', '--symbolic-full-name', ref]).trim();
-  const run = (scopedOnly = false) => finalizeAdmittedCommit(options, beforePublish, withPublicationLock, scopedOnly);
-  if (target !== 'refs/heads/v0.3') return await run();
+  if (target !== 'refs/heads/v0.3') return await finalizeAdmittedCommit(options, beforePublish, withPublicationLock, false);
   const git = gitIn(repo);
   const base = git(['rev-parse', candidate + '^']).trim();
   const tree = git(['rev-parse', candidate + '^{tree}']).trim();
@@ -267,6 +266,7 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
   const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
   const scope = rollingGeneratedOutputs ? 'none' : await publicationRenderScope({ repo, base, tree, paths });
   const render = scope !== 'none';
+  const run = (scopedOnly = false) => finalizeAdmittedCommit(options, beforePublish, withPublicationLock, scopedOnly, render);
   const scoped = scope === 'scoped';
   const admission = { repo, render, scoped, onWait: () => {
     reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
@@ -285,7 +285,7 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
 async function finalizeAdmittedCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
   rollingGeneratedOutputs = false, rollingGeneratedInputs, publication = {},
-}, beforePublish, withPublicationLock = withCommitLock, scopedOnly) {
+}, beforePublish, withPublicationLock = withCommitLock, scopedOnly, render) {
   const runGit = gitIn(repo);
   let replayDeadline;
   const git = (args, options) => {
@@ -443,6 +443,18 @@ async function finalizeAdmittedCommit({
         return [path, decodeOutput({ mode: '100644', content })];
       }), env);
     }
+    // Reject invalid merged source before the first expensive render. Only the
+    // renderer's delta still needs parsing on this pass. Replays use the normal gate.
+    let syntaxBase = head;
+    if (render && !replay.checked && !preparedRuntime && !intervening) {
+      const started = performance.now();
+      const syntax = await commitSourceSyntax({ repo, base: head, tree });
+      reportCommitPublicationSegment('replay-check', {
+        candidate, head, tree, check: 'authored-syntax', elapsedMs: Math.round(performance.now() - started),
+      });
+      if (syntax.findings.length) return { gate: refusal('syntax', syntax.findings) };
+      syntaxBase = tree;
+    }
     let runtime = preparedRuntime;
     if (usesRollingWriter && !rollingGeneratedOutputs) {
       if (!runtime) {
@@ -496,7 +508,7 @@ async function finalizeAdmittedCommit({
     }
     const checksStarted = performance.now();
     const importFindings = rollingGeneratedOutputs ? [] : undefined;
-    const replayGate = await runCommitGate({ repo, base: head, tree, env: process.env, replay, intervening, importFindings, git,
+    const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, importFindings, git,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
         candidate, head, tree, check, elapsedMs,
       }) });
