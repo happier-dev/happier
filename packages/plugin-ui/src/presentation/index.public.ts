@@ -1797,6 +1797,11 @@ export {
   type HappierSocialPostPart,
   type HappierSocialThreadPreviewProps,
 } from './content/SocialPreview.js';
+export {
+  HAPPIER_SOCIAL_NETWORK_NAMES,
+  HappierSocialNetworkMark,
+  type HappierSocialNetworkMarkProps,
+} from './content/SocialNetworkMark.js';
 export { HappierPageLoadingRows, type HappierPageLoadingRowsProps } from './layout/PageLoadingRows.js';
 export { HappierPageHeaderPlaceholder, type HappierPageHeaderPlaceholderProps } from './layout/PageHeaderPlaceholder.js';
 export {

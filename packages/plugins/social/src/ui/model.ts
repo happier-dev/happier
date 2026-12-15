@@ -23,6 +23,7 @@ export type SocialAccountFacts = Readonly<{
   /** The Connected Account id (`QualifiedConnectedAccountRef.accountId`). */
   id: string;
   network: SocialNetwork;
+  networkLabel?: string;
   service?: Readonly<{ pluginId: string; localId: string }>;
   handle: string;
   displayName: string;

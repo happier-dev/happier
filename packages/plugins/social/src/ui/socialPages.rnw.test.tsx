@@ -253,8 +253,9 @@ describe('Social native surfaces', () => {
   it('uses the account profile and lets a person load and answer a published comment', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];
+    let providerReads = 0;
     const accountReads: unknown[] = [];
-    const otherAccount = { ...nativeAccount, accountId: 'other' };
+    const otherAccount = { accountId: 'other', service: { pluginId: 'other.social', localId: 'test-social' } };
     const profileUrl = 'https://x.com/alice';
     const page = await mountNative(surface, {
       executeAction: ({ action, input }) => {
@@ -262,6 +263,14 @@ describe('Social native surfaces', () => {
         if (id === 'connectedServices.accounts.list') return { accounts: [...nativeAccounts.accounts, {
           account: { ref: otherAccount, displayName: 'Other', status: 'connected' },
         }] };
+        if (id === SOCIAL_ACTIONS.providersList) {
+          providerReads++;
+          return { providers: [{
+            id: otherAccount.service.localId, displayName: 'Test Social', service: otherAccount.service,
+            cloudEligible: true, supportsThreads: false, supportsVideo: false, supportsReplies: false,
+            supportsMetrics: false, maxLength: 500, lengthUnit: 'chars',
+          } satisfies import('./model.js').SocialProviderFacts] };
+        }
         if (id === 'account-info/list') {
           accountReads.push(input);
           const facts = { provider: 'x', handle: 'alice', displayName: 'Alice', profileUrl };
@@ -272,16 +281,25 @@ describe('Social native surfaces', () => {
         return { items: [
           { id: 'claim', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Unconfirmed' }], automation: null,
             outcome: { status: 'outcome_unknown', code: 'publish_in_progress' } },
+          { id: 'contributed', account: otherAccount, scheduledAt: NOW + 60_000, parts: [{ text: 'Contributed release' }],
+            automation: { automationId: 'contributed-automation', enabled: true, missedSchedules: [] }, outcome: null },
           { id: 'sent', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Release notes' }], automation: null,
             outcome: { status: 'published', posts: [{ id: 'tweet', url: 'https://x.com/alice/status/tweet' }] } },
         ], nextCursor: null };
       },
       openExternalLink: ({ url }) => { calls.push(['openExternalLink', url]); },
     });
-    expect(accountReads).toEqual([{ targets: [{ account: nativeAccount }, { account: otherAccount }] }]);
+    expect(accountReads).toEqual([{ targets: [{ account: nativeAccount }, { contributedAccount: otherAccount }] }]);
     await page.press(await page.getByRole('button', { name: 'Verify on profile' }));
     expect(calls).toEqual([['openExternalLink', profileUrl]]);
-    expect(byTestId('social.network.x')).toBeTruthy();
+    const glyph = byTestId('social.network.x');
+    expect(glyph?.getAttribute('aria-label')).toBe('X');
+    expect(glyph?.querySelector('svg')).toBeTruthy();
+    expect(glyph?.textContent).toBe('');
+    const contributed = byTestId('social.network.test-social');
+    expect(providerReads).toBe(1);
+    expect(contributed?.textContent).toBe('Test Social');
+    expect(contributed?.querySelector('svg')).toBeNull();
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     const published = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Release notes'));
     if (!published) throw new Error('Published post is missing');
@@ -291,6 +309,17 @@ describe('Social native surfaces', () => {
     await enterText('Your reply', 'Thanks!');
     await page.press(await page.getByRole('button', { name: 'Send reply' }));
     expect(calls.at(-1)).toEqual(['post-reply', { account: nativeAccount, postId: 'tweet', parentCommentId: 'comment', part: { text: 'Thanks!' } }]);
+
+    await page.press(await page.getByRole('tab', { name: 'Calendar' }));
+    const chip = byTestId('social.calendar.network.test-social');
+    expect.soft(chip?.getAttribute('aria-label')).toBe('Test Social');
+    expect.soft(chip?.textContent).toBe('Test Social');
+    expect.soft(chip?.querySelector('[data-testid="social.network.test-social"]')?.textContent).toBe('Test Social');
+
+    await page.press(await page.getByRole('button', { name: 'New post' }));
+    const override = byTestId('social.compose.override.test-social');
+    expect.soft(override?.querySelector('textarea')?.getAttribute('aria-label')).toBe('Text for Test Social');
+    expect(providerReads).toBe(1);
   });
 
   it('updates the selected post and relinks its attachment through the same Action', async () => {
@@ -422,7 +451,11 @@ describe('Social native surfaces', () => {
         const id = typeof action === 'string' ? action : action.localId;
         reads.push([id, input]);
         if (id === 'connectedServices.accounts.list') return { accounts: [{ account: { ref: account, displayName: 'Alice', status: 'connected' } }] };
-        if (id === 'providers-list') return { providers: [{ id: 'test-social', label: 'Test Social', service: account.service }] };
+        if (id === 'providers-list') return { providers: [{
+          id: 'test-social', displayName: 'Test Social', service: account.service,
+          cloudEligible: true, supportsThreads: false, supportsVideo: false, supportsReplies: false,
+          supportsMetrics: false, maxLength: 500, lengthUnit: 'chars',
+        } satisfies import('./model.js').SocialProviderFacts] };
         if (input && typeof input === 'object' && 'summary' in input) return { needYou: 1 };
         return { items: [{ id: 'missed', account, scheduledAt: NOW, parts: [{ text: 'Missed post' }], automationId: 'automation-1',
           automation: { automationId: 'automation-1', enabled: true, missedSchedules: [{ dueAt: NOW }] }, outcome: null }],
@@ -435,6 +468,7 @@ describe('Social native surfaces', () => {
     if (!posts) throw new Error('Posts navigation is missing');
     await page.press(posts);
     expect(calls).toEqual([['openSurface', { pluginId: 'happier.social', localId: 'posts' }]]);
+    expect(byTestId(`social.settings.account.${account.accountId}`)?.textContent).toContain('Test Social');
     expect(reads.filter(([id]) => id === 'providers-list')).toHaveLength(1);
     expect(reads.filter(([id]) => id === 'scheduled-list')).toEqual([['scheduled-list', { summary: true }]]);
   });

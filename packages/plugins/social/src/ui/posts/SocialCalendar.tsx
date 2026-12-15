@@ -38,6 +38,7 @@ import {
 import type { SocialNetworkMark } from './PostDetail.js';
 import type { ScheduledCalendarRange } from '../../postRecords.js';
 import {
+  networkLabelForAccounts,
   networkName,
   timeWords,
   type SocialClock,
@@ -153,7 +154,7 @@ const PostPill = memo(function PostPill(
   const pill = (
     <HappierPressable
       accessibilityRole="button"
-      accessibilityLabel={`${statusWord(t, entry.status)}: ${networkName(entry.account.network)}, ${time}, ${entry.text}`}
+      accessibilityLabel={`${statusWord(t, entry.status)}: ${networkName(entry.account.network, entry.account.networkLabel)}, ${time}, ${entry.text}`}
       onPress={() => props.onOpen(entry)}
       testID={`social.calendar.entry.${entry.key}`}
       style={{
@@ -168,7 +169,7 @@ const PostPill = memo(function PostPill(
     >
       <Row gap="xsmall" align="center">
         <HappierStatusDot color={ink(entry.status)} size={6} />
-        {props.mark(entry.account.network)}
+        {props.mark(entry.account.network, entry.account.networkLabel)}
         <Text variant="meta" tone="secondary" value={time} />
       </Row>
       <Text variant="meta" numberOfLines={1} value={entry.text} />
@@ -548,13 +549,15 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
         >
           {available.map((network) => {
             const selected = networks?.includes(network) ?? false;
+            const label = networkLabelForAccounts(network, props.accounts);
+            const name = networkName(network, label);
             return (
               <HappierFilterChip
                 key={network}
                 gap={theme.spacing.xsmall}
                 selected={selected}
                 accessibilityRole="button"
-                accessibilityLabel={networkName(network)}
+                accessibilityLabel={name}
 
                 onPress={() => toggle(network)}
                 testID={`social.calendar.network.${network}`}
@@ -565,12 +568,10 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
                     : 'transparent',
                 }}
               >
-                {props.networkMark(network)}
-                <Text
-                  variant="meta"
-                  tone="neutral"
-                  value={networkName(network)}
-                />
+                {props.networkMark(network, label)}
+                {label === undefined ? (
+                  <Text variant="meta" tone="neutral" value={name} />
+                ) : null}
               </HappierFilterChip>
             );
           })}
@@ -603,7 +604,7 @@ export function SocialCalendar(props: SocialCalendarProps): ReactElement {
               : t(
                   'plugins.social.calendar.empty.filtered',
                   'No posts on {networks} here. Choose another network or period.',
-                  { networks: networks.map(networkName).join(', ') },
+                  { networks: networks.map(network => networkName(network, networkLabelForAccounts(network, props.accounts))).join(', ') },
                 )
           }
           testID="social.calendar.empty"

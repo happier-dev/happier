@@ -34,6 +34,7 @@ import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.
 import {
   accountTitle,
   formatLocalizedNumber,
+  networkLabelForAccounts,
   networkName,
   type SocialClock,
   type SocialTranslate,
@@ -189,23 +190,23 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: numbe
   if (target.needsPublicMediaLink)
     return images > 1
       ? t('plugins.social.compose.publicLinks', '{network} needs a public image link to publish these images.', {
-          network: networkName(target.account.network),
+          network: networkName(target.account.network, target.account.networkLabel),
         })
       : t('plugins.social.compose.publicLink', '{network} needs a public image link to publish this image.', {
-          network: networkName(target.account.network),
+          network: networkName(target.account.network, target.account.networkLabel),
         });
   const attached = images === 0 ? '' : images === 1
     ? ` · ${t('plugins.social.compose.oneImage', '1 image')}`
     : ` · ${t('plugins.social.compose.images', '{count} images', { count: images })}`;
   if (target.count === null || target.max === null)
-    return `${networkName(target.account.network)}${attached}`;
+    return `${networkName(target.account.network, target.account.networkLabel)}${attached}`;
   const count = `${formatLocalizedNumber(target.count)}/${formatLocalizedNumber(target.max)}`;
   return target.state === 'over'
     ? t('plugins.social.compose.over', '{network} · {count}, over the limit', {
-        network: networkName(target.account.network),
+        network: networkName(target.account.network, target.account.networkLabel),
         count,
       })
-    : `${networkName(target.account.network)} · ${count}${attached}`;
+    : `${networkName(target.account.network, target.account.networkLabel)} · ${count}${attached}`;
 }
 
 /**
@@ -356,14 +357,14 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               '{ready} ready · {network} is over its limit',
               {
                 ready: chosen.length - over.length,
-                network: networkName(over[0]!.account.network),
+                network: networkName(over[0]!.account.network, over[0]!.account.networkLabel),
               },
             )
           : unlinked.length > 0
             ? t(
                 'plugins.social.compose.hint.publicLink',
                 '{network} needs a public image link. Deselect it to post to the others.',
-                { network: networkName(unlinked[0]!.account.network) },
+                { network: networkName(unlinked[0]!.account.network, unlinked[0]!.account.networkLabel) },
               )
             : designWarning?.message ?? t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
   const primary =
@@ -639,7 +640,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           return (
             <Item
               key={key}
-              icon={props.networkMark(target.account.network)}
+              icon={props.networkMark(target.account.network, target.account.networkLabel)}
               title={accountTitle(target.account)}
               subtitle={targetLine(t, target, media.length, settlement)}
               {...(typeof settlement === 'object' || (target.state === 'over' || target.requirement !== null) && on
@@ -709,25 +710,28 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               'Leave a field empty to post the shared text there.',
             )}
           />
-          {networks.map((network) => (
-            <Stack key={network} gap="small" testID={`social.compose.override.${network}`}>
-              {nativeProvider(network)?.requiresArticleTitle ? (
+          {networks.map((network) => {
+            const name = networkName(network, networkLabelForAccounts(network, props.accounts));
+            return (
+              <Stack key={network} gap="small" testID={`social.compose.override.${network}`}>
+                {nativeProvider(network)?.requiresArticleTitle ? (
+                  <TextField
+                    label={t('plugins.social.compose.override.title', 'Article title for {network}', { network: name })}
+                    value={overrideDrafts[network]?.title ?? ''}
+                    onChange={(value) => setOverride(network, 'title', value)}
+                    testID={`social.compose.override.${network}.title`}
+                  />
+                ) : null}
                 <TextField
-                  label={t('plugins.social.compose.override.title', 'Article title for {network}', { network: networkName(network) })}
-                  value={overrideDrafts[network]?.title ?? ''}
-                  onChange={(value) => setOverride(network, 'title', value)}
-                  testID={`social.compose.override.${network}.title`}
+                  label={t('plugins.social.compose.override.text', 'Text for {network}', { network: name })}
+                  value={overrideDrafts[network]?.text ?? ''}
+                  onChange={(value) => setOverride(network, 'text', value)}
+                  multiline
+                  testID={`social.compose.override.${network}.text`}
                 />
-              ) : null}
-              <TextField
-                label={t('plugins.social.compose.override.text', 'Text for {network}', { network: networkName(network) })}
-                value={overrideDrafts[network]?.text ?? ''}
-                onChange={(value) => setOverride(network, 'text', value)}
-                multiline
-                testID={`social.compose.override.${network}.text`}
-              />
-            </Stack>
-          ))}
+              </Stack>
+            );
+          })}
         </Stack>
       ) : null}
       <Stack gap="small">
@@ -863,7 +867,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               presentation="menu"
               options={chosen.map((target) => ({
                 value: targetKey(target.account),
-                label: `${networkName(target.account.network)} · ${accountTitle(target.account)}`,
+                label: `${networkName(target.account.network, target.account.networkLabel)} · ${accountTitle(target.account)}`,
               }))}
               value={targetKey(preview.account)}
               onChange={(value) => {

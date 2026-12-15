@@ -81,16 +81,22 @@ async function readAccounts(host: PluginUiHostApi, signal: AbortSignal,
   providers?: Promise<readonly SocialProviderFacts[]>): Promise<SocialAccountFacts[]> {
   const { accounts } = await host.executeAction('connectedServices.accounts.list', {}, { signal });
   const external = accounts.some(({ account }) => account.ref.service.pluginId !== SOCIAL_PLUGIN_ID);
-  const known = new Set<string>();
-  if (external) for (const { service } of await (providers ?? readProviders(host, signal))) {
-    known.add(JSON.stringify([service.pluginId, service.localId]));
+  const contributedProviders = new Map<string, SocialProviderFacts>();
+  if (external) for (const provider of await (providers ?? readProviders(host, signal))) {
+    contributedProviders.set(JSON.stringify([provider.service.pluginId, provider.service.localId]), provider);
   }
   return accounts.flatMap(({ account }) => {
     const { accountId, service } = account.ref;
     const network = service.localId;
-    if (service.pluginId !== SOCIAL_PLUGIN_ID && !known.has(JSON.stringify([service.pluginId, network]))) return [];
+    const provider = service.pluginId === SOCIAL_PLUGIN_ID
+      ? undefined
+      : contributedProviders.get(JSON.stringify([service.pluginId, network]));
+    if (service.pluginId !== SOCIAL_PLUGIN_ID && !provider) return [];
     const name = account.displayName ?? accountId;
-    return [{ id: accountId, network, service, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth' }];
+    return [{
+      id: accountId, network, service, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth',
+      ...(provider === undefined ? {} : { networkLabel: provider.displayName }),
+    }];
   });
 }
 

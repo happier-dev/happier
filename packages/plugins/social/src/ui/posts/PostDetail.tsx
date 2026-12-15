@@ -74,7 +74,7 @@ export type SocialPostIntents = Readonly<{
   rewordEvergreen?: (post: SocialPublishedPost) => void;
 }>;
 
-export type SocialNetworkMark = (network: SocialNetwork) => ReactNode;
+export type SocialNetworkMark = (network: SocialNetwork, label?: string) => ReactNode;
 
 function OutcomeForm({ post, reconcile }: {
   post: SocialQueuedPost; reconcile: NonNullable<SocialPostIntents['reconcile']>;
@@ -211,7 +211,7 @@ export function ThreadPreview(
 ): ReactElement {
   const theme = usePluginTheme();
   const { constraints } = props.account;
-  const mark = props.mark(props.account.network);
+  const mark = props.mark(props.account.network, props.account.networkLabel);
   const network = previewNetwork(props.account.network);
   return (
     <HappierSocialThreadPreview

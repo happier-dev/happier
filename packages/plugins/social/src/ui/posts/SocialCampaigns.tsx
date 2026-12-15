@@ -176,7 +176,7 @@ function CampaignDetail(
         {campaign.scheduled.map((post) => (
           <Item
             key={post.id}
-            icon={props.mark(post.account.network)}
+            icon={props.mark(post.account.network, post.account.networkLabel)}
             title={post.parts[0]?.text ?? accountTitle(post.account)}
             titleNumberOfLines={1}
             subtitle={`${accountTitle(post.account)} · ${whenWords(t, post.scheduledAt, clock)}`}
@@ -208,7 +208,7 @@ function CampaignDetail(
         {campaign.published.map((post) => (
           <Item
             key={post.recordId}
-            icon={props.mark(post.account.network)}
+            icon={props.mark(post.account.network, post.account.networkLabel)}
             title={post.parts[0]?.text ?? accountTitle(post.account)}
             titleNumberOfLines={1}
             subtitle={accountTitle(post.account)}

@@ -1,5 +1,5 @@
 import { createElement, type ReactElement } from 'react';
-import { Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { HAPPIER_SOCIAL_NETWORK_NAMES, SocialNetworkMark, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { HappierSocialNetwork } from '@happier-dev/plugin-ui/components';
 import {
   describeSocialWhen,
@@ -17,18 +17,6 @@ export type SocialClock = Readonly<{
   timeZone: string;
 }>;
 
-/** The networks Social's providers register (`providerRegistry.ts` service ids), as people name them. */
-const NETWORK_NAMES: Readonly<Partial<Record<SocialNetwork, string>>> = {
-  x: 'X',
-  linkedin: 'LinkedIn',
-  bluesky: 'Bluesky',
-  instagram: 'Instagram',
-  'facebook-pages': 'Facebook',
-  threads: 'Threads',
-  mastodon: 'Mastodon',
-  devto: 'DEV',
-};
-
 /** Each service id's anatomy in the shared social preview; a contributed network without one reads as X does. */
 const PREVIEW_NETWORKS: Readonly<Partial<Record<SocialNetwork, HappierSocialNetwork>>> = {
   x: 'x',
@@ -41,16 +29,27 @@ const PREVIEW_NETWORKS: Readonly<Partial<Record<SocialNetwork, HappierSocialNetw
   devto: 'devto',
 };
 
-export function networkName(network: SocialNetwork): string {
-  return NETWORK_NAMES[network] ?? network;
+/** Native names come from the shared brand owner; contributed names come from the provider catalog. */
+export function networkName(network: SocialNetwork, label?: string): string {
+  if (label !== undefined) return label;
+  const mark = PREVIEW_NETWORKS[network];
+  return mark === undefined ? network : HAPPIER_SOCIAL_NETWORK_NAMES[mark];
+}
+
+export function networkLabelForAccounts(network: SocialNetwork, accounts: readonly SocialAccountFacts[]): string | undefined {
+  return accounts.find(account => account.network === network && account.networkLabel !== undefined)?.networkLabel;
 }
 
 export function previewNetwork(network: SocialNetwork): HappierSocialNetwork | undefined {
   return PREVIEW_NETWORKS[network];
 }
 
-export function renderNetworkMark(network: SocialNetwork): ReactElement {
-  return createElement(Text, { value: networkName(network), variant: 'meta', tone: 'secondary', testID: `social.network.${network}` });
+/** The network's brand mark, the same width in every row so titles start on one edge; a contributed network without one is named. */
+export function renderNetworkMark(network: SocialNetwork, label?: string): ReactElement {
+  const mark = label === undefined ? PREVIEW_NETWORKS[network] : undefined;
+  return mark === undefined
+    ? createElement(Text, { value: networkName(network, label), variant: 'meta', tone: 'secondary', testID: `social.network.${network}` })
+    : createElement(SocialNetworkMark, { network: mark, testID: `social.network.${network}` });
 }
 
 /** The account as a person names it: LinkedIn by the person, X and Bluesky by handle. */
@@ -151,7 +150,7 @@ export function attentionWords(
         ) : t(
           'plugins.social.state.notConfirmed.reason',
           '{network} didn\u2019t answer in time',
-          { network: networkName(account.network) },
+          { network: networkName(account.network, account.networkLabel) },
         ),
       };
     case 'partial':

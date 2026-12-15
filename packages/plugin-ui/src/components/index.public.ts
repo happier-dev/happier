@@ -112,6 +112,8 @@ export {
   type HappierSocialCard, type HappierSocialCardPreviewProps, type HappierSocialNetwork,
   type HappierSocialPostPart, type HappierSocialThreadPreviewProps,
 } from '../presentation/content/SocialPreview.js';
+export { HAPPIER_SOCIAL_NETWORK_NAMES } from '../presentation/content/SocialNetworkMark.js';
+export { SocialNetworkMark, type SocialNetworkMarkProps } from './SocialNetworkMark.js';
 export { useResizableSize, type ResizableSizeInput, type ResizableSizeResult, type DockedPaneResizeCommitMeta } from '../presentation/layout/resize/useResizableSize.js';
 export { HappierResizeHandle } from '../presentation/layout/resize/HappierResizeHandle.js';
 export {

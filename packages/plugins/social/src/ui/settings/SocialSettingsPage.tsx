@@ -13,6 +13,7 @@ import {
   usePluginTranslation,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
+import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
 import {
   projectSocialProviders,
   type SocialAccountFacts,
@@ -55,7 +56,7 @@ export type SocialSettingsPageProps = Readonly<{
    * Connected Accounts owner reports it. Absent, the step says the connect sheet shows it.
    */
   callbackUrls?: Readonly<Partial<Record<'x' | 'linkedin', string>>>;
-  networkMark: (network: SocialNetwork) => ReactNode;
+  networkMark: (network: SocialNetwork, label?: string) => ReactNode;
   intents: SocialSettingsIntents;
   /** What the page could not read, drawn under its header. */
   notice?: ReactNode;
@@ -73,10 +74,12 @@ export const SOCIAL_DEVELOPER_PORTALS: Readonly<Partial<Record<SocialNetwork, st
   devto: 'https://dev.to/settings/extensions',
 };
 
-/** A contributed network the name table does not know keeps its catalog name. */
+function contributedNetworkLabel(provider: SocialProviderFacts): string | undefined {
+  return provider.service.pluginId === SOCIAL_PLUGIN_ID ? undefined : provider.displayName;
+}
+
 function providerName(provider: SocialProviderFacts): string {
-  const name = networkName(provider.id);
-  return name === provider.id ? provider.displayName : name;
+  return networkName(provider.id, contributedNetworkLabel(provider));
 }
 
 /** What the network supports and where its posts are sent from, as one line of facts. */
@@ -284,7 +287,7 @@ function accountSubtitle(
     return t(
       'plugins.social.settings.account.reconnect',
       'Signed out. Posts to {network} wait until you reconnect.',
-      { network: networkName(account.network) },
+      { network: networkName(account.network, account.networkLabel) },
     );
   }
   return account.connectionNote;
@@ -337,7 +340,7 @@ export function SocialSettingsPage(
         {props.accounts.map((account) => (
           <Item
             key={`${account.service?.pluginId ?? ''}:${account.network}:${account.id}`}
-            icon={props.networkMark(account.network)}
+            icon={props.networkMark(account.network, account.networkLabel)}
             title={accountTitle(account)}
             {...(accountSubtitle(t, account) === undefined
               ? {}
@@ -381,7 +384,7 @@ export function SocialSettingsPage(
           return (
             <Item
               key={`${provider.service.pluginId}:${provider.id}`}
-              icon={props.networkMark(provider.id)}
+              icon={props.networkMark(provider.id, contributedNetworkLabel(provider))}
               title={provider.displayName}
               subtitle={capabilityLine(t, provider, locale)}
               subtitleNumberOfLines={2}

@@ -361,7 +361,7 @@ function QueueTab(props: TabProps): ReactElement {
   const anatomy = useMemo<CollectionAnatomy<SocialQueuedPost>>(
     () => ({
       // The mark itself, so a plugin with no mark for this network leaves the card no empty mark box.
-      glyph: (post) => networkMark(post.account.network) ?? null,
+      glyph: (post) => networkMark(post.account.network, post.account.networkLabel) ?? null,
       title: (post) => accountTitle(post.account),
       titleSuffix: (post) =>
         post.parts.length > 1 ? (
@@ -653,7 +653,7 @@ function PublishedTab(props: TabProps): ReactElement {
   const anatomy = useMemo<CollectionAnatomy<SocialPublishedPost>>(
     () => ({
       // The mark itself, so a plugin with no mark for this network leaves the card no empty mark box.
-      glyph: (post) => networkMark(post.account.network) ?? null,
+      glyph: (post) => networkMark(post.account.network, post.account.networkLabel) ?? null,
       title: (post) => accountTitle(post.account),
       titleSuffix: (post) =>
         post.parts.length > 1 ? (
@@ -862,7 +862,7 @@ function RepliesTab(props: TabProps): ReactElement {
   const anatomy = useMemo<CollectionAnatomy<ReplyEntry>>(
     () => ({
       // The mark itself, so a plugin with no mark for this network leaves the card no empty mark box.
-      glyph: (entry) => networkMark(entry.post.account.network) ?? null,
+      glyph: (entry) => networkMark(entry.post.account.network, entry.post.account.networkLabel) ?? null,
       title: (entry) => entry.reply.author.name,
       titleSuffix: (entry) => (
         <Text
