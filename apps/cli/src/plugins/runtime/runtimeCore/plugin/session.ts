@@ -669,7 +669,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         ...(params.initialRuntime.publishOwnerRuntimeFacts ? {
             async publishOwnerRuntimeFacts(facts: Parameters<NonNullable<NativeAgentSessionRuntimeCreation['publishOwnerRuntimeFacts']>>[0]) {
                 if (runtimeClosed || !publishCurrentOwnerRuntimeFacts) throw new Error('Owner runtime facts publisher is unavailable');
-                await publishCurrentOwnerRuntimeFacts(facts);
+                return await publishCurrentOwnerRuntimeFacts(facts);
             },
         } : {}),
         readSessionStartupInstructions: () => currentOperations.readSessionStartupInstructions?.() ?? null,

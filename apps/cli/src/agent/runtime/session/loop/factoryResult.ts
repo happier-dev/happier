@@ -7,7 +7,7 @@ import type {
   AgentAuthoredSessionRuntimeCapabilities,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
-import type { SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import type { PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { ProviderBindingLaunchHandoffV1 } from '@/plugins/runtime/providerBindings/handoff';
 import type { HostSessionTerminalRemoteModeLoop } from './terminalRemoteModeRuntime';
 
@@ -28,7 +28,7 @@ export type HostSessionRuntimeFactoryResult<TNativeRuntime extends RuntimeTurnOp
   /** Bounded Agent-owned identity resolved during Session open. */
   runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
   daemonOpenIdentityPublication?: DaemonOpenIdentityPublication;
-  publishOwnerRuntimeFacts?: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
+  publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
   /** Live capability facts supplied by the concrete Agent Session runtime. */
   runtimeCapabilities?: AgentAuthoredSessionRuntimeCapabilities | null;
   /** Per-open fact supplied by the Agent's concrete launch path. */

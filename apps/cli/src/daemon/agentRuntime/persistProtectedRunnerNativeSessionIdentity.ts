@@ -8,7 +8,12 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import { readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
-import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import {
+  applySessionOwnerRuntimeFacts,
+  createSessionModelIntentCandidate,
+  type SessionOwnerRuntimeFacts,
+  type SessionOwnerRuntimeFactsReceipt,
+} from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { applySessionRunnerStart, type SessionRunnerStart } from '@/agent/runtime/identity/metadata/runnerStart';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { Metadata } from '@/api/types';
@@ -34,7 +39,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   publication: ProtectedRunnerOwnerPublication;
   isTrackedCurrent(): boolean | Promise<boolean>;
   signal: AbortSignal;
-}>): Promise<boolean> {
+}>): Promise<boolean | SessionOwnerRuntimeFactsReceipt> {
   const { publication } = input;
   const { runtime } = input;
   const { bootstrap } = runtime;
@@ -58,6 +63,10 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
     // Only the Session's owner has owner metadata to seal. A shared person's runner has no owner
     // metadata either, so its binding and runtime facts have nowhere to go and the Session proceeds.
     if (publication.kind !== 'identity' && readSessionAccessProjectionRoleV1(rawSession) !== 'owner') return true;
+    const modelIntent = publication.kind === 'runtimeFacts' && publication.facts.modelIntent
+      ? createSessionModelIntentCandidate(publication.facts.modelIntent, {
+        serverId: bootstrap.attribution.serverId, accountId: bootstrap.attribution.accountId, sessionId: input.sessionId,
+      }) : null;
     const written = await updateSessionMetadataWithRetry({ credentials, token: credentials.token, sessionId: input.sessionId, rawSession,
       currentness: { signal: input.signal, verifyCurrent },
       // The decrypted record is this Session's metadata; the owner-fact helpers below take it as Metadata.
@@ -85,10 +94,11 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             sessionBindingMetadata: activeModel.sessionBindingMetadata,
             providerBinding: model ? { model } : null,
           }, agentId, activeModel.activeSelectionV1) : metadata;
+          const withIntent = modelIntent ? modelIntent.update(withModel) : withModel;
           // The work state is labelled with the Session's Agent, which matched the retained runner above.
           const facts = publication.facts.workState
             ? { ...publication.facts, workState: { ...publication.facts.workState, agentId } } : publication.facts;
-          return applySessionOwnerRuntimeFacts(withModel, facts);
+          return applySessionOwnerRuntimeFacts(withIntent, facts);
         }
 
         const updated = publication.openedRuntimeDescriptor
@@ -102,6 +112,10 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
           : updated;
       },
     });
+    if (modelIntent) {
+      const { accepted, updatedAt } = modelIntent.readState();
+      return { modelIntent: { accepted, updatedAt } };
+    }
     return publication.kind !== 'identity' || publication.providerSessionId === null
       || readProviderSessionIdSessionState(written.metadata).value === publication.providerSessionId;
   });

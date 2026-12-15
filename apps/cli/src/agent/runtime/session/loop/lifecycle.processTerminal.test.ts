@@ -189,3 +189,56 @@ describe('host process-terminal metadata publication', () => {
       }
     });
 });
+
+it('sends a protected runner\'s clean exit to its daemon, which holds the owner key', async () => {
+  const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+  const base = createLifecycleParams();
+  const fixture = createMutableApiSessionClientFixture<Metadata>({ sessionId: 'session-1',
+    metadata: { ...createMetadata(), lifecycleState: 'running', lifecycleStateSince: 1 } });
+  const published: unknown[] = [];
+  // A reopened encrypted Session's runner holds only the Session key: its owner-field write is refused.
+  const session = Object.assign(fixture, {
+    canWriteOwnerMetadata: () => false,
+    updateMetadataAsCurrentPublisher: async () => { throw new Error('Session-key writer cannot set lifecycleState'); },
+    enqueueSessionEventCommitted: base.session.enqueueSessionEventCommitted,
+    enqueueSessionTurnMutation: base.session.enqueueSessionTurnMutation,
+    endSessionAndClose: async () => { await fixture.close(); },
+  });
+  const provider: AgentSessionRuntime = {
+    async send() { throw new Error('No input is queued'); },
+    watch() { return { dispose() {} }; },
+    dispose() {},
+  };
+  const runtime = createNativeAgentSessionOperations(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    context: {} as AgentSessionRuntimeContext, cwd: '/tmp/project', connectedAccounts: [],
+    capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+  });
+  const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+    mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+  let termination: RunnerTerminationHandlerRegistration | undefined;
+  const startedAt = Date.now();
+  const run = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime,
+    publishOwnerRuntimeFacts: async facts => { published.push(facts); },
+    permissionModeState: { ...base.permissionModeState, messageQueue: queue },
+    config: { ...base.config, lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
+    deps: {
+      runPermissionModePromptLoopFn: runPermissionModePromptLoop,
+      cleanupBackendRunResourcesFn: cleanupBackendRunResources,
+      registerRunnerTerminationHandlersFn: params => {
+        termination = registerRunnerTerminationHandlers({ ...params, process: new EventEmitter(), exit() {} });
+        return termination;
+      },
+    },
+  });
+  try {
+    await vi.waitFor(() => expect(termination).toBeDefined());
+    termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM', lifecycleStateReason: 'machine_access_withdrawn' });
+    await termination!.whenTerminated;
+    await run;
+    expect(published).toEqual([{ lifecycleExit: { stoppedAt: expect.any(Number), reason: 'machine_access_withdrawn' } }]);
+    expect((published[0] as { lifecycleExit: { stoppedAt: number } }).lifecycleExit.stoppedAt).toBeGreaterThanOrEqual(startedAt);
+  } finally {
+    restoreHttp();
+  }
+});

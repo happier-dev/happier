@@ -54,7 +54,7 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
-import { isSessionTerminalPermanentlyAbsent, SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
+import { isSessionTerminalPermanentlyAbsent } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SessionActivityHeadlineBundleV1Schema } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -120,7 +120,6 @@ import {
     createDefaultPreparedTerminalHostOwner,
 } from '@/plugins/runtime/context/terminalHost';
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
-import { clearTerminalControlServiceabilityProjection } from '@/daemon/startup/terminalControlServiceabilityProjection';
 import { configuration as happierConfiguration } from '@/configuration';
 import { readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { buildActiveTerminalHostHandleFromMetadata } from '@/terminal/runtime/terminalMetadata';
@@ -284,7 +283,7 @@ import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/tran
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
-import { appendSessionRollbackRanges, applySessionActivityHeadlines, writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionTerminalRetirement, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -375,7 +374,7 @@ function createNativeAgentTerminalHostScope(params: Readonly<{
         sessionId: string;
         metadata: Metadata;
     }>) => Promise<void>;
-    publishOwnerRuntimeFacts?: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
+    publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
 }>): NativeAgentTerminalHostScope {
     const ownedHandles = new Set<Awaited<ReturnType<AgentTerminalHostService['createOrAttachHost']>>>();
     const disposedHandles = new Set<Awaited<ReturnType<AgentTerminalHostService['createOrAttachHost']>>>();
@@ -426,17 +425,21 @@ function createNativeAgentTerminalHostScope(params: Readonly<{
                 // Only this optional presenter's positive physical disposition
                 // authorizes retiring its projection; a newer attachment wins.
                 let retiredMetadata: Metadata | null = null;
-                await params.session.updateMetadata(metadata => {
-                    const retired = clearTerminalControlServiceabilityProjection({
-                        metadata, retiredAttachmentId: handle.attachmentId!, retiredAt: Date.now(), terminalMode: handle.kind,
-                    });
-                    if (retired === metadata) {
-                        const control = metadata.terminal?.controlServiceabilityV1;
-                        if (control && control.attachmentId === handle.attachmentId && control.retired) retiredMetadata = metadata;
-                        return metadata;
-                    }
-                    retiredMetadata = { ...metadata, terminal: SessionTerminalMetadataSchema.parse(retired.terminal) };
-                    return retiredMetadata;
+                const terminalRetirement = { attachmentId: handle.attachmentId, retiredAt: Date.now(), terminalMode: handle.kind };
+                await writeSessionOwnerRuntimeFacts({
+                    session: params.session,
+                    facts: { terminalRetirement },
+                    writeLocally: () => params.session.updateMetadata(metadata => {
+                        const retired = applySessionTerminalRetirement(metadata, terminalRetirement);
+                        if (retired === metadata) {
+                            const control = metadata.terminal?.controlServiceabilityV1;
+                            if (control && control.attachmentId === handle.attachmentId && control.retired) retiredMetadata = metadata;
+                            return metadata;
+                        }
+                        retiredMetadata = retired;
+                        return retired;
+                    }),
+                    publishToDaemon: params.publishOwnerRuntimeFacts,
                 });
                 if (retiredMetadata) await params.reportSessionMetadataToDaemon({ sessionId: params.session.sessionId, metadata: retiredMetadata });
             }
@@ -680,7 +683,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
         sessionId: string;
     }>;
     /** A protected runner's route to its daemon for owner fields such as activity headlines. */
-    publishOwnerRuntimeFacts?: ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
+    publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts | undefined;
     transcriptIdentity?: Readonly<{
         session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'fetchCommittedTranscriptIdentitySnapshot'>;
         readProviderSessionId: () => string | null;
@@ -5493,10 +5496,25 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             };
             let readActiveTurnAdmissionWitness = ():
                 NativeAgentNewTurnAdmissionWitness | null => null;
+            // Owner facts a protected runner sends to its daemon once this Open is recorded
+            // (permission mode, terminal binding, work state, rollback ranges).
+            const publishOwnerRuntimeFactsAfterOpen = params.attestSessionOpen
+                ? async (ownerRuntimeFacts: SessionOwnerRuntimeFacts) => {
+                    signal.throwIfAborted();
+                    return await attestOpenOutcome('commit', { ownerRuntimeFacts });
+                }
+                : undefined;
             const applyPermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['applyPermissionModeIntent']> = async (permissionMode) => {
-                await hostRuntimeParams.session.updateMetadataAsCurrentPublisher((metadata) => (
-                    applyPermissionModeIntentSessionMetadata(metadata, { v: 1, permissionMode, updatedAt: Date.now() })
-                ));
+                const permissionModeIntent = createPermissionModeIntentFact(permissionMode, Date.now());
+                if (!permissionModeIntent) return;
+                await writeSessionOwnerRuntimeFacts({
+                    session: hostRuntimeParams.session,
+                    facts: { permissionModeIntent },
+                    writeLocally: () => hostRuntimeParams.session.updateMetadataAsCurrentPublisher((metadata) => (
+                        applyPermissionModeIntentSessionMetadata(metadata, { v: 1, ...permissionModeIntent })
+                    )),
+                    publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
+                });
             };
             const nativeSessionServiceParams = {
                 permissionHandler: livePermissionHandler,
@@ -5767,14 +5785,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         { exec: services.exec, signal },
                     )
                     : null;
-            // Owner facts a protected runner sends to its daemon once this Open is recorded
-            // (terminal binding, work state, rollback ranges).
-            const publishOwnerRuntimeFactsAfterOpen = params.attestSessionOpen
-                ? async (ownerRuntimeFacts: SessionOwnerRuntimeFacts) => {
-                    signal.throwIfAborted();
-                    await attestOpenOutcome('commit', { ownerRuntimeFacts });
-                }
-                : undefined;
             // The one rollback-range publication: the live rewind and the reopen recovery both use it.
             const publishSessionRollbackRanges = (ranges: readonly SessionRollbackRangeV1[]) => writeSessionOwnerRuntimeFacts({
                 session: { canWriteOwnerMetadata: () => hostRuntimeParams.session.canWriteOwnerMetadata?.() ?? true },
@@ -6136,7 +6146,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }>,
             ) => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
-                await params.attestSessionOpen?.({
+                return await params.attestSessionOpen?.({
                     phase,
                     request: openRequest,
                     ...outcome,
@@ -6772,7 +6782,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         }
                         assertGenerationCurrent();
                         signal.throwIfAborted();
-                        await attestOpenOutcome('commit', { ownerRuntimeFacts });
+                        return await attestOpenOutcome('commit', { ownerRuntimeFacts });
                     },
                 } : {}),
                 ...(session.runtimeCapabilities || rollbackControl || sessionCapabilities.conversationRollback === true
@@ -6972,6 +6982,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         session: runtimeParams.session,
                         disposalIntent: { kind: 'destroy_owned_host', reason: 'session_closed' },
                         reportSessionMetadataToDaemon: params.reportSessionMetadataToDaemon ?? reportSessionToDaemonIfRunning,
+                        ...(created.publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts: created.publishOwnerRuntimeFacts } : {}),
                     }) : null;
                     const hostPresentation: HostProviderCliAttachRequest['hostPresentation'] = preparedOwner && preparedScope
                         && isProviderAttachTerminalHost(preference) ? {
@@ -6992,6 +7003,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         createNativeAgentProviderAttachModeBinding({
                             agentId: identity.agentId,
                             reportSessionMetadataToDaemon: params.reportSessionMetadataToDaemon ?? reportSessionToDaemonIfRunning,
+                            ...(created.publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts: created.publishOwnerRuntimeFacts } : {}),
                             runtime,
                             attach,
                             readNativeAttachLaunchAuthority: () => runtime.readNativeLaunchAuthority?.('attach') ?? null,
@@ -7041,6 +7053,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 };
                 const terminalProjection = createTerminalRuntimeProjectionHostService({
                     session: runtimeParams.session,
+                    ...(created.publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts: created.publishOwnerRuntimeFacts } : {}),
                 });
                 const host = createTerminalRuntimeHostOrchestration({
                     messageQueue: runtimeParams.messageQueue,

@@ -267,6 +267,8 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
         agentId: 'not-the-runner-agent', observedAtMs: 5, primaryItemId: null, items: [{ id: 'todo:plugin-agent/acme/runtime/todos:todo-1',
           kind: 'todo' as const, origin: 'vendor' as const, status: 'active' as const, title: 'protected-todo-title', updatedAt: 5 }] },
       rollbackRanges: { ranges: [{ target: { type: 'latest_turn' as const }, startSeqInclusive: 4, endSeqInclusive: 9, rolledBackAt: 7 }] },
+      lifecycleExit: { stoppedAt: 1_700_000_000_000 },
+      permissionModeIntent: { permissionMode: 'safe-yolo', updatedAt: 1_700_000_000_001 },
     } };
   expect(await fixture.dispatch(publication)).toMatchObject({ ok: true, result: { status: 'recorded' } });
   const openShared = (value: string) => decryptStoredSessionPayload({
@@ -280,6 +282,8 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
     ownerMetadata: { runtime: {
       agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
       terminal: { mode: 'plain' },
+      lifecycleState: 'stopped', lifecycleStateSince: 1_700_000_000_000,
+      permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1_700_000_000_001,
       sessionModelsV1: { currentModelId: 'applied-model', activeSelectionV1,
         availableModels: expect.arrayContaining([expect.objectContaining({ id: 'applied-model', name: 'Applied model' })]) },
     } },
@@ -325,6 +329,27 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
   row = { ...selectionSharedProjection, share: { accessLevel: 'edit', canApprovePermissions: true } };
   expect(await readSelection()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
   row = { ...row, share: null, ownerMetadata: selectionOwnerLeaf };
+  // A model choice: the daemon runs the owner's compare-and-set and reports only its outcome.
+  const intentSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'chosen-intent-model' } as const;
+  expect(await fixture.dispatch({ ...opening, requestId: 'model-intent',
+    ownerRuntimeFacts: { modelIntent: { selection: intentSelection, notBefore: 10 } } }))
+    .toEqual({ ok: true, result: { kind: 'session.open.attestation', status: 'recorded', modelIntent: { accepted: true, updatedAt: expect.any(Number) } } });
+  expect(JSON.stringify(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row }))).toContain('chosen-intent-model');
+  // A new native Session id (after /clear): the daemon stores it under the Agent's own resume key.
+  expect(await fixture.dispatch({ ...opening, requestId: 'native-resume-identity',
+    ownerRuntimeFacts: { nativeResumeIdentity: { providerSessionId: 'cleared-native-session' },
+      terminalRetirement: { attachmentId: 'retired-attachment', retiredAt: 1_700_000_000_002, terminalMode: 'herdr' as const } } }))
+    .toMatchObject({ ok: true, result: { status: 'recorded' } });
+  expect(JSON.stringify(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row }))).toContain('cleared-native-session');
+  expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })).toMatchObject({
+    ownerMetadata: { runtime: { terminal: { controlServiceabilityV1: { attachmentId: 'retired-attachment', retired: true } } } },
+  });
+  const intentVersion = row.metadataVersion;
+  expect(await fixture.dispatch({ ...opening, requestId: 'stale-model-intent',
+    ownerRuntimeFacts: { modelIntent: { selection: { ...intentSelection, modelId: 'stale-model' },
+      expected: { selection: { ...intentSelection, modelId: 'not-the-intent' }, updatedAt: 1 }, notBefore: 10 } } }))
+    .toMatchObject({ ok: true, result: { modelIntent: { accepted: false } } });
+  expect(row.metadataVersion).toBe(intentVersion);
   const committedVersion = row.metadataVersion;
   expect(await fixture.dispatch({
     ...publication, requestId: 'foreign-session-facts',

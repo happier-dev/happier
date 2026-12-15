@@ -1,4 +1,5 @@
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -207,6 +208,8 @@ async function observeAgentStreamTokenEvent(params: Readonly<{
 
 export type SessionLoopLifecycleParams = Readonly<{
   readReferenceAction?: StructuredInputCatalogReaders['readReferenceAction'];
+  /** A protected runner's owner facts go to its daemon, which seals them with the person's key. */
+  publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
   opts: CanonicalHostSessionRuntimeRunOptions;
   config: HostSessionRuntimeConfig;
   api: HostSessionRuntimeLoopApi;
@@ -1285,14 +1288,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     lifecycleStateReason?: SessionLifecycleStateReason): Promise<void> => {
     try {
       if (cleanExit && params.session.hasOwnerMetadataAuthority()) {
-        const stoppedAt = Date.now();
         // One exit write; a reason named by the host's own Stop rides on it.
-        await params.session.updateMetadataAsCurrentPublisher(metadata => ({
-          ...metadata,
-          lifecycleState: 'stopped',
-          lifecycleStateSince: stoppedAt,
-          ...(lifecycleStateReason ? { lifecycleStateReason } : {}),
-        }));
+        const lifecycleExit = { stoppedAt: Date.now(), ...(lifecycleStateReason ? { reason: lifecycleStateReason } : {}) };
+        await writeSessionOwnerRuntimeFacts({
+          session: params.session,
+          facts: { lifecycleExit },
+          writeLocally: () => params.session.updateMetadataAsCurrentPublisher(metadata =>
+            applySessionLifecycleExit(metadata, lifecycleExit)),
+          publishToDaemon: params.publishOwnerRuntimeFacts,
+        });
       }
     } finally {
       // Metadata failure or a superseded publisher must not skip the existing

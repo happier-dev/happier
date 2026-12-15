@@ -1,6 +1,6 @@
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
-import { writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
 import { bindHerdrAgentIfNeeded } from '@/integrations/herdr/bindManagedSession';
@@ -14,7 +14,7 @@ export async function publishNativeAgentTerminalHostBinding(params: Readonly<{
     agentId: string;
     reportSessionMetadataToDaemon: (input: Readonly<{ sessionId: string; metadata: Metadata }>) => Promise<void>;
     /** A protected runner's daemon seals the binding; present only where the daemon admitted the Open. */
-    publishOwnerRuntimeFacts?: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
+    publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
     herdrClient?: Parameters<typeof bindHerdrAgentIfNeeded>[0]['client'];
 }>): Promise<void> {
     const terminal = buildTerminalMetadataFromHostHandle(params.handle);

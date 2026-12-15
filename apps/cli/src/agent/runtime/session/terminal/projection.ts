@@ -14,6 +14,7 @@ import type {
     HostTerminalSubagentProjection,
 } from './contract';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { SubagentStatusV1 } from '@happier-dev/protocol';
 
 type TerminalProjectionSession = Readonly<{
@@ -23,10 +24,13 @@ type TerminalProjectionSession = Readonly<{
     ) => Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     updateMetadata: (updater: (metadata: Metadata) => Metadata) => Promise<void> | void;
     updateAgentState: (updater: (state: AgentState) => AgentState) => Promise<void> | void;
+    canWriteOwnerMetadata?: () => boolean;
 }>;
 
 type CreateTerminalRuntimeProjectionHostServiceParams = Readonly<{
     session: TerminalProjectionSession;
+    /** A protected runner's owner facts go to its daemon, which seals them with the person's key. */
+    publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
     subagents?: HostSubagentStore;
     subagentActor?: HostSubagentActor;
     logPrefix?: string;
@@ -91,6 +95,7 @@ function publishAgentControlState(
 async function publishProviderSessionId(
     session: TerminalProjectionSession,
     projection: HostTerminalProviderSessionProjection,
+    publishOwnerRuntimeFacts: PublishSessionOwnerRuntimeFacts | undefined,
 ): Promise<boolean> {
     // The Agent minted this id; Happier stores it and hands it straight back.
     // Presence is the only judgement made here -- the bytes are identity.
@@ -99,17 +104,26 @@ async function publishProviderSessionId(
     if (!providerSessionId || !metadataKey) {
         return false;
     }
-    return await writeSessionStateFieldWithMetadataPort({
-        sessionId: session.sessionId,
-        fieldId: 'identity.providerSessionId',
-        value: {
-            metadataKey,
-            value: providerSessionId,
+    let published = true;
+    await writeSessionOwnerRuntimeFacts({
+        session: { canWriteOwnerMetadata: () => session.canWriteOwnerMetadata?.() !== false },
+        facts: { nativeResumeIdentity: { providerSessionId } },
+        writeLocally: async () => {
+            published = await writeSessionStateFieldWithMetadataPort({
+                sessionId: session.sessionId,
+                fieldId: 'identity.providerSessionId',
+                value: {
+                    metadataKey,
+                    value: providerSessionId,
+                },
+                updateMetadata: (updater) => session.updateMetadata(updater),
+                reason: 'reconciliation',
+                metadataReason: 'terminal_runtime_provider_session_projection',
+            });
         },
-        updateMetadata: (updater) => session.updateMetadata(updater),
-        reason: 'reconciliation',
-        metadataReason: 'terminal_runtime_provider_session_projection',
+        publishToDaemon: publishOwnerRuntimeFacts,
     });
+    return published;
 }
 
 async function publishSubagentStarted(
@@ -179,7 +193,7 @@ export function createTerminalRuntimeProjectionHostService(
                 throw new Error('Terminal switch transcript event was not durably admitted');
             }
         },
-        publishProviderSessionId: async (projection) => await publishProviderSessionId(params.session, projection),
+        publishProviderSessionId: async (projection) => await publishProviderSessionId(params.session, projection, params.publishOwnerRuntimeFacts),
         publishSubagentStarted: async (projection) => {
             await publishSubagentStarted({
                 parentSessionId: params.session.sessionId,

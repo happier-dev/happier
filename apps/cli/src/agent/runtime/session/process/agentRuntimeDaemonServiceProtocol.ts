@@ -524,6 +524,11 @@ function createSessionTurnResultSchemas() {
     z.strictObject({
       kind: z.literal('session.open.attestation'),
       status: z.enum(['accepted', 'recorded']),
+      /** Only for a published model intent: whether the owner's compare-and-set took it, and its order. */
+      modelIntent: z.optional(z.strictObject({
+        accepted: z.boolean(),
+        updatedAt: z.nullable(z.number().check(z.nonnegative())),
+      })),
     }),
     z.strictObject({
       kind: z.literal('turn.admission'),

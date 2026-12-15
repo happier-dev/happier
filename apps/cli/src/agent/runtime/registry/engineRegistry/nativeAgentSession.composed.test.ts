@@ -129,7 +129,7 @@ import {
 } from '@/agent/runtime/session/terminal/contract';
 import type { Credentials } from '@/persistence';
 import type { Metadata } from '@/api/types';
-import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionOwnerRuntimeFacts, SessionOwnerRuntimeFactsSchema, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { RpcHandler } from '@/api/rpc/types';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { AgentRuntimeRegistrationLease } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
@@ -5202,6 +5202,68 @@ describe('native Agent session host adapter', () => {
         const ownerMetadata = applySessionOwnerRuntimeFacts({} as Metadata, ownerFactsSentToDaemon[0]!);
         expect(ownerMetadata.sessionWorkflowActivityHeadlineV1).toEqual(headline);
         expect(ownerMetadata.sessionAgentActivityHeadlineV1).toEqual(agentActivity);
+        await created.operations.resetOrDisposeRuntime();
+    });
+
+    it.each([['acceptEdits', 'safe-yolo'], ['plan', 'plan']] as const)(
+        'sends a Session-key-only runner\'s approved %s mode to its daemon as the intent the owner-key runner stores', async (nativeMode, storedIntent) => {
+        const capturedContext: { current?: AgentSessionRuntimeContext } = {};
+        const runtime: AgentRuntime = {
+            sessions: {
+                open: vi.fn(async (_request, context: AgentSessionRuntimeContext) => {
+                    capturedContext.current = context;
+                    return { send: vi.fn(async () => ({ status: 'admitted' as const })), watch: () => ({ dispose: () => undefined }), dispose: vi.fn() };
+                }),
+            },
+        };
+        const agentId = 'acme-native-protected-mode-agent';
+        const contributions = createExternalContributionFixtures(agentId);
+        // Blocker 23: an encrypted Session's runner holds only the Session key.
+        const session = createNativeSessionClientTestPort('session-native-protected-mode', { canWriteOwnerMetadata: () => false });
+        const ownerFactsSentToDaemon: SessionOwnerRuntimeFacts[] = [];
+        const operationServices = createUnavailablePluginServices();
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            runtime, lease: createLease(agentId), backend: contributions.backend, agent: contributions.agent,
+            sessionInput: buildPluginSessionBindingInput({
+                credentials, directory: '/tmp/acme-native-protected-mode', backendTarget: { kind: 'backend', backendId: agentId },
+            }),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            createInvocationServices: async (input) => Object.freeze({
+                ...operationServices,
+                availability: (serviceId: Parameters<HostPluginServices['availability']>[0]) => (serviceId === 'interactions'
+                    ? Object.freeze({ status: 'available' as const }) : operationServices.availability(serviceId)),
+                interactions: createPluginInteractionsService({ currentSession: input.session.current, signal: input.signal, isOccurrenceCurrent: () => true }),
+            }),
+            // The runner→daemon process boundary; the daemon applies the facts with the owner key.
+            attestSessionOpen: async ({ ownerRuntimeFacts }) => { if (ownerRuntimeFacts) ownerFactsSentToDaemon.push(ownerRuntimeFacts); },
+        });
+        if (!plan.config.createSessionRuntime) throw new Error('expected a session runtime factory');
+        // The person approves the native request and picks a new mode for the Session.
+        const handleToolCall = vi.fn(async (_id: string, _tool: string, _input: unknown,
+            options?: Readonly<{ acknowledgeDecisionApplication?: (decision: { decision: 'approved'; mode: string }) => Promise<void> }>) => {
+            const decision = { decision: 'approved' as const, mode: nativeMode };
+            await options?.acknowledgeDecisionApplication?.(decision);
+            return decision;
+        });
+        const created = await plan.config.createSessionRuntime({
+            directory: '/tmp/acme-native-protected-mode', metadata: {}, machineId: 'machine-1', session,
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {},
+            permissionHandler: { handleToolCall, cancelByPlugin: vi.fn(async () => undefined), cancelByPluginTurn: vi.fn(async () => undefined) },
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as never);
+        if (!capturedContext.current) throw new Error('expected an Agent session context');
+
+        await capturedContext.current.services.interactions.requestApproval({
+            kind: 'approval', title: 'Tool request', subject: { kind: 'tool', name: 'Edit', input: {} },
+        });
+
+        expect(handleToolCall).toHaveBeenCalledOnce();
+        expect(session.getMetadataSnapshot()).not.toMatchObject({ permissionMode: storedIntent });
+        expect(ownerFactsSentToDaemon).toHaveLength(1);
+        // The daemon admits the fact with its strict schema before applying it with the owner key.
+        const admitted = SessionOwnerRuntimeFactsSchema.safeParse(ownerFactsSentToDaemon[0]);
+        expect(admitted.success, JSON.stringify(ownerFactsSentToDaemon[0])).toBe(true);
+        expect(applySessionOwnerRuntimeFacts({} as Metadata, admitted.data!)).toMatchObject({ permissionMode: storedIntent });
         await created.operations.resetOrDisposeRuntime();
     });
 

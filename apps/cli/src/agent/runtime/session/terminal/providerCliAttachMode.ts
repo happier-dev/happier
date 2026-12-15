@@ -8,7 +8,6 @@ import type { HostProviderCliAttachSurface, HostProviderCliAttachRequest } from 
 import { logger } from '@/ui/logger';
 import { requireAgentNativeLaunchAuthorityForHost, type HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
 import { SessionProviderCliAttachPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1';
-import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import type { SessionProviderCliAttachPrepareRequestV1, SessionProviderCliAttachPrepareResultV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
@@ -19,7 +18,11 @@ import { createTerminalAttachmentId, readTerminalHostAttachmentState, terminalMe
 import { executeTerminalHostDisposition } from '@/terminal/attachment/terminalHostDisposition';
 import { proveTerminalClientCustody } from '@/terminal/host/terminalClientCustody';
 import { buildTerminalHostHandleFromMetadata } from '@/terminal/runtime/terminalMetadata';
-import { clearTerminalControlServiceabilityProjection } from '@/daemon/startup/terminalControlServiceabilityProjection';
+import {
+    applySessionTerminalRetirement,
+    writeSessionOwnerRuntimeFacts,
+    type PublishSessionOwnerRuntimeFacts,
+} from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { publishNativeAgentTerminalHostBinding } from './terminalHostBinding';
 import { closeAgentTerminalPresentation, findAgentTerminalPresentation } from '@/terminal/pty/agentTerminals';
@@ -91,6 +94,8 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
     readPresentationAttachmentId?(): string | undefined;
     agentId: string;
     reportSessionMetadataToDaemon?: typeof reportSessionToDaemonIfRunning;
+    /** A protected runner's owner facts go to its daemon, which seals them with the person's key. */
+    publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
 }>): Readonly<{
     runtime: TRuntime;
     terminalRemoteModeLoop: HostSessionTerminalRemoteModeLoop;
@@ -166,10 +171,12 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 expectedAttachmentInfo: current.attachmentInfo,
                 intent: { kind: 'release_borrowed_host', reason: 'explicit_user_stop' },
                 beforeDescriptorRetirement: async () => {
-                    await params.session.updateMetadata(metadata => {
-                        const retired = clearTerminalControlServiceabilityProjection({ metadata,
-                            retiredAttachmentId: current.attachmentInfo.attachmentId, retiredAt: Date.now(), terminalMode: 'herdr' });
-                        return retired === metadata ? metadata : { ...metadata, terminal: SessionTerminalMetadataSchema.parse(retired.terminal) };
+                    const terminalRetirement = { attachmentId: current.attachmentInfo.attachmentId, retiredAt: Date.now(), terminalMode: 'herdr' as const };
+                    await writeSessionOwnerRuntimeFacts({
+                        session: params.session,
+                        facts: { terminalRetirement },
+                        writeLocally: () => params.session.updateMetadata(metadata => applySessionTerminalRetirement(metadata, terminalRetirement)),
+                        publishToDaemon: params.publishOwnerRuntimeFacts,
                     });
                     const metadata = params.session.getMetadataSnapshot();
                     if (metadata) await reportMetadata({ sessionId: params.session.sessionId, metadata });
@@ -273,7 +280,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             await authority.admit(lifecycleSignal);
             await publishNativeAgentTerminalHostBinding({ session: params.session, handle: attachmentInfo.handle,
                 agentId: params.agentId, reportSessionMetadataToDaemon: reportMetadata,
-                herdrClient: client });
+                herdrClient: client, ...(params.publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts: params.publishOwnerRuntimeFacts } : {}) });
             if (!isCurrent()) {
                 await retireExternalClient();
                 return reject('native_identity_changed');

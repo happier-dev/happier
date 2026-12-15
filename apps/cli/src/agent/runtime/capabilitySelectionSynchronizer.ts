@@ -14,7 +14,7 @@ import { readAppliedSessionCapabilitySelectionFromMetadataV1, readSessionCapabil
   readPendingCapabilityRuleApplyV1, type CapabilitySelectionApplyV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { applyCapabilitySelectionApply, projectCapabilitySelectionOwnerMetadata, type CapabilitySelectionApplyFact,
   type CapabilitySelectionOwnerMetadata } from './capabilitySelectionApply';
-import { writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from './identity/metadata/ownerRuntimeFacts';
+import { writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from './identity/metadata/ownerRuntimeFacts';
 
 type SkillRuleObservation = NonNullable<RunnerSkillsResult['reach']>;
 
@@ -41,7 +41,7 @@ export type CapabilitySelectionSynchronizerInput = Readonly<{
   ownerMetadata?: Readonly<{
     initial: CapabilitySelectionOwnerMetadata;
     read: (signal: AbortSignal) => Promise<CapabilitySelectionOwnerMetadata | null>;
-    publish: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
+    publish: PublishSessionOwnerRuntimeFacts;
   }>;
   agent: CapabilityApplyTimingInputV1['agent'];
   isStarted: () => boolean;

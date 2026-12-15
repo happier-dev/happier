@@ -15,8 +15,26 @@ import {
   SessionRollbackRangeV1Schema,
   type SessionRollbackRangeV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import { SessionLifecycleStateReasonSchema } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
+import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
+import { SessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
+import {
+  applyPermissionModeIntentSessionMetadata,
+  applyProviderSessionIdSessionMetadata,
+  createModelIntentMetadataCasCandidate,
+  createModelIntentV2MetadataCasCandidate,
+} from '@happier-dev/agents/session/state/metadataWriters';
+
+import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
+import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
+import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { clearTerminalControlServiceabilityProjection } from '@/daemon/startup/terminalControlServiceabilityProjection';
+import { TERMINAL_MODES } from '@/terminal/runtime/terminalConfig';
 import type { Metadata } from '@/api/types';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import {
@@ -63,13 +81,113 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   })),
   /** One capability-selection marker write; the daemon runs its compare against the current owner layer. */
   capabilitySelectionApply: z.optional(CapabilitySelectionApplyFactSchema),
+  /** The runner's clean exit; the daemon writes it only while this runner is still the Session's current one. */
+  lifecycleExit: z.optional(z.strictObject({
+    stoppedAt: z.number().check(z.int(), z.nonnegative()),
+    reason: z.optional(asHostProtocolZod(SessionLifecycleStateReasonSchema)),
+  })),
+  /** A terminal attachment this runner retired; a newer attachment in the metadata wins. */
+  terminalRetirement: z.optional(z.strictObject({
+    attachmentId: z.string().check(z.minLength(1), z.maxLength(2_000)),
+    retiredAt: z.number().check(z.int(), z.nonnegative()),
+    terminalMode: z.enum(TERMINAL_MODES),
+  })),
+  /** The Agent's new native Session id (for example after /clear); the writer derives its key from the Session's Agent. */
+  nativeResumeIdentity: z.optional(z.strictObject({
+    providerSessionId: asHostProtocolZod(NonBlankOpaqueIdentifierSchema),
+  })),
+  /** The person's permission-mode choice, as the runner received it. */
+  permissionModeIntent: z.optional(z.strictObject({
+    permissionMode: z.enum(PERMISSION_INTENTS),
+    updatedAt: asHostProtocolZod(runtime.permissionModeUpdatedAt._zod.def.innerType),
+  })),
+  /** A model-intent write's input; its compare-and-set runs where the owner metadata is read. */
+  modelIntent: z.optional(z.strictObject({
+    selection: asHostProtocolZod(SessionModelRefSchema),
+    expected: z.optional(z.strictObject({
+      selection: asHostProtocolZod(ProviderBoundModelRefSchema),
+      updatedAt: z.number().check(z.nonnegative()),
+    })),
+    requiredBefore: z.optional(asHostProtocolZod(ProviderBoundModelRefSchema)),
+    /** One past this runner's last accepted intent, so its own writes stay ordered. */
+    notBefore: z.number().check(z.int(), z.nonnegative()),
+  })),
 });
 
 /** The work state is the merge input itself, so a runner hands over its readonly publication unchanged. */
 export type SessionOwnerRuntimeFacts = Omit<z.infer<typeof SessionOwnerRuntimeFactsSchema>, 'workState'>
   & Readonly<{ workState?: SessionWorkStateSourcePublication | undefined }>;
+/** What the daemon reports back: only whether a model intent was accepted, and its order. */
+export type SessionOwnerRuntimeFactsReceipt = Readonly<{ modelIntent?: Readonly<{ accepted: boolean; updatedAt: number | null }> }>;
+export type PublishSessionOwnerRuntimeFacts = (facts: SessionOwnerRuntimeFacts) => Promise<SessionOwnerRuntimeFactsReceipt | void>;
 
-export function applySessionOwnerRuntimeFacts(metadata: Metadata, facts: SessionOwnerRuntimeFacts): Metadata {
+type ModelMutationScope = NonNullable<Parameters<typeof createModelIntentMetadataCasCandidate>[0]['ownerScope']>;
+
+/**
+ * The one model-intent compare-and-set, built from the runner's input by the runner when it holds
+ * the owner key and by its daemon otherwise; the scope is the writer's own Account and Session.
+ */
+export function createSessionModelIntentCandidate(
+  input: NonNullable<SessionOwnerRuntimeFacts['modelIntent']>,
+  ownerScope: ModelMutationScope | undefined,
+) {
+  const nowMs = () => Math.max(Date.now(), input.notBefore);
+  const { selection, expected, requiredBefore } = input;
+  if ('source' in selection) {
+    return createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 0, ref: selection }, nowMs });
+  }
+  return createModelIntentMetadataCasCandidate({
+    selection,
+    nowMs,
+    ...(ownerScope ? { ownerScope } : {}),
+    ...(requiredBefore ? { captureBefore: true, requiredBefore } : {}),
+    ...(expected && ownerScope ? { expected: { owner: 'inactive' as const, scope: ownerScope, ...expected } } : {}),
+  });
+}
+
+/** The runner's permission-mode choice as the fact both writers store; null where the local writer stores nothing. */
+export function createPermissionModeIntentFact(permissionMode: string, updatedAt: number): SessionOwnerRuntimeFacts['permissionModeIntent'] | null {
+  const intent = parsePermissionIntentAlias(permissionMode);
+  return intent ? { permissionMode: intent, updatedAt } : null;
+}
+
+/** One merge for a clean exit, run by the runner when it holds the owner key and by its daemon otherwise. */
+export function applySessionLifecycleExit(metadata: Metadata, exit: NonNullable<SessionOwnerRuntimeFacts['lifecycleExit']>): Metadata {
+  return {
+    ...metadata,
+    lifecycleState: 'stopped',
+    lifecycleStateSince: exit.stoppedAt,
+    ...(exit.reason ? { lifecycleStateReason: exit.reason } : {}),
+  };
+}
+
+/** One retirement merge for a terminal attachment, run by the runner or its daemon. */
+export function applySessionTerminalRetirement(
+  metadata: Metadata,
+  retirement: NonNullable<SessionOwnerRuntimeFacts['terminalRetirement']>,
+): Metadata {
+  const retired = clearTerminalControlServiceabilityProjection({ metadata, retiredAttachmentId: retirement.attachmentId,
+    retiredAt: retirement.retiredAt, terminalMode: retirement.terminalMode });
+  return retired === metadata ? metadata : { ...metadata, terminal: SessionTerminalMetadataSchema.parse(retired.terminal) };
+}
+
+/** Store the Agent's native Session id under the resume key its Agent declares. */
+export function applySessionNativeResumeIdentity(
+  metadata: Metadata,
+  identity: NonNullable<SessionOwnerRuntimeFacts['nativeResumeIdentity']>,
+): Metadata {
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
+  const metadataKey = agentId ? getAgentResumeConfig(agentId)?.vendorResumeIdField ?? null : null;
+  if (!metadataKey) return metadata;
+  return applyProviderSessionIdSessionMetadata(metadata, { metadataKey, value: identity.providerSessionId });
+}
+
+export function applySessionOwnerRuntimeFacts(current: Metadata, facts: SessionOwnerRuntimeFacts): Metadata {
+  let metadata = current;
+  if (facts.lifecycleExit) metadata = applySessionLifecycleExit(metadata, facts.lifecycleExit);
+  if (facts.nativeResumeIdentity) metadata = applySessionNativeResumeIdentity(metadata, facts.nativeResumeIdentity);
+  if (facts.terminalRetirement) metadata = applySessionTerminalRetirement(metadata, facts.terminalRetirement);
+  if (facts.permissionModeIntent) metadata = applyPermissionModeIntentSessionMetadata(metadata, { v: 1, ...facts.permissionModeIntent });
   const { agentRuntimeCapabilitiesV1, agentRuntimeFacetsV1, ...retained } = metadata;
   const capabilities = facts.agentRuntimeCapabilitiesV1 === undefined
     ? agentRuntimeCapabilitiesV1 : facts.agentRuntimeCapabilitiesV1;
@@ -120,9 +238,9 @@ export async function writeSessionOwnerRuntimeFacts(input: Readonly<{
   session: Pick<ApiSessionClient, 'canWriteOwnerMetadata'>;
   facts: SessionOwnerRuntimeFacts;
   writeLocally: () => Promise<void>;
-  publishToDaemon?: ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
+  publishToDaemon?: PublishSessionOwnerRuntimeFacts | undefined;
 }>): Promise<void> {
-  if (input.session.canWriteOwnerMetadata() || !input.publishToDaemon) {
+  if (!input.publishToDaemon || input.session.canWriteOwnerMetadata()) {
     await input.writeLocally();
     return;
   }

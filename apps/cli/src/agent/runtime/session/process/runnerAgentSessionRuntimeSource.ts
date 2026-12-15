@@ -738,7 +738,7 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                 .authorizeNewTurn(witness, options);
         },
         async attestSessionOpen(params) {
-            await requireClaimed()
+            return await requireClaimed()
                 .attestSessionOpen?.(params);
         },
         managedProviderRunServices: {
@@ -2028,7 +2028,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 : response.ok ? {} : { failureCause: projectDaemonServiceRefusalCause(response.error) });
         },
         async attestSessionOpen(params) {
-            await attestCurrentRunnerAgentSessionOpen({
+            const attested = await attestCurrentRunnerAgentSessionOpen({
                 authority: expectedAuthority,
                 requestId: randomUUID(),
                 phase: params.phase,
@@ -2042,6 +2042,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 ...(params.ownerRuntimeFacts ? { ownerRuntimeFacts: params.ownerRuntimeFacts } : {}),
                 signal: params.signal,
             });
+            return attested.modelIntent ? { modelIntent: attested.modelIntent } : undefined;
         },
         managedProviderRunServices: createCurrentRunnerManagedProviderRunServices(expectedAuthority),
         async prepareTeamCredentialProviderBinding(params) {

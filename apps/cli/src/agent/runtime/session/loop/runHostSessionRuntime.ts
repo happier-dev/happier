@@ -259,10 +259,7 @@ import {
 } from '@happier-dev/agents';
 import { applyProviderSessionIdSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
-import {
-  applyDisplayTitleSessionMetadata,
-  createModelIntentMetadataCasCandidate,
-} from '@happier-dev/agents/session/state/metadataWriters';
+import { applyDisplayTitleSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { RuntimeCheckpointToolSourceV1 } from '@happier-dev/agents/session/controls/checkpoints';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 import { buildScopedProcessEnv, normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -306,7 +303,7 @@ import {
 } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 import { resolveNativeAgentModelApplyPolicy } from '@/providers/sessions/resolveNativeAgentModelApplyPolicy';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
-import { writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { createSessionModelIntentCandidate, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { notifyComposerAttachmentsAfterMessageAccepted } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import {
@@ -1440,7 +1437,7 @@ async function runHostedSessionRuntime(
   };
   let bindSessionClientObservers: ((client: ApiSessionClient) => void) | null = null;
   // The checklist binds before the runtime exists; a protected runner's daemon publisher comes with the runtime.
-  let ownerRuntimeFactsPublisher: ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
+  let ownerRuntimeFactsPublisher: PublishSessionOwnerRuntimeFacts | undefined;
   const makeSessionTaskPublisher = (target: ApiSessionClient) => bindHappierSessionTasks({
     session: target, agentId: policyAgentId, occurrenceId: sessionTag,
     isCurrent: () => session === target && !startupRegistrationLifetime.signal.aborted,
@@ -3799,19 +3796,22 @@ async function runHostedSessionRuntime(
       checkCurrentModelPublisherAuthority,
     authorize: authorizeModelTransition,
     publishIntent: async (selection, expected, requiredBefore) => {
-      const candidate = 'source' in selection ? createModelIntentV2MetadataCasCandidate({
-        selection: { v: 2, updatedAt: 0, ref: selection },
-        nowMs: () => Math.max(Date.now(), lastAcceptedModelIntentUpdatedAt + 1),
-      }) : createModelIntentMetadataCasCandidate({
-        selection,
-        nowMs: () => Math.max(Date.now(), lastAcceptedModelIntentUpdatedAt + 1),
-        ...(modelMutationScope ? { ownerScope: modelMutationScope } : {}),
-        ...(requiredBefore ? { captureBefore: true, requiredBefore } : {}),
-        ...(expected && modelMutationScope ? { expected: { owner: 'inactive', scope: modelMutationScope, ...expected } } : {}),
+      const modelIntent = { selection, ...(expected ? { expected } : {}), ...(requiredBefore ? { requiredBefore } : {}),
+        notBefore: lastAcceptedModelIntentUpdatedAt + 1 };
+      let state: Readonly<{ accepted: boolean; updatedAt: number | null }> = { accepted: false, updatedAt: null };
+      await writeSessionOwnerRuntimeFacts({
+        session: modelTransitionMetadataSession,
+        facts: { modelIntent },
+        writeLocally: async () => {
+          const candidate = createSessionModelIntentCandidate(modelIntent, modelMutationScope);
+          await modelTransitionMetadataSession.updateMetadataAsCurrentPublisher(candidate.update);
+          state = candidate.readState();
+        },
+        publishToDaemon: publishOwnerRuntimeFacts && (async facts => {
+          const receipt = await publishOwnerRuntimeFacts(facts);
+          if (receipt?.modelIntent) state = receipt.modelIntent;
+        }),
       });
-      await modelTransitionMetadataSession
-        .updateMetadataAsCurrentPublisher(candidate.update);
-      const state = candidate.readState();
       if (state.accepted && state.updatedAt !== null) {
         lastAcceptedModelIntentUpdatedAt = Math.max(
           lastAcceptedModelIntentUpdatedAt,
@@ -4509,6 +4509,7 @@ async function runHostedSessionRuntime(
   try {
     await runSessionLoopLifecycleFn({
       readReferenceAction,
+      ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),
       opts: runtimeOpts,
       config: {
         ...config,

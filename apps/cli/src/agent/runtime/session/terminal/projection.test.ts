@@ -96,6 +96,24 @@ describe('createTerminalRuntimeProjectionHostService', () => {
         expect(fixture.readMetadata().codexSessionId).toBe(opaqueProviderSessionId);
     });
 
+    it('sends a protected runner\'s new native identity to its daemon, which derives the resume key', async () => {
+        const { createTerminalRuntimeProjectionHostService } = await loadProjectionModule();
+        const fixture = createSessionFixture();
+        const published: unknown[] = [];
+        const service = createTerminalRuntimeProjectionHostService({
+            // A reopened encrypted Session's runner holds only the Session key; its owner writes are refused.
+            session: { ...fixture.session, canWriteOwnerMetadata: () => false,
+                updateMetadata() { throw new Error('Session-key writer cannot set codexSessionId'); } },
+            subagents: createHostSubagentStore(),
+            publishOwnerRuntimeFacts: async facts => { published.push(facts); },
+        });
+
+        await expect(service.publishProviderSessionId({
+            providerSessionId: 'after-clear', metadataKey: 'codexSessionId',
+        })).resolves.toBe(true);
+        expect(published).toEqual([{ nativeResumeIdentity: { providerSessionId: 'after-clear' } }]);
+    });
+
     it('does not publish a blank provider session identity', async () => {
         const { createTerminalRuntimeProjectionHostService } = await loadProjectionModule();
         const fixture = createSessionFixture();

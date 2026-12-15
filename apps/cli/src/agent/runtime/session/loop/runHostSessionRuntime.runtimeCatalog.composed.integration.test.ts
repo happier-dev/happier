@@ -10836,6 +10836,44 @@ describe('runHostSessionRuntime', () => {
     expect(publishOwnerRuntimeFacts).toHaveBeenCalled();
   });
 
+  it('sends a protected Session model choice to its daemon, which runs the owner compare-and-set', async () => {
+    const harness = createHarness('protected-model-intent');
+    const opened = { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'opened-model' } as const;
+    const selection = { ...opened, modelId: 'chosen-model' };
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: opened };
+    const metadata = createTestMetadata({ ...harness.session.getMetadataSnapshot(), path: '/tmp/workspace', flavor: 'qwen', permissionMode: 'default' });
+    harness.session.getMetadataSnapshot = () => metadata;
+    // A reopened encrypted Session's runner holds only the Session key; the Home refuses its owner writes.
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    harness.session.updateMetadataAsCurrentPublisher.mockImplementation(async () => {
+      throw Object.assign(new Error('metadata_privacy_upgrade_required'), { code: 'metadata_privacy_upgrade_required' });
+    });
+    let currentModelId = 'opened-model';
+    const readModels = () => ({ currentModelId, models: [
+      { id: 'opened-model', name: 'Opened model' }, { id: 'chosen-model', name: 'Chosen model' },
+    ] });
+    harness.runtime.models = { read: readModels, subscribe: (listener: (snapshot: ReturnType<typeof readModels>) => void) => {
+      listener(readModels());
+      return { dispose() {} };
+    } };
+    harness.runtime.updateSessionRuntimeConfig.mockImplementation(async (config: RuntimeTurnConfigUpdate) => {
+      currentModelId = config.modelId!;
+      return { status: 'applied', timing: 'current_window' };
+    });
+    // The daemon boundary: it seals the intent with the person's key and reports only the outcome.
+    const publishOwnerRuntimeFacts = vi.fn(async (facts: { modelIntent?: unknown }) =>
+      facts.modelIntent ? { modelIntent: { accepted: true, updatedAt: 50 } } : undefined);
+    harness.config.createSessionRuntime = () => ({ operations: harness.runtime, nativeRuntime: harness.runtime,
+      publishOwnerRuntimeFacts });
+
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      const transition = harness.handlers.get(SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION);
+      await expect(transition?.({ v: 1, selection })).resolves.toMatchObject({ ok: true, status: 'applied', activeSelection: { modelId: 'chosen-model' } });
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(publishOwnerRuntimeFacts).toHaveBeenCalledWith({ modelIntent: { selection, notBefore: expect.any(Number) } });
+  });
+
   it.each(['runtime_apply', 'runtime_readback'] as const)('keeps the real model and typed failure when active publication is unavailable (%s)', async evidence => {
     const harness = createHarness();
     const failureCause = { phase: 'turn_start', failureReason: 'rate_limit' } as const;

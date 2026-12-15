@@ -158,7 +158,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         awaitProviderSessionIdPersistence?: true;
         ownerRuntimeFacts?: import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFacts;
         signal: AbortSignal;
-    }>): Promise<void>;
+    }>): Promise<import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFactsReceipt | void>;
     daemonTurnContributionsBridge?:
         DaemonAgentRuntimeTurnContributionsBridge;
     daemonModelTransitionAuthorizer?:

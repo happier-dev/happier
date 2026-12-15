@@ -11,7 +11,7 @@ import { SessionCapabilityAgentFactsV1Schema, type CapabilityApplyTimingInputV1 
 import type { RuntimeDescriptorV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
 
-import { applySessionOwnerRuntimeFacts, SessionOwnerRuntimeFactsSchema, type SessionOwnerRuntimeFacts } from './ownerRuntimeFacts';
+import { applySessionOwnerRuntimeFacts, SessionOwnerRuntimeFactsSchema, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from './ownerRuntimeFacts';
 
 export function createNativeSessionIdentityPublicationError(message: string): Error {
   const failureCause = {
@@ -30,7 +30,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   /** Whether the host can open and update the Account-owner tuple. */
   publishOwnerMetadata?: boolean;
   daemonOpenIdentityPublication?: DaemonOpenIdentityPublication;
-  publishOwnerRuntimeFacts?: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
+  publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
   capabilitySelection?: CapabilityApplyTimingInputV1['agent'];
   resolveCapabilitySelectionForDescriptor?: (descriptor: RuntimeDescriptorV1) => Promise<CapabilityApplyTimingInputV1['agent']>;
 }>): (() => void) & Readonly<{

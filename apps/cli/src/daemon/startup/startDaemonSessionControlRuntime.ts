@@ -8222,7 +8222,8 @@ export async function startDaemonSessionControlRuntime(
       );
     });
   };
-  const protectedOwnerPublications = new WeakMap<TrackedSession, Promise<boolean | PluginError>>();
+  const protectedOwnerPublications = new WeakMap<TrackedSession,
+    Promise<Awaited<ReturnType<typeof persistProtectedRunnerOwnerMetadata>> | PluginError>>();
   const stopSession = async (
     sessionId: string,
     options?: StopSessionOptions,
@@ -14163,8 +14164,9 @@ export async function startDaemonSessionControlRuntime(
                 && opened?.request.sessionId === sessionId && !opened.refusal && !opened.failure;
               if (mayPublish) {
                 const publication = await enqueueOwnerPublication({ kind: 'runtimeFacts', facts: operation.ownerRuntimeFacts });
-                if (publication === true) {
-                  return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const } };
+                if (publication === true || (typeof publication === 'object' && !isPluginError(publication))) {
+                  return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const,
+                    ...(publication !== true && publication.modelIntent ? { modelIntent: publication.modelIntent } : {}) } };
                 }
                 if (isPluginError(publication)) {
                   return { ok: false as const, error: { code: publication.code, message: publication.message } };

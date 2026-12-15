@@ -10,7 +10,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/work-state';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import { writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
 import { deterministicStringify } from '@/utils/deterministicJson';
 import { logger } from '@/ui/logger';
@@ -185,7 +185,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
      * A protected runner's route to its daemon, which writes the owner work state. Read at each
      * publication: a host can bind its checklist before the Session's runtime exists.
      */
-    readOwnerRuntimeFactsPublisher?: () => ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
+    readOwnerRuntimeFactsPublisher?: () => PublishSessionOwnerRuntimeFacts | undefined;
     pluginId: string;
     contributionId: string;
     agentId: string;
