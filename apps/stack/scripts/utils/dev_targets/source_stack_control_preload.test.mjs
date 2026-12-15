@@ -11,7 +11,8 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildRemoteExecCommand, resolveRemoteCommandPolicy } from './remote_commands.mjs';
 import * as stackControl from './source_stack_control.mjs';
 import { defaultSpawnProcess } from './executor.mjs';
-import { inspectDependencyInputs, publishDependencyRefreshMarker } from '../proc/dependency_refresh.mjs';
+import { inspectDependencyInputs } from '../proc/dependency_refresh.mjs';
+import { resolvePnpmCommandInvocation } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -86,7 +87,7 @@ test('a pinned preparation worker loads the committed entry and preload before r
   assert.equal(launched.stdout.trim(), mirror);
 });
 
-test('placed tooling refuses an absent exact publication, then holds the shared snapshot through preparation',
+test('placed tooling publishes a missing dependency identity once and retains the prepared control',
   { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-control-install-' });
   const repoDir = fixture.path('repository');
@@ -97,11 +98,19 @@ test('placed tooling refuses an absent exact publication, then holds the shared 
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, contents);
   };
-  await write('package.json', '{"name":"tooling-fixture","private":true,"packageManager":"pnpm@10.33.0"}');
-  await write('pnpm-workspace.yaml', 'packages: []\n');
-  await write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
+  const installLog = fixture.path('installs.log');
+  await write('package.json', JSON.stringify({
+    name: 'control-fixture', private: true,
+    dependencies: { 'tooling-fixture': 'file:./tooling-fixture' },
+    scripts: { postinstall: 'node ./record-install.cjs' },
+  }));
+  await write('pnpm-workspace.yaml', 'packages: []\nnodeLinker: hoisted\n');
+  await write('record-install.cjs', `require('node:fs').appendFileSync(${JSON.stringify(installLog)}, 'installed\\n');`);
   await write('.gitignore', 'node_modules\n');
-  await write(dependencies, 'export const witness = "installed";\n');
+  await write('tooling-fixture/package.json', '{"name":"tooling-fixture","version":"1.0.0"}');
+  await write('tooling-fixture/index.mjs', 'export const witness = "installed";\n');
+  const pnpm = resolvePnpmCommandInvocation(['install', '--lockfile-only', '--offline', '--ignore-scripts'], { preferPath: true });
+  await execFileAsync(pnpm.command, pnpm.args, { cwd: repoDir });
   for (const path of ['apps/stack/scripts/build', 'apps/stack/scripts/utils', 'packages/cli-common',
     'scripts/workspaces', 'apps/server/scripts/prismaInstallLayout.mjs',
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs', '.github/feature-policy']) {
@@ -129,19 +138,6 @@ test('placed tooling refuses an absent exact publication, then holds the shared 
   };
   const start = () => stackControl.createRemoteStackControlPreparation(controlInput, transport);
   const identity = (await inspectDependencyInputs({ installDir: repoDir })).installIdentity;
-  const refused = start();
-  try {
-    await assert.rejects(refused.forTarget(target), error => {
-      assert.equal(error.code, REVISION_DEPENDENCIES_MISMATCH_CODE);
-      assert.equal(error.dependencyIdentity, identity);
-      assert.equal(error.reason, 'tooling_dependencies_unavailable');
-      assert.match(error.nextAction, /source_stack_control\.mjs --publish-dependencies/);
-      assert.ok(error.nextAction.includes(identity));
-      return true;
-    });
-  } finally { await refused.close(); }
-
-  await publishDependencyRefreshMarker({ installDir: repoDir, identity });
   const wrongIdentity = '0'.repeat(64);
   await assert.rejects(stackControl.publishRemoteStackControlDependencies({ ...controlInput, target,
     dependencyIdentity: wrongIdentity }, transport), { code: REVISION_DEPENDENCIES_MISMATCH_CODE, dependencyIdentity: identity });
@@ -152,18 +148,23 @@ test('placed tooling refuses an absent exact publication, then holds the shared 
   const { readPlacedStackControl, recordSourceSelectionRollback, restoreSourceSelectionRollback,
     settleSourceSelectionRollback } = await import('../../runtime/shared/source_selection_rollback.mjs');
   const { stackBaseDir } = resolveRemoteStackStatePaths(target, { stackName: 'disposable', runtimeMode: 'source-snapshot' });
-  const installDir = await stackControl.publishRemoteStackControlDependencies({ ...controlInput, target,
-    dependencyIdentity: identity }, transport);
-  assert.equal(installDir.split('/').at(-1), identity);
-  assert.match(await readFile(join(installDir, dependencies), 'utf8'), /installed/);
+  const installDir = fixture.path('state/stack-state/source-revision-trees/installs', identity);
+  assert.equal(existsSync(installDir), false, 'the worker starts without this identity');
+  const competingPreparation = start();
   const pending = await beginPendingSourceStart({ stackBaseDir });
   let retained;
   try {
-    const [control, second] = await Promise.all([preparation.forTarget(target), preparation.forTarget(target)]);
+    const [control, second, competing] = await Promise.all([
+      preparation.forTarget(target), preparation.forTarget(target), competingPreparation.forTarget(target),
+    ]);
     assert.equal(control, second);
+    assert.equal(competing.dependencyRootDir, installDir);
+    assert.equal(await readFile(installLog, 'utf8'), 'installed\n');
+    assert.equal(await stackControl.publishRemoteStackControlDependencies({ ...controlInput, target,
+      dependencyIdentity: identity }, transport), installDir);
+    assert.equal(await readFile(installLog, 'utf8'), 'installed\n');
     const { root } = control;
     assert.match(await readFile(join(root, dependencies), 'utf8'), /installed/);
-    const installDir = fixture.path('state/stack-state/source-revision-trees/installs', identity);
     assert.equal(control.dependencyRootDir, installDir);
     assert.ok((await readdir(`${installDir}.refs`)).length > 0);
     assert.match(await readFile(join(root, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts'), 'utf8'),
@@ -184,7 +185,7 @@ test('placed tooling refuses an absent exact publication, then holds the shared 
     assert.deepEqual(selection.stackControl, retained);
   } finally {
     await pending.dispose();
-    await preparation.close();
+    await Promise.all([preparation.close(), competingPreparation.close()]);
   }
   assert.equal((await readdir(fixture.path('state/stack-state'))).some(path => path.startsWith('source-tooling-')), false);
   assert.match(await readFile(join(retained.root, dependencies), 'utf8'), /installed/);

@@ -323,6 +323,13 @@ reservation and a three-worker ceiling. Under CPU pressure the broker can grant
 fewer workers, and the esbuild Go service receives exactly the reserved count
 through `GOMAXPROCS`. Priority never preempts active work. Reload coordinators
 still delegate admission to finite producers.
+Before a placed source reload asks for admission, the target prepares tools
+from the committed Stack revision. It reuses a matching dependency publication
+or publishes the revision's frozen dependencies under the worker's existing
+per-identity lock. Operators can also prepublish an exact identity with
+`source_stack_control.mjs --publish-dependencies`. A mismatched explicit
+identity is refused.
+
 For reloads approved to go first, add `--queue-first` to the source reload
 command. It places its finite source preparation ahead of waiting work on the
 target, subject to resource admission. Already queued reloads retain their

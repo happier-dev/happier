@@ -12,7 +12,7 @@ import { parseSourceReloadRefusalLine, sourceReloadRefusalPrefix } from '../../r
 import { redactFailureDiagnostic } from '../proc/proc.mjs';
 
 /** The native SSH worker can reach this bootstrap without loading the replica. */
-async function prepareControlArchive({ archivePath, toolingRoot, mirrorRoot, stackBaseDir, revision, expectedIdentity, publisherCommand, refusalPrefix }, extractRevision) {
+async function prepareControlArchive({ archivePath, toolingRoot, mirrorRoot, stackBaseDir, revision, expectedIdentity, refusalPrefix }, extractRevision) {
   const { rm } = await import('node:fs/promises');
   const { join, relative } = await import('node:path');
   const { pathToFileURL } = await import('node:url');
@@ -40,15 +40,12 @@ async function prepareControlArchive({ archivePath, toolingRoot, mirrorRoot, sta
         }
       }
       install = await installOwner.prepareRevisionInstall({ repoDir: mirrorRoot, baseDir: toolingRoot,
-        treesRoot: installOwner.sourceRevisionTreesRoot(stackBaseDir), workspaceDirs,
-        snapshotOnly: expectedIdentity === undefined, pins });
+        treesRoot: installOwner.sourceRevisionTreesRoot(stackBaseDir), workspaceDirs, pins });
     } catch (error) {
       if (error.code === installOwner.REVISION_DEPENDENCIES_MISMATCH_CODE) {
         process.stderr.write(refusalPrefix + JSON.stringify({ code: error.code,
           entryGraph: 'stack-launcher', phase: 'preparing', dependencyIdentity: error.dependencyIdentity,
-          ...(expectedIdentity === undefined ? { reason: 'tooling_dependencies_unavailable', retryable: true,
-            nextAction: `${publisherCommand} --dependency-identity=${error.dependencyIdentity}` }
-            : { reason: 'tooling_dependency_identity_mismatch' }) }) + '\n');
+          reason: 'tooling_dependency_identity_mismatch' }) + '\n');
       }
       throw error;
     }
@@ -128,8 +125,8 @@ async function startControlArchiveWorker({ input, target, env, signal, spawnProc
   }
 }
 
-/** Stage a finite committed control root before the placed worker evaluates its
- * entry, native command policy, or workspace module imports. */
+/** Prepare the committed control root and its locked dependency publication
+ * before the placed worker evaluates its entry or requests admission. */
 async function prepareRemoteStackControl({ target, archive, stackBaseDir, paths, revision, expectedIdentity,
   runProcess, spawnProcess, transferFile, env, signal }) {
   const toolingRoot = `${paths.stackStorageDir}/source-tooling-${randomUUID()}`;
@@ -148,11 +145,8 @@ async function prepareRemoteStackControl({ target, archive, stackBaseDir, paths,
     signal?.throwIfAborted();
     await transferFile({ target: { ...target, sshConfigFile }, direction: 'upload', localPath, remotePath: archivePath, signal });
     const { extractRevision } = await import('../../build/source_revision_install.mjs');
-    const publisherCommand = 'node --conditions=happier-source --import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs'
-      + ' ./apps/stack/scripts/utils/dev_targets/source_stack_control.mjs --publish-dependencies'
-      + ` --stack=${posixQuote(paths.stackName)} --target=${posixQuote(target.name)} --revision=${revision}`;
     const request = { archivePath, toolingRoot, mirrorRoot: target.repoDir, stackBaseDir: paths.stackBaseDir,
-      revision, expectedIdentity, publisherCommand, refusalPrefix: sourceReloadRefusalPrefix };
+      revision, expectedIdentity, refusalPrefix: sourceReloadRefusalPrefix };
     const worker = await startControlArchiveWorker({
       input: input(`await (${prepareControlArchive.toString()})(${JSON.stringify(request)}, (${extractRevision.toString()}));`),
       target, env, signal, spawnProcess,
@@ -199,7 +193,7 @@ function createControlPreparation({ repoDir, stackBaseDir, stackName, revision, 
   };
 }
 
-/** Explicit operator action. Regular preparation only snapshots published dependencies. */
+/** Publish an exact identity ahead of a reload, using the same worker install owner. */
 export async function publishRemoteStackControlDependencies({ target, dependencyIdentity, ...input }, dependencies) {
   if (!/^[a-f0-9]{64}$/.test(dependencyIdentity ?? '')) throw new Error('an exact dependency identity is required');
   const operation = createControlPreparation(input, dependencies, dependencyIdentity);
