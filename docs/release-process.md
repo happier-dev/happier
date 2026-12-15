@@ -55,7 +55,8 @@ and native baselines before the coordinator starts the graph. That job has no
 release environment and receives only the read-only workflow token. The
 coordinator uses its result for the approved source SHA and base tag. If the
 comparison fails, inspect the analysis job and use **Re-run failed jobs** after
-correcting the cause.
+correcting the cause. A hotfix cancelled during that job has dispatched nothing
+and has no checkpoint to resume, so start a new attempt instead of resuming it.
 
 Native scope compares production fingerprints and runtimes with each platform's
 latest proven store-build source. Equal native inputs and runtime allow OTA.
