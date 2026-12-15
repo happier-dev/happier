@@ -2127,9 +2127,9 @@ const APP_TYPECHECK_COMMAND = ['pnpm', 'run', 'typecheck'];
 
 // The executor owns the command pool, exclusions and connection addresses.
 async function typecheckWorkerConnections(primary, env, resourceClass, includeDiskFloor, rankingScope) {
-  if (process.platform === 'win32') return new Map();
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
-  if (!existsSync(launcher)) return new Map();
+  const connections = new Map();
+  if (process.platform === 'win32' || !existsSync(launcher)) return { connections, resourceClass };
   // The primary launcher ranks by the app's compiler class. A host may accept
   // that class but exclude generic compilation. Resolve its policy there too.
   if (isAppScope(rankingScope)) {
@@ -2141,7 +2141,6 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
   const query = resourceFloors ? '--execution-workers-with-resource-floors' : '--execution-workers-with-memory-floor';
   const output = execFileSync(launcher, [`${query}=${resourceClass}`], { cwd: primary, env, encoding: 'utf8' });
   const fields = output.split('\0');
-  const connections = new Map();
   const fieldCount = resourceFloors ? 7 : 6;
   for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
     const [name, alias, config, cliHomeDir, remotePath, floor, diskFloor] = fields.slice(i, i + fieldCount);
@@ -2153,10 +2152,10 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
         ...(resourceFloors ? { hostDiskFloorBytes } : {}), remotePath: remotePath.split(':').filter(Boolean) });
     }
   }
-  return connections;
+  return { connections, resourceClass };
 }
 
-function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact, entry) {
+function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact, entry, projects) {
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   // Rank the remote admission envelope. The direct coherence command owns a
   // private index on the primary checkout and has a different placement policy.
@@ -2164,12 +2163,11 @@ function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log
     ? ['--', './apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${resourceClass}`,
       ...(exact.requiredTools ? [`--required-tools=${exact.requiredTools}`] : []),
       `--identity-cwd=${exact.component}`, '--projects=.', ...exact.entry.map(arg => `--identity-arg=${arg}`), '--', 'true']
-    : isAppScope(scope)
+    : isAppScope(scope) && !projects
     ? [`--cwd=${scope}`, '--', ...APP_TYPECHECK_COMMAND]
     : ['--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${resourceClass}`,
-      // Rolling package admission uses the runner at the repository root, not the launcher wrapper.
-      ...(scope === 'packages' && resourceClass === 'compilation'
-        ? ['--identity-cwd=.', '--projects=.', '--identity-arg=node', `--identity-arg=${entry}`] : []),
+      ...(projects
+        ? ['--identity-cwd=.', `--projects=${projects}`, '--identity-arg=node', `--identity-arg=${entry}`] : []),
       '--', 'node', entry, '--compiler-admitted'];
   const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
   const selected = spawnSync(launcher, ['--select-git-worker', ...argv], {
@@ -2416,11 +2414,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
   const refSuffix = lane === 'replay' && publicationScope ? `replay-${publicationScope}` : lane || publicationScope;
   const ref = refSuffix ? `rolling-${refSuffix}` : 'rolling';
   const git = gitAt(repo);
-  return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request }) => {
+  return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request, projects }) => {
     const exactTests = lane === EXACT_TESTS_LANE;
     if (!transport) workerSsh ??= await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     const primary = transport ? undefined : git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
-    const connections = transport ? undefined : await typecheckWorkerConnections(primary, env, resourceClass, exactTests, rankingScope);
+    const placement = transport ? undefined : await typecheckWorkerConnections(primary, env, resourceClass, exactTests, rankingScope);
+    const connections = placement?.connections;
     // An explicit typecheck worker list restricts the executor pool.
     const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? [...connections?.keys() ?? []];
     const rollingCli = activeWorkers && rankingScope === 'apps/cli';
@@ -2441,7 +2440,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [] };
     }
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
-      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, resourceClass, lockScope, exact, entry));
+      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, placement.resourceClass, lockScope, exact, entry, projects));
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();
@@ -2687,6 +2686,11 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
   };
 }
 
+// Scoped compiles share the same project identity for AUTO placement and worker admission.
+function workerRowProjects(lane, scope, dirs) {
+  return lane ? dirs.join('\n') : scope === 'packages' ? undefined : scope;
+}
+
 /**
  * Ships the Git trees incrementally to the worker selected from the executor's pool. The worker runs the committed
  * controller tools with the executor's SSH and custody, and materializes each judged tree in its warm worktree under
@@ -2697,7 +2701,7 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
   workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal, pinned = false, activeWorkers, queueFirst = false }) {
   const dispatch = gitTreeWorker({ repo, state, env, log, workers, lane, entry, transport, pinned,
     resourceClass: lane === GATE_LANE ? GATE_PACKAGE_CHECK_CLASS : 'compilation',
-    rankingScope: lane ? undefined : scope, activeWorkers,
+    rankingScope: scope, activeWorkers,
     publicationScope: isAppScope(scope) ? scope.slice('apps/'.length) : '' });
   // `(treeId, dirs, side)` -> Map dir -> rows; `([treeIds], dirs, [sides])` -> Map treeId -> (Map dir -> rows), all trees in
   // one push and one worker request.
@@ -2724,6 +2728,7 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
       return true;
     };
     const run = await dispatch(treeIds, { label, unavailable: code => code, signal,
+      projects: !lane && isAppScope(scope) ? undefined : workerRowProjects(lane, scope, dirs) ?? '.',
       retry: !lane || lane === ATTRIBUTION_LANE ? retry : undefined,
       args: ['--worker-rows', ...(lane ? [`--lane=${lane}`] : []), ...(queueFirst ? ['--queue-first'] : []), `--scope=${scope}`,
         `--tree=${treeIds.join(',')}`, `--packages=${dirs.join(',')}`, `--side=${sides.join(',')}`] });
@@ -3323,7 +3328,7 @@ async function workerRows(argv, entry) {
   const payload = [process.execPath, ...process.execArgv, workerEntry, '--compiler-admitted'];
   mkdirSync(state, { recursive: true });
   // A lane's compile identity names its packages, so the broker sizes each from its own recorded compile peak.
-  const projects = lane ? request.packages.join('\n') : scope === 'packages' ? undefined : scope;
+  const projects = workerRowProjects(lane, scope, request.packages);
   const lockOptions = { lockPath: join(state, 'worktree.lock'), timeoutMs: null };
   const admissionOptions = [
     ...(argv.includes('--queue-first') ? ['--queue-first'] : []),

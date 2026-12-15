@@ -29,7 +29,7 @@ async function extractWorkerTools(repo, target) {
 }
 
 test('a linked checkout reaches the ranked gate and rolling app workers through their distinct resource classes', { skip: process.platform === 'win32' }, async t => {
-  const { workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
+  const { workerCommitTypeCoherence, COMMIT_GATE_TYPECHECK_ENTRY } = await import('./commitPackageTypecheck.mjs');
   const root = await mkdtemp(join(tmpdir(), 'happier-linked-gate-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, 'primary');
@@ -53,11 +53,21 @@ case "$1" in
   --execution-workers-with-memory-floor=gate-type-coherence)
     printf '%s\\000' nl3 fixture-worker-a /dev/null /tmp /usr/bin 0 nl1 fixture-worker-b /dev/null /tmp /usr/bin 0 ;;
   --execution-workers-with-memory-floor=compilation)
-    printf '%s\\000' linux1 fixture-generic /dev/null /tmp /usr/bin 0 ;;
+    printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 linux1 fixture-generic /dev/null /tmp /usr/bin 0 ;;
+  --execution-workers-with-memory-floor=gate-package-typecheck)
+    printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 nl1 fixture-gate /dev/null /tmp /usr/bin 0 ;;
   --execution-workers-with-memory-floor=compilation-cli|--execution-workers-with-memory-floor=compilation-server)
-    printf '%s\\000' windows2-linux fixture-app /dev/null /tmp /usr/bin 0 ;;
+    printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 windows2-linux fixture-app /dev/null /tmp /usr/bin 0 ;;
   --select-git-worker)
     case "$*" in
+      *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/commitPackageTypecheck.mjs '*|*'--class=compilation-server --identity-cwd=. --projects=apps/server --identity-arg=node --identity-arg=scripts/workspaces/commitPackageTypecheck.mjs '*)
+        printf 'windows2-linux\\n'; exit 0 ;;
+      *'--class=compilation --identity-cwd=. --projects=packages/a
+packages/b --identity-arg=node --identity-arg=scripts/workspaces/commitPackageTypecheck.mjs '*)
+        printf 'linux1\\n'; exit 0 ;;
+      *'--class=gate-package-typecheck --identity-cwd=. --projects=packages/a
+packages/b --identity-arg=node --identity-arg=scripts/workspaces/commitGateTypecheck.mjs '*)
+        printf 'nl1\\n'; exit 0 ;;
       '--select-git-worker --cwd=apps/cli -- pnpm run typecheck'|'--select-git-worker --cwd=apps/server -- pnpm run typecheck')
         printf 'windows2-linux\\n'; exit 0 ;;
     esac
@@ -82,17 +92,28 @@ esac
     /Full coherence unavailable on nl1 \(worker-git-push-failed\)/u);
   assert.match((await readFile(sshAttempts, 'utf8')).split('\n', 1)[0], /fixture-worker-b/u);
   const tree = git('rev-parse', 'HEAD^{tree}');
-  for (const [scope, lane, expected] of [
+  for (const [scope, lane, expected, entry] of [
     ['apps/cli', '', 'fixture-app'],
     ['apps/server', '', 'fixture-app'],
-    ['apps/cli', 'replay', 'fixture-generic'],
+    ['apps/cli', 'replay', 'fixture-app'],
+    ['apps/server', 'attribution', 'fixture-app'],
+    ['packages', 'replay', 'fixture-generic'],
+    ['packages', 'gate', 'fixture-gate', COMMIT_GATE_TYPECHECK_ENTRY],
   ]) {
     await writeFile(sshAttempts, '');
-    const readRows = workerTreeRows({ repo: linked, state: join(root, 'state'), scope, lane, log: () => {},
-      env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 windows2-linux' } });
-    await readRows(tree, [scope], 'head');
-    assert.match(await readFile(sshAttempts, 'utf8'), new RegExp(expected), lane || scope);
+    const readRows = workerTreeRows({ repo: linked, state: join(root, 'state'), scope, lane, entry, log: () => {},
+      env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'mac-host linux1 windows2-linux nl1' } });
+    await readRows(tree, scope === 'packages' ? ['packages/a', 'packages/b'] : [scope], 'head');
+    const attempts = await readFile(sshAttempts, 'utf8');
+    assert.doesNotMatch(attempts, /fixture-unranked/u, lane || scope);
+    assert.match(attempts, new RegExp(expected), lane || scope);
   }
+  await writeFile(sshAttempts, '');
+  const restricted = workerTreeRows({ repo: linked, state: join(root, 'state'), scope: 'apps/cli', lane: 'replay',
+    workers: ['mac-host'], log: () => {} });
+  const rows = await restricted(tree, ['apps/cli'], 'head');
+  assert.equal(rows.get('apps/cli'), undefined);
+  assert.equal(await readFile(sshAttempts, 'utf8'), '');
 });
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {
@@ -2492,6 +2513,12 @@ if [ "$1" = --execution-workers-with-memory-floor=gate-package-typecheck ] || [ 
   printf '%s\\0' test-worker configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
   exit 0
 fi
+case "$1" in
+  --execution-workers-with-memory-floor=compilation-*)
+    printf '%s\\0' test-worker configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
+    exit 0 ;;
+  --select-git-worker) printf '%s\\n' test-worker; exit 0 ;;
+esac
 if [ "$1" = --heavyweight-admission ]; then
   [ "\${HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB-}" = 31457280 ] || exit 93
   case "$2" in --class=dependency-install|--class=gate-package-typecheck|--class=compilation|--class=compilation-ui-tsrs|--class=compilation-ui|--class=compilation-cli|--class=compilation-server|--class=focused-validation) ;; *) exit 94;; esac
@@ -2561,15 +2588,6 @@ test('a live rolling follower completes its worker turn and then batches the lat
   git('commit', '--quiet', '-m', 'fixture app workspaces');
   const sha = git('rev-parse', 'HEAD');
   const treeId = git('rev-parse', 'HEAD^{tree}');
-  const launcher = 'apps/stack/bin/hstack-exec';
-  const launcherPath = join(repo, launcher);
-  const originalLauncher = await readFile(launcherPath, 'utf8');
-  await write(launcher, originalLauncher.replace('#!/bin/sh\n', `#!/bin/sh
-if [ "$1" = --select-git-worker ]; then
-  printf '%s\\n' test-worker
-  exit 0
-fi
-`), 0o755);
   await write(BOARD_PATH, '# Rolling test board\n\n', 0o644);
   const ready = join(repo, '.git/old-worker-ready');
   const scratch = join(repo, '.git/scratch');
