@@ -272,6 +272,17 @@ export function ProductTrendChart(
       formatProductValue(impact ? 'conversionRate' : metric, value, locale),
     [impact, metric, locale],
   );
+  const formatCoordinate = React.useCallback(
+    (at: number) =>
+      formatWithCachedDateTimeFormatter(
+        at,
+        locale,
+        bucketMs >= DAY_MS
+          ? { weekday: 'short', month: 'short', day: 'numeric' }
+          : { weekday: 'short', hour: 'numeric', minute: '2-digit' },
+      ),
+    [bucketMs, locale],
+  );
   const nowWord = t('deploymentTelemetry.product.impact.now');
   const axisTicks = React.useMemo(() => {
     if (!impact) return axisTicksFor(ats, locale, nowWord, props.phone);
@@ -339,6 +350,7 @@ export function ProductTrendChart(
           metric={metric}
           locale={locale}
           rate={rate}
+          formatCoordinate={formatCoordinate}
           vsPrevious={props.vsPrevious}
           onPressCluster={props.onPressCluster}
           testID={props.testID}
@@ -354,6 +366,7 @@ export function ProductTrendChart(
       metric,
       locale,
       rate,
+      formatCoordinate,
       props.vsPrevious,
       props.onPressCluster,
       props.onCloseImpact,
@@ -448,15 +461,7 @@ export function ProductTrendChart(
           domain={domain}
           valueFormatter={format}
           formattedReadings
-          coordinateFormatter={(x) =>
-            formatWithCachedDateTimeFormatter(
-              x,
-              locale,
-              bucketMs >= DAY_MS
-                ? { weekday: 'short', month: 'short', day: 'numeric' }
-                : { weekday: 'short', hour: 'numeric', minute: '2-digit' },
-            )
-          }
+          coordinateFormatter={formatCoordinate}
           axisTicks={axisTicks}
           gapBucketIds={gapBucketIds}
           renderPlotOverlay={renderOverlay}
@@ -488,6 +493,7 @@ function TrendOverlay(
     locale: string;
     rate: boolean;
     vsPrevious: boolean;
+    formatCoordinate: (at: number) => string;
     onPressCluster: (cluster: ProductMarkerCluster) => void;
     testID: string;
   }>,
@@ -610,7 +616,7 @@ function TrendOverlay(
           x={plot.centers[selectedIndex]!}
           width={plot.width}
           height={plot.height}
-          time={plot.buckets[selectedIndex]!.label}
+          time={props.formatCoordinate(selected.at)}
           bucket={selected}
           metric={props.metric}
           locale={props.locale}

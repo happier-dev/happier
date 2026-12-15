@@ -539,13 +539,15 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         </HorizontalScrollableRow>
       ) : null}
       {filters.length > 0 ? (
-        <TextLinkButton
-          testID={`${testID}.clear-all`}
-          label={t('deploymentTelemetry.product.filter.clearAll')}
-          tone="quiet"
-          size="meta"
-          onPress={() => onFiltersChange([])}
-        />
+        <View style={styles.keep}>
+          <TextLinkButton
+            testID={`${testID}.clear-all`}
+            label={t('deploymentTelemetry.product.filter.clearAll')}
+            tone="quiet"
+            size="meta"
+            onPress={() => onFiltersChange([])}
+          />
+        </View>
       ) : null}
     </View>
   );
@@ -555,7 +557,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       testID={testID}
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
     >
-      <View style={[styles.topLine, phone ? styles.topLinePhone : null]}>
+      <View style={[styles.pageInset, styles.topLine, phone ? styles.topLinePhone : null]}>
         {phone && (ready.live || props.onLiveOpenChange || moreMenu) ? (
           <View style={styles.topActions}>
             {ready.live || props.onLiveOpenChange ? (
@@ -603,15 +605,17 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         ) : null}
       </View>
       {ready.offlineSince !== null ? (
-        <Text variant="meta" style={styles.quiet} testID={`${testID}.offline`}>
-          {t('deploymentTelemetry.product.filter.showingUntil', {
-            time: formatWithCachedDateTimeFormatter(
-              ready.offlineSince,
-              locale,
-              { hour: 'numeric', minute: '2-digit' },
-            ),
-          })}
-        </Text>
+        <View style={styles.pageInset}>
+          <Text variant="meta" style={styles.quiet} testID={`${testID}.offline`}>
+            {t('deploymentTelemetry.product.filter.showingUntil', {
+              time: formatWithCachedDateTimeFormatter(
+                ready.offlineSince,
+                locale,
+                { hour: 'numeric', minute: '2-digit' },
+              ),
+            })}
+          </Text>
+        </View>
       ) : null}
       {filteredEmpty ? (
         <View style={styles.emptyLine} testID={`${testID}.filtered-empty`}>
@@ -793,12 +797,12 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
 
 const styles = StyleSheet.create((theme) => ({
   page: { gap: theme.space.s12 },
+  pageInset: { paddingHorizontal: theme.space.s16 },
   topLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: theme.space.s12,
-    paddingHorizontal: theme.space.s16,
   },
   topLinePhone: { flexDirection: 'column', alignItems: 'stretch' },
   topActions: {

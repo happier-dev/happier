@@ -109,6 +109,17 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
     expect(d30.right).toBeLessThanOrEqual(phoneRetention.right);
     expect(phone.rect(`${id}.retention.stickiness`)!.right).toBeLessThanOrEqual(phoneRetention.right);
 
+    const midWidth = await measureWebLayout(host, {
+      viewport: { width: 736, height: 900 },
+      settle: (replay) => act(replay),
+    });
+    const midHero = midWidth.rect(`${id}.hero`);
+    expect(midHero.width).toBeCloseTo(704, 0);
+    const first = midWidth.rect(`${id}.kpi.visitors`);
+    const last = midWidth.rect(`${id}.kpi.conversionRate`);
+    expect(last.top).toBeCloseTo(first.top, 0);
+    expect(last.left).toBeGreaterThan(first.right);
+
     // The date heading should remain readable when the browser enlarges small text.
     const enlarged = await measureWebLayout(host, {
       viewport: { width: 390, height: 3000 },
@@ -174,9 +185,11 @@ it('marks the unobserved tail of the Product trend when the collector is offline
       if (state === 'offline') {
         expect(Number(lastGap?.getAttribute('width'))).toBeGreaterThan(0);
         expect(lastGap?.getAttribute('fill')).toMatch(/^url\(#/);
-        const coverage = layout.rect(`${trend}.coverage`);
-        expect(coverage?.width).toBeGreaterThan(0);
-        expect(coverage?.clipped ?? false).toBe(false);
+        const page = 'project-deployments.telemetry.product';
+        const coverage = layout.rect(`${page}.offline`);
+        expect(coverage.width).toBeGreaterThan(0);
+        expect(coverage.clipped ?? false).toBe(false);
+        expect.soft(coverage.left).toBeCloseTo(layout.rect(`${page}.filter-line`).left, 0);
         const history = host.querySelector<HTMLElement>(`[data-testid="${chart}-history-control"]`);
         expect(history).not.toBeNull();
         const key = (key: string) => act(async () => {
@@ -192,9 +205,14 @@ it('marks the unobserved tail of the Product trend when the collector is offline
         expect(readout()).toContain('vs previous');
         await key('ArrowRight');
         expect(readout()).not.toContain('vs previous');
+        const at = lastBucket - 4 * hour;
+        const clock = new Intl.DateTimeFormat('en', { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(at);
+        expect.soft(history?.getAttribute('aria-label')).toContain(clock);
+        expect.soft(readout()).toContain(clock);
+        expect.soft(readout()).not.toContain(String(at));
       } else {
         expect(lastGap).toBeNull();
-        expect(host.querySelector(`[data-testid="${trend}.coverage"]`)).toBeNull();
+        expect(host.querySelector(`[data-testid="project-deployments.telemetry.product.offline"]`)).toBeNull();
       }
     }
   } finally {
@@ -233,6 +251,7 @@ it('keeps the active filters on a fixed-height scrolling rail with Clear all vis
       expect(clearAll.width).toBeGreaterThan(0);
       expect(clearAll.left).toBeGreaterThanOrEqual(rail.right);
       expect(clearAll.right).toBeLessThanOrEqual(line.right);
+      expect((clearAll.top + clearAll.bottom) / 2).toBeCloseTo((line.top + line.bottom) / 2, 0);
     };
     assertPhoneRail(await measure(390, 'filter-phone'));
     const selector = `[data-testid="${id}.filter-rail"]`;
