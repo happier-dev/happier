@@ -28,6 +28,7 @@ import type { PluginReloadController } from '@/plugins/runtime/reload/controller
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { createCliRegistryPackageContentV1 } from './packageContent';
 import { createAppCatalogReadsV1 } from './appCatalogReads';
+import { selectScmRequesterCustody } from '@/scm/accountScope';
 
 /** One Account snapshot source projection, shared by daemon fetch and later marketplace exact review. */
 export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:StoredCredentials;serverHttpBaseUrl?:string;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;pluginRuntime?:PluginReloadController}>={}):Promise<readonly RegistrySourceDescriptorV1[]> {
@@ -83,6 +84,8 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
   cacheOperationReads?: boolean}>={}) {
   const operation=input.operationContext;
   const credentials=operation?.credentials??input.credentials;
+  const anotherAccount=[input.machineAdmission,operation?.machineAdmission].some(machineAdmission=>selectScmRequesterCustody({machineAdmission,
+    callerInputAuthorization:input.actionContext?.externalActionExecutionAuthorization},true).kind==='another_account');
   const scopeKey=credentials?(operation?runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,()=>resolveAccountSettingsScopeKey(credentials))
     :resolveAccountSettingsScopeKey(credentials)):null;
   let port=input.port;
@@ -203,7 +206,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
   const createLazyGit = (resolve: typeof resolveToken): ReturnType<typeof createRegistryGitProtocolV1> => {
     let gitPromise: Promise<ReturnType<typeof createRegistryGitProtocolV1>> | undefined;
     const ensureGit = () => (gitPromise ??= import('./gitProtocol').then(({ createRegistryGitProtocolV1 }) => createRegistryGitProtocolV1({
-      signal: input.signal,
+      signal: input.signal, anotherAccount,
       resolveToken: async source => {
         const credential = await resolve(source);
         return typeof credential === 'string' ? credential : credential?.value ?? null;

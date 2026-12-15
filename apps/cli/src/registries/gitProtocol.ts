@@ -3,6 +3,8 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { removeHappierTempDir } from '@happier-dev/cli-common/tempDirs';
+import { runWithAdmittedScmRequesterCredentials } from '@/scm/accountScope';
+import { runAuthenticatedScmRepositoryCommand } from '@/scm/repositoryTransport';
 import { runScmCommand } from '@/scm/runtime';
 import { appendGitConfigEnvironment } from '@/scm/gitConfigEnvironment';
 import {
@@ -23,15 +25,20 @@ function admitPath(path: string): string {
   return path;
 }
 type GitProtocol = NonNullable<RegistryFetchContextV1['git']>;
+type RepositoryAccess = Readonly<{ env: Record<string, string>; header?: ReturnType<typeof registryTokenHeader> }>;
 type GitReadOptions = Pick<Parameters<typeof runScmCommand>[0], 'maxOutputBytes' | 'stdoutConsumer'>;
 type Repository = Readonly<{ commit: string; run: (args: string[], options?: GitReadOptions) => Promise<string> }>;
 type GitCheckout = Readonly<{ sourceRootPath: string; commit: string }>;
 type CheckoutGitProtocol = GitProtocol & Readonly<{
   withCheckout: <T>(source: RegistrySourceV1, subdirectory: string | undefined, consume: (checkout: GitCheckout) => Promise<T>) => Promise<T>;
 }>;
-export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSignal; resolveToken?: (source: RegistrySourceV1) => Promise<string | null> }>): CheckoutGitProtocol {
-  async function repositoryEnv(source: RegistrySourceV1): Promise<Record<string, string>> {
+export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSignal; resolveToken?: (source: RegistrySourceV1) => Promise<string | null>;
+  /** The host's SCM custody decision: this read is for another Account, so it never uses this Machine's Git sign-in. */
+  anotherAccount?: boolean }>): CheckoutGitProtocol {
+  async function repositoryAccess(source: RegistrySourceV1): Promise<RepositoryAccess> {
     admitRepository(source.url);
+    // Another Account reads over HTTPS only: never this Machine's folders or SSH keys.
+    if (input.anotherAccount && !source.url.startsWith('https://')) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
     if (source.token) {
       const value = await input.resolveToken?.(source);
@@ -39,6 +46,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       if (!source.url.startsWith('https://')) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
       let header: ReturnType<typeof registryTokenHeader>;
       try { header = registryTokenHeader(source, value); } catch { throw new RegistryFetchErrorV1({ state: 'auth_failed' }); }
+      if (input.anotherAccount) return { env, header };
       // Git matches scoped headers against the original URL, not redirect URLs.
       // A credentialed repository must therefore use its final HTTPS destination.
       // extraHeader is multi-valued. Reset it at this exact source before adding
@@ -51,7 +59,16 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       if (!config) throw new RegistryFetchErrorV1({ state: 'unreachable' });
       Object.assign(env, config);
     }
-    return env;
+    return { env };
+  }
+  function runRepositoryGit(source: RegistrySourceV1, access: RepositoryAccess,
+    request: Pick<Parameters<typeof runScmCommand>[0], 'cwd' | 'args'> & GitReadOptions): ReturnType<typeof runScmCommand> {
+    const command = { bin: 'git', env: access.env, signal: input.signal, ...request };
+    if (!input.anotherAccount) return runScmCommand(command);
+    // The relay reads anonymously or with the source's own token.
+    const repository = { url: source.url,
+      ...(access.header ? { authorizationHeader: access.header.value, authorizationHeaderName: access.header.name } : {}) };
+    return runWithAdmittedScmRequesterCredentials(null, () => runAuthenticatedScmRepositoryCommand({ repositories: [repository], command }));
   }
   async function withOperation<T>(consume: (git: CheckoutGitProtocol) => Promise<T>): Promise<T> {
     const directories: string[] = [];
@@ -59,7 +76,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
     const pending: Promise<unknown>[] = [];
     const keyFor = (source: RegistrySourceV1, ref: string) => JSON.stringify([source.url, source.token ?? null, ref]);
     async function acquireRepository(source: RegistrySourceV1, version: string | undefined): Promise<Repository> {
-      const env = await repositoryEnv(source);
+      const access = await repositoryAccess(source);
       const pinnedRef = source.ref && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(source.ref) ? source.ref.toLowerCase() : undefined;
       const pin = version ?? pinnedRef;
       if (pin && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(pin)) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
@@ -70,7 +87,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       directories.push(cwd);
       async function command(directory: string, args: string[], options?: GitReadOptions) {
         input.signal?.throwIfAborted();
-        const result = await runScmCommand({ bin: 'git', cwd: directory, args: ['-c', 'core.symlinks=false', ...args], env, signal: input.signal, ...options });
+        const result = await runRepositoryGit(source, access, { cwd: directory, args: ['-c', 'core.symlinks=false', ...args], ...options });
         input.signal?.throwIfAborted();
         if (!result.success) throw new RegistryFetchErrorV1({ state: 'unreachable' });
         return result.stdout;
@@ -193,10 +210,10 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
           if (options && options.source.url !== url || group.some(item => item.ref.kind === 'gitTree' && item.ref.repo !== url))
             throw new RegistryFetchErrorV1({ state: 'invalid_source' });
           const source: RegistrySourceV1 = options?.source ?? { id: group[0]!.sourceId, title: url, format: 'git', kinds: ['skill'], url, enabled: true, addedAt: 0 };
-          const env = await repositoryEnv(source);
+          const access = await repositoryAccess(source);
           const pin = source.ref && /^[a-f0-9]{40}$/i.test(source.ref) ? source.ref : undefined;
           const ref = pin ? 'HEAD' : source.ref ?? 'HEAD';
-          const advertised = await runScmCommand({ bin: 'git', cwd: tmpdir(), args: ['ls-remote', '--', source.url, ref, ...(ref === 'HEAD' ? [] : [`${ref}^{}`])], env, signal: input.signal });
+          const advertised = await runRepositoryGit(source, access, { cwd: tmpdir(), args: ['ls-remote', '--', source.url, ref, ...(ref === 'HEAD' ? [] : [`${ref}^{}`])] });
           if (!advertised.success) throw new RegistryFetchErrorV1({ state: 'unreachable' });
           const references = new Map(advertised.stdout.trim().split(/\r?\n/).flatMap(line => {
             const match = /^([a-f0-9]{40})\s+(\S+)$/.exec(line); return match ? [[match[2]!, match[1]!] as const] : [];

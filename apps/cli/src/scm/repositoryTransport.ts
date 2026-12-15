@@ -65,7 +65,8 @@ async function writeBody(stream: Writable, body: AsyncIterable<Uint8Array>): Pro
 }
 
 type RepositoryTransportInput = Readonly<{
-    repositories: readonly Readonly<{ url: string; authorizationHeader?: string }>[];
+    /** `authorizationHeaderName` covers a source whose token travels in its own header. */
+    repositories: readonly Readonly<{ url: string; authorizationHeader?: string; authorizationHeaderName?: string }>[];
     command: ScmCommandInput;
 }>;
 
@@ -104,7 +105,7 @@ export async function runAuthenticatedScmRepositoryCommand(input: RepositoryTran
                     continue;
                 }
                 const headers = new Headers();
-                if (repository.authorizationHeader !== undefined) headers.set('Authorization', repository.authorizationHeader);
+                if (repository.authorizationHeader !== undefined) headers.set(repository.authorizationHeaderName ?? 'Authorization', repository.authorizationHeader);
                 for (const name of ['content-type', 'accept', 'git-protocol']) {
                     const value = Object.entries(head.headers).find(([key]) => key.toLowerCase() === name)?.[1];
                     if (value) headers.set(name, value.join(', '));

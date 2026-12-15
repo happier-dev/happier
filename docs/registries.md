@@ -69,6 +69,11 @@ HTTPS scoped process configuration, never token argv, and refuses redirects:
 Git matches scoped headers against the original URL rather than redirected URLs.
 The source must therefore identify its final HTTPS destination.
 
+Registry reads for another Account take their custody from the SCM owner
+(`selectScmRequesterCustody`). Their Git runs through the host
+relay without this Machine's Git configuration or sign-in, anonymously or with
+the source's own token, and accepts HTTPS repositories only.
+
 For GitHub repository reads without an explicit source token, source admission
 uses the originating Account's existing forge authentication purpose binding.
 The Connected Account owner materializes authorization for `api.github.com`;

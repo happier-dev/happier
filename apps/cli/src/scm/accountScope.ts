@@ -77,7 +77,9 @@ export type ScmRequesterCustody = Readonly<{
   kind: 'custodian' | 'another_account' | 'unattributed';
   authorization?: ExternalActionExecutionAuthorizationV1;
 }>;
-type ScmCustodyIngress = Pick<import('@/api/rpc/types').RpcHandlerContext, 'machineAdmission' | 'callerInputAuthorization' | 'localActionContext'>;
+type ScmCustodyIngress = Pick<import('@/api/rpc/types').RpcHandlerContext, 'callerInputAuthorization' | 'localActionContext'> & Readonly<{
+  machineAdmission?: Pick<NonNullable<import('@/api/rpc/types').RpcHandlerContext['machineAdmission']>, 'actorAccountId' | 'custodianAccountId'>;
+}>;
 export function selectScmRequesterCustody(context: ScmCustodyIngress | undefined, closedHostCall: boolean): ScmRequesterCustody {
   if (!context) return { kind: closedHostCall ? 'custodian' : 'unattributed' };
   const admission = context.machineAdmission;
