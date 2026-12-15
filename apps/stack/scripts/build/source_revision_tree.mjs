@@ -362,9 +362,8 @@ async function sweepUnreferencedSupport({ treesRoot }) {
 
 /**
  * The daemon's bundled-plugin publication evidence comes from its canonical
- * generator (the same derivation a bundle runs). The base derives it once per
- * revision; a Stack whose commit diff or overlay touches plugin inputs derives
- * its own (the owner's generator-input exception, a light step).
+ * generator (the same derivation a bundle runs). Publish in the clone when
+ * its plugin inputs change, otherwise inherit the base's publication.
  */
 async function deriveDaemonPluginPublication({ treeDir, env, signal }) {
   const generator = join(treeDir, DAEMON_PLUGIN_GENERATOR);
@@ -712,8 +711,20 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   treeDir = resolve(treeDir);
   let descriptor = await readTreeDescriptor(descriptorPath);
   const staging = `${treeDir}.tmp-${randomUUID()}`;
-  const prepareBase = () => prepareSourceRevisionBase({ repoDir, treesRoot, descriptor, treeDir, preparePluginUi, preparePluginPublication,
-    env, signal, requestBaseArchive, cloneInto: staging });
+  const prepareBase = async () => {
+    // Decide again on direct-revision fallback, where only declared overlays remain.
+    // Shared imports outside plugin directories can change the compiler's inputs.
+    const changedPaths = [...Object.keys(descriptor.commit?.paths ?? {}), ...Object.keys(descriptor.overlay)];
+    const publishInClone = preparePluginPublication && touchesPluginInputs(changedPaths);
+    const compileInClone = preparePluginUi && changedPaths.length > 0;
+    // Only request products the clone will inherit. The existing base marker
+    // leaves any deferred work for the first consumer of the original inputs.
+    const base = await prepareSourceRevisionBase({ repoDir, treesRoot, descriptor, treeDir,
+      preparePluginUi: preparePluginUi && !compileInClone,
+      preparePluginPublication: preparePluginPublication && !publishInClone,
+      env, signal, requestBaseArchive, cloneInto: staging });
+    return { ...base, publishInClone, compileInClone };
+  };
   let base;
   let overlaid = 0;
   try {
@@ -766,13 +777,8 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   }
   // Run where the tree's links resolve. Derivation replaces generated files
   // before the tree is selected for launch.
-  const changedPaths = [...Object.keys(descriptor.commit?.paths ?? {}), ...Object.keys(descriptor.overlay)];
-  // Shared imports and compiler inputs can change outside plugin directories.
-  // The compiler's retained-input inventory owns which graphs need rebuilding.
-  if (preparePluginPublication && touchesPluginInputs(changedPaths)) {
-    await deriveDaemonPluginPublication({ treeDir, env, signal });
-  }
-  if (preparePluginUi && changedPaths.length) await prepareDaemonPluginUi({ treeDir, treesRoot, env, signal });
+  if (base.publishInClone) await deriveDaemonPluginPublication({ treeDir, env, signal });
+  if (base.compileInClone) await prepareDaemonPluginUi({ treeDir, treesRoot, env, signal });
   const { installIdentity } = base;
   const supportFingerprint = await stageTreeNativeSupport({ treeDir, treesRoot,
     dependencyRootDir: revisionInstallDir(treesRoot, installIdentity), env, signal });
@@ -835,8 +841,7 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
   await releaseStackSourceTrees({ stackBaseDir, repoDir, components: components.map(({ component }) => component), signal, preparing: true });
   logger.error(`[source-tree] phase=shared-setup elapsedMs=${Math.round(performance.now() - setupStarted)}`);
   const prepared = {};
-  // A co-located daemon needs Plugin UI in the base. Prepare it first so the
-  // server reuses that base and a server-only reload still skips Plugin UI.
+  // Prepare the daemon first so the server can reuse any base products it needs.
   const preparationOrder = [...components].sort((left, right) => Number(right.component === 'daemon') - Number(left.component === 'daemon'));
   for (const { component, serverComponent = 'happier-server-light', dbProvider, requiresManagedGuest = false, requiresWebExport = false } of preparationOrder) {
     const started = performance.now();

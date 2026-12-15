@@ -191,7 +191,8 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
   for (const path of unrelated) await writeFile(join(repoDir, path), 'export const marker = "other commit";');
   await gitIn('add', ...unrelated);
   await gitIn('commit', '--quiet', '-m', 'change only unrelated CLI session files');
-  const otherRevision = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'), rev: 'HEAD', overlay: [],
+  const otherRevision = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'), rev: 'HEAD',
+    overlay: ['apps/server/sources/main.light.ts'],
     outputDir: fixture.path('other-descriptors') });
   assert.notEqual(otherRevision.base, revision.base, 'this reload needs a new revision base');
   const stderr = process.stderr.write.bind(process.stderr);
@@ -207,6 +208,8 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
     capture.mock.restore();
   }
   assert.equal(otherDaemon.sourceCapture.revision, otherRevision.revision);
+  assert.equal(fs.existsSync(manifestAt(join(sourceRevisionTreesRoot(fixture.path('stacks/other-qa')), otherRevision.base))), false,
+    'a cold overlaid daemon publishes UI only in its selected tree');
   assert.equal(await readFile(manifestAt(otherDaemon.sourceTree.dir), 'utf8'),
     await readFile(manifestAt(daemon.sourceTree.dir), 'utf8'));
   const uiGraphs = locators.length - 1; // The fixture includes one plugin without UI.
@@ -1361,20 +1364,40 @@ appendFileSync(${JSON.stringify(log)}, version + '\\n');
   assert.equal(first.server.sourceTree.baseBuilt, true);
   assert.equal(warm.server.sourceTree.baseBuilt, false);
   assert.equal(fs.existsSync(log), false, 'neither a cold nor an overlaid server consumes daemon projections');
+  const { server, daemon } = await prepare([{ component: 'server' }, { component: 'daemon' }]);
+  assert.equal(await readFile(join(server.sourceTree.dir, input), 'utf8'), 'overlay');
+  assert.equal(await version(daemon), 'overlay');
+  assert.equal(await readFile(log, 'utf8'), 'overlay\n', 'the daemon derives only the selected inputs, without publishing the discarded base first');
+  assert.equal(daemon.sourceTree.baseBuilt, false, 'the overlay consumes the mounted server base without rebuilding it');
   const upgrade = await prepare([{ component: 'server', requiresWebExport: true }], plain.descriptorPath);
   assert.equal(await version(upgrade.server), 'base', 'a later web export needs a complete base even without an overlay');
   const reuse = await prepare([{ component: 'server', requiresManagedGuest: true }], plain.descriptorPath);
   assert.equal(await version(reuse.server), 'base');
-  assert.equal(await readFile(log, 'utf8'), 'base\n');
-  const { server, daemon } = await prepare([{ component: 'server' }, { component: 'daemon' }]);
-  assert.equal(await readFile(join(server.sourceTree.dir, input), 'utf8'), 'overlay');
-  assert.equal(await version(daemon), 'overlay');
-  assert.equal(await readFile(log, 'utf8'), 'base\nbase\noverlay\n', 'one shared UI-ready base and one daemon derivation');
+  assert.equal(await readFile(log, 'utf8'), 'overlay\nbase\n');
   const web = await prepare([{ component: 'server', requiresWebExport: true }]);
   assert.equal(await version(web.server), 'overlay');
   const guest = await prepare([{ component: 'server', requiresManagedGuest: true }]);
   assert.equal(await version(guest.server), 'overlay');
-  assert.equal(await readFile(log, 'utf8'), 'base\nbase\noverlay\noverlay\noverlay\n');
+  assert.equal(await readFile(log, 'utf8'), 'overlay\nbase\noverlay\noverlay\n');
+
+  // A controller may describe an ancestor built on a different host.
+  await writeFile(join(repoDir, input), 'commit');
+  await gitIn('add', input);
+  await gitIn('commit', '--quiet', '-m', 'change plugin source');
+  const next = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
+    overlay: [], outputDir: fixture.path('next-descriptors') });
+  assert.equal(next.base, plain.revision);
+  assert.equal(next.commitPaths, 1);
+  await writeFile(log, '');
+  const onColdHost = descriptorPath => prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir: fixture.path('other-host/qa'),
+    descriptorPath, components: [{ component: 'daemon' }], logger: { error() {} } });
+  const selected = await onColdHost(next.descriptorPath);
+  assert.equal(selected.daemon.sourceTree.baseBuilt, true);
+  assert.equal(await version(selected.daemon), 'commit');
+  assert.equal(await readFile(log, 'utf8'), 'commit\n');
+  const exact = await onColdHost(plain.descriptorPath);
+  assert.equal(await version(exact.daemon), 'base', 'a later exact daemon request publishes the missing original projections');
+  assert.equal(await readFile(log, 'utf8'), 'commit\nbase\n');
 });
 
 test('a failed web upgrade keeps the earlier server clone’s installed dependencies through reclamation', async t => {
