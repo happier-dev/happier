@@ -119,7 +119,6 @@ import {
     readCurrentMessageActionReferenceRowV1,
     resolveMessageActionReferenceSnapshotV1,
 } from '@/api/session/messageActionReference';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { FeaturesResponse, IrohEndpointDescriptorV1, ActionOperationRevisionEphemeralV1, ConnectedServiceExecutionAuthorityV1, ExternalSessionSourceUnavailableOccurrenceV1 } from '@happier-dev/protocol';
@@ -205,6 +204,7 @@ import { applyWorkspaceFileReplace, previewWorkspaceFileReplace } from '@/rpc/ha
 import { registerLanguageIntelligenceHandlers } from '@/rpc/handlers/languageIntelligence';
 import { createMachineSharedProviderGatewayResolver } from '@/providers/lifecycle/sharedGatewayIdentity';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { registerAutomationReplyHandoffRpcHandler } from '@/rpc/handlers/automationReplyHandoff';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import {
@@ -2424,29 +2424,9 @@ export class ApiMachineClient {
             resolveAccountEncryptionMaterial: async (signal) => {
                 const credentials = await readStoredCredentials().catch(() => null);
                 signal?.throwIfAborted();
-                if (!credentials || credentials.token !== this.token || !credentials.encryption) {
-                    return null;
-                }
-                try {
-                    return credentials.encryption.type === 'legacy'
-                        ? createAccountScopedCryptoMaterialSnapshotV1({
-                            accountEncryptionMode: 'e2ee',
-                            material: {
-                                type: 'legacy',
-                                secret: credentials.encryption.secret,
-                            },
-                        })
-                        : createAccountScopedCryptoMaterialSnapshotV1({
-                            accountEncryptionMode: 'e2ee',
-                            material: {
-                                type: 'dataKey',
-                                machineKey: credentials.encryption.machineKey,
-                            },
-                            dataKeyPublicKey: credentials.encryption.publicKey,
-                        });
-                } catch {
-                    return null;
-                }
+                return credentials?.token === this.token
+                    ? createAutomationAccountEncryptionMaterialSnapshotV1(credentials)
+                    : null;
             },
         });
         const composerMediaStageStore = createActiveDaemonComposerMediaStageStore({
