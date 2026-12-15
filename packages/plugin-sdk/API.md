@@ -452,6 +452,7 @@
 | `./access-providers` | `MachinePrivateNetworkObservationV1` | type | any |
 | `./access-providers` | `accessProviderRefsEqualV1` | value | any |
 | `./access-providers` | `defineAccessProviderSchemas` | value | any |
+| `./actions` | `AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1` | value | any |
 | `./actions` | `AccountApiTokensActionInputById` | type | any |
 | `./actions` | `AccountApiTokensActionResultById` | type | any |
 | `./actions` | `AccountCreationConfiguration` | type | any |
@@ -510,6 +511,8 @@
 | `./actions` | `AutomationEventsActionResultById` | type | any |
 | `./actions` | `AutomationOccurrencesActionInputById` | type | any |
 | `./actions` | `AutomationOccurrencesActionResultById` | type | any |
+| `./actions` | `AutomationScheduleActionInputById` | type | any |
+| `./actions` | `AutomationScheduleActionResultById` | type | any |
 | `./actions` | `BoardItemRefV1` | type | any |
 | `./actions` | `BoardsActionInputById` | type | any |
 | `./actions` | `BoardsActionResultById` | type | any |
@@ -2865,6 +2868,7 @@
 | `./manifest` | `createPluginContributionIdentity` | value | any |
 | `./manifest` | `isValidPluginJsonSchemaValue` | value | any |
 | `./manifest` | `parsePluginManifest` | value | any |
+| `./manifest` | `readAgentCloudOriginRepository` | value | any |
 | `./manifest` | `readBotTemplateReleaseV1` | value | any |
 | `./manifest` | `resolvePluginLocalizedStringV2Text` | value | any |
 | `./mcp` | `DetectedMcpServerV1` | type | daemon |
@@ -2971,6 +2975,7 @@
 | `./protocol` | `DeploymentContentV1` | type | any |
 | `./protocol` | `DeploymentCorrelationV1` | type | any |
 | `./protocol` | `DeploymentDataParentBranchRefV1ProtocolSchema` | value | any |
+| `./protocol` | `DeploymentDataPreviewParentV1ProtocolSchema` | value | any |
 | `./protocol` | `DeploymentDeploySemanticInputV1` | type | any |
 | `./protocol` | `DeploymentEnvironmentHeaderV1` | type | any |
 | `./protocol` | `DeploymentPreviewProvenanceV1` | type | any |
@@ -2979,6 +2984,7 @@
 | `./protocol` | `DeploymentSecretBindingSourceV1` | type | any |
 | `./protocol` | `DeploymentSourceIntentV1` | type | any |
 | `./protocol` | `DeploymentTargetPreparationBaseV1ProtocolSchema` | value | any |
+| `./protocol` | `DeploymentTargetPreviewChoicesV1ProtocolSchema` | value | any |
 | `./protocol` | `DiscussionMessageContentV1` | type | any |
 | `./protocol` | `DiscussionMessagePartV1` | type | any |
 | `./protocol` | `EnvVarRequirement` | type | any |
@@ -3413,6 +3419,7 @@
 | `./resources` | `createCloudSavedEnvironmentOptionsResource` | value | any |
 | `./resources` | `createDeploymentTargetOptionsResource` | value | any |
 | `./resources` | `evaluateStoreCopyUpdateV1` | value | any |
+| `./resources` | `hasResourceAccessLevelV1` | value | any |
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
 | `./resources` | `projectArtifactFolderTreeV1` | value | any |
