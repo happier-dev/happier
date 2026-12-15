@@ -21,7 +21,7 @@ import { resolveWorkspaceTypeScriptCompilerArgs } from '../../../../../packages/
 import { resolveCliPublicationBuildSteps } from '../../../../cli/scripts/buildPublication.mjs';
 import { isCliTestBuildSkipped } from '../../../../cli/scripts/vitestPreparation.mjs';
 import { readVitestSourcePreparation } from './vitest_config_preparation.mjs';
-import { shouldUseCliSourceEntrypoint } from '../../../../../packages/tests/src/testkit/process/providerSourcePreparation.mjs';
+import { resolveCoreSlowSourceModeDefaults, shouldUseCliSourceEntrypoint } from '../../../../../packages/tests/src/testkit/process/providerSourcePreparation.mjs';
 import { sourceWebExportDiagnosticEnv } from '../../build/sourceWebExportArgs.mjs';
 import { parseEnvToObject } from '../env/dotenv.mjs';
 import { buildRuntimeSnapshotObservationExpression } from './runtime_snapshot_observation.mjs';
@@ -804,6 +804,30 @@ function applyComponentRules(facts, policy, repoRoot, packageDir) {
   applyCommandRules(facts, FINAL_COMMAND_RULES, policy);
 }
 
+/** Shared demand for the host helpers used by daemon Sessions in composed tests. */
+export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource }) {
+  if (facts.component !== 'packages/tests') return {};
+  const root = 'packages/tests';
+  const config = win32.isAbsolute(facts.config)
+    ? posix.relative(normalizeCommandPath(repoRoot), facts.config) : posix.join(root, facts.config);
+  const nodeRunner = ['node', 'nodejs'].includes(facts.command) || facts.managerNode === '1';
+  const browserJourney = (facts.executableVerb === 'playwright:test'
+    || (nodeRunner && facts.entryRepositoryPath === `${root}/scripts/run-playwright-with-heartbeat.mjs`))
+    && [`${root}/playwright.ui.config.mjs`, `${root}/playwright.voice.config.mjs`].includes(config);
+  const hostPreparation = () => ({
+    preparationScope: 'host-native',
+    requiredTools: resolveSourceTestRequiredTools(toolsRepoRoot, 'apps/cli', policy.requiredTools),
+  });
+  if (browserJourney) return { ...hostPreparation(), sourceTest: true };
+  if (policy.workerTool !== 'vitest' || policy.generatorCheck !== '0') return {};
+  const sourceEnv = { ...env, ...facts.commandEnvironment };
+  const coreSlow = config === `${root}/vitest.core.slow.config.ts`;
+  if (!coreSlow && policy.kind !== 'source-test') return {};
+  if (coreSlow) Object.assign(sourceEnv, resolveCoreSlowSourceModeDefaults(sourceEnv));
+  const sourceVitest = launchesCliFromSource ?? shouldUseCliSourceEntrypoint(sourceEnv);
+  return sourceVitest ? hostPreparation() : {};
+}
+
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   let args = commandArgs;
   if (['sh', 'bash'].includes(commandBasename(args[0])) && args[1] === '-c') {
@@ -824,13 +848,18 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   // refinements belong to the judged tree, not the controller checkout.
   const facts = normalizeCommandArguments(args, options.cwd, options.repoRoot);
   const policy = initialCommandPolicy(facts);
+  applyComponentRules(facts, policy, options.repoRoot);
   if (policy.kind === 'typecheck') {
     // Use the ordinary project envelope without loading the local compiler
     // to refine single-file checks before the judged tree is installed.
-    applyComponentRules(facts, policy, options.repoRoot);
     return { resourceClass: policy.heavyClass };
   }
-  return { requiredTools: policy.requiredTools };
+  // Sparse callers can omit apps/cli. The coordinating launcher supplies
+  // the tool declaration used for placement before the judged tree is installed.
+  const { preparationScope, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
+    repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env,
+  });
+  return { requiredTools, ...(preparationScope ? { preparationScope } : {}) };
 }
 
 export function resolveCoherenceCompilerClass(projects, { repoRoot, scope }) {

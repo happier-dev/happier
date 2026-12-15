@@ -34,24 +34,6 @@ export function readExactTreeCommand(command) {
   return { argv: command.slice(index), environment };
 }
 
-function runsCoreSlow(command, cwd) {
-  const { argv } = readExactTreeCommand(command);
-  const [executable = '', first = '', second = ''] = argv;
-  const tool = basename(executable);
-  const heartbeat = ['node', 'nodejs'].includes(tool)
-    && resolve(cwd, first) === join(cwd, 'scripts/run-vitest-with-heartbeat.mjs');
-  const vitest = tool === 'vitest' || (tool === 'pnpm' && first === 'exec' && second === 'vitest');
-  if (!heartbeat && !vitest) return false;
-  const args = argv.slice(heartbeat ? 2 : tool === 'vitest' ? 1 : 3);
-  let config;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === '--config' || (!heartbeat && arg === '-c')) config = args[++index];
-    else if (arg.startsWith('--config=')) config = arg.slice('--config='.length);
-  }
-  return Boolean(config && resolve(cwd, config) === join(cwd, 'vitest.core.slow.config.ts'));
-}
-
 export function prepareExactTreeInput(cwd, argv) {
   const separator = argv.indexOf('--');
   const { values } = parseArgs({ options, args: separator < 0 ? argv : argv.slice(0, separator) });
@@ -114,15 +96,14 @@ export function prepareExactTreeInput(cwd, argv) {
   }
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
   const placement = command.length
-    ? resolveExactTreeRunnerPlacement(readExactTreeCommand(command).argv, { repoRoot: repo, cwd: component })
+    ? resolveExactTreeRunnerPlacement(command, { repoRoot: repo, cwd: component, env })
     : {};
   const resourceClass = values.class ?? placement.resourceClass ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[preparationComponent] ?? 'focused-validation');
-  const coreSlow = component === 'packages/tests' && runsCoreSlow(command, join(repo, component));
-  const tools = new Set(preparationComponent === 'apps/cli' || coreSlow ? ['go'] : []);
+  const tools = new Set(preparationComponent === 'apps/cli' ? ['go'] : []);
   for (const tool of placement.requiredTools?.split(/\s+/u) ?? []) if (tool) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
   return { repo, base, red, green, component, preparationComponent, resourceClass, requiredTools, tests,
-    ...(coreSlow ? { preparationScope: 'host-native' } : {}),
+    ...(placement.preparationScope ? { preparationScope: placement.preparationScope } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),
     ...(measureCliCompilerMemory ? { measureCliCompilerMemory: true } : {}),
     command: command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests] };

@@ -2308,6 +2308,9 @@ in place of `--test`. A custom command uses exit 1 for RED and exit 0 for GREEN.
 Named Vitest files must execute at least one test each, and RED must include a
 failed test. An unsuccessful preparation or collection fails the run.
 
+Exact UI and Voice Playwright journeys in `packages/tests` prepare host-native
+Session helpers and reserve the CLI tools declared in `apps/cli/package.json`.
+
 Direct typechecks use the command policy's project class for worker selection
 and admission. This happens before installation, so the controller cannot
 refine the class from the candidate's compiler or referenced projects.

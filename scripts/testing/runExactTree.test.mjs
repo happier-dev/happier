@@ -231,6 +231,25 @@ test('reserves Go only for the effective core-slow config on the composed Vitest
   assert.equal(input(['node', 'some-other-script.mjs', '--config=vitest.core.slow.config.ts']).requiredTools, undefined);
 });
 
+test('prepares host Session helpers for the browser journeys whose daemon launches Sessions', t => {
+  const component = 'packages/tests';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = args => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, '--', ...args]);
+  const spec = 'suites/ui-e2e/auth.oauth.provisioningChoice.optional.plain.github.spec.ts';
+  for (const browser of [
+    ['env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1', 'node', 'scripts/run-playwright-with-heartbeat.mjs',
+      '--config', 'playwright.ui.config.mjs', spec],
+    ['pnpm', 'exec', 'playwright', 'test', '--config=playwright.voice.config.mjs', spec],
+  ]) {
+    assert.deepEqual(pickPreparation(input(browser)), { requiredTools: 'go', preparationScope: 'host-native' });
+  }
+  assert.deepEqual(pickPreparation(input(['node', 'scripts/other.mjs', '--config', 'playwright.ui.config.mjs'])), {});
+});
+
+function pickPreparation({ requiredTools, preparationScope }) {
+  return { ...(requiredTools ? { requiredTools } : {}), ...(preparationScope ? { preparationScope } : {}) };
+}
+
 async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [], inputCommand = command } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource });
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
