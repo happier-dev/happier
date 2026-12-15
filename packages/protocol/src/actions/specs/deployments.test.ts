@@ -69,7 +69,8 @@ it.each(['cli', 'agent', 'mcp', 'ui'] as const)('routes Environment update previ
   expect(resolveActionExecutionPlacementForInput(spec, input, undefined, surface)).toBe('machine');
   expect(resolveActionExecutionPlacementForInput(spec, { ...input, patch: undefined, defaultsFor: 'previews' }, undefined, surface)).toBe('machine');
   const { mode: _mode, ...apply } = input;
-  expect(resolveActionExecutionPlacementForInput(spec, apply, undefined, surface)).toBe('account');
+  expect(resolveActionExecutionPlacementForInput(spec, apply, undefined, surface)).toBe('machine');
+  expect(resolveActionExecutionPlacementForInput(spec, { ...apply, patch: { buildMachineId: input.patch.buildMachineId } }, undefined, surface)).toBe('account');
 });
 
 describe('Deployment Action front door', () => {
