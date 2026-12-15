@@ -23,10 +23,10 @@ export async function resolveSessionArchiveAccessRefusal(
     reader: Tx = db,
 ) {
     const admission = await resolveSessionAccessForOperation(reader, { ...input, capability: "archiveSession" });
-    if (admission.status === "authentication_required") return "team_authentication_required";
+    if (admission.status === "authentication_required") return "team_authentication_required" as const;
     if (admission.status === "team_seat_required") return admission.status;
-    if (admission.status === "authentication_unavailable") return "team_authentication_unavailable";
-    if (admission.status !== "allowed") return "forbidden";
+    if (admission.status === "authentication_unavailable") return "team_authentication_unavailable" as const;
+    if (admission.status !== "allowed") return "forbidden" as const;
     return null;
 }
 
