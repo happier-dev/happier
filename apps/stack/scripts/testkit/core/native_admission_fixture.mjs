@@ -239,7 +239,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const root = ${JSON.stringify(root)};
   const readProcesses = () => {
     const selected = new Set(JSON.parse(readFileSync(${JSON.stringify(observedPidsPath)}, 'utf8')));
-    const processes = selected.size ? new Map([...readLinuxWorkerProcesses()].filter(([pid]) => selected.has(pid))) : new Map();
+    const processes = selected.size ? new Map([...readLinuxWorkerProcesses({ includeEnvironment: false })].filter(([pid]) => selected.has(pid))) : new Map();
     const pages = JSON.parse(readFileSync(${JSON.stringify(processMemoryKiBPath)}, 'utf8'));
     for (const [pid, record] of processes) {
       if (Number.isSafeInteger(pages[pid]) && pages[pid] >= 0) processes.set(pid, { ...record, rssKiB: pages[pid], pssKiB: pages[pid] });
@@ -257,7 +257,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const broker = createAdmissionBroker({ root: ${JSON.stringify(admissionRoot)}, oldLockPath: ${JSON.stringify(join(admissionRoot, 'old-admission.lock'))}, readCpuCapacity: ${totalCpuCores === undefined ? 'undefined' : '() => ' + JSON.stringify(totalCpuCores)}, sampleResources: ({ slots, waiters }) => {
     appendFileSync(${JSON.stringify(resourceSamplesPath)}, 'sample\\n');
     if (process.env.FIXTURE_SAMPLES) appendFileSync(process.env.FIXTURE_SAMPLES, 'sample\\n');
-    return readAdmissionMemorySample({ slots, waiters, readProcesses, readMemory });
+    // Both OS readers must see the same simulated processes, never the runner's waiter pages.
+    let snapshot;
+    const processes = () => snapshot ??= readProcesses();
+    return readAdmissionMemorySample({ slots, waiters, readProcesses: processes, readMemory,
+      readWaitingResidentKiB: pid => processes().get(pid)?.pssKiB });
   } });
   let started = false;
   try { await broker.start(); started = true; process.stdout.write('ready\\n'); }

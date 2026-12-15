@@ -9,16 +9,18 @@ import { readAdmissionMemorySample } from './utils/proc/admission_broker.mjs';
 const GiB = 1024 * 1024;
 
 test('waiter credit excludes descendants, shared-page duplication and admitted trees', async () => {
+  const processes = new Map([
+    [10, { pid: 10, parentPid: 1, pssKiB: 10 }],
+    [11, { pid: 11, parentPid: 10, pssKiB: 20 }],
+    [20, { pid: 20, parentPid: 1, pssKiB: 40, rssKiB: 80 }],
+    [21, { pid: 21, parentPid: 20, pssKiB: 200 }],
+    [30, { pid: 30, parentPid: 1, pssKiB: null, rssKiB: 80 }],
+  ]);
   const sample = await readAdmissionMemorySample({
     slots: [{ pid: 10, floorKiB: 100 }],
     waiters: [{ pid: 11 }, { pid: 20 }, { pid: 20 }, { pid: 30 }],
-    readProcesses: () => new Map([
-      [10, { pid: 10, parentPid: 1, pssKiB: 10 }],
-      [11, { pid: 11, parentPid: 10, pssKiB: 20 }],
-      [20, { pid: 20, parentPid: 1, pssKiB: 40, rssKiB: 80 }],
-      [21, { pid: 21, parentPid: 20, pssKiB: 200 }],
-      [30, { pid: 30, parentPid: 1, pssKiB: null, rssKiB: 80 }],
-    ]),
+    readProcesses: () => processes,
+    readWaitingResidentKiB: pid => processes.get(pid)?.pssKiB,
     readMemory: ({ waitingResidentMemoryKiB }) => ({ availableMemoryKiB: 100 + waitingResidentMemoryKiB, totalMemoryKiB: 1000 }),
   });
   assert.equal(sample.waitingResidentMemoryKiB, 40);
@@ -34,7 +36,7 @@ test('queued native clients do not reduce available memory or lose arrival order
   const start = () => {
     const child = spawn('/bin/sh', [native.launcher, '--heavyweight-admission', '--class=validation',
       '--machine=fixture', '--', '/bin/sh', '-c', 'printf admitted; read release'],
-    { env: buildNativeAdmissionFixtureEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    { env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = '', errors = '';
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { errors += chunk; });

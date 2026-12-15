@@ -266,7 +266,7 @@ test('admission uses jobs cgroup headroom rather than host memory', { skip: proc
     const sockets = await createTempFixture(t, { parentDir: '/tmp', prefix: 'ha-' });
     const broker = createAdmissionBroker({ root: sockets.root, oldLockPath: join(sockets.root, 'old.lock'),
       sampleResources: ({ slots }) => readAdmissionMemorySample({ slots, waiters: [{ pid: 10 }],
-        readProcesses: () => new Map([[10, { pid: 10, parentPid: 1, pssKiB: scenario.waitingPages ?? 0 }]]) }) });
+        readWaitingResidentKiB: () => scenario.waitingPages ?? 0 }) });
     await broker.start();
     t.after(() => broker.close());
     const sample = await requestAdmissionSample(sockets.root);
