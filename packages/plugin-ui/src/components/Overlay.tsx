@@ -192,6 +192,15 @@ const statusMarksStyle = { flexDirection: 'row', alignItems: 'center', gap: 2 } 
 const statusMarkStyle = { width: 4, height: 12, borderRadius: 2 } as const;
 const statusWordsStyle = { flexShrink: 1 } as const;
 const segmentAnchorStyle = { flexShrink: 1, minWidth: 0 } as const;
+/**
+ * A hidden trigger still gives its chooser a place: a control-sized box ending at the trigger's spot, out of the
+ * layout, unseen and inert. An empty slot measures 0×0, which the host refuses as an anchor, so the chooser stayed
+ * unplaced and invisible above the window (DBW-QA-DEPLOYED-1214, Export opened from the selection bar).
+ */
+const hiddenTriggerAnchorStyle = {
+  position: 'absolute', end: 0, top: -HAPPIER_ICON_BUTTON_SIZE / 2,
+  width: HAPPIER_ICON_BUTTON_SIZE, height: HAPPIER_ICON_BUTTON_SIZE, opacity: 0,
+} as const;
 /** A composed control's part: as tall as a quiet token, its words and glyph on one line. */
 const segmentTriggerStyle = {
   flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 26, paddingHorizontal: 8, minWidth: 0, flexShrink: 1,
@@ -269,6 +278,9 @@ function PopoverPresentation({
   const renderTriggerTooltip = host?.renderPassiveControlTooltip;
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const anchorRef = useRef<View | null>(null);
+  const hiddenTriggerAnchorRef = useRef<View | null>(null);
+  // What the chooser hangs from: the trigger, or, while a composed control owns activation, the trigger's place.
+  const placementAnchorRef = triggerHidden ? hiddenTriggerAnchorRef : anchorRef;
   // A field's choices hang from its drawn box, not from the wider row around it (as `HappierChoiceField`'s do).
   const fieldBoxRef = useRef<View | null>(null);
   // A menu held by a read-only field (a saved draft's Setup under its ask) shows its choice and does not open (R4-2).
@@ -309,7 +321,7 @@ function PopoverPresentation({
   const isMenuPresentation = presentation !== 'popover';
   const shouldAutoFocusOnOpen = hasContent || autoFocusOnOpen;
   const content = useCallback((controls: PluginUiPopoverContentControls) => {
-    const renderedChildren = renderContent ? renderContent({ ...controls, anchorRef }) : children;
+    const renderedChildren = renderContent ? renderContent({ ...controls, anchorRef: placementAnchorRef }) : children;
     if (renderedChildren === undefined || renderedChildren === null) return null;
     // The host's phone sheet is the surface: it titles, scrolls and pins the footer itself.
     if (controls.presentation === 'sheet') {
@@ -348,7 +360,7 @@ function PopoverPresentation({
           {contentBody}
         </View>
       );
-  }, [children, contentAccessibilityLabel, isMenuPresentation, renderContent, sheet]);
+  }, [children, contentAccessibilityLabel, isMenuPresentation, placementAnchorRef, renderContent, sheet]);
 
   // Words (or an identity block) with a caret read as text: they start on their column's edge, never centred across
   // the column the way a bare control would be. Where the column aligns its content (an end-aligned header) it hugs.
@@ -356,7 +368,10 @@ function PopoverPresentation({
   return (
     // A segment gives way inside the composed control that holds it (a token's value), so its words truncate there.
     <View ref={anchorRef} collapsable={false} style={segmentTrigger ? segmentAnchorStyle : undefined}>
-      {triggerHidden ? null : <HappierPressable
+      {triggerHidden ? (
+        <View ref={hiddenTriggerAnchorRef} collapsable={false} pointerEvents="none" aria-hidden
+          importantForAccessibility="no-hide-descendants" style={hiddenTriggerAnchorStyle} />
+      ) : <HappierPressable
         themeSurface={buttonFace ? { surface: 'button', part: 'root' } : undefined}
         controlRef={(node) => {
           if (requestedFocusReturnRef === undefined) ownedFocusReturnRef.current = node as View | null;
@@ -510,7 +525,7 @@ function PopoverPresentation({
       {host && open
         ? host.renderPopover({
             open,
-            anchorRef: (fieldTrigger ? fieldBoxRef : anchorRef) as React.RefObject<unknown>,
+            anchorRef: (fieldTrigger ? fieldBoxRef : placementAnchorRef) as React.RefObject<unknown>,
             ...(followScrollRef ? { followScrollRef } : {}),
             focusReturnRef,
             initialFocusRef,
