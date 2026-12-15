@@ -24,7 +24,8 @@ export function SavedHealthCheckControls(props: Readonly<{ subject: HealthCheckS
     const heartbeat = check.kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && check.kind.localId === 'heartbeat';
     // The finite heartbeat owner decides age and first-ping state. Present its
     // status without another clock, receipt read or liveness classifier here.
-    const statusText = heartbeat && status === 'unknown' ? t(`${K}.heartbeat.waiting`, 'Waiting for first ping')
+    const statusText = heartbeat && status === 'unknown' && result?.cause?.reason === 'waiting_for_first_ping'
+        ? t(`${K}.heartbeat.waiting`, 'Waiting for first ping')
         : heartbeat && status === 'down' ? t(`${K}.heartbeat.late`, 'Heartbeat late')
         : heartbeat && status === 'up' ? t(`${K}.heartbeat.current`, 'Receiving pings')
         : status === 'up' ? t(`${K}.up`, 'Up') : status === 'down' ? t(`${K}.down`, 'Down')

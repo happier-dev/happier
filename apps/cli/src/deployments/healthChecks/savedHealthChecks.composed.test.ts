@@ -453,6 +453,7 @@ describe('saved source finite native producer binding', () => {
         try {
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             const token = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user',
+                signIn: 'new', signInMethod: 'key_challenge',
                 authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
             const source = await inTx(tx => createProjectSourceInTx(tx, home.accountId, {
                 serverId: home.serverId, requestKey: randomUUID(), name: 'Private collector', audience: [],
@@ -774,6 +775,43 @@ describe('saved source finite native producer binding', () => {
         expect(receipts).toHaveBeenCalledTimes(3);
     });
 
+    it('keeps the HTTP result when the same saved source cannot read its heartbeat receipt', async () => {
+        const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'server', controllerMachineId: 'observer' });
+        const endpoint = 'https://example.test/health';
+        const webhookEndpointId = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA';
+        const sourceConfig: HealthCheckSourceConfigV1 = { v: 1, subject: { kind: 'environment', environmentId: environment.id },
+            checks: [definition('heartbeat', { webhookEndpointId, graceMs: 200 }),
+                definition('http', { endpoint, expectStatus: 200 })] };
+        const f = await adopted(sourceConfig, 'observer');
+        let lastAcceptedAt: number | null = null;
+        const receipts = vi.fn(async () => lastAcceptedAt === null
+            ? { kind: 'unavailable' as const, code: 'endpoint_unavailable' as const }
+            : { kind: 'ready' as const, lastAcceptedAt });
+        let httpStatus = 200;
+        const requestStream = vi.fn<HttpService['requestStream']>(async ({ url }) => ({
+            status: httpStatus, finalUrl: url, headers: {}, chunks: (async function* () {})(), dispose: async () => {},
+        }));
+        const host = createSavedHealthChecksHost({ serverId: 'server', homeServerIdentityId: 'server', resolveAdoptedDefinitionSet: () => f.owner,
+            readObserver: () => f.observer, now: () => 2200, readHeartbeatReceipt: receipts, openDomainArtifact: async () => null });
+        const service = host.bind(f.seed, {
+            actions: { execute: async () => ({ ok: true, environment, targetLinks: [] }) } as unknown as ActionsService,
+            http: createPluginHttpFixture({ requestStream }),
+        });
+        const read = () => service!.read({ sourceInstanceId: 'health:subject', checkIds: ['heartbeat', 'http'] });
+        expect(await read()).toMatchObject([
+            { checkId: 'heartbeat', result: { status: 'unknown', cause: { reason: 'endpoint_unavailable' } }, nextEligibleAt: null },
+            { checkId: 'http', result: { status: 'up' } },
+        ]);
+        lastAcceptedAt = 1200;
+        httpStatus = 503;
+        expect(await read()).toMatchObject([
+            { checkId: 'heartbeat', result: { status: 'up' }, nextEligibleAt: 2401 },
+            { checkId: 'http', result: { status: 'down' } },
+        ]);
+        expect(receipts).toHaveBeenCalledTimes(2);
+        expect(requestStream).toHaveBeenCalledTimes(2);
+    });
+
     it.each(['http', 'certificate'] as const)('binds a finite saved %s Action to the current Domain and refuses another person before the network', async kind => {
         const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
         await withTempDir('happier-saved-health-home-', async homeDir => {
@@ -788,6 +826,7 @@ describe('saved source finite native producer binding', () => {
                         revision: 1, endpoints: [{ kind: 'https', url: home.baseUrl }] } });
                 const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
                 const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user',
+                    signIn: 'new', signInMethod: 'key_challenge',
                     authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
                 await makeShareEligibleForTest(home.accountId, requester.id);
                 const source = await inTx(tx => createProjectSourceInTx(tx, home.accountId, { serverId: home.serverId,

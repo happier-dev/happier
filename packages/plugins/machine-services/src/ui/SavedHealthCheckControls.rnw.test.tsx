@@ -12,13 +12,16 @@ let mounted: PluginUiTestkit | undefined;
 afterEach(async () => { await mounted?.dispose(); mounted = undefined; });
 
 it.each([
-    { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, kind: 'heartbeat', status: 'unknown', label: 'Waiting for first ping' },
+    { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, kind: 'heartbeat', status: 'unknown',
+        reason: 'waiting_for_first_ping', label: 'Waiting for first ping' },
+    { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, kind: 'heartbeat', status: 'unknown',
+        reason: 'endpoint_unavailable', label: 'Unknown' },
     { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, kind: 'heartbeat', status: 'down', label: 'Heartbeat late' },
     { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, kind: 'heartbeat', status: 'up', label: 'Receiving pings' },
     { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, kind: 'http', status: 'unknown', label: 'Unknown' },
     { pluginId: 'example.custom-checks', kind: 'heartbeat', status: 'unknown', label: 'Unknown' },
-] satisfies ReadonlyArray<{ pluginId: string; kind: string; status: HealthCheckStatusV1; label: string }>)
-('presents $pluginId/$kind $status from the finite owner as $label', async ({ pluginId, kind, status, label }) => {
+] satisfies ReadonlyArray<{ pluginId: string; kind: string; status: HealthCheckStatusV1; reason?: string; label: string }>)
+('presents $pluginId/$kind $status from the finite owner as $label', async ({ pluginId, kind, status, reason, label }) => {
     const subject = { kind: 'environment' as const, environmentId: 'production' };
     const check = { checkId: 'saved-check', kind: { pluginId, localId: kind }, binding: { kind: 'healthCheck' as const },
         config: {}, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
@@ -40,7 +43,9 @@ it.each([
                     pluginId, id: kind, title: kind, action: `health/${kind}`,
                     configSchema: { type: 'object', additionalProperties: false, properties: {} },
                 }];
-                return { status, observedAt: 1000, evidence: { v: 1, items: [{
+                return { status, observedAt: 1000,
+                    ...(reason ? { cause: { kind: 'heartbeat', vantage: 'sameMachine', observerMachineId: 'observer', reason } } : {}),
+                    evidence: { v: 1, items: [{
                     source: { kind: 'alert', label: kind }, author: { kind: 'process' }, text: 'Finite check observation',
                 }] } };
             } },

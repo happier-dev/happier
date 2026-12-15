@@ -31,6 +31,7 @@ import { readAdoptedHealthCheckBatch } from './readAdoptedHealthCheckBatch';
 import { readCertificateHealthCheckV1, readHttpHealthCheckV1, type AdmittedHttpHealthCheckV1 } from './finiteHttpHealthCheck';
 import { admitSavedEndpointCheck, readSavedEndpointCheck } from './savedEndpointCheck';
 import { readHeartbeatHealthCheckV1 } from './finiteHeartbeatHealthCheck';
+import { finiteHealthCheckResult } from './finiteHealthCheckResult';
 import { PLUGIN_SERVICE_DESCRIPTORS } from '@/plugins/runtime/invocation/services/unavailable';
 import { resolveDeploymentCreationDefaultsV1, deploymentDomainProbeVantageV1 } from '@happier-dev/deployments';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -388,13 +389,16 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         return { checkId: check.checkId, result: HealthCheckResultV1Schema.parse(result) };
                     };
                     const readHeartbeat: Parameters<typeof readSavedEndpointCheck>[2] = async (checkId, value) => {
-                        if (!input.readHeartbeatReceipt) return unavailable('endpoint_unavailable');
-                        const receipt = await input.readHeartbeatReceipt({ caller, sourceInstanceId: request.sourceInstanceId,
+                        const receipt = await input.readHeartbeatReceipt?.({ caller, sourceInstanceId: request.sourceInstanceId,
                             checkId, webhookEndpointId: value.webhookEndpointId }, signal);
                         signal.throwIfAborted();
-                        if (receipt.kind !== 'ready') return unavailable(receipt.code);
+                        const observedAt = (input.now ?? Date.now)();
+                        if (receipt?.kind !== 'ready') {
+                            return { checkId, result: finiteHealthCheckResult(value, 'heartbeat', observedAt, undefined, 'unknown',
+                                { reason: receipt?.code ?? 'endpoint_unavailable' }), nextEligibleAt: null };
+                        }
                         return { checkId, ...readHeartbeatHealthCheckV1({ ...value,
-                            lastAcceptedAt: receipt.lastAcceptedAt }, (input.now ?? Date.now)()) };
+                            lastAcceptedAt: receipt.lastAcceptedAt }, observedAt) };
                     };
                     if (subject.kind === 'environment') {
                         const environment = await readEnvironment(subject.environmentId, signal);
