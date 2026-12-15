@@ -112,7 +112,8 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     };
     const createNativeRuntime = (options: Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['options']) =>
       createNativeAgentExecutionRunHostRuntime({
-        runtime: {}, options, executionRunContextV1: factory, retainedConversation: true, supportsResume: true,
+        runtime: { sessions: { open() { throw new Error('Expected the retained conversation adapter'); } } },
+        options, executionRunContextV1: factory, retainedConversation: true, supportsResume: true,
         lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
           localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true },
       });

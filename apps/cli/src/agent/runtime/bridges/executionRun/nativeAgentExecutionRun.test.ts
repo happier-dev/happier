@@ -325,10 +325,12 @@ it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
 );
 
 it.each(['warm', 'reopened'] as const)('uses only each admitted input’s structured content on a %s detached Run', async (lifecycle) => {
-    const first = { v: 1, imageInputs: [{ id: 'first-image', kind: 'localImage', path: '/repo/first.png' }] } as const;
-    const third = { v: 1, imageInputs: [{ id: 'third-image', kind: 'localImage', path: '/repo/third.png' }] } as const;
-    HappierStructuredInputV1Schema.parse(first);
-    HappierStructuredInputV1Schema.parse(third);
+    const first = HappierStructuredInputV1Schema.parse({
+        v: 1, imageInputs: [{ id: 'first-image', kind: 'localImage', path: '/repo/first.png' }],
+    });
+    const third = HappierStructuredInputV1Schema.parse({
+        v: 1, imageInputs: [{ id: 'third-image', kind: 'localImage', path: '/repo/third.png' }],
+    });
     const sent: Parameters<AgentExecutionRunConversationRuntimeV1['send']>[0][] = [];
     const opens: AgentExecutionRunOpenRequest[] = [];
     const executionRunContextV1 = { async openConversation(request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunConversationRuntimeV1> {
@@ -351,7 +353,8 @@ it.each(['warm', 'reopened'] as const)('uses only each admitted input’s struct
         };
     } };
     const createHost = () => createNativeAgentExecutionRunHostRuntime({
-        runtime: {}, executionRunContextV1, retainedConversation: true, supportsResume: true,
+        runtime: { sessions: { open() { throw new Error('Expected the retained conversation adapter'); } } },
+        executionRunContextV1, retainedConversation: true, supportsResume: true,
         lease: { pluginId: 'acme.native', pluginVersion: '1.0.0', agentId: 'acme.native/default',
             localAgentId: 'default', occurrenceId: 'input-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'input-run', scope: 'detached', backendId: 'acme.native/default',
