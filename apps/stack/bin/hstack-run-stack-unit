@@ -6,5 +6,11 @@
 if [ -n "${HAPPIER_BUILD_DEPENDENCY_CUSTODY-}" ]; then
   set -- --setenv=HAPPIER_BUILD_DEPENDENCY_CUSTODY "$@"
 fi
+if [ -n "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}" ] \
+  && node "$(dirname -- "$0")/../scripts/utils/proc/admission_client.mjs" \
+    "--root=${HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT-}" \
+    "--check-admitted-ancestor=$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT" >/dev/null 2>&1; then
+  set -- --setenv=HAPPIER_SOURCE_RELOAD_QUEUE_FIRST=detached-stack "$@"
+fi
 exec systemd-run --user --expand-environment=no \
   '--property=UnsetEnvironment=HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN' "$@"

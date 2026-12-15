@@ -2276,8 +2276,11 @@ Stack component, invoke `apps/stack/bin/hstack-run-stack-unit` from that
 payload with the existing service arguments and command after `--`. The
 launcher passes the exact payload's dependency custody so the service can
 consume the view while the payload waits for readiness. The payload must
-stay alive until the service is finished with the borrowed view. Separate
-services continue to own their finite memory admission.
+stay alive until the service is finished with the borrowed view. A broker
+confirmation of the live admitted ancestor gives only the service's
+`source-reload` admission queue-first priority. That reload still acquires its
+own memory grant and meets the host floor. An older or unavailable broker and
+launches without a live admitted ancestor use ordinary priority.
 
 ## TypeScript toolchain
 

@@ -1871,6 +1871,17 @@ export function createAdmissionBroker({ root,
         refreshResourceCatchUp();
         return;
       }
+      if (request.kind === 'admitted-ancestor') {
+        let admitted = false;
+        if (Number.isSafeInteger(request.pid) && request.pid > 1
+          && Number.isSafeInteger(request.slotPid) && request.slotPid > 1) {
+          // A detached launch can still proceed at ordinary priority if this
+          // process-tree observation fails while verifying its parent.
+          try { admitted = admittedAncestor(request.pid)?.pid === request.slotPid; } catch {}
+        }
+        socket.end(JSON.stringify({ kind: 'admitted-ancestor', admitted }) + '\n');
+        return;
+      }
       if (request.kind === 'sample') {
         // Placement names the routed command's identity and gets the floor this broker
         // would reserve for it (the same owner as acquire), never the class floor.

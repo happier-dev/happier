@@ -122,6 +122,19 @@ export async function requestAdmissionSample(root, request = { kind: 'sample' })
   }
 }
 
+async function hasLiveAdmittedAncestor(root, slotPid) {
+  if (!Number.isSafeInteger(slotPid) || slotPid <= 1) return false;
+  // This optional check never starts a broker or waits for succession.
+  await assertPrivateAdmissionRoot(root);
+  const socket = await connect(root);
+  try {
+    for await (const response of brokerResponses(socket, { kind: 'admitted-ancestor', pid: process.pid, slotPid })) {
+      return response.kind === 'admitted-ancestor' && response.admitted === true;
+    }
+    return false;
+  } finally { socket.destroy(); }
+}
+
 /** A source build releases its own slot before publishing its prepared graph. */
 export async function releaseSourceBuildAdmission(env) {
   const address = env.HAPPIER_HEAVYWEIGHT_ADMISSION_RELEASE_ADDRESS;
@@ -269,6 +282,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     else if (PREPARATION_ADMISSION_CLASSES.has(className)) {
       queueFirst = env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1';
     }
+  }
+  if (env.HAPPIER_SOURCE_RELOAD_QUEUE_FIRST === 'detached-stack') {
+    // The launcher marks this admission only. Preparation and commands
+    // spawned by the admitted phase keep their own priority.
+    queueFirst ||= className === SOURCE_RELOAD_ADMISSION_CLASS;
+    env = { ...env };
+    delete env.HAPPIER_SOURCE_RELOAD_QUEUE_FIRST;
   }
   // A run keeps one arrival across every admission it takes: its preparation,
   // its main step and the commands it starts (P03 ruling 2026-12-14). A commit
@@ -998,6 +1018,12 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
   const value = name => options.find(item => item.startsWith(`--${name}=`))?.slice(name.length + 3);
   const root = value('root');
   if (!root) throw new Error('host admission root is required');
+  const checkAdmittedAncestor = value('check-admitted-ancestor');
+  if (checkAdmittedAncestor !== undefined) {
+    const admitted = await hasLiveAdmittedAncestor(root, Number(checkAdmittedAncestor)).catch(() => false);
+    process.exitCode = admitted ? 0 : 1;
+    return;
+  }
   // A routed dispatch admits its \`bash -c\` wrapper; the dispatcher forwards the
   // command's own argv and cwd so the identity is the command's, not the wrapper's.
   const identityArgs = options.filter(item => item.startsWith('--identity-arg=')).map(item => item.slice('--identity-arg='.length));
