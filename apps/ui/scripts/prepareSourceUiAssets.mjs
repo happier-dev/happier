@@ -75,7 +75,7 @@ export async function prepareSourceUiAssets(options) {
 
 /** The git-ignored worker bundles and worklet core, from their own source compilers,
  * selected by the same task policy as installation. */
-async function readSourceWorkerSpecs() {
+async function readSourceWorkerSpecs(uiPackageDir) {
     const { resolveUiPostinstallTasks } = await import('../tools/resolveUiPostinstallTasks.mjs');
     const tasks = resolveUiPostinstallTasks({ env: process.env });
     const web = tasks.includes('vendor-password-kdf-worker');
@@ -85,18 +85,19 @@ async function readSourceWorkerSpecs() {
         const built = await build({ uiDirectory: uiPackageDir, outputFile: outputPath });
         return { outputPath, assetPaths: [], inputPaths: [...tool(modulePath), ...built.inputPaths] };
     };
-    // One compiler emits both atmosphere targets beside the candidate.
-    const atmosphere = async ({ uiPackageDir, outputPath }) => {
-        const { buildAtmosphereRenderers } = await import('../tools/atmosphere/buildAtmosphereRenderers.mjs');
-        const built = await buildAtmosphereRenderers({ uiDirectory: uiPackageDir, outputDirectory: dirname(outputPath), web });
-        return { outputPath, assetPaths: [], inputPaths: [...tool('../tools/atmosphere/buildAtmosphereRenderers.mjs'), ...built.inputPaths] };
-    };
     const specs = [];
     if (tasks.includes('prepare-atmosphere-renderers')) {
-        specs.push({ generate: atmosphere, source: SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorklet, candidate: 'backdropWorkletCore.generated.js' });
-        if (web) specs.push({ generate: atmosphere, source: SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorker, candidate: 'happier-atmosphere-worker.js' });
         const modulePath = '../tools/atmosphere/buildAtmosphereRenderers.mjs';
-        const { buildNativeGlyphTypeface } = await import(modulePath);
+        const { buildAtmosphereRenderers, buildNativeGlyphTypeface, resolveAtmosphereRendererInputs } = await import(modulePath);
+        const entryPaths = Object.values(resolveAtmosphereRendererInputs({ uiDirectory: uiPackageDir, web }));
+        // One compiler emits both atmosphere targets beside the candidate.
+        const generate = async ({ outputPath }) => {
+            const built = await buildAtmosphereRenderers({ uiDirectory: uiPackageDir, outputDirectory: dirname(outputPath), web });
+            return { outputPath, assetPaths: [], inputPaths: [...tool(modulePath), ...built.inputPaths],
+                siblingPath: web && outputPath === built.nativeFile ? built.workerFile : undefined };
+        };
+        specs.push({ generate, entryPaths, source: SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorklet, candidate: 'backdropWorkletCore.generated.js' });
+        if (web) specs.push({ generate, entryPaths, source: SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorker, candidate: 'happier-atmosphere-worker.js' });
         specs.push({ source: SOURCE_UI_ASSET_OUTPUT_PATHS.nativeGlyphTypeface, candidate: 'glyphTypeface.generated.js',
             generate: async ({ uiPackageDir, outputPath }) => {
                 const built = await buildNativeGlyphTypeface({ uiDirectory: uiPackageDir, outputPath });
@@ -128,7 +129,7 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         { generate: options => prepareLocaleAssets({ ...options, projection: 'web' }),
             source: SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb, candidate: 'locales.web.js' },
         { generate: generateShikiGrammarAssets, source: SOURCE_UI_ASSET_OUTPUT_PATHS.shiki, candidate: 'shiki.js' },
-        ...await readSourceWorkerSpecs(),
+        ...await readSourceWorkerSpecs(uiPackageDir),
     ];
     const assets = [];
     const publications = [];
@@ -143,11 +144,24 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
     const identity = inputPaths => readBuildInputIdentity({ sourceDir: repoRoot,
         files: inputPaths.map(path => relative(repoRoot, path)), options: [process.version, dependencyIdentity] });
     let compiled = 0;
-    for (const { generate, source, candidate } of specs) {
+    let pairedOutput;
+    for (const { generate, source, candidate, entryPaths } of specs) {
         const publicationPath = resolve(uiPackageDir, source);
         const candidatePath = resolve(outputDir, 'source-assets', candidate);
+        // A paired output already has the compiler's input snapshot, including
+        // any decision to omit its fingerprint after an edit during the build.
+        if (pairedOutput?.candidatePath === candidatePath) {
+            groups.push({ ...pairedOutput.group, outputPath: publicationPath });
+            publications.push({ candidatePath, outputPath: publicationPath });
+            compiled += 1;
+            continue;
+        }
         const previous = retained?.groups?.find(group => group.outputPath === publicationPath);
-        const previousIdentity = previous ? await identity(previous.inputPaths) : undefined;
+        // The first build (including native → web) has no retained record for
+        // new entries. Observe them before compiling so a concurrent edit wins
+        // on the next preparation instead of certifying older emitted bytes.
+        const observedPaths = entryPaths ? [...entryPaths, ...(previous?.inputPaths ?? [])] : previous?.inputPaths;
+        const previousIdentity = observedPaths ? await identity(observedPaths) : undefined;
         let result;
         let reused = false;
         const exists = path => access(path).then(() => true, () => false);
@@ -186,8 +200,10 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         const fingerprint = await identity(inputPaths);
         // The existing watcher requests a trailing refresh for edits during a build.
         // Do not certify unchanged reuse when its previously known inputs moved.
-        groups.push({ outputPath: publicationPath, inputPaths, assetPaths: result.assetPaths,
-            ...(previous && previousIdentity !== await identity(previous.inputPaths) ? {} : { fingerprint }) });
+        const group = { outputPath: publicationPath, inputPaths, assetPaths: result.assetPaths,
+            ...(observedPaths && previousIdentity !== await identity(observedPaths) ? {} : { fingerprint }) };
+        groups.push(group);
+        if (result.siblingPath) pairedOutput = { candidatePath: result.siblingPath, group };
         assets.push(result);
         publications.push({ candidatePath: result.outputPath, outputPath: publicationPath });
     }

@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, dirname, join, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
 import { resolveRemoteCommandPolicy } from './remote_commands.mjs';
@@ -140,6 +141,16 @@ test('source sync preserves usable worker-local UI assets while updating their a
 // bundler's dependency list), so an edit outside its import closure (another
 // lane's temp tsconfig, Metro config) never forces a rebuild.
 test('a focused rerun with unchanged asset inputs compiles nothing, even after unrelated package edits', async t => {
+  if (!process.execArgv.includes('--experimental-test-module-mocks')) {
+    // Node gates interception of the external compiler behind this process flag.
+    t.diagnostic(execFileSync(process.execPath, ['--experimental-test-module-mocks', '--conditions=happier-source',
+      '--test', '--test-name-pattern=' + t.name, fileURLToPath(import.meta.url)],
+      { encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined } }));
+    return;
+  }
+  t.mock.property(process, 'env', { ...process.env, HAPPIER_UI_VENDOR_WEB_ASSETS: '1' });
+  delete process.env.HAPPIER_UI_POSTINSTALL_TASKS;
+  delete process.env.HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY;
   const fixture = await createTempFixture(t, { prefix: 'hstack-ui-asset-closure-' });
   const ui = fixture.path('apps/ui');
   const write = (path, contents) => {
@@ -152,7 +163,7 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   write(join(ui, 'sources/text/translations/fr.ts'), "export const fr = { greeting: 'bonjour' };");
   write(join(ui, 'sources/text/bundledPluginTranslations/fr.generated.ts'), 'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
   for (const entry of ['sources/sync/encryption/nativeCryptoWorker/webCryptoWorker.ts', 'sources/auth/password/passwordKdf.worker.ts',
-    'sources/components/atmosphere/atmosphere.worker.ts']) {
+    'sources/components/ui/code/highlighting/shiki/shiki.worker.ts', 'sources/components/atmosphere/atmosphere.worker.ts']) {
     write(join(ui, entry), 'globalThis.workerMarker = 1;');
   }
   writeGlyphFace(ui);
@@ -162,6 +173,28 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   // Files another lane edits all the time; none is read by an asset compiler.
   write(join(ui, 'tsconfig.lane.tmp.json'), '{"include":["a"]}');
   write(join(ui, 'metro.config.js'), 'export default {};');
+  const workerEntry = join(ui, 'sources/components/atmosphere/atmosphere.worker.ts');
+  const worker = join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorker);
+  const worklet = join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorklet);
+  // Observe real esbuild invocations and edit the input after the compiler has consumed it.
+  const uiRequire = createRequire(new URL('../../../../ui/package.json', import.meta.url));
+  const esbuildUrl = pathToFileURL(uiRequire.resolve('esbuild'));
+  const esbuild = await import(esbuildUrl);
+  const builds = { worklet: 0, worker: 0 };
+  let editDuringBuild = true;
+  const build = async options => {
+    const result = await esbuild.build(options);
+    if (options.stdin?.sourcefile === 'atmosphere-worklet-entry.js') builds.worklet++;
+    if (options.entryPoints?.includes(workerEntry)) {
+      builds.worker++;
+      if (editDuringBuild) {
+        editDuringBuild = false;
+        write(workerEntry, 'globalThis.workerMarker = 3;');
+      }
+    }
+    return result;
+  };
+  t.mock.module(esbuildUrl, { exports: { ...esbuild, build, default: { ...esbuild.default, build } } });
   const counts = [];
   t.mock.method(console, 'log', (...values) => {
     const match = /phase=source-asset-input-reuse compiled=(\d+)/u.exec(values.join(' '));
@@ -171,13 +204,50 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
     validationKind: 'source-test', focusedTest: true });
   await prepare();
   assert.ok(counts[0] > 0, 'the cold run compiles its assets');
+  assert.deepEqual(builds, { worklet: 1, worker: 1 }, 'each cold atmosphere target compiles once');
+  assert.match(readFileSync(worklet, 'utf8'), /createAtmosphereWorkletCore/);
+  assert.match(readFileSync(worker, 'utf8'), /workerMarker=1/);
   await prepare();
-  assert.equal(counts[1], 0, 'a rerun with unchanged inputs does no preparation');
+  assert.match(readFileSync(worker, 'utf8'), /workerMarker=3/, 'the cold build must not certify bytes from before an edit');
+  assert.deepEqual(builds, { worklet: 2, worker: 2 });
+  await prepare();
+  assert.equal(counts.at(-1), 0, 'a rerun with unchanged inputs does no preparation');
   write(join(ui, 'tsconfig.lane.tmp.json'), '{"include":["b"]}');
   write(join(ui, 'metro.config.js'), 'export default { changed: true };');
   await prepare();
-  assert.equal(counts[2], 0, 'edits outside every asset import closure keep the prepared assets');
+  assert.equal(counts.at(-1), 0, 'edits outside every asset import closure keep the prepared assets');
   write(join(ui, 'sources/text/translations/fr.ts'), "export const fr = { greeting: 'salut' };");
   await prepare();
-  assert.ok(counts[3] > 0, 'an edit inside an asset import closure rebuilds it');
+  assert.ok(counts.at(-1) > 0, 'an edit inside an asset import closure rebuilds it');
+  assert.deepEqual(builds, { worklet: 2, worker: 2 }, 'warm and unrelated edits reuse both outputs');
+  const removeOutput = output => {
+    unlinkSync(output);
+    unlinkSync(join(ui, '.expo/hstack/source-assets/source-assets', basename(output)));
+  };
+  for (const output of [worker, worklet]) {
+    const before = readFileSync(output, 'utf8');
+    removeOutput(output);
+    await prepare();
+    assert.equal(readFileSync(output, 'utf8'), before, 'a single missing output is restored');
+  }
+  assert.deepEqual(builds, { worklet: 4, worker: 4 }, 'each missing output triggers one paired build');
+  write(workerEntry, 'globalThis.workerMarker = 2;');
+  editDuringBuild = true;
+  await prepare();
+  assert.match(readFileSync(worker, 'utf8'), /workerMarker=2/);
+  await prepare();
+  assert.match(readFileSync(worker, 'utf8'), /workerMarker=3/, 'the next preparation picks up an edit during compilation');
+  assert.deepEqual(builds, { worklet: 6, worker: 6 }, 'each of the two edits needs one paired build');
+  removeOutput(worklet);
+  process.env.HAPPIER_UI_VENDOR_WEB_ASSETS = '0';
+  await prepare();
+  assert.deepEqual(builds, { worklet: 7, worker: 6 }, 'native-only preparation omits the worker');
+  process.env.HAPPIER_UI_VENDOR_WEB_ASSETS = '1';
+  write(workerEntry, 'globalThis.workerMarker = 4;');
+  editDuringBuild = true;
+  await prepare();
+  assert.match(readFileSync(worker, 'utf8'), /workerMarker=4/);
+  await prepare();
+  assert.match(readFileSync(worker, 'utf8'), /workerMarker=3/, 'new web inputs are observed before compilation');
+  assert.deepEqual(builds, { worklet: 9, worker: 8 });
 });

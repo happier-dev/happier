@@ -6,7 +6,11 @@ import { buildUiSourceAsset, readBuildInputPaths } from '../sourceAsset.mjs';
 import { SOURCE_UI_ASSET_OUTPUT_PATHS } from '../../scripts/sourceUiAssetPaths.mjs';
 
 const ui = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const core = resolve(ui, '../../packages/brand/atmosphere.mjs');
+
+export function resolveAtmosphereRendererInputs({ uiDirectory = ui, web = true } = {}) {
+    const core = resolve(ui, '../../packages/brand/atmosphere.mjs');
+    return web ? { core, workerEntry: resolve(uiDirectory, 'sources/components/atmosphere/atmosphere.worker.ts') } : { core };
+}
 
 async function writeChanged(file, contents) {
     const previous = await readFile(file, 'utf8').catch(error => {
@@ -29,6 +33,7 @@ export async function buildNativeGlyphTypeface({ uiDirectory = ui, outputPath = 
 
 /** One source producer owns both targets, before or after workspace dist exists. */
 export async function buildAtmosphereRenderers({ outputDirectory, web = true, uiDirectory = ui, retainLastGreen = false } = {}) {
+    const { core, workerEntry } = resolveAtmosphereRendererInputs({ uiDirectory, web });
     const nativeFile = outputDirectory ? resolve(outputDirectory, 'backdropWorkletCore.generated.js')
         : resolve(uiDirectory, 'sources/components/atmosphere/backdropWorkletCore.generated.js');
     const workerFile = outputDirectory ? resolve(outputDirectory, 'happier-atmosphere-worker.js')
@@ -41,8 +46,8 @@ export async function buildAtmosphereRenderers({ outputDirectory, web = true, ui
             format: 'iife', target: 'es2020', write: false, metafile: true });
         // Keep function values local: Hermes worklet evaluation aliases loop-bound export getters.
         let worker;
-        if (web) {
-            worker = await build({ entryPoints: [resolve(uiDirectory, 'sources/components/atmosphere/atmosphere.worker.ts')],
+        if (workerEntry) {
+            worker = await build({ entryPoints: [workerEntry],
                 alias: { '@happier-dev/brand/atmosphere': core }, bundle: true, platform: 'browser', format: 'iife',
                 target: 'es2020', write: false, minify: true, metafile: true });
         }
