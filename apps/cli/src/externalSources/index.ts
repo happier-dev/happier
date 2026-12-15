@@ -11,3 +11,6 @@ export * from './diagnostics';
 export * from './frontmostApp';
 export * from './notifications';
 export * from './conversations';
+export * from './theme';
+export * from './animationSettings';
+export * from './configuration';

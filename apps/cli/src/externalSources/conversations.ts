@@ -1,5 +1,5 @@
 import type { SessionState, SourceConfig } from './types';
-import type { MonitoringSettings, SourceConnection } from './monitoring-types';
+import type { MonitoringSettings, SourceConnection } from './monitoringTypes';
 import {defaultExperience,isConversationUnread,type ExperienceSettings} from './experience';
 import { presentation } from './monitoring';
 

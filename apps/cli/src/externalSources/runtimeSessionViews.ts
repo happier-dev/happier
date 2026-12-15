@@ -1,4 +1,4 @@
-import type{SessionState}from'./types.js';
+import type{SessionState}from './types';
 export interface RuntimeSessionObservation{sessionId:string;pid:number;procStart:string;status:'busy'|'waiting'|'idle';statusUpdatedAt:number;title?:string}
 /** UI-only reconnection; never replaces durable hook runs or invents terminal events. */
 export function mergeRuntimeSessionViews(stored:readonly SessionState[],sourceId:string,metadata:readonly RuntimeSessionObservation[],runtimeStates:readonly SessionState[]=[]):SessionState[]{
