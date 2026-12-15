@@ -121,6 +121,7 @@ const PROTOCOL_FAMILY_PLACEMENTS = {
     workflow_diagnostics: { category: 'workflows', subgroup: 'workflows' },
     workflow_event_catalog: { category: 'workflows', subgroup: 'workflows' },
     automation_occurrences: { category: 'workflows', subgroup: 'automations' },
+    automation_schedule: { category: 'workflows', subgroup: 'automations' },
     automation_events: { category: 'workflows', subgroup: 'automations' },
     automation_conversation: { category: 'workflows', subgroup: 'automations' },
 
