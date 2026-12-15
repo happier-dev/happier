@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { reviewStateLabel } from './reviewStateLabel';
-import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
+import type { CollectionConditionBindings, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
 import { createDefaultCollectionSpaceV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import type {
   EntityDragScopeV1,
@@ -40,6 +40,13 @@ import {
   useCollectionSpaceFilter,
 } from '@/components/ui/lists/collection/useCollectionSpaceFilter';
 import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCollectionSpaceHeader';
+import { SelectionList } from '@/components/ui/selectionList';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useProjectSourceName, useProjectSources } from '@/components/projects/sources/useProjectSources';
+import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { EntityDropResolveContext } from '@/components/ui/treeDragDrop';
 import {
@@ -232,9 +239,17 @@ export function useReviewsSpaceHeader(
 ) {
   const focusEligible = usePluginSurfaceFocusEligibility();
   const spaceDrop = useReviewSpaceDrop(view);
+  const lifetime = useActiveServerAccountScopeLifetime();
+  const selectedProject = useProjectSourceName(lifetime, view.focused && focusEligible ? view.filters.projectSourceId ?? null : null);
   const bindings = React.useMemo(
     (): CollectionConditionBindings => ({
       fields: {
+        projectSourceId: {
+          label: t('projects.title'),
+          icon: 'board',
+          valueOptions: view.filters.projectSourceId
+            ? [{ value: view.filters.projectSourceId, label: selectedProject ?? t('projects.title') }] : [],
+        },
         subjectKind: {
           label: t('reviewWalkthrough.collection.fieldSubject'),
           icon: 'review',
@@ -270,7 +285,16 @@ export function useReviewsSpaceHeader(
         updated: { label: t('sessionsList.conditionUpdated'), icon: 'waiting' },
       },
     }),
-    [],
+    [selectedProject, view.filters.projectSourceId],
+  );
+  const addableFieldIds = React.useMemo(() => new Set(Object.keys(bindings.fields ?? {})), [bindings]);
+  const renderValuePicker = React.useCallback<HappierCollectionConditionValuePicker>(
+    ({ field, close, maxHeight }) => field.id === 'projectSourceId' && view.spaceSettingsScope
+      ? <ReviewProjectFilterPicker scope={view.spaceSettingsScope} value={view.filters.projectSourceId}
+          onSelect={projectSourceId => { view.setFilters({ ...view.filters, projectSourceId }); close(); }}
+          onClose={close} maxHeight={maxHeight} />
+      : null,
+    [view.filters, view.setFilters, view.spaceSettingsScope],
   );
   // What people narrow Reviews by most, one press in the title menu: the ones waiting on their decision.
   const facets = React.useMemo(
@@ -304,6 +328,8 @@ export function useReviewsSpaceHeader(
     view,
     registry: reviewListFilterFieldsV1,
     bindings,
+    addableFieldIds,
+    renderValuePicker,
     facets,
     // A loaded page is partial while the server supplies a continuation cursor.
     result: {
@@ -314,4 +340,44 @@ export function useReviewsSpaceHeader(
     titleScale,
     wrapTabTarget,
   });
+}
+
+/** Mounted by the filter menu only while its Project choices are presented. */
+function ReviewProjectFilterPicker(props: Readonly<{
+  scope: ServerAccountScope;
+  value: string | undefined;
+  onSelect: (projectSourceId: string) => void;
+  onClose: () => void;
+  maxHeight?: number;
+}>) {
+  const { state, controller } = useProjectSources(props.scope);
+  const issue = presentProjectSourceIssue(state.issue,
+    resolveHomeDisplayLabel(getServerProfileById(props.scope.serverId), props.scope.serverId));
+  const retry = () => { void controller.load(); };
+  return <SelectionList
+    testID="reviews-project-filter"
+    listAccessibilityLabel={t('projects.title')}
+    rootStep={{ id: 'projects', inputPlaceholder: t('common.search'), disableInputFilter: true,
+      emptyStateLabel: t('sessionsList.filtersNoOptions'),
+      sections: [{ kind: 'static', id: 'projects', options: state.rows.map(source => ({ id: source.id, label: source.name })) }] }}
+    inputValue={state.query}
+    onChangeInputValue={query => { void controller.load(query); }}
+    selectedOptionId={props.value}
+    onSelect={props.onSelect}
+    onRequestClose={props.onClose}
+    autoFocusInputOnWeb
+    autoFocusInputOnNative={false}
+    maxHeight={props.maxHeight}
+    heightBehavior="content"
+    contentState={!state.hasLoaded && (state.status === 'initial' || state.status === 'loading')
+      ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
+      : issue && state.rows.length === 0
+        ? <SurfaceStateCard kind="error" size="line" title={issue.title} reason={issue.description}
+            diagnosticCode={state.issue} action={{ label: t('common.retry'), onPress: retry }} /> : undefined}
+    pagination={{ hasMore: state.coverage.nextCursor !== null, loadingMore: state.status === 'loading' && state.hasLoaded,
+      requestKey: state.coverage.nextCursor, error: issue?.title,
+      onEndReached: () => { if (state.coverage.nextCursor) void controller.load(state.query, state.coverage.nextCursor); },
+      onRetry: retry, loadingLabel: t('common.loading'), moreLabel: t('common.more'), retryLabel: t('common.retry'),
+      endReachedLabel: t('session.access.allLoaded') }}
+  />;
 }

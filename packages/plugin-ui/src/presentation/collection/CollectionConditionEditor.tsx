@@ -380,8 +380,8 @@ function menuFields(source: CollectionConditionSource, canAuthorTime: boolean): 
   }
   return fields.filter((field) => (conditioned.has(field.id) || source.addableFieldIds === undefined
       || source.addableFieldIds.has(field.id))
-    && (field.valueOptions.length > 0 || field.valuesLoading === true || source.renderValuePicker !== undefined
-      || (field.kind === 'time' && canAuthorTime)));
+    && (field.valueOptions.length > 0 || field.valuesLoading === true || (field.kind === 'time' && canAuthorTime)
+      || source.renderValuePicker?.(pickerInput(source, field, null, () => undefined)) != null));
 }
 
 type ConditionMenuOptions = Readonly<{

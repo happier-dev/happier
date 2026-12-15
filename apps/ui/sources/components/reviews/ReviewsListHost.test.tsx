@@ -39,6 +39,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ResourceSpaceMembershipMutationV1Schema } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
 import { ReviewListRequestV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -59,6 +60,8 @@ vi.mock('react-native', async () => {
         ...lists.createCapturingSectionListMock().module,
     });
 });
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // Menus and editors on this page render inline under Test Renderer (no window).
 vi.mock('@/components/ui/popover', async original => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
@@ -346,7 +349,8 @@ describe('/reviews live host', () => {
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
         homes.answer(serverId, 'POST /v1/reviews/list', { body: { items, cursor: null } });
         for (const [id, name] of [['source-a', 'Happier'], ['source-b', 'Website']]) homes.answer(serverId, `/v1/projects/sources/${id}`, {
-            body: { ok: true, source: { id, name, revision: 1, audience: [], createdByAccountId: 'alice' }, canManage: true },
+            body: { ok: true, source: ProjectSourceV1Schema.parse({ id, name, revision: 1, audience: [],
+                owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }), canManage: true },
         });
         const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
         // Measure the visible collection after the ordinary bootstrap's conservative recovery wake.
@@ -557,6 +561,109 @@ describe('/reviews live host', () => {
             restorePopoverGlobals();
             storage.setState({ profileScope: previous.profileScope, settingsScope: previous.settingsScope,
                 settingsVersion: previous.settingsVersion, settings: previous.settings });
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
+        }
+    });
+
+    it('reopens a saved Review filter for its Project after visiting a different Project', async () => {
+        const serverUrl = 'https://reviews-project-reopen.example';
+        const serverIdentityId = 'srv_reviews_project_reopen';
+        const serverId = await homes.addHome({ serverUrl, serverIdentityId, name: 'Reviews', accountId: 'alice', currentAccount: true });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const before = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        const north = ProjectSourceV1Schema.parse({ id: 'north-project', name: 'North Project', revision: 1, audience: [],
+            owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' });
+        const south = { ...north, id: 'south-project', name: 'South Project' };
+        const southSpace = { ...createDefaultCollectionSpaceV1('review'), id: 'south-space', name: 'South Reviews',
+            filter: { projectSourceId: south.id } };
+        const settings = { collectionSpacesEnabled: true, [COLLECTION_SPACE_ENABLEMENT_SETTING_KEYS_V1.review]: true,
+            collectionSpacesV1: { v: 1, spaces: [southSpace] } };
+        let persisted = { version: 1, content: { t: 'plain', v: settings } as unknown };
+        homes.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: persisted }) });
+        homes.answer(serverId, 'POST /v2/account/settings', { select: input => {
+            const update = input as { expectedVersion: number; content: unknown };
+            expect(update.expectedVersion).toBe(persisted.version);
+            persisted = { version: persisted.version + 1, content: update.content };
+            return { body: { success: true, version: persisted.version } };
+        } });
+        let catalogReads = 0;
+        homes.answer(serverId, 'GET /v1/projects/sources', { select: () => {
+            catalogReads++;
+            return { body: { ok: true, sources: [north, south], coverage: { complete: true, nextCursor: null } } };
+        } });
+        for (const source of [north, south]) {
+            homes.answer(serverId, `GET /v1/projects/sources/${source.id}`, { body: { ok: true, source, canManage: true } });
+        }
+        const queries: ReturnType<typeof ReviewListRequestV1Schema.parse>[] = [];
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: input => {
+            queries.push(ReviewListRequestV1Schema.parse(input));
+            return { body: { items: [], cursor: null } };
+        } });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        if (!credentials) throw new Error('Missing Reviews Home credentials');
+        const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'alice', credentials, request: homes.request });
+        await sync.awaitBootstrapForegroundAcquisition();
+        installHomeGovernanceBoundaries(homes);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        const scope = { serverId: connection.serverId, accountId: 'alice' };
+        await sync.refreshAccountSettingsFromServer(persisted.version, scope);
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        const page = (picker?: React.ReactNode) => <PluginSurfaceFocusEligibilityProvider active presentationActive>
+            <WorkspaceRouteBody />{picker}
+        </PluginSurfaceFocusEligibilityProvider>;
+        let screen = await renderScreen(page());
+        try {
+            await waitForHomeGovernance(() => expect(queries.length).toBeGreaterThan(0));
+            expect(readCollectionFilterProperty(screen.root, 'reviews-space-filter-open', 'needsDecision')).toBeUndefined();
+            const project = readCollectionFilterProperty(screen.root, 'reviews-space-filter-open', 'projectSourceId');
+            expect(project?.submenu?.content).toBeDefined();
+            expect(catalogReads).toBe(0);
+            const close = () => screen.update(page());
+            const picker = project!.submenu!.content!({ close, maxHeight: 400 });
+            await act(async () => { await screen.update(page(picker)); });
+            const choice = 'reviews-project-filter:projects:option:north-project';
+            await waitForHomeGovernance(() => expect(catalogReads).toBe(1));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(north.name));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(choice)).not.toBeNull());
+            await screen.pressByTestIdAsync(choice);
+            await waitForHomeGovernance(() => expect(queries.at(-1)).toMatchObject({ projectSourceId: north.id }));
+            await screen.pressByTestIdAsync('reviews-space-filter-tokens-save');
+            await act(async () => screen.changeTextByTestId('reviews-space-name', 'North Reviews'));
+            await screen.pressByTestIdAsync('reviews-space-submit');
+            await waitForHomeGovernance(() => expect(persisted.content).toMatchObject({ t: 'plain', v: {
+                collectionSpacesV1: { spaces: expect.arrayContaining([expect.objectContaining({
+                    name: 'North Reviews', filter: { projectSourceId: north.id },
+                })]) },
+            } }));
+            const northSpace = () => storage.getState().settings.collectionSpacesV1.spaces.find(space => space.name === 'North Reviews');
+            await waitForHomeGovernance(() => expect(northSpace()).toMatchObject({ filter: { projectSourceId: north.id } }));
+            const northSpaceId = northSpace()!.id;
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`reviews-space-strip:${northSpaceId}`)).not.toBeNull());
+            await screen.pressByTestIdAsync('reviews-space-strip:south-space');
+            await waitForHomeGovernance(() => expect(queries.at(-1)).toMatchObject({ projectSourceId: south.id }));
+            const southQuery = queries.at(-1)!;
+            const requestedBeforeReopen = queries.length;
+            await screen.unmount();
+            retireReviewList(reviewListKey(scope, southQuery));
+            const previousNorth = queries.filter(query => query.projectSourceId === north.id).at(-1);
+            if (previousNorth) retireReviewList(reviewListKey(scope, previousNorth));
+            await sync.refreshAccountSettingsFromServer(persisted.version, scope);
+            screen = await renderScreen(page());
+            await waitForHomeGovernance(() => expect(queries.length).toBeGreaterThan(requestedBeforeReopen));
+            expect(queries.at(-1)).toMatchObject({ projectSourceId: south.id });
+            const readsBeforeNorth = queries.length;
+            await screen.pressByTestIdAsync(`reviews-space-strip:${northSpaceId}`);
+            await waitForHomeGovernance(() => expect(queries.length).toBeGreaterThan(readsBeforeNorth));
+            expect(queries.at(-1)).toMatchObject({ projectSourceId: north.id });
+        } finally {
+            await screen.unmount();
+            await connection.dispose();
+            restorePopoverGlobals();
+            storage.setState({ profileScope: before.profileScope, settingsScope: before.settingsScope,
+                settingsVersion: before.settingsVersion, settings: before.settings });
             publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);
         }
     });

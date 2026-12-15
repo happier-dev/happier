@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { hasHappierCollectionSpacesStrip, neighbourHappierCollectionSpaceId } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
-import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
+import type { CollectionConditionBindings, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
 import type {
   CollectionEntityKindV1,
   CollectionSpaceIconV1,
@@ -85,6 +85,8 @@ export function useCollectionSpaceHeader<
     /** What people filter this list by most, one press each in the title menu (`useCollectionConditionHeader`). */
     facets?: readonly Readonly<{ fieldId: string; value: JsonValue; label: string }>[];
     bindings: CollectionConditionBindings;
+    renderValuePicker?: HappierCollectionConditionValuePicker;
+    addableFieldIds?: ReadonlySet<string>;
     result?: EntityListFilterResultV1;
     readHeldFacts?: () => Iterable<Facts>;
     defaultIcon: CollectionSpaceIconV1;
@@ -106,6 +108,8 @@ export function useCollectionSpaceHeader<
     testIDPrefix,
     registry,
     bindings,
+    renderValuePicker: input.renderValuePicker,
+    addableFieldIds: input.addableFieldIds,
     filters: view.filters,
     setFilters: view.setFilters,
     baseFilter: savedFilter,
