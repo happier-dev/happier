@@ -5,8 +5,9 @@ import { sessionProcessEnvironment } from './hostedSessionScopeStore';
 /**
  * Stands where a Session's own sign-in file would be named when this Session has none on this Machine.
  * The stored sign-in owner reads that name before anything else and never falls back to the installed
- * Account. It covers this process and the Happier processes it starts itself. Agent launches drop the
- * name with the other Session control variables, so a `happier` command run by the Agent isn't covered.
+ * Account. It covers this process, the Happier processes it starts itself and the Agent's launch environment,
+ * so a `happier` command the Agent runs is refused too. The Agent runs as the Machine owner's operating-system
+ * user, so one that removes the name or reads the owner's sign-in file directly still reaches it.
  */
 export const WITHHELD_SESSION_ACCOUNT = 'withheld';
 

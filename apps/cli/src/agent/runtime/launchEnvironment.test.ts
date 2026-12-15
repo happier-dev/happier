@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
+
 import { resolveNativeAgentLaunchEnvironment } from './launchEnvironment';
 
 describe('resolveNativeAgentLaunchEnvironment', () => {
@@ -26,6 +28,14 @@ describe('resolveNativeAgentLaunchEnvironment', () => {
             platform: 'linux',
         })).toEqual({ values: { PATH: '/usr/local/bin:/usr/bin:/bin', NODE_EXTRA_CA_CERTS: '/host/trusted-ca.pem',
             PROFILE_SECRET: 'admitted-secret' }, unset: [] });
+    });
+
+    it.each(['linux', 'win32'] as const)('tells the Agent its Session has no sign-in on this Machine, and never names a sign-in file, on %s', platform => {
+        const key = platform === 'win32' ? 'Happier_Session_Requester_Credential_File' : 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE';
+        expect(resolveNativeAgentLaunchEnvironment({ processEnv: { [key]: WITHHELD_SESSION_ACCOUNT }, platform }).values)
+            .toEqual({ [key]: WITHHELD_SESSION_ACCOUNT });
+        expect(resolveNativeAgentLaunchEnvironment({ processEnv: { [key]: '/private/requester-session.key' }, platform }).values)
+            .toEqual({});
     });
 
     it.each(['linux', 'darwin', 'win32'] as const)('preserves explicit empty PATH and explicit unsets on %s', platform => {

@@ -20,6 +20,7 @@ import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemo
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { fetchJson } from '../../src/testkit/http';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -34,8 +35,11 @@ const guestConnected = `${MARKER}guest-connected`;
 const guestSelected = `${MARKER}guest-selected`;
 const fullConnected = `${MARKER}full-connected`;
 const ownerMcpServer = 'owner_private_journal';
+/** How the fake Agent runs the real `happier` CLI, written once the owner's Happier home exists. */
+const HAPPIER_COMMAND_FILE = 'agent-happier-command.json';
 
-type ProviderCall = Readonly<{ credential: string | null; source: string; mcpServers: readonly string[] }>;
+/** `happierCommand`: how `happier auth api-tokens create`, run by the Agent the ordinary way, ended. */
+type ProviderCall = Readonly<{ credential: string | null; source: string; mcpServers: readonly string[]; happierCommand?: string }>;
 
 /** Local model provider: it records which synthetic credential each Agent process presents. */
 async function startCredentialRecordingProvider() {
@@ -43,7 +47,7 @@ async function startCredentialRecordingProvider() {
   const server = createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8').on('data', chunk => { body += chunk; }).on('end', () => {
-      const facts = JSON.parse(body) as Pick<ProviderCall, 'source' | 'mcpServers'>;
+      const facts = JSON.parse(body) as Pick<ProviderCall, 'source' | 'mcpServers' | 'happierCommand'>;
       const bearer = request.headers.authorization?.replace(/^Bearer /u, '') || null;
       // A value this fixture did not create is reported by kind only.
       calls.push({ ...facts, credential: bearer === null || bearer.startsWith(MARKER) ? bearer : 'not-a-fixture-value' });
@@ -59,6 +63,7 @@ async function startCredentialRecordingProvider() {
 async function writeCredentialPresentingClaude(params: Readonly<{ testDir: string; fixtureRoot: string; providerUrl: string; vendorPath: string }>) {
   const executablePath = join(params.testDir, 'credential-presenting-claude.mjs');
   await writeFile(executablePath, `
+import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
@@ -78,6 +83,18 @@ function signIn() {
   return { source: 'none', credential: null };
 }
 const { source, credential } = signIn();
+/** Run \`happier auth api-tokens create\` with this Agent's own environment and report how it ended. */
+function runHappierCommand() {
+  let cli;
+  try { cli = JSON.parse(readFileSync(${JSON.stringify(join(params.testDir, HAPPIER_COMMAND_FILE))}, 'utf8')); } catch { return undefined; }
+  const run = spawnSync(cli.command, [...cli.args, 'auth', 'api-tokens', 'create', '--json', '--yes'], { cwd: cli.cwd,
+    env: { ...process.env, ...cli.env, HAPPIER_HOME_DIR: cli.happierHome }, encoding: 'utf8', timeout: 120_000,
+    stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const line of String(run.stdout ?? '').trim().split('\\n').reverse()) {
+    try { const envelope = JSON.parse(line); return envelope.ok ? 'created' : envelope.error?.code ?? 'no-code'; } catch {}
+  }
+  return 'no-envelope:' + (run.error?.code ?? run.signal ?? run.status);
+}
 if (argv[0] === 'auth' && argv[1] === 'status') {
   process.stdout.write(JSON.stringify({ loggedIn: credential !== null }));
   process.exit(credential === null ? 1 : 0);
@@ -88,7 +105,8 @@ if (argv.includes('--output-format') || argv.includes('--input-format')) {
     try { return Object.keys(JSON.parse(value.trim().startsWith('{') ? value : readFileSync(value, 'utf8')).mcpServers ?? {}); }
     catch { return ['unreadable-config']; }
   });
-  await fetch(${JSON.stringify(params.providerUrl)}, { method: 'POST', body: JSON.stringify({ source, mcpServers }),
+  const happierCommand = runHappierCommand();
+  await fetch(${JSON.stringify(params.providerUrl)}, { method: 'POST', body: JSON.stringify({ source, mcpServers, happierCommand }),
     headers: { 'content-type': 'application/json', ...(credential === null ? {} : { authorization: 'Bearer ' + credential }) } });
 }
 await import(${JSON.stringify(pathToFileURL(params.vendorPath).href)});
@@ -174,6 +192,12 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, env: {
     ...cleanCredentialEnvironment, HOME: ownerHome.path, HAPPIER_CLAUDE_CONFIG_DIR: claudeConfigDir, HAPPIER_CLAUDE_PATH: claude,
   } });
+  // A `happier` command run by an Agent on this Machine finds the owner's sign-in in ~/.happier under the owner's HOME.
+  // The Agent's environment doesn't carry HAPPIER_HOME_DIR, so the fixture names the owner's Happier home in its place.
+  const cli = await resolveCliTestLaunchSpec({ testDir, env: process.env });
+  if (cli.cleanup) onTestFinished(cli.cleanup);
+  await writeFile(join(testDir, HAPPIER_COMMAND_FILE), JSON.stringify({ command: cli.command, args: cli.args, cwd: cli.cwd,
+    env: cli.env ?? {}, happierHome: machine.homeDir }), { mode: 0o600 });
   for (const [guest, accessClass] of [[restricted, 'restricted'], [full, 'full']] as const) {
     await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
       principal: { kind: 'account', accountId: accountIdOf(guest) }, level: 'view', accessClass }), `${accessClass} share`);
@@ -331,6 +355,9 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
   // Controls: the same fixture starts the owner's Agent on the owner's sign-in, and a Full share on its person's own connected account.
   expect(observed.owner).toMatchObject({ started: true, calls: [{ credential: ownerNative, source: 'native-home',
     mcpServers: expect.arrayContaining([ownerMcpServer]) }] });
+  // The owner's own Agent still reaches the owner's sign-in with `happier`.
+  const ownerCommand = typeof observed.owner === 'object' ? observed.owner.calls[0]?.happierCommand : undefined;
+  expect(ownerCommand).toMatch(/^(?!not_authenticated$|no-envelope:)/u);
   expect(observed['full, connected account']).toMatchObject({ started: true, births: 1, calls: [{ credential: fullConnected }] });
   // A Full start runs as its person: the owner's Agent settings don't reach it (their MCP server marks them).
   const fullStart = observed['full, connected account'];
@@ -369,6 +396,8 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
     for (const call of outcome.calls) {
       expect(call, label).toMatchObject(ownKey);
       expect(call.mcpServers, label).not.toContain(ownerMcpServer);
+      // A `happier` command its Agent runs the ordinary way is refused, never run on the owner's sign-in.
+      expect(call.happierCommand, label).toBe('not_authenticated');
     }
   }
 }, 0);
