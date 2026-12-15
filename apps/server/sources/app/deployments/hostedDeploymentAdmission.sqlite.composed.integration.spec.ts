@@ -683,6 +683,39 @@ describe('hosted deployment admission', () => {
         }, 'e2ee');
     });
 
+    it('audits the consented credential before reading hosted Vercel Environment options', async () => {
+        await withHostedDeploymentFixture(async ({ account, source, post }) => {
+            const saved = await post('/v1/account/saved-secrets/resources', {
+                resourceId: randomUUID(), displayName: 'Vercel', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Vercel', kind: 'token', value: 'audit-provider-fixture-token',
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+                const request = new URL(String(url));
+                expect(request.origin).toBe('https://api.vercel.com');
+                expect(request.pathname).toBe('/v9/projects/prj_exact/custom-environments');
+                const audit = await db.homeAdministrationEvent.findFirst({
+                    where: { actorAccountId: account.id, action: 'hosted_worker.secret_used' },
+                });
+                expect(audit?.summary).toMatchObject({ resourceId, service: 'always_on', purpose: 'api_deploy' });
+                // Vercel's custom environments endpoint returns this list.
+                return Response.json({ environments: [] });
+            }));
+            const checked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                serverId, projectSourceId: source.source.id, controllerMachineId: null,
+                target: { pluginId, localId: 'runtime' }, hostedCredential: { resourceId, resourceRevision },
+                fieldPath: 'providerEnvironment', fields: { providerAccountId: 'team_exact', projectId: 'prj_exact' },
+            });
+            expect(checked.statusCode, checked.body).toBe(200);
+            expect(checked.json()).toMatchObject({
+                options: [{ value: { kind: 'native', selection: { kind: 'production' } } },
+                    { value: { kind: 'native', selection: { kind: 'preview' } } }],
+            });
+        });
+    });
+
     it('retains legacy Home inspection and link reads while refusing a provider mutation', async () => {
         await withHostedDeploymentFixture(async ({ source, credential, provider, post, prepare }) => {
             vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {

@@ -11,7 +11,7 @@ import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/pro
 import { mintDeploymentTargetCheckSecretUseInTx, readHostedTargetCheckScopeInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readPlatformDeploymentContributionKey, readPlatformDeploymentTarget } from '@happier-dev/deployments/platform';
 import { prepareHostedApiDeploymentTargetRead } from '@/app/workers/hostedWorkerExecution';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
@@ -28,7 +28,8 @@ export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCh
     const key = readPlatformDeploymentContributionKey(input.target.pluginId, input.target.localId);
     if (!key) return failure('target_unavailable');
     const target = readPlatformDeploymentTarget(key);
-    const prepared = await inReadSnapshot(async tx => {
+    // The Saved Secret open records Home Activity before the provider call.
+    const prepared = await inTx(async tx => {
         const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, { ...input, requesterAccountId, requestId, authentication });
         if (!admitted.ok) return admitted;
         const repository = readProjectSourceRepositoryIdentityV1(admitted.source.repository);
