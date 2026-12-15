@@ -7,7 +7,7 @@ import { t } from '@/text';
 import type { AgentMachineAction } from './agentMachinesModel';
 
 function actionLabel(action: AgentMachineAction): string {
-  return action.kind === 'checkAgain'
+  return 'checkFailed' in action
     ? t('machineAgents.actionRetry')
     : formatMachineAgentAction(action);
 }

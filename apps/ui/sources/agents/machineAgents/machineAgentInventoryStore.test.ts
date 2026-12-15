@@ -87,6 +87,44 @@ describe('machine agent inventory store', () => {
         expect(reopened.read('machine').agents[0]).toMatchObject({ installed, install: { executionScope: 'member' } });
     });
 
+    describe('a failed job the person has since made good by hand', () => {
+        const descriptors = [{ agentId: 'claude', title: 'Claude' }, { agentId: 'codex', title: 'Codex' }];
+        // Claude is always probed last, so the inventory's newest check time is never Codex's own.
+        const read = (codex: Partial<MachineAgentInventoryItem>, checkedAt: number, intent: 'install' | 'update', executionScope?: 'machine') => {
+            const store = createMachineAgentInventoryStore();
+            const failed = intent === 'install'
+                ? { kind: 'failed' as const, code: 'verification_failed' as const, stepId: 'cli', message: 'No version' }
+                : { kind: 'failed' as const, code: 'update_not_available' as const, stepId: 'cli', message: 'Refused' };
+            store.publish('machine', { ...projectMachineAgentCapabilityObservation(descriptors, { status: 'loaded', snapshot: { response: {
+                protocolVersion: 1, results: {
+                    'cli.claude': { ok: true, checkedAt: 900, data: facts('claude') },
+                    'cli.codex': { ok: true, checkedAt, data: { ...facts('codex'), ...codex } },
+                } } } }), jobsByAgentId: { codex: { jobId: 'job', intent, startedAtMs: 100, steps: [], logLine: null, outcome: failed,
+                    ...(executionScope ? { executionScope } : {}) } } });
+            return resolveMachineAgentStatus(store.read('machine').agents.find(agent => agent.agentId === 'codex')!).kind;
+        };
+        const current = { version: '0.177.4', latestVersion: '0.177.4' };
+        const memberOnly = { ...facts('codex').install, executionScope: 'member' as const };
+
+        it('clears once a later probe reports the updated or installed Agent', () => {
+            expect(read(current, 200, 'update')).toBe('ready');
+            expect(read({ version: '0.178.0', latestVersion: '0.177.4' }, 200, 'update')).toBe('ready');
+            expect(read({ version: '0.177.4', latestVersion: null }, 200, 'install')).toBe('ready');
+        });
+        const stays: ReadonlyArray<readonly [string, Partial<MachineAgentInventoryItem>, number, 'install' | 'update', 'machine'?]> = [
+            ['the old version is still installed', { version: '0.162.1', latestVersion: '0.177.4' }, 200, 'update'],
+            ['the latest version is unknown', { version: '0.177.4', latestVersion: null }, 200, 'update'],
+            ['the versions cannot be compared', { version: 'build-a', latestVersion: 'build-b' }, 200, 'update'],
+            ['the facts were read before the job', current, 50, 'update'],
+            ['the installed Agent reports no version', { version: null, latestVersion: null }, 200, 'install'],
+            ['a required part is still missing', { ...current, dependencies: [{ key: 'helper', installed: false, version: null }] }, 200, 'install'],
+            ['the facts are the member\'s own installation and the job was the Machine\'s', { ...current, install: memberOnly }, 200, 'update', 'machine'],
+        ];
+        it.each(stays)('stays while %s', (_reason, codex, checkedAt, intent, scope) => {
+            expect(read(codex, checkedAt, intent, scope)).toBe('failed');
+        });
+    });
+
     it('orders a succeeded member install against its member check', () => {
         const store = createMachineAgentInventoryStore();
         const native = facts('claude');

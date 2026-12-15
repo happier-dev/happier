@@ -7348,6 +7348,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     composerSessionType: '工作階段類型',
     composerRunWorkflow: '執行工作流程',
     composerExecutionRunControls: '開始審查或執行',
+    cloudWhere: {
+      manualUpdate: ({ agent, machine }: { agent: string; machine: string | null }) => `${agent} 的版本太舊，無法使用雲端環境。請在${machine ?? '此控制端'}上用原先的安裝方式更新，然後重新檢查。`,
+    },
     kiloCloud: {
     inCloud: "在 Kilo 雲端執行",
     repository: "GitHub 儲存庫",

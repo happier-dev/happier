@@ -10,6 +10,7 @@ import type { AgentUiBehavior } from './registryUiBehavior';
 
 export type AgentCloudControllerProps = Readonly<{
     machineId: string | null;
+    machineName?: string | null;
     scope: Readonly<{ serverId: string; accountId: string }> | null;
     targetKey: string;
     controller: MachineSpawnReadinessV1['status'];

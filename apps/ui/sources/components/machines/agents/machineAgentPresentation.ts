@@ -2,7 +2,7 @@ import type {
     MachineAgent,
     MachineAgentSignInSession,
 } from '@/agents/machineAgents/machineAgentTypes';
-import type { AgentInstallJobFailurePresentationInput } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
+import { presentAgentInstallJobFailure, type AgentInstallJobFailurePresentationInput } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { isMachineAgentReady } from '@/agents/machineAgents/resolveMachineAgentState';
 
@@ -38,6 +38,8 @@ export type MachineAgentRowAction =
     | Readonly<{ kind: 'cancel' }>
     | Readonly<{ kind: 'showTerminal' }>
     | Readonly<{ kind: 'guide'; url: string }>
+    /** Read this machine's agents again, once the person has recovered a failed job themselves. */
+    | Readonly<{ kind: 'checkAgain' }>
     /** Uninstall a Happier-managed install from this machine (offered beside the row's own action). */
     | Readonly<{ kind: 'remove' }>;
 
@@ -85,6 +87,23 @@ function jobFailure(agent: MachineAgent) {
     return outcome && outcome.kind === 'failed' && outcome.code !== 'cancelled' ? outcome : null;
 }
 
+/** Use the settled job's recovery, with the install guide as its fallback. */
+export function resolveMachineAgentInstallFailure(agent: MachineAgent) {
+    const outcome = jobFailure(agent);
+    if (!outcome) return null;
+    const guideUrl = outcome.guideUrl ?? agent.install.guideUrl;
+    const failure = presentAgentInstallJobFailure({ ...outcome, guideUrl: guideUrl ?? undefined });
+    if (failure.recovery.kind === 'chooseAgent' && agent.installed) return { ...failure, recovery: null };
+    return failure;
+}
+
+/** Trying again cannot help, but the person can do it themselves and then ask the machine again. */
+export function canRecoverOutsideHappier(agent: MachineAgent): boolean {
+    const failure = resolveMachineAgentInstallFailure(agent);
+    return failure !== null && agent.job?.intent !== 'uninstall'
+        && failure.recovery?.kind !== 'retry' && failure.code !== 'unsupported_platform';
+}
+
 /**
  * This Machine's install job put the agent here and settled: the setup flow carries on into sign-in
  * on the same steps (and the engine rail keeps the setup pane) while the Machine reads its sign-in.
@@ -130,7 +149,13 @@ export function resolveMachineAgentRowAction(
     const phase = resolveAgentSetupPhase(agent, session);
     switch (phase) {
         case 'installing': return { kind: 'cancel' };
-        case 'installFailed': return { kind: 'retry' };
+        case 'installFailed': {
+            const failure = resolveMachineAgentInstallFailure(agent);
+            if (!failure || failure.recovery?.kind === 'retry') return { kind: 'retry' };
+            if (canRecoverOutsideHappier(agent)) return { kind: 'checkAgain' };
+            const guideUrl = failure.recovery?.guideUrl;
+            return guideUrl ? { kind: 'guide', url: guideUrl } : null;
+        }
         case 'install': return { kind: 'install' };
         case 'manualInstall': return agent.install.guideUrl ? { kind: 'guide', url: agent.install.guideUrl } : null;
         case 'signIn': return { kind: 'signIn' };

@@ -24,10 +24,10 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
-import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
+import { presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { canPerformMachineAgentAction, isMachineAgentInstalledBySetup, resolveAgentSetupPhase, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
+import { canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
 import { formatMachineAgentExecutionState, formatMachineAgentStatus } from './machineAgentCopy';
 
 /** Exact choices from the connected-account chooser, or the Agent's own login. */
@@ -247,9 +247,15 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
                 </>
             );
         case 'installFailed': {
-            const outcome = agent.job?.outcome?.kind === 'failed' ? agent.job.outcome : null;
-            const guideUrl = outcome?.guideUrl ?? agent.install.guideUrl;
-            const failure = outcome ? presentAgentInstallJobFailure({ ...outcome, guideUrl: guideUrl ?? undefined }) : null;
+            const failure = resolveMachineAgentInstallFailure(agent);
+            const recovery = failure?.recovery;
+            const guideUrl = recovery?.guideUrl;
+            const checkAgain = canRecoverOutsideHappier(agent)
+                ? { label: t('machineAgents.checkAgain'), onPress: handlers.onCheckAgain, testID: `${testID}.failure.checkAgain` } : undefined;
+            const elsewhere = recovery?.kind === 'guide' && guideUrl
+                ? { label: recovery.label, onPress: () => handlers.onOpenGuide(guideUrl), testID: `${testID}.failure.guide` }
+                : recovery?.kind === 'chooseAgent' && handlers.onSetUpAnother
+                    ? { label: recovery.label, onPress: handlers.onSetUpAnother, testID: `${testID}.chooseAgent` } : undefined;
             return (
                 <>
                     {agent.job?.intent === 'install' ? (
@@ -262,13 +268,10 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
                         testID={`${testID}.failure`}
                         title={failure?.title ?? t('machineAgents.unknown')}
                         description={failure?.body}
-                        action={failure?.recovery.kind === 'guide' && guideUrl
-                            ? { label: failure.recovery.label, onPress: () => handlers.onOpenGuide(guideUrl), testID: `${testID}.failure.guide` }
-                            : failure?.recovery.kind === 'chooseAgent'
-                                ? handlers.onSetUpAnother
-                                    ? { label: failure.recovery.label, onPress: handlers.onSetUpAnother, testID: `${testID}.chooseAgent` }
-                                    : undefined
-                            : canAct('retry') ? { label: failure?.recovery.label ?? t('machineAgents.actionRetry'), onPress: handlers.onRetry, testID: `${testID}.retry` } : undefined}
+                        action={checkAgain ?? elsewhere ?? ((!failure || recovery?.kind === 'retry') && canAct('retry')
+                            ? { label: recovery?.label ?? t('machineAgents.actionRetry'), onPress: handlers.onRetry, testID: `${testID}.retry` }
+                            : undefined)}
+                        secondaryAction={checkAgain ? elsewhere : undefined}
                         announce="alert"
                     />
                 </>

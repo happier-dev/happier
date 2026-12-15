@@ -169,6 +169,16 @@ describe('machine agent presentation', () => {
         expect(resolveAgentSetupPhase(cancelled, idleSession)).toBe('install');
     });
 
+    it.each(['install', 'update', 'uninstall'] as const)('offers Check again only where a later check can settle a failed %s', intent => {
+        const refused = (guideUrl: string | null) => agent({ installed: true, state: 'failed',
+            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl, requiresVendorConsent: false },
+            job: { jobId: 'refused', intent, startedAtMs: 0, logLine: null, steps: [],
+                outcome: { kind: 'failed', code: 'not_managed', stepId: 'cli', message: 'Not managed' } } });
+        const guide = { kind: 'guide', url: 'https://example.test/guide' };
+        expect(resolveMachineAgentRowAction(refused(null))).toEqual(intent === 'uninstall' ? null : { kind: 'checkAgain' });
+        expect(resolveMachineAgentRowAction(refused(guide.url))).toEqual(intent === 'uninstall' ? guide : { kind: 'checkAgain' });
+    });
+
     it('asks for sign-in, then waits on the terminal once the native sign-in is open', () => {
         const signedOut = agent({ state: 'needsSignIn', installed: true, version: '1.1.1', signIn: { status: 'signedOut', via: null, nativeLogin: 'terminal', connectedServices: [] } });
         expect(resolveAgentSetupPhase(signedOut, idleSession)).toBe('signIn');

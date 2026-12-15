@@ -17,6 +17,8 @@ import {
   AgentSetupFormView,
   type AgentSetupFormHandlers,
 } from './AgentSetupFormView';
+import { MachineAgentCard } from './MachineAgentCard';
+import { MachineAgentRow } from './MachineAgentRow';
 import { resolveMachineAgentPickerPlacement, resolveMachineAgentRowAction } from './machineAgentPresentation';
 
 (
@@ -263,6 +265,46 @@ describe('agent setup steps', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each([null, 'https://example.test/codex/setup'])('keeps installed Codex usable and shares manual update recovery (guide=%s)', async (guideUrl) => {
+    const facts = MachineAgentInventoryItemSchema.parse({
+      agentId: 'codex', title: 'Codex', installed: true, managed: false,
+      version: '0.162.1', latestVersion: '0.177.4', update: { supported: false, command: null },
+      signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true },
+      install: { available: true, mode: 'managed', sizeBytes: null, guideUrl }, dependencies: [],
+    });
+    const agent = projectMachineAgent({
+      agentId: facts.agentId, title: facts.title, facts, checking: false, stale: false, connectedServices: [],
+      job: { ...job([], { kind: 'failed', code: 'update_not_available', stepId: null, message: null }), intent: 'update' },
+    });
+    const onAction = vi.fn(), onOpenGuide = vi.fn(), onRetry = vi.fn(), onSetUpAnother = vi.fn(), onCheckAgain = vi.fn();
+    const screen = await renderScreen(<>
+      <MachineAgentRow testID="row" agent={agent} mark={null} onAction={onAction} />
+      <MachineAgentCard testID="card" agent={agent} mark={null} onAction={onAction} />
+      <AgentSetupFormView testID="form" agent={agent} machineName="nl3" layout="full"
+        handlers={{ ...HANDLERS, onOpenGuide, onRetry, onSetUpAnother, onCheckAgain }} />
+    </>);
+    try {
+      expect(resolveMachineAgentPickerPlacement(agent)).toMatchObject({ group: 'onMachine', opensSetup: false });
+      expect(screen.getTextContent()).toContain(t('agentInstallJob.updateUnavailable'));
+      expect(screen.findByTestId('row.action.retry')).toBeNull();
+      expect(screen.findByTestId('card.action.retry')).toBeNull();
+      expect(screen.findByTestId('form.retry')).toBeNull();
+      expect(screen.findByTestId('form.chooseAgent')).toBeNull();
+      // A row or card holds one action, so it asks again; the form also keeps the guide.
+      await screen.pressByTestIdAsync('row.action.checkAgain');
+      await screen.pressByTestIdAsync('card.action.checkAgain');
+      expect(onAction.mock.calls).toEqual([[{ kind: 'checkAgain' }], [{ kind: 'checkAgain' }]]);
+      await screen.pressByTestIdAsync('form.failure.checkAgain');
+      expect(onCheckAgain).toHaveBeenCalledOnce();
+      if (guideUrl) {
+        await screen.pressByTestIdAsync('form.failure.guide');
+        expect(onOpenGuide).toHaveBeenCalledExactlyOnceWith(guideUrl);
+      } else expect(screen.findByTestId('form.failure.guide')).toBeNull();
+      expect(onRetry).not.toHaveBeenCalled();
+      expect(onSetUpAnother).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
   it('opens the known installation guide when the terminal failure omits its URL', async () => {
     const onOpenGuide = vi.fn(), onRetry = vi.fn();
     const guideUrl = 'https://example.com/install';
@@ -283,6 +325,7 @@ describe('agent setup steps', () => {
       layout="compact" handlers={{ ...HANDLERS, onRetry, ...(canChoose ? { onSetUpAnother } : {}) }} />);
     try {
       expect(screen.findByTestId('setup.retry')).toBeNull();
+      expect(screen.findByTestId('setup.failure.checkAgain')).toBeNull();
       if (canChoose) {
         await screen.pressByTestIdAsync('setup.chooseAgent');
         expect(onSetUpAnother).toHaveBeenCalledOnce();

@@ -28,6 +28,8 @@ export const AgentBackendInventoryItemSchema = lazyZodSchema(() => z.strictObjec
   /** Present when a Machine was named: its installed/signed-in readiness for this target. */
   readiness: z.optional(MachineAgentExecutionStateV1Schema),
   cloudSupport: z.optional(AgentCloudSupportV1Schema),
+  /** Recovery for the selected Cloud executable when it is below the provider minimum. */
+  cloudUpdate: z.optional(z.strictObject({ supported: z.boolean(), guideUrl: z.nullable(z.string()) })),
   cloudPayerScope: z.optional(AgentCloudPayerScopeV1Schema),
 }));
 export type AgentBackendInventoryItem = z.output<typeof AgentBackendInventoryItemSchema>;

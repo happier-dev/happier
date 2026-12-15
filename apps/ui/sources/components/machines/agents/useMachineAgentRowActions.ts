@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { withAgentInstallJobFailureFeedback } from '@/agents/machineAgents/installJobs/installJobActionFeedback';
 import { ensureMachineAgentInstallJobs } from '@/agents/machineAgents/installJobs/installJobStore';
+import { useRefreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -31,6 +32,7 @@ export function useMachineAgentRowActions(input: Readonly<{
     const scopedCanManage = useServerScopedMachine(serverId, machineId, canManageMachine);
     const canManage = input.canManage ?? scopedCanManage;
     const { binding, execute, isCurrent } = useMountedActionExecution(serverId);
+    const refreshMachine = useRefreshMachineAgents(serverId);
     return React.useCallback((agent, action) => {
         const target = { serverId, machineId, agentId: agent.agentId, definitionId: agent.definitionId };
         if (!canPerformMachineAgentAction(agent, action.kind, canManage)) return;
@@ -75,6 +77,9 @@ export function useMachineAgentRowActions(input: Readonly<{
             case 'guide':
                 fireAndForget(openExternalUrl(action.url), { tag: 'machineAgentRowAction.guide' });
                 return;
+            case 'checkAgain':
+                fireAndForget(refreshMachine(machineId), { tag: 'machineAgentRowAction.checkAgain' });
+                return;
         }
-    }, [binding, canManage, execute, isCurrent, machineId, machineName, onOpenForm, serverId, terminalHost]);
+    }, [binding, canManage, execute, isCurrent, machineId, machineName, onOpenForm, refreshMachine, serverId, terminalHost]);
 }

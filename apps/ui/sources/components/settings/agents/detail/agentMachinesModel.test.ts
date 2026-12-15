@@ -163,12 +163,29 @@ describe('buildAgentMachineRows', () => {
 
   it('offers Update to the chosen registry version when the installed one differs', () => {
     const [row] = rowsFor(
-      [[machine('mbp'), agent(facts({ version: '1.52.1' }))]],
+      [[machine('mbp'), agent(facts({ version: '1.52.1', update: { supported: true, command: null } }))]],
       '1.54.0',
     );
 
     expect(kinds(row!)).toEqual(['update', 'remove']);
     expect(row!.status).toMatchObject({ kind: 'ready', updateTo: '1.54.0' });
+  });
+
+  it('does not turn a pinned release into an Update for an unsupported executable or a refused job', () => {
+    const unsupported = facts({ managed: false });
+    const refused = agent(facts({ update: { supported: true, command: null } }), { job: {
+      jobId: 'refused-update', intent: 'update', startedAtMs: 1, steps: [], logLine: null,
+      outcome: { kind: 'failed', code: 'update_not_available', stepId: null, message: null },
+    } });
+    const guided = agent(facts({ managed: false, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: 'https://example.test/guide' } }), { job: refused.job });
+    expect(rowsFor([[machine('guided'), guided]], '1.54.0')[0]!.actions)
+      .toEqual([{ kind: 'checkAgain' }, { kind: 'guide', url: 'https://example.test/guide' }]);
+    const rows = rowsFor([[machine('healthy'), agent(unsupported)], [machine('refused'), refused]], '1.54.0');
+
+    expect(rows.map(row => [row.machine.machineId, row.expandable, kinds(row)])).toEqual([
+      ['healthy', true, []],
+      ['refused', true, ['checkAgain', 'remove']],
+    ]);
   });
 
   it('shows a running install as progress with Cancel, and a failed one with Try again', () => {

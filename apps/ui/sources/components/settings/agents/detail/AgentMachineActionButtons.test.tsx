@@ -104,6 +104,6 @@ describe('AgentMachineActionButtons', () => {
       'Try again',
     );
 
-    expect(pressed).toEqual([{ kind: 'checkAgain' }]);
+    expect(pressed).toEqual([{ kind: 'checkAgain', checkFailed: true }]);
   });
 });

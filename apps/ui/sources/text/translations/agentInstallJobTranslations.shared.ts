@@ -20,7 +20,7 @@ export const en = {
     cancelled: 'Install cancelled',
     cancelledBody: 'You can start another install when you are ready.',
     updateUnavailable: 'Update this agent manually',
-    updateBody: 'This installation uses an update method Happier cannot run. Follow the agent’s guide.',
+    updateBody: 'Update this agent on the machine the way you installed it.',
     machineUnreachable: 'The machine is not answering',
     unreachableBody: 'Reconnect to this machine to check the install’s progress.',
     jobUnavailable: 'Agent installation is not available',

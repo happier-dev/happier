@@ -3581,13 +3581,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const awaitingCloudController = Boolean(managedMachineSelection || managedPlacementPreset) && !selectedMachineId;
     const cloudControllerProps = React.useMemo<AgentCloudControllerProps>(() => ({
         machineId: selectedMachineId,
+        machineName: cloudControllerName,
         scope: cloudScope,
         targetKey: selectedBackendTargetKey,
         controller: selectedMachineSpawnReadiness?.status ?? 'missing',
         awaitingWake: Boolean(managedWake),
         awaitingPreparation: awaitingCloudController,
         openAgentSetup: openCloudControllerSetup,
-    }), [awaitingCloudController, cloudScope, managedWake, openCloudControllerSetup, selectedBackendTargetKey,
+    }), [awaitingCloudController, cloudControllerName, cloudScope, managedWake, openCloudControllerSetup, selectedBackendTargetKey,
         selectedMachineId, selectedMachineSpawnReadiness?.status]);
     const cloudObjectEnvironment = cloudUi?.environment.selection.kind === 'object';
     const cloudFieldsInWhere = supportsDefaultCloudEnvironment || cloudObjectEnvironment;

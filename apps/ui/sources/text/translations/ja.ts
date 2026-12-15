@@ -9046,6 +9046,7 @@ localTailscale: {
     noGitHubOrigin: ({ folder, agent }: { folder: string; agent: string }) => `フォルダー ${folder} には GitHub のオリジンがないため、${agent} は準備できません。GitHub からクローンしたフォルダーを選ぶか、環境 ID を使ってください。`,
     noFolder: "コンポーザーで GitHub からクローンしたフォルダーを選ぶか、環境 ID を使ってください。",
     pinned: "ピン留め",
+    manualUpdate: ({ agent, machine }: { agent: string; machine: string | null }) => `${agent} のバージョンが古く、Cloud を利用できません。${machine ?? 'このコントローラー'}で、インストール時と同じ方法で更新し、もう一度確認してください。`,
     checking: "クラウドの準備状況を確認中…",
     check: "クラウドの準備状況を確認",
     readinessUnknown: "クラウドの準備状況は不明です",

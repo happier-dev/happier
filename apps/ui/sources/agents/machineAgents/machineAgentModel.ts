@@ -1,6 +1,7 @@
 import { buildMachineAgentInventoryKey, type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import type { MachineAgent, MachineAgentConnectedService, MachineAgentSignIn } from './machineAgentTypes';
 import { resolveMachineAgentState } from './resolveMachineAgentState';
+import { isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicesAccountGroupOptionsByServiceId } from '@happier-dev/agents';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -178,6 +179,8 @@ export function projectMachineAgent(input: Readonly<{
     job: MachineAgent['job'];
     /** When this job's installation scope was checked (daemon clock, like the job's start). */
     installedCheckedAt?: number;
+    /** When this Agent's own facts, its version included, were probed (daemon clock). */
+    factsCheckedAt?: number;
     dependencyTitlesByKey?: Readonly<Record<string, string>>;
 }>): MachineAgent {
     const facts = input.facts;
@@ -188,6 +191,14 @@ export function projectMachineAgent(input: Readonly<{
         && !(input.installedCheckedAt !== undefined && input.installedCheckedAt > input.job.startedAtMs)
         ? { installed: input.job.intent !== 'uninstall', version: input.job.intent === 'uninstall' ? null : input.job.outcome.version }
         : null;
+    const stale = input.stale || Boolean(input.unavailableReason);
+    // The daemon keeps its last job. A failed install or update has nothing left to recover once a later probe reports
+    // what it was for, which is how work done outside Happier shows up. An unread version proves nothing.
+    const recoveredOutsideJob = input.job?.outcome?.kind === 'failed' && !stale && facts?.installed === true && facts.version !== null
+        && input.factsCheckedAt !== undefined && input.factsCheckedAt > input.job.startedAtMs
+        && (input.job.intent === 'install' && facts.dependencies.every(dependency => dependency.installed)
+            || input.job.intent === 'update' && (facts.version === facts.latestVersion || isNewerVersion(facts.latestVersion, facts.version)))
+        && (observedScope === undefined || input.job.executionScope === undefined || input.job.executionScope === observedScope);
     const agent = {
         agentId: input.agentId, title: input.title,
         ...(input.definitionId ? { definitionId: input.definitionId } : {}),
@@ -202,7 +213,7 @@ export function projectMachineAgent(input: Readonly<{
         platform: facts?.platform ?? { supported: true as const },
         install: { ...(facts?.install ?? { available: false, mode: 'none' as const, sizeBytes: null, guideUrl: null }), requiresVendorConsent: facts?.install.mode === 'vendor_recipe' },
         dependencies: (facts?.dependencies ?? []).map((dependency) => ({ ...dependency, title: input.dependencyTitlesByKey?.[dependency.key] ?? dependency.key })),
-        job: input.job, stale: input.stale || Boolean(input.unavailableReason),
+        job: recoveredOutsideJob ? null : input.job, stale,
         // A stale row without a reason is pending its re-check on an answering Machine; never assume offline.
         ...(input.staleReason ? { staleReason: input.staleReason } : input.unavailableReason ? { staleReason: 'error' as const } : {}),
         ...(input.unavailableReason ? { unavailableReason: input.unavailableReason } : {}),

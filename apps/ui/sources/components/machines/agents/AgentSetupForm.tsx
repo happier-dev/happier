@@ -5,7 +5,7 @@ import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { useAgentInstallJob } from '@/agents/machineAgents/installJobs/useAgentInstallJob';
 import { useAgentSignIn } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import { useMachineAgent } from '@/agents/machineAgents/useMachineAgents';
+import { useMachineAgent, useRefreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -24,7 +24,7 @@ import { reviewMachineSignInLaunch } from '@/components/machines/setup/machineSi
 import { AgentSetupFormView, type AgentSetupFormHandlers } from './AgentSetupFormView';
 import { useAgentSignInTerminalHost } from './signInTerminalHost';
 import { showAgentSignInTerminalSheet } from './AgentSignInTerminalSheet';
-import { canPerformMachineAgentAction } from './machineAgentPresentation';
+import { canPerformMachineAgentAction, resolveAgentSetupPhase } from './machineAgentPresentation';
 import { buildAgentSetupCredentialIntents } from './agentSetupCredentialIntents';
 
 export type AgentSetupFormProps = Readonly<{
@@ -55,6 +55,7 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
     const agent = useMachineAgent(target);
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     const installJob = useAgentInstallJob(target);
+    const refreshMachine = useRefreshMachineAgents(props.serverId);
     const terminalHost = useAgentSignInTerminalHost();
     const hostUser = useMachineField(props.machineId, 'metadata', 'username', { serverId: props.serverId }) ?? null;
     const router = useRouter();
@@ -108,7 +109,11 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
             else install(agentRef.current?.job?.intent ?? 'install');
         },
         onCancelInstall: () => { if (!agentRef.current || !canPerformMachineAgentAction(agentRef.current, 'cancel', canManage)) return; fireAndForget(installJob.cancel(), { tag: 'AgentSetupForm.cancel' }); },
-        onCheckAgain: () => { fireAndForget(signIn.checkAgain(), { tag: 'AgentSetupForm.checkAgain' }); },
+        onCheckAgain: () => {
+            // A failed job asks about the installation; every other state asks about the sign-in.
+            const installation = agentRef.current && resolveAgentSetupPhase(agentRef.current) === 'installFailed';
+            fireAndForget(installation ? refreshMachine(props.machineId) : signIn.checkAgain(), { tag: 'AgentSetupForm.checkAgain' });
+        },
         onOpenGuide: (url) => { fireAndForget(openExternalUrl(url), { tag: 'AgentSetupForm.guide' }); },
         onUseService: (serviceId, selection) => {
             fireAndForget(selectCredential(serviceId, selection), { tag: 'AgentSetupForm.selectCredential', onError: credentialFailure });
@@ -145,7 +150,7 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         onCancelSignIn: () => { fireAndForget(signIn.cancel(), { tag: 'AgentSetupForm.cancelSignIn' }); },
         ...(props.onStartSession ? { onStartSession: () => { if (agentRef.current) props.onStartSession?.(agentRef.current); } } : {}),
         ...(props.onSetUpAnother ? { onSetUpAnother: props.onSetUpAnother } : {}),
-    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.machineId, props.onConnectService, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, router, selectCredential, signIn]);
+    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.machineId, props.onConnectService, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn]);
 
     if (!agent) return null;
     return (

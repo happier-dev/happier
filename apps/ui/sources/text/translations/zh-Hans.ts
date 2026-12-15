@@ -8449,6 +8449,7 @@ export const zhHans: TranslationStructure = {
     noGitHubOrigin: ({ folder, agent }: { folder: string; agent: string }) => `文件夹 ${folder} 没有 GitHub 源，${agent} 无法准备它。请选择从 GitHub 克隆的文件夹，或使用环境 ID。`,
     noFolder: "请在编辑器中选择从 GitHub 克隆的文件夹，或使用环境 ID。",
     pinned: "已固定",
+    manualUpdate: ({ agent, machine }: { agent: string; machine: string | null }) => `${agent} 的版本太旧，无法使用云端环境。请在${machine ?? '此控制器'}上使用原来的安装方式更新，然后重新检查。`,
     checking: "正在检查云端就绪状态…",
     check: "检查云端就绪状态",
     readinessUnknown: "云端就绪状态未知",

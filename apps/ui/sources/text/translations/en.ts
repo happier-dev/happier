@@ -9376,6 +9376,7 @@ const enNewSession = {
     noGitHubOrigin: ({ folder, agent }: { folder: string; agent: string }) => `The folder ${folder} has no GitHub origin, so ${agent} can’t set it up. Choose a folder cloned from GitHub, or use an environment ID.`,
     noFolder: "Choose a folder cloned from GitHub in the composer, or use an environment ID.",
     pinned: "pinned",
+    manualUpdate: ({ agent, machine }: { agent: string; machine: string | null }) => `${agent} is too old for Cloud. Update it on ${machine ?? 'this controller'} the way you installed it, then check again.`,
     checking: 'Checking Cloud readiness…',
     check: 'Check Cloud readiness',
     readinessUnknown: 'Cloud readiness is unknown',

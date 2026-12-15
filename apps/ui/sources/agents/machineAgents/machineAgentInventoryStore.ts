@@ -15,8 +15,8 @@ export type MachineAgentsSnapshot = Readonly<{
 export type MachineAgentInventoryObservation = Readonly<{
     status: MachineAgentsSnapshot['status'];
     items: readonly MachineAgentInventoryItem[];
-    /** Requester checks are per row because capability snapshots can merge several reads. */
-    memberInstalledCheckedAtByKey?: ReadonlyMap<string, number>;
+    /** Checks are per row because capability snapshots can merge several reads. */
+    checkedAtByKey?: ReadonlyMap<string, number>;
     /** Machine-owned native installation facts arrive independently of requester probes. */
     installedAgentIds?: readonly string[];
     /** When the Machine checked `installedAgentIds` (daemon clock); orders it against a settled install job. */
@@ -63,7 +63,7 @@ export function createMachineAgentInventoryStore() {
         const factsById = factsByScope.get(key) ?? new Map<string, ObservedAgentFacts>();
         for (const item of observation.items) {
             const key = buildMachineAgentInventoryKey(item);
-            const checkedAt = observation.memberInstalledCheckedAtByKey?.get(key) ?? observation.lastCheckedAt ?? undefined;
+            const checkedAt = observation.checkedAtByKey?.get(key) ?? observation.lastCheckedAt ?? undefined;
             factsById.set(key, { item, checkedAt });
         }
         factsByScope.set(key, factsById);
@@ -120,6 +120,7 @@ export function createMachineAgentInventoryStore() {
                 credentialSelection,
                 job,
                 ...(checkedAt === undefined ? {} : { installedCheckedAt: checkedAt }),
+                ...(observed?.checkedAt === undefined ? {} : { factsCheckedAt: observed.checkedAt }),
                 dependencyTitlesByKey: observation.dependencyTitlesByKey,
             });
             // Hydrated native sign-in evidence reserves a pending row, but cannot assert Account-effective trouble.

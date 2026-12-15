@@ -8484,6 +8484,7 @@ export const ru: TranslationStructure = {
     noGitHubOrigin: ({ folder, agent }: { folder: string; agent: string }) => `У папки ${folder} нет источника на GitHub, поэтому ${agent} не может её подготовить. Выберите папку, клонированную с GitHub, или укажите ID окружения.`,
     noFolder: "Выберите в редакторе папку, клонированную с GitHub, или укажите ID окружения.",
     pinned: "закреплено",
+    manualUpdate: ({ agent, machine }: { agent: string; machine: string | null }) => `Версия ${agent} слишком старая для работы в облаке. Обновите агент ${machine ? `на ${machine}` : 'на этом контроллере'} тем же способом, которым его установили, и проверьте снова.`,
     checking: "Проверка готовности облака…",
     check: "Проверить готовность облака",
     readinessUnknown: "Готовность облака неизвестна",

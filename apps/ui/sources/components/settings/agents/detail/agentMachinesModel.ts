@@ -4,6 +4,7 @@ import type { MachineAdministrationTargetPickerRowV1 } from '@/sync/domains/mach
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import {
+  resolveMachineAgentInstallFailure,
   resolveMachineAgentRowAction,
   resolveMachineAgentStatus,
   type MachineAgentRowAction,
@@ -51,7 +52,7 @@ export function listAgentMachines(
 export type AgentMachineAction =
   | MachineAgentRowAction
   /** The machine is online but its agent check failed: ask that machine again (the inventory owner's forced refresh). */
-  | Readonly<{ kind: 'checkAgain' }>;
+  | Readonly<{ kind: 'checkAgain'; checkFailed: true }>;
 
 export type AgentMachineRow = Readonly<{
   machine: AgentMachinesMachine;
@@ -117,7 +118,7 @@ export function buildAgentMachineRows(
           ? resolveMachineAgentStatus(null, undefined, inventoryStatus)
           : { kind: 'offline', tone: 'quiet', lastKnown: 'unknown' },
         version: null,
-        actions: machine.online && inventoryStatus === 'error' ? [{ kind: 'checkAgain' }] : [],
+        actions: machine.online && inventoryStatus === 'error' ? [{ kind: 'checkAgain', checkFailed: true }] : [],
         installedOutsideHappier: false,
         expandable: false,
       };
@@ -125,11 +126,12 @@ export function buildAgentMachineRows(
     const live = !agent.stale && machine.online;
     const running = isJobRunning(agent);
     const baseStatus = resolveMachineAgentStatus(agent, undefined, inventoryStatus);
-    // A registry agent installed at another version than the one chosen updates to the chosen one.
+    // A healthy registry installation can update to the chosen version when the Machine supports it.
     const pinnedUpdate =
       live &&
       !running &&
-      agent.installed &&
+      baseStatus.kind === 'ready' &&
+      agent.update?.supported === true &&
       input.pinnedVersion !== null &&
       agent.version !== null &&
       agent.version !== input.pinnedVersion
@@ -143,10 +145,13 @@ export function buildAgentMachineRows(
     const actions: AgentMachineAction[] = [];
     // Asking again waits for the answer already on its way: a machine being checked offers no retry.
     if (machine.online && inventoryStatus !== 'loading' && (inventoryStatus === 'error' || (agent.stale && agent.staleReason === 'error')))
-      actions.push({ kind: 'checkAgain' });
+      actions.push({ kind: 'checkAgain', checkFailed: true });
     if (pinnedUpdate && (primary === null || primary.kind === 'update'))
       actions.push({ kind: 'update' });
     else if (primary) actions.push(primary);
+    // This row has room for the vendor's guide beside the check that follows it.
+    const guideUrl = primary?.kind === 'checkAgain' ? resolveMachineAgentInstallFailure(agent)?.recovery?.guideUrl : undefined;
+    if (guideUrl) actions.push({ kind: 'guide', url: guideUrl });
     if (live && !running && agent.installed && agent.managed === true)
       actions.push({ kind: 'remove' });
     return {

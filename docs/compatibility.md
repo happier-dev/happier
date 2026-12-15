@@ -12568,6 +12568,14 @@ strict development readers need a matching catalog build for entries that
 use the field. Omission retains ordinary list behavior. Stored template
 pins and Registry Action request and response shapes stay the same.
 
+In unreleased 0.3, the `agents.backends.list` Action can include
+`cloudUpdate` on the selected Cloud Agent row when readiness reports
+`agent_cli_update_required`. The closed object carries the selected Machine's
+signed update support and its nullable setup guide URL. The new reader accepts
+omission and continues to offer Setup and a fresh readiness check. Older strict
+Action readers need the matching Protocol and SDK for responses with this field.
+Machine inventory, retained records and the Action wire epoch keep their shapes.
+
 In unreleased 0.3, the Local History sessions-list Action can return an
 optional `unavailableSources` array alongside sessions from available Agent
 sources. A closed row carries the Machine source key, its display label, the

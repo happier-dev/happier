@@ -11,6 +11,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 const execute = createFrontDoorActionExecute();
 
@@ -43,7 +45,7 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
     payerLabel?: string;
     payerScopeLabel?: (scope: AgentBackendInventoryItem['cloudPayerScope']) => string;
 }>) {
-    const { machineId, scope, targetKey, controller, awaitingWake, awaitingPreparation } = props;
+    const { machineId, machineName, scope, targetKey, controller, awaitingWake, awaitingPreparation } = props;
     const { serverId, accountId } = scope ?? {};
     const reachable = controller === 'ready' || controller === 'unknown';
     const probe = machineId && serverId && accountId && reachable && !awaitingWake && !awaitingPreparation;
@@ -81,10 +83,17 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
                                 : key === null ? 'unavailable'
                                     : inventoryStatus(outcome);
     const fixable = status === 'installRequired' || status === 'signInRequired' || status === 'updateRequired';
+    const outdated = status === 'updateRequired' ? outcome?.item : undefined;
+    const manualUpdate = outdated?.cloudUpdate?.supported === false ? outdated : null;
+    const guideUrl = manualUpdate?.cloudUpdate?.guideUrl;
+    const updateLabel = manualUpdate
+        ? t('newSession.cloudWhere.manualUpdate', { agent: manualUpdate.label, machine: machineName ?? null })
+        : props.updateLabel;
+    const canCheckAgain = status === 'readinessUnknown' || (status === 'updateRequired' && outdated?.cloudUpdate?.supported !== true);
     const statusLabel = status === 'missing' ? t('newSession.cloudWhere.controllerRequired')
         : status === 'ready' ? props.readyLabel
             : status === 'installRequired' ? props.installLabel
-                : status === 'updateRequired' ? props.updateLabel
+                : status === 'updateRequired' ? updateLabel
                     : status === 'signInRequired' ? props.signInLabel
                         : status === 'unavailable' ? t('newSession.cloudWhere.readinessUnavailable')
                             : t(`newSession.cloudWhere.${status}`);
@@ -103,9 +112,11 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
             {outcome && props.payerScopeLabel
                 ? <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{props.payerScopeLabel(outcome.item?.cloudPayerScope)}</Text>
                 : null}
-            {fixable ? <RoundButton size="small" display="inverted" title={t('newSession.cloudWhere.openAgentSetup')}
+            {fixable && !manualUpdate ? <RoundButton size="small" display="inverted" title={t('newSession.cloudWhere.openAgentSetup')}
                 onPress={props.openAgentSetup} /> : null}
-            {status === 'readinessUnknown' ? <RoundButton size="small" display="inverted" title={t('newSession.cloudWhere.check')}
+            {guideUrl ? <RoundButton testID={props.testID && `${props.testID}.guide`} size="small" display="inverted" title={t('agentInstallJob.openGuide')}
+                onPress={() => fireAndForget(requestOpenExternalUrl(guideUrl), { tag: 'NativeCloudControllerReadiness.guide' })} /> : null}
+            {canCheckAgain ? <RoundButton testID={props.testID && `${props.testID}.check`} size="small" display="inverted" title={t('newSession.cloudWhere.check')}
                 onPress={() => setAttempt(current => current + 1)} /> : null}
         </View>
     );

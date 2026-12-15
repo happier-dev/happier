@@ -131,7 +131,7 @@ export function AgentMachinesSection(
   // One cause says itself once: when several machines could not be checked, the section offers one Try again
   // for them and the rows keep only their status, instead of a wall of identical buttons.
   const failedMachineIds = rows
-    .filter((row) => row.actions.some((action) => action.kind === 'checkAgain'))
+    .filter((row) => row.actions.some((action) => 'checkFailed' in action))
     .map((row) => row.machine.machineId);
   const retryTogether = failedMachineIds.length > 1;
   const retryAll = React.useCallback(() => {
@@ -143,7 +143,7 @@ export function AgentMachinesSection(
     const open = sourceRow.machine.machineId === expandedMachineId;
     const row = retryTogether || open
       ? { ...sourceRow, actions: sourceRow.actions.filter((action) =>
-          !(retryTogether && action.kind === 'checkAgain') && !(open && action.kind === 'signIn')) }
+          !(retryTogether && 'checkFailed' in action) && !(open && action.kind === 'signIn')) }
       : sourceRow;
     return {
       machineId: row.machine.machineId,

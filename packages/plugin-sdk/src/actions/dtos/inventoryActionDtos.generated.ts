@@ -299,6 +299,10 @@ export type InventoryActionResultById = {
             description?: string | undefined;
             readiness?: 'checking' | 'needsSignIn' | 'notInstalled' | 'ready' | 'unknown' | 'unsupported' | undefined;
             cloudSupport?: 'agent_cli_update_required' | 'supported' | undefined;
+            cloudUpdate?: undefined | {
+                supported: boolean;
+                guideUrl: null | string;
+            };
             cloudPayerScope?: 'organization' | 'personal' | undefined;
         }[];
         defaultTargetKey?: string | undefined;

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MachineAgentInventoryItemSchema} from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { AgentInstallJobSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -26,6 +27,8 @@ const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { AgentMachinesSection } = await import('./AgentMachinesSection');
 const { AgentSourceAndUpdatesSection } = await import('./AgentSourceAndUpdatesSection');
+const { MachineAgentsSection } = await import('@/components/machines/agents/MachineAgentsSection');
+const { AgentSetupForm } = await import('@/components/machines/agents/AgentSetupForm');
 
 beforeEach(() => network.resetRequests());
 afterEach(async () => {
@@ -90,6 +93,67 @@ it('offers retry after a cold inventory projection failure and recovers to the d
     await screen.pressByTestIdAsync('cold-agents:machine:cold-machine:action:checkAgain');
     await vi.waitFor(() => expect(screen.findByTestId('cold-agents:machine:cold-machine:action:install')).toBeTruthy());
     expect(screen.findByTestId('cold-agents:machine:cold-machine:action:checkAgain')).toBeNull();
+});
+
+it.each([
+    ['settings', 'agents:machine:manual-machine:action:checkAgain'],
+    ['machine', 'machine-agents.review.action.checkAgain'],
+    ['setup', 'setup.failure.checkAgain'],
+] as const)('recovers a refused update on the %s surface once the person updated it and checks again', async (surface, checkAgain) => {
+    const home = await network.addHome(`https://manual-update-${surface}.example.test`, 'manual-account');
+    const scope = { serverId: home.id, accountId: 'manual-account' };
+    const machine = createHydratedPlainMachineFixture({ id: 'manual-machine', accountId: scope.accountId, machine: { activeAt: Date.now() } });
+    storage.setState({ machineListByServerId: { [home.id]: [machine] }, profileScope: scope });
+    publishMachineActivityForTest([machine]);
+    let installed = { version: '1.0', checkedAt: 200 };
+    const projection = PluginProjectionV2Schema.parse({
+        v: 2, generation: 1, installedPackagesById: {},
+        agentsById: { review: { id: 'review', title: 'Review', capabilities: {
+            surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
+        } } },
+        actionsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
+    });
+    network.setRpcResponder(async ({ method }) => {
+        if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
+        if (method === 'capabilities.detect') return { protocolVersion: 1, results: {
+            'cli.review': { ok: true, checkedAt: installed.checkedAt, data: MachineAgentInventoryItemSchema.parse({
+                agentId: 'review', title: 'Review', managed: false, installed: true, version: installed.version, latestVersion: '2.0',
+                update: { supported: false, command: null },
+                signIn: { status: 'signedIn', required: true, loginSupport: 'login_terminal' }, platform: { supported: true },
+                install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+            }) },
+        } };
+        if (method === 'daemon.agents.install.list') return { ok: true, jobs: [AgentInstallJobSchema.parse({
+            jobId: 'refused-update', agentId: 'review', intent: 'update', executionScope: 'machine', startedAt: 100, steps: [], progress: [],
+            done: true, outcome: { kind: 'failed', code: 'update_not_available', stepId: 'cli', message: 'Refused' },
+        })] };
+        return {};
+    });
+    const selection = createMachineAdministrationTargetSelectionMock({ serverId: home.id, serverIdentityId: home.id,
+        machines: [{ machineId: machine.id, displayName: 'Workstation' }] });
+    function Surface() {
+        const targetSelection = selection.module.useMachineAdministrationTargetSelection('agents');
+        if (surface === 'settings') return <AgentMachinesSection agentTitle="Review" agentId="review" pinnedVersion={null}
+            serverId={home.id} targetSelection={targetSelection} testID="agents" />;
+        if (surface === 'machine') return <MachineAgentsSection serverId={home.id} machineId={machine.id} machineName="Workstation" />;
+        return <AgentSetupForm serverId={home.id} machineId={machine.id} machineName="Workstation" agentId="review" layout="full" testID="setup" />;
+    }
+    const screen = await renderScreen(<Surface />);
+    await vi.waitFor(() => expect(screen.findByTestId(checkAgain)).toBeTruthy());
+    const snapshot = () => machineAgentInventoryStore.read(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id));
+    const read = () => snapshot().agents[0];
+
+    // Asking before the update is done changes nothing: the failure and its action stay.
+    installed = { version: '1.0', checkedAt: 300 };
+    await screen.pressByTestIdAsync(checkAgain);
+    await vi.waitFor(() => expect(snapshot()).toMatchObject({ status: 'ready', lastCheckedAt: 300 }));
+    expect(screen.findByTestId(checkAgain)).toBeTruthy();
+    expect(read()?.job?.outcome?.kind).toBe('failed');
+
+    installed = { version: '2.0', checkedAt: 400 };
+    await screen.pressByTestIdAsync(checkAgain);
+    await vi.waitFor(() => expect(read()).toMatchObject({ version: '2.0', state: 'ready', job: null }));
+    await vi.waitFor(() => expect(screen.findByTestId(checkAgain)).toBeNull());
 });
 
 it('says a failed check once for several machines: one Try again in the section, none on the rows, and it asks them all again', async () => {

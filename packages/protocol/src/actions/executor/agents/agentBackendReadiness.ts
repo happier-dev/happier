@@ -110,6 +110,8 @@ export async function listAgentBackendsWithReadinessV1(
       items: listed.items.map(item => item === selected
         ? { ...item, readiness,
           ...(fact?.cloudSupport ? { cloudSupport: fact.cloudSupport } : {}),
+          ...(fact?.cloudSupport === 'agent_cli_update_required'
+            ? { cloudUpdate: { supported: fact.update.supported, guideUrl: fact.install.guideUrl } } : {}),
           ...(fact?.cloudPayerScope ? { cloudPayerScope: fact.cloudPayerScope } : {}),
         }
         : item),
