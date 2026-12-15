@@ -10,7 +10,9 @@ import { storage } from '@/sync/domains/state/storage';
 import { resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { resetPromptLibraryCatalogEngineForTests } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { Item } from '@/components/ui/lists/Item';
+import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import { promptCollectionItemHref } from '../collection/promptCollectionRoutes';
+import { PromptEditorHeader } from '../collection/PromptEditorHeader';
 
 const { promptLibrarySettingsRouterPushSpy, promptLibrarySettingsRouterReplaceSpy } = vi.hoisted(() => ({
     promptLibrarySettingsRouterPushSpy: vi.fn(),
@@ -37,6 +39,35 @@ beforeEach(() => { storage.setState((state) => ({ settings: { ...state.settings,
     vi.spyOn(Modal, 'confirm').mockResolvedValue(true); });
 
 let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
+function storedKind(header: unknown) {
+    const value = typeof header === 'string' ? decodePlainArtifactStoredContent(header) : null;
+    return value && typeof value === 'object' && 'kind' in value ? value.kind : null;
+}
+// Hold only the real native presentation boundary; Action admission, reviewed input and writes remain real.
+function holdNativeConfirmation() {
+    let answer: ((confirmed: boolean) => void) | undefined;
+    const show = vi.mocked(Modal.show).getMockImplementation();
+    if (!show) throw new Error('The canonical modal boundary must have its presentation implementation');
+    vi.mocked(Modal.show).mockImplementation(config => {
+        if (config.chrome?.testID !== 'actions.confirmation-review.modal') return show(config);
+        // The native review publishes this person-choice callback through IModal.show's props boundary.
+        const props = config.props as Readonly<{ onAnswer?: (confirmed: boolean) => void }>;
+        expect(props.onAnswer).toBeTypeOf('function');
+        answer = props.onAnswer;
+        return 'held-native-confirmation';
+    });
+    // Actions without a carried preview use the same owner's plain native confirmation instead.
+    vi.mocked(Modal.confirm).mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
+    return {
+        async waitUntilPresented() {
+            await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+        },
+        async answer(confirmed: boolean) {
+            expect(answer).toBeTypeOf('function');
+            await act(async () => { answer!(confirmed); });
+        },
+    };
+}
 async function seedDocument(id: string, title: string, folderId: string | null, tags: string[]) {
     await fixture!.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
         header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title, folderId, tags }),
@@ -53,10 +84,188 @@ afterEach(async () => {
 });
 
 describe('Prompt document editor personal organization', () => {
+    it('retains and reopens the chosen folder when native document confirmation is canceled', async () => {
+        const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'folders', value: { v: 1,
+            folders: [{ id: 'ops', name: 'Ops' }],
+        } }] });
+        fixture = await createPlainArtifactHomeFixture('https://prompt-doc-folder-save-canceled.test', { handleRequest: async (path, init) => {
+            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
+                markdownDefaultEditMode: 'raw',
+                actionsSettingsV1: { v: 1, actions: { 'prompt_doc.create': { approvalRequiredSurfaces: ['ui'] } } },
+            } } });
+            return catalog.handle(path, init);
+        } });
+        await fixture.hydrateAccountSettings();
+        const screen = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
+        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
+        const picker = vi.mocked(Modal.show).mockClear();
+        await screen.pressByTestIdAsync('promptDoc.folderName');
+        const form = (picker.mock.calls.at(-1)?.[0].props as { form: ActionInputForm }).form;
+        await act(async () => {
+            form.replaceInput({ ...form.getInput(), folderId: 'ops' });
+            await form.submit();
+            screen.changeTextByTestId('promptDoc.title', 'Uncommitted document');
+        });
+        const confirmation = holdNativeConfirmation();
+        let saving: Promise<unknown> | undefined;
+        act(() => {
+            const header = screen.findByType(PromptEditorHeader);
+            expect(header.props.saveDisabled).toBe(false);
+            saving = header.props.onSave();
+        });
+        await confirmation.waitUntilPresented();
+        expect(fixture.boundary.list().filter(row => storedKind(row.header) === 'approval_request.v1')).toHaveLength(0);
+        await confirmation.answer(false);
+        await act(async () => { await saving; });
+        expect(catalog.requests).toHaveLength(0);
+        expect(fixture.boundary.list().filter(row => storedKind(row.header) === 'prompt_doc.v2')).toHaveLength(0);
+        expect(screen.findAllByType(Item).find(item => item.props.testID === 'promptDoc.folderName')?.props.detail).toBe('Ops');
+        expect(promptLibrarySettingsRouterReplaceSpy).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('promptDoc.folderName');
+        const reopened = (picker.mock.calls.at(-1)?.[0].props as { form: ActionInputForm }).form;
+        expect(reopened.getInput()).toMatchObject({ folderId: 'ops' });
+    });
+
+    it('does not attach a retired native confirmation conflict to the replacement editor', async () => {
+        const catalog = createPromptLibraryCatalogBoundary();
+        fixture = await createPlainArtifactHomeFixture('https://prompt-doc-retarget-confirmation.test', { handleRequest: async (path, init) => {
+            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
+                markdownDefaultEditMode: 'raw',
+                actionsSettingsV1: { v: 1, actions: { 'prompt_doc.update': { approvalRequiredSurfaces: ['ui'] } } },
+            } } });
+            return catalog.handle(path, init);
+        } });
+        await fixture.hydrateAccountSettings();
+        await seedDocument('owned', 'Owned', null, []);
+        await seedDocument('next', 'Next document', null, []);
+        let showDocument: ((artifactId: string) => void) | undefined;
+        function RetargetableEditor() {
+            const [artifactId, setArtifactId] = React.useState('owned');
+            showDocument = setArtifactId;
+            return <PromptDocEditorScreen artifactId={artifactId} />;
+        }
+        const screen = await renderScreen(<RetargetableEditor />);
+        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
+        await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Original reviewed draft'); });
+        const confirmation = holdNativeConfirmation();
+        let saving: Promise<unknown> | undefined;
+        act(() => {
+            const header = screen.findByType(PromptEditorHeader);
+            expect(header.props.saveDisabled).toBe(false);
+            saving = header.props.onSave();
+        });
+        await confirmation.waitUntilPresented();
+        expect(fixture.boundary.list().filter(row => storedKind(row.header) === 'approval_request.v1')).toHaveLength(0);
+        await act(async () => { showDocument!('next'); });
+        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Next document'));
+        await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Next local draft'); });
+        const current = fixture.boundary.read('owned')!;
+        await fixture.boundary.handle('/v1/artifacts/owned', { method: 'POST', body: JSON.stringify({
+            header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Concurrent' }),
+            expectedHeaderVersion: current.headerVersion,
+        }) });
+        await confirmation.answer(true);
+        await act(async () => { await saving; });
+        expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Next local draft');
+        expect(screen.findByTestId('promptDoc.conflict')).toBeNull();
+        expect(decodePlainArtifactStoredContent(fixture.boundary.read('next')!.header)).toMatchObject({ title: 'Next document' });
+        expect(promptLibrarySettingsRouterReplaceSpy).not.toHaveBeenCalled();
+    });
+
+    it.each(['cancel', 'conflict'] as const)('retains the captured update draft after native confirmation %s', async outcome => {
+        const catalog = createPromptLibraryCatalogBoundary();
+        fixture = await createPlainArtifactHomeFixture(`https://prompt-doc-editor-${outcome}-confirmation.test`, { handleRequest: async (path, init) => {
+            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
+                markdownDefaultEditMode: 'raw',
+                actionsSettingsV1: { v: 1, actions: { 'prompt_doc.update': { approvalRequiredSurfaces: ['ui'] } } },
+            } } });
+            return catalog.handle(path, init);
+        } });
+        await fixture.hydrateAccountSettings();
+        await seedDocument('owned', 'Owned', null, []);
+        const screen = await renderScreen(<PromptDocEditorScreen artifactId="owned" />);
+        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
+        await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Retained reviewed draft'); });
+        const confirmation = holdNativeConfirmation();
+        let saving: Promise<unknown> | undefined;
+        act(() => {
+            const header = screen.findByType(PromptEditorHeader);
+            expect(header.props.saveDisabled).toBe(false);
+            saving = header.props.onSave();
+        });
+        await confirmation.waitUntilPresented();
+        expect(fixture.boundary.list().filter(row => storedKind(row.header) === 'approval_request.v1')).toHaveLength(0);
+        if (outcome === 'conflict') {
+            const current = fixture.boundary.read('owned')!;
+            await fixture.boundary.handle('/v1/artifacts/owned', { method: 'POST', body: JSON.stringify({
+                header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Concurrent' }),
+                expectedHeaderVersion: current.headerVersion,
+            }) });
+        }
+        await confirmation.answer(outcome !== 'cancel');
+        await act(async () => { await saving; });
+        expect(decodePlainArtifactStoredContent(fixture.boundary.read('owned')!.header)).toMatchObject({ title: outcome === 'conflict' ? 'Concurrent' : 'Owned' });
+        expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Retained reviewed draft');
+        expect(screen.findByTestId('promptDoc.save')?.props.disabled).toBe(false);
+        expect(Boolean(screen.findByTestId('promptDoc.conflict'))).toBe(outcome === 'conflict');
+        expect(promptLibrarySettingsRouterReplaceSpy).not.toHaveBeenCalled();
+    });
+
+    it.each(['create', 'update', 'duplicate', 'delete'] as const)('confirms the mounted %s Action before adopting the document receipt', async operation => {
+        const action = operation === 'delete' ? 'artifact.delete' : operation === 'update' ? 'prompt_doc.update' : 'prompt_doc.create';
+        const catalog = createPromptLibraryCatalogBoundary();
+        fixture = await createPlainArtifactHomeFixture(`https://prompt-doc-editor-${operation}-confirmation.test`, { handleRequest: async (path, init) => {
+            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
+                markdownDefaultEditMode: 'raw',
+                actionsSettingsV1: { v: 1, actions: { [action]: { approvalRequiredSurfaces: ['ui'] } } },
+            } } });
+            return catalog.handle(path, init);
+        } });
+        await fixture.hydrateAccountSettings();
+        if (operation !== 'create') await seedDocument('owned', 'Owned', null, []);
+        const screen = await renderScreen(<PromptDocEditorScreen artifactId={operation === 'create' ? null : 'owned'} />);
+        await vi.waitFor(() => expect(screen.findByTestId('promptDoc.tags')?.props.editable).toBe(true));
+        const confirmation = holdNativeConfirmation();
+        let saving: Promise<unknown> | undefined;
+        await act(async () => {
+            if (operation === 'duplicate' || operation === 'delete') {
+                saving = screen.findByType(PromptEditorHeader).props.menuActions.find((item: { id: string }) => item.id === operation).onSelect();
+            } else {
+                screen.changeTextByTestId('promptDoc.title', 'Reviewed draft');
+            }
+        });
+        if (operation === 'create' || operation === 'update') act(() => {
+            const header = screen.findByType(PromptEditorHeader);
+            expect(header.props.saveDisabled).toBe(false);
+            saving = header.props.onSave();
+        });
+        await confirmation.waitUntilPresented();
+        expect(fixture.boundary.list().filter(row => storedKind(row.header) === 'approval_request.v1')).toHaveLength(0);
+        expect(fixture.boundary.list().filter(row => storedKind(row.header) === 'prompt_doc.v2'))
+            .toHaveLength(operation === 'create' ? 0 : 1);
+        if (operation !== 'create') expect(decodePlainArtifactStoredContent(fixture.boundary.read('owned')!.header)).toMatchObject({ title: 'Owned' });
+        expect(catalog.requests).toHaveLength(0);
+        expect(promptLibrarySettingsRouterReplaceSpy).not.toHaveBeenCalled();
+        expect(promptLibrarySettingsRouterPushSpy).not.toHaveBeenCalled();
+        if (operation === 'create') expect(screen.findByTestId('promptDoc.title')?.props.editable).toBe(false);
+        if (operation === 'update') await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Later local draft'); });
+        await confirmation.answer(true);
+        await act(async () => { await saving; });
+        await vi.waitFor(() => {
+            const documents = fixture!.boundary.list().filter(row => storedKind(row.header) === 'prompt_doc.v2');
+            expect(documents).toHaveLength(operation === 'delete' ? 0 : operation === 'duplicate' ? 2 : 1);
+            if (operation === 'update') expect(decodePlainArtifactStoredContent(fixture!.boundary.read('owned')!.header)).toMatchObject({ title: 'Reviewed draft' });
+            else expect(operation === 'duplicate' ? promptLibrarySettingsRouterPushSpy : promptLibrarySettingsRouterReplaceSpy).toHaveBeenCalled();
+        });
+        expect(screen.findByTestId('promptDoc.title')?.props.value).toBe(operation === 'update' ? 'Later local draft'
+            : operation === 'duplicate' || operation === 'delete' ? 'Owned' : 'Reviewed draft');
+    });
+
     it.each(['create', 'update'] as const)('keeps the %s draft when its UI Action is disabled', async operation => {
         const catalog = createPromptLibraryCatalogBoundary();
         fixture = await createPlainArtifactHomeFixture('https://prompt-doc-editor-admission.test', { handleRequest: async (path, init) => {
             if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {
+                markdownDefaultEditMode: 'raw',
                 actionsSettingsV1: { v: 1, actions: { [`prompt_doc.${operation}`]: { disabledSurfaces: ['ui'] } } },
             } } });
             return catalog.handle(path, init);
