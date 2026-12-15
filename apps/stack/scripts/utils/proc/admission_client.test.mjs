@@ -12,6 +12,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { brokerAddress } from './admission_socket.mjs';
@@ -29,6 +30,8 @@ const legacy = { skip: process.platform !== 'linux' || !oldSourceRoot };
 const clientPath = fileURLToPath(new URL('./admission_client.mjs', import.meta.url));
 
 async function restartFixture(t) {
+  // In-process clients default to the runner's cache. Disk fixtures supply their own cacheBaseDir.
+  withPatchedProcessEnv(t, { HAPPIER_STACK_PM_CACHE_BASE_DIR: undefined });
   const children = new Map();
   const fixture = await createTempFixture(t, { prefix: 'hstack-client-restart-', beforeCleanup: async () => {
     for (const [child, closed] of children) {
@@ -47,7 +50,7 @@ async function restartFixture(t) {
     const client = own(spawn(process.execPath, [native.admissionClientPath, '--run',
       `--root=${native.admissionRoot}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
       `--repo=${fixture.root}`, '--failure-id=restart-client', ...options, '--', process.execPath, '-e', payload],
-    { env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: '' }, stdio: ['pipe', 'pipe', 'pipe'] }));
+    { env: buildNativeAdmissionFixtureEnv(), stdio: ['pipe', 'pipe', 'pipe'] }));
     let stdout = '', stderr = '';
     client.child.stdout.on('data', value => { stdout += value; });
     client.child.stderr.on('data', value => { stderr += value; });
@@ -275,54 +278,51 @@ test('coherence slots admit two isolated worktrees and queue a third until host 
     t.after(() => broker.close());
     const options = { root: fixture.native.admissionRoot, className: 'gate-type-coherence', floorKiB: 1,
       machine: 'fixture', repoDir: fixture.root };
-    const entered = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+    const entered = [Promise.withResolvers(), Promise.withResolvers()];
     const release = [Promise.withResolvers(), Promise.withResolvers()];
     const worktrees = new Set();
-    const launch = (index, slot) => admissionClient.runAdmittedTask({ ...options,
+    const stop = new AbortController();
+    const launch = (index, slot) => admissionClient.runAdmittedTask({ ...options, noWait: index < 2, signal: stop.signal,
       env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_COMMIT_COHERENCE_SLOT: String(slot) } }, async env => {
       const worktree = join(fixture.root, `slot-${slot}`, 'worktree');
       assert.ok(!worktrees.has(worktree), 'live jobs cannot share a slot worktree');
       worktrees.add(worktree);
-      entered[index].resolve(env);
-      if (index < 2) await release[index].promise;
+      if (index < 2) {
+        entered[index].resolve(env);
+        await release[index].promise;
+      }
       worktrees.delete(worktree);
       return slot;
     });
     const first = launch(0, 1);
     const second = launch(1, 2);
-    // Observe the broker's queue directly: this also makes the pre-fix failure settle without a timer.
-    const { watchAdmissionSamples } = admissionClient;
-    const stop = new AbortController();
-    const watch = watchAdmissionSamples(fixture.native.admissionRoot, { signal: stop.signal });
     let third;
     try {
-      await entered[0].promise;
-      let decision;
-      for await (const sample of watch) {
-        if (sample.activeCount === 2 || sample.waitingCount === 1) { decision = sample; break; }
-      }
-      // Both callbacks must enter while neither one has released its lease.
-      assert.equal(decision.activeCount, 2, 'a second slot must not queue behind a singleton lock');
-      await entered[1].promise;
+      await Promise.race([Promise.all([entered[0].promise, entered[1].promise]), first, second]);
+      // Broker status watches coalesce queue-only changes. Sample after the client enters the queue.
+      const queued = Promise.withResolvers();
+      t.mock.method(console, 'error', message => {
+        if (message.includes('waiting for admission')) queued.resolve('queued');
+      });
       third = launch(2, 3);
-      for await (const sample of watch) {
-        if (sample.waitingCount === 1) break;
-      }
+      assert.equal(await Promise.race([queued.promise, third]), 'queued');
       assert.equal(worktrees.size, 2);
-      assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 2);
+      const sample = await requestAdmissionSample(fixture.native.admissionRoot);
+      assert.equal(sample.waitingCount, 1);
+      assert.equal(sample.activeCount, 2);
       release[0].resolve();
-      await entered[2].promise;
       assert.equal(await third, 3);
     } finally {
+      stop.abort();
       release.forEach(item => item.resolve());
       await Promise.allSettled([first, second, third]);
-      stop.abort();
-      await watch.return();
     }
   });
 
 test('a pooled coherence turn uses a host slot beside an incumbent numbered turn',
   { skip: process.platform !== 'linux' }, async t => {
+    // Running on a worker must not impose its compiler scope on the simulated host.
+    withPatchedProcessEnv(t, { HAPPIER_DEV_TARGET_EXECUTION: '1' });
     const fixture = await restartFixture(t);
     const floor = HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB;
     const root = fixture.native.admissionRoot;
@@ -331,12 +331,12 @@ test('a pooled coherence turn uses a host slot beside an incumbent numbered turn
       readCpuCapacity: () => 128 });
     await broker.start();
     t.after(() => broker.close());
-    const options = { root, className: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, floorKiB: 1,
+    const options = { root, className: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, floorKiB: 1, noWait: true,
       machine: 'fixture', repoDir: fixture.root };
     const env = buildNativeAdmissionFixtureEnv();
     const { assertInheritedWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
     await admissionClient.runAdmittedTask(optionsWithSlot('1'), async () => {
-      await admissionClient.runAdmittedTask({ ...optionsWithSlot('any'), noWait: true }, async acquired => {
+      await admissionClient.runAdmittedTask(optionsWithSlot('any'), async acquired => {
         assertInheritedWorkspaceBuildResources({ locks: [{ path: join(root, 'commit-type-coherence-2.lock') }], env: acquired });
         assert.equal((await requestAdmissionSample(root)).activeCount, 2);
       });

@@ -74,7 +74,9 @@ printf 'compiled session holder' > "$CARGO_TARGET_DIR/$target/release/happier-se
  */
 export function buildNativeAdmissionFixtureEnv(env = process.env) {
   const fixtureEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
-    !key.startsWith('HAPPIER_HEAVYWEIGHT_ADMISSION_')
+    // The test runner's worker scope is not the simulated host's. Preserve explicit fixture workers.
+    !(env === process.env && key === 'HAPPIER_DEV_TARGET_EXECUTION')
+    && !key.startsWith('HAPPIER_HEAVYWEIGHT_ADMISSION_')
     && !key.startsWith('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_')
     && !key.startsWith('HSTACK_EXEC_CONTROLLER_')
     && key !== 'control_input_pid'
