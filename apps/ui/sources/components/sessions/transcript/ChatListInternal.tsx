@@ -305,7 +305,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
 
     const transcriptMessageSelection = useOptionalTranscriptSelectionState();
     const transcriptContentMaxWidth = useLayoutMaxWidth();
-    const uiFontScale = useLocalSetting('uiFontScale');
+    const rowFontScaleKey = resolveFontScaleKey(useLocalSetting('uiFontScale'));
     const [isLoadingOlder, setIsLoadingOlder] = React.useState(false);
     const [listLayoutHeight, setListLayoutHeight] = React.useState(0);
     const [listLayoutWidthPx, setListLayoutWidthPx] = React.useState(() => {
@@ -1166,14 +1166,17 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // Tail-reset discontinuity floor: bounds the tail display to content contiguous with
     // the live tail while an older-page walk is filling a catch-up hole.
     const tailContiguousBoundary = useSessionTailContiguousBoundary(props.sessionId);
+    // Legend retains mounted row elements when their items and extraData stay the same.
     const transcriptListExtraData = React.useMemo(() => ({
         messagePins: props.messagePins,
         rollbackActionsByMessageId: props.rollbackActionsByMessageId,
+        rowFontScaleKey,
         selectionVersion: transcriptMessageSelection.selectionVersion,
         thinkingExpandedByMessageId,
     }), [
         props.messagePins,
         props.rollbackActionsByMessageId,
+        rowFontScaleKey,
         thinkingExpandedByMessageId,
         transcriptMessageSelection.selectionVersion,
     ]);
@@ -1256,7 +1259,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         resolveActionDraftFieldOptions,
         resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
-        rowFontScaleKey: resolveFontScaleKey(uiFontScale),
+        rowFontScaleKey,
         rowWidthBucket: listLayoutWidthBucket,
         sessionActive: props.sessionActive,
         sessionId: props.sessionId,
