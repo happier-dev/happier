@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 
 import { dirname, join } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { observePidLiveness } from './pids.mjs';
-import { readJsonOwnerLockSnapshot, isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from './jsonOwnerFileLock.mjs';
+import { describeJsonOwnerLockOwner, readJsonOwnerLockSnapshot, isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from './jsonOwnerFileLock.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
 import { pruneDependencyGenerations, readCurrentDependencyGeneration } from './dependency_generations.mjs';
 import { writeJsonAtomicSync } from '../fs/json.mjs';
@@ -98,7 +98,7 @@ export async function withDependencyReadLock({ lockPath, installDir, env, signal
         || (!stableCheckout && writerAdmitsReaders(lockPath))) break;
       unlinkSync(recordPath);
       const owner = readJsonOwnerLockSnapshot(lockPath).owner;
-      if (!wait) throw Object.assign(new Error(`Dependency refresh is busy with writer pid=${owner?.pid ?? 'unknown'}`),
+      if (!wait) throw Object.assign(new Error(`Dependency refresh is busy with writer ${describeJsonOwnerLockOwner(owner)}`),
         { code: JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, dependencyRefreshWriterBusy: true });
       notify({ lockPath, owner, waitedMs: Date.now() - startedAt });
       await observer.wait({ snapshot, readSnapshot: readGate, maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS, signal });

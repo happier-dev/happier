@@ -82,6 +82,21 @@ export function resolveLockedInstallEnv(env = process.env, { lockPath, owner } =
   return lockPath && owner ? dependencyWriterEnv(lockPath, owner, scoped) : scoped;
 }
 
+function dependencyWriterIdentity(env) {
+  const invocationId = /^[a-f0-9]{32}$/u.test(env.INVOCATION_ID ?? '') ? env.INVOCATION_ID : undefined;
+  let unit;
+  if (process.platform === 'linux') {
+    try {
+      const cgroup = /^0::(.*)$/mu.exec(readFileSync('/proc/self/cgroup', 'utf8'))?.[1];
+      unit = cgroup?.split('/').findLast(part => /\.(?:service|scope)$/u.test(part));
+    } catch (error) {
+      // The service manager's process metadata may be unavailable in containers.
+      if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+    }
+  }
+  return { unit, invocationId };
+}
+
 /** Managed dependency writers admit ordinary readers while staging and
  * waiting for finite checkout builds. The first mutation mark closes admission
  * immediately before changing installed paths (`markDependencyMutation`). */
@@ -172,6 +187,7 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
   }, {
     lockPath,
     errorLabel: 'dependency refresh lock',
+    ownerIdentity: dependencyWriterIdentity(env),
     timeoutMs: Infinity,
     staleAfterMs: DEPENDENCY_LOCK_STALE_AFTER_MS,
     onWait: createWorkspaceBuildWaitNotifier({ env, label: 'dependency refresh', kind: 'lock' }),

@@ -33,11 +33,13 @@ export function readJsonOwnerLockSnapshot(lockPath) {
   return { exists: true, raw, owner: parseJsonOwnerLockRaw(raw) };
 }
 
-function serializeJsonOwnerLock({ createdAtMs, updatedAtMs }) {
+function serializeJsonOwnerLock({ createdAtMs, updatedAtMs }, { unit, invocationId } = {}) {
   return JSON.stringify({
     pid: process.pid,
     createdAtMs,
     updatedAtMs,
+    unit,
+    invocationId,
   });
 }
 
@@ -68,7 +70,9 @@ function readJsonOwnerLockOwnerAges(owner, nowMs) {
 export function describeJsonOwnerLockOwner(owner, nowMs = Date.now()) {
   if (!owner) return 'owner=unknown';
   const { heldMs, heartbeatAgeMs } = readJsonOwnerLockOwnerAges(owner, nowMs);
-  return `pid=${String(owner.pid ?? 'unknown')} heldMs=${heldMs} heartbeatAgeMs=${heartbeatAgeMs}`;
+  const unit = typeof owner.unit === 'string' ? ` unit=${JSON.stringify(owner.unit)}` : '';
+  const invocation = /^[a-f0-9]{32}$/u.test(owner.invocationId ?? '') ? ` invocation=${owner.invocationId}` : '';
+  return `pid=${String(owner.pid ?? 'unknown')}${unit}${invocation} heldMs=${heldMs} heartbeatAgeMs=${heartbeatAgeMs}`;
 }
 
 export function describeJsonOwnerLock(lockPath, nowMs) {
@@ -243,7 +247,7 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
       const sequence = (existing.at(-1)?.sequence ?? 0n) + 1n;
       ownTicketPath = join(waitersPath, `exclusive-${sequence}-${randomUUID()}.json`);
       try {
-        publishOwnerRecord(ownTicketPath, serializeJsonOwnerLock({ createdAtMs: startedAt, updatedAtMs: startedAt }), { create: true });
+        publishOwnerRecord(ownTicketPath, serializeJsonOwnerLock({ createdAtMs: startedAt, updatedAtMs: startedAt }, options.ownerIdentity), { create: true });
         break;
       } catch (error) {
         // A departing owner can remove the still-empty queue between mkdir
@@ -264,7 +268,7 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
       const atHead = waiters[0]?.name === basename(ownTicketPath);
       if (atHead) {
         acquiredAtMs = Date.now();
-        ownLockRaw = serializeJsonOwnerLock({ createdAtMs: acquiredAtMs, updatedAtMs: acquiredAtMs });
+        ownLockRaw = serializeJsonOwnerLock({ createdAtMs: acquiredAtMs, updatedAtMs: acquiredAtMs }, options.ownerIdentity);
         try {
           publishOwnerRecord(lockPath, ownLockRaw, { create: true });
           acquired = true;
@@ -318,7 +322,7 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
     heartbeat = setInterval(() => {
       try {
         if (readJsonOwnerLockRaw(lockPath) !== ownLockRaw) return;
-        const nextRaw = serializeJsonOwnerLock({ createdAtMs: acquiredAtMs, updatedAtMs: Date.now() });
+        const nextRaw = serializeJsonOwnerLock({ createdAtMs: acquiredAtMs, updatedAtMs: Date.now() }, options.ownerIdentity);
         if (publishOwnerRecord(lockPath, nextRaw, { expectedRaw: ownLockRaw })) ownLockRaw = nextRaw;
       } catch {}
     }, heartbeatIntervalMs);

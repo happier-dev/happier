@@ -8,6 +8,41 @@ import { assertDependenciesReady, markDependencyMutation, waitForDependencyRefre
   withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
 import { ensureDepsInstalled } from './pm.mjs';
 
+test('a busy dependency lock names its systemd holder', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-dependency-owner-' });
+  const invocationId = '1234567890abcdef1234567890abcdef';
+  const options = { installDir: fixture.root, env: { ...process.env,
+    HAPPIER_STACK_HOME_DIR: fixture.root, INVOCATION_ID: invocationId } };
+  const acquired = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const writer = withDependencyRefreshLock(options, async ({ lockPath }) => {
+    acquired.resolve(lockPath);
+    await release.promise;
+  });
+  try {
+    const lockPath = await Promise.race([acquired.promise, writer]);
+    const owner = JSON.parse(await readFile(lockPath, 'utf8'));
+    assert.equal(owner.invocationId, invocationId);
+    if (process.platform === 'linux') {
+      const cgroups = await readFile('/proc/self/cgroup', 'utf8');
+      const path = cgroups.split('\n').find(line => line.startsWith('0::'))?.slice(3);
+      const unit = path?.split('/').filter(part => /\.(?:service|scope)$/u.test(part)).at(-1);
+      if (unit) assert.equal(owner.unit, unit);
+    }
+    await assert.rejects(withDependencyConsumption({ ...options, wait: false }, () => {
+      assert.fail('an active writer excludes the reader');
+    }), error => {
+      assert.equal(error.code, 'EJSONOWNERFILELOCKBUSY');
+      assert.ok(error.message.includes(`invocation=${invocationId}`), error.message);
+      if (owner.unit) assert.ok(error.message.includes(`unit=${JSON.stringify(owner.unit)}`), error.message);
+      return true;
+    });
+  } finally {
+    release.resolve();
+    await writer;
+  }
+});
+
 test('queued publication consumers survive failed installation and repair without package writes', { timeout: 60_000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-consume-repair-' });
   const options = { installDir: fixture.root, env: { ...process.env,

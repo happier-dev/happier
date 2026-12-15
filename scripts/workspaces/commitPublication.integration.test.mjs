@@ -1892,7 +1892,8 @@ test('publication leaves gate-owned projections fresh after an Action edit and d
       const { withDependencyRefreshLock } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
       const { promise: acquired, resolve: reportAcquired } = Promise.withResolvers();
       const { promise: released, resolve: releaseWriter } = Promise.withResolvers();
-      const writer = withDependencyRefreshLock({ installDir: repo }, async () => {
+      const invocationId = '1234567890abcdef1234567890abcdef';
+      const writer = withDependencyRefreshLock({ installDir: repo, env: { ...process.env, INVOCATION_ID: invocationId } }, async () => {
         reportAcquired();
         await released;
       });
@@ -1900,12 +1901,12 @@ test('publication leaves gate-owned projections fresh after an Action edit and d
       const notice = process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS;
       process.env.HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS = '0';
       const output = process.stderr.write.bind(process.stderr);
-      let waited = false;
+      let waitNotice;
       let refLockHeld = false;
       let waitedUnderRefLock = false;
       const stderr = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
         if (String(chunk).includes('waiting for dependency refresh lock')) {
-          waited = true;
+          waitNotice = String(chunk);
           waitedUnderRefLock ||= refLockHeld;
           releaseWriter();
         }
@@ -1920,7 +1921,8 @@ test('publication leaves gate-owned projections fresh after an Action edit and d
             finally { refLockHeld = false; }
           }));
         assert.ok(result.commit, JSON.stringify(result));
-        assert.ok(waited, 'the busy dependency writer was observed');
+        assert.ok(waitNotice, 'the busy dependency writer was observed');
+        assert.ok(waitNotice.includes(`invocation=${invocationId}`), waitNotice);
         assert.equal(waitedUnderRefLock, false, 'the dependency writer can finish with the ref unlocked');
       } finally {
         releaseWriter();
