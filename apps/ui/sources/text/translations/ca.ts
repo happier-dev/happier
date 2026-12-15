@@ -10585,7 +10585,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `S’han arxivat ${archived} de ${total}. Obre les sessions restants i assegura’t que s’han aturat abans d’arxivar-les.`,
         sectionArchiveUnknown: "No s’ha pogut confirmar quines sessions s’han arxivat. Revisa la secció i torna-ho a provar.",
         removeSectionConfirmTitle: ({ name }: { name: string }) => `Vols treure «${name}»?`,
-        removeSectionConfirmDescription: "Les sessions tornen als seus projectes. Les carpetes d’aquesta secció es converteixen en seccions.",
+        removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+            `${count > 0 ? `${count} ${plural({ count, singular: 'sessió torna al seu projecte', plural: 'sessions tornen als seus projectes' })}.` : 'Les sessions tornen als seus projectes.'} Les carpetes d’aquesta secció es converteixen en seccions.`,
         sectionDropHint: "Arrossega sessions aquí",
         sessionFallbackLabel: 'Sessió',
         moveSheetTitle: ({ item }: { item: string }) => `Mou «${item}»`,
@@ -10598,8 +10599,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         sectionArchiveAllInSection: 'Arxiva-ho tot a la secció',
         folderArchiveAll: 'Arxiva-ho tot a la carpeta',
         deleteFolderConfirmTitle: ({ name }: { name: string }) => `Vols eliminar «${name}»?`,
-        deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-            const items = [...folders, ...(sessionCount > 0 ? [sessionCount === 1 ? '1 sessió' : `${sessionCount} sessions`] : [])].join(', ');
+        deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+            const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'sessió', plural: 'sessions' })}`] : [])].join(', ');
             return items ? `Puja a ${parent}: ${items}. No s’elimina cap sessió.` : 'No s’elimina cap sessió.';
         },
         moveSheetEmpty: 'No hi ha cap objectiu de moviment disponible',

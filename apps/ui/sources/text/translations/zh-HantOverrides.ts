@@ -9189,11 +9189,13 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         moveSheetSubmit: '移動',
         moveSheetSearchPlaceholder: '搜尋分區和資料夾',
         moveSheetAlreadyHere: '已在此處',
+        removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+            `${count > 0 ? `${count} 個` : ''}工作階段將回到各自的專案。這個分區的資料夾會成為分區。`,
         renameSection: '重新命名分區',
         sectionArchiveAllInSection: '封存分區中的全部',
         folderArchiveAll: '封存資料夾中的全部',
         deleteFolderConfirmTitle: ({ name }: { name: string }) => `刪除「${name}」？`,
-        deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
+        deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
             const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} 個工作階段`] : [])].join(', ');
             return items ? `移到 ${parent}：${items}。不會刪除任何工作階段。` : '不會刪除任何工作階段。';
         },

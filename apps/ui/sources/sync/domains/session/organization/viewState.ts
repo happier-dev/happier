@@ -25,7 +25,8 @@ import type {
 import { sessionFolderAddressKey } from '../folders/assignmentKeys';
 import { buildSessionOrganizationTagLabelById, readSessionOrganizationSpaceMembership } from './tagLabels';
 import { projectSessionOrganizationSections, projectSessionSectionMembership, buildSessionSectionGroupKey,
-    readLegacySessionFolderGroupScope, readSessionSectionGroupAddress, type SessionSection } from './sections';
+    readLegacySessionFolderGroupScope, readSessionSectionGroupAddress, type SectionAddress, type SessionSection } from './sections';
+import { buildSessionOrganizationServerKey } from './keys';
 import { serializeSessionListGroupOrderScope, serializeSessionWorkspaceOrderKey } from '../listing/sessionWorkspaceOrderKeys';
 import { readSessionOrganizationDisplayRecord as readDisplayRecord } from './displayRecord';
 
@@ -107,6 +108,15 @@ function readLabel(
 }
 
 /** The list and Project migration read the same opened, non-archived workspace label. */
+/** Read the direct assignments only when this Home supplied its complete authorized roster. */
+export function readSessionFolderDirectMemberCount(
+    viewState: SessionOrganizationListViewState,
+    { serverId, sectionId }: SectionAddress,
+): number | undefined {
+    if (viewState.sectionMembershipCompleteByServerId[serverId] !== true) return undefined;
+    return viewState.sectionMemberSessionKeysBySectionKey[buildSessionOrganizationServerKey(serverId, sectionId)]?.length ?? 0;
+}
+
 export function readSessionOrganizationWorkspaceLabel(label: UiSessionOrganizationLabel | undefined): string | undefined {
     if (!label || label.labelKind !== 'workspace' || label.archivedAt != null) return undefined;
     return readLabel(label.displayState, label.display) ?? undefined;

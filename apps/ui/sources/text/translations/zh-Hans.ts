@@ -10904,7 +10904,8 @@ export const zhHans: TranslationStructure = {
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `已归档 ${archived}/${total} 个。请打开其余会话，确认它们已停止后再归档。`,
     sectionArchiveUnknown: "无法确认哪些会话已归档。请检查此分区后重试。",
     removeSectionConfirmTitle: ({ name }: { name: string }) => `移除“${name}”？`,
-    removeSectionConfirmDescription: "会话将回到各自的项目。此分区的文件夹将成为分区。",
+    removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+        `${count > 0 ? `${count} 个` : ''}会话将回到各自的项目。此分区的文件夹将成为分区。`,
     sectionDropHint: "将会话拖到这里",
     sessionFallbackLabel: '会议',
     moveSheetTitle: ({ item }: { item: string }) => `移动“${item}”`,
@@ -10917,7 +10918,7 @@ export const zhHans: TranslationStructure = {
     sectionArchiveAllInSection: '归档分区中的全部',
     folderArchiveAll: '归档文件夹中的全部',
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `删除“${name}”？`,
-    deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
+    deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} 个会话`] : [])].join(', ');
         return items ? `移到 ${parent}：${items}。不会删除任何会话。` : '不会删除任何会话。';
     },

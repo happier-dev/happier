@@ -11540,7 +11540,8 @@ localTailscale: {
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `${total} 件中 ${archived} 件をアーカイブしました。残りのセッションを開き、停止していることを確認してからアーカイブしてください。`,
     sectionArchiveUnknown: "どのセッションがアーカイブされたか確認できませんでした。セクションを確認してもう一度お試しください。",
     removeSectionConfirmTitle: ({ name }: { name: string }) => `「${name}」を削除しますか？`,
-    removeSectionConfirmDescription: "セッションはそれぞれのプロジェクトに戻ります。このセクションのフォルダはセクションになります。",
+    removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+        `${count > 0 ? `${count} 件の` : ''}セッションはそれぞれのプロジェクトに戻ります。このセクションのフォルダはセクションになります。`,
     sectionDropHint: "ここにセッションをドラッグ",
     sessionFallbackLabel: 'セッション',
     moveSheetTitle: ({ item }: { item: string }) => `「${item}」を移動`,
@@ -11553,7 +11554,7 @@ localTailscale: {
     sectionArchiveAllInSection: 'セクション内をすべてアーカイブ',
     folderArchiveAll: 'フォルダ内をすべてアーカイブ',
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `「${name}」を削除しますか？`,
-    deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
+    deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
         const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} 件のセッション`] : [])].join(', ');
         return items ? `${parent} に移動します: ${items}。セッションは削除されません。` : 'セッションは削除されません。';
     },

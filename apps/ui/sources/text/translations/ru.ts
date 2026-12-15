@@ -9405,7 +9405,8 @@ export const ru: TranslationStructure = {
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `Архивировано ${archived} из ${total}. Откройте оставшиеся сессии и убедитесь, что они остановлены, прежде чем архивировать их.`,
     sectionArchiveUnknown: "Не удалось подтвердить, какие сессии архивированы. Проверьте раздел и попробуйте ещё раз.",
     removeSectionConfirmTitle: ({ name }: { name: string }) => `Удалить «${name}»?`,
-    removeSectionConfirmDescription: "Сессии вернутся в свои проекты. Папки этого раздела станут разделами.",
+    removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+        `${count > 0 ? `${count} ${plural({ count, one: 'сессия вернётся в свой проект', few: 'сессии вернутся в свои проекты', many: 'сессий вернутся в свои проекты' })}.` : 'Сессии вернутся в свои проекты.'} Папки этого раздела станут разделами.`,
     sectionDropHint: "Перетащите сессии сюда",
     sessionFallbackLabel: 'Сессия',
     moveSheetTitle: ({ item }: { item: string }) => `Переместить «${item}»`,
@@ -9418,8 +9419,8 @@ export const ru: TranslationStructure = {
     sectionArchiveAllInSection: 'Архивировать всё в разделе',
     folderArchiveAll: 'Архивировать всё в папке',
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Удалить «${name}»?`,
-    deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-        const items = [...folders, ...(sessionCount > 0 ? [sessionCount % 10 === 1 && sessionCount % 100 !== 11 ? `${sessionCount} сессия` : sessionCount % 10 >= 2 && sessionCount % 10 <= 4 && (sessionCount % 100 < 12 || sessionCount % 100 > 14) ? `${sessionCount} сессии` : `${sessionCount} сессий`] : [])].join(', ');
+    deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+        const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, one: 'сессия', few: 'сессии', many: 'сессий' })}`] : [])].join(', ');
         return items ? `Переходит в ${parent}: ${items}. Сессии не удаляются.` : 'Сессии не удаляются.';
     },
     moveSheetEmpty: 'Нет доступных целей перемещения',

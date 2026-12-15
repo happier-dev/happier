@@ -11079,7 +11079,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `${archived} sur ${total} archivées. Ouvrez les sessions restantes et assurez-vous qu’elles sont arrêtées avant de les archiver.`,
     sectionArchiveUnknown: "Impossible de confirmer quelles sessions ont été archivées. Vérifiez la section et réessayez.",
     removeSectionConfirmTitle: ({ name }: { name: string }) => `Retirer « ${name} » ?`,
-    removeSectionConfirmDescription: "Les sessions retournent à leurs projets. Les dossiers de cette section deviennent des sections.",
+    removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+        `${count > 0 ? `${count} ${plural({ count, singular: 'session retourne à son projet', plural: 'sessions retournent à leurs projets' })}.` : 'Les sessions retournent à leurs projets.'} Les dossiers de cette section deviennent des sections.`,
     sectionDropHint: "Glissez des sessions ici",
     sessionFallbackLabel: 'Séance',
     moveSheetTitle: ({ item }: { item: string }) => `Déplacer « ${item} »`,
@@ -11092,8 +11093,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     sectionArchiveAllInSection: 'Tout archiver dans la section',
     folderArchiveAll: 'Tout archiver dans le dossier',
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Supprimer « ${name} » ?`,
-    deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-        const items = [...folders, ...(sessionCount > 0 ? [sessionCount === 1 ? '1 session' : `${sessionCount} sessions`] : [])].join(', ');
+    deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+        const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'session', plural: 'sessions' })}`] : [])].join(', ');
         return items ? `Remonte dans ${parent} : ${items}. Aucune session n’est supprimée.` : 'Aucune session n’est supprimée.';
     },
     moveSheetEmpty: 'Aucune destination disponible',

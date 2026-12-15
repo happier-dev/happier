@@ -11239,7 +11239,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `Se archivaron ${archived} de ${total}. Abre las sesiones restantes y asegúrate de que estén detenidas antes de archivarlas.`,
     sectionArchiveUnknown: "No se pudo confirmar qué sesiones se archivaron. Revisa la sección e inténtalo de nuevo.",
     removeSectionConfirmTitle: ({ name }: { name: string }) => `¿Quitar «${name}»?`,
-    removeSectionConfirmDescription: "Las sesiones vuelven a sus proyectos. Las carpetas de esta sección se convierten en secciones.",
+    removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+        `${count > 0 ? `${count} ${plural({ count, singular: 'sesión vuelve a su proyecto', plural: 'sesiones vuelven a sus proyectos' })}.` : 'Las sesiones vuelven a sus proyectos.'} Las carpetas de esta sección se convierten en secciones.`,
     sectionDropHint: "Arrastra sesiones aquí",
     sessionFallbackLabel: 'Sesión',
     moveSheetTitle: ({ item }: { item: string }) => `Mover «${item}»`,
@@ -11252,8 +11253,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     sectionArchiveAllInSection: 'Archivar todo en la sección',
     folderArchiveAll: 'Archivar todo en la carpeta',
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `¿Eliminar «${name}»?`,
-    deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-        const items = [...folders, ...(sessionCount > 0 ? [sessionCount === 1 ? '1 sesión' : `${sessionCount} sesiones`] : [])].join(', ');
+    deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+        const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'sesión', plural: 'sesiones' })}`] : [])].join(', ');
         return items ? `Sube a ${parent}: ${items}. No se elimina ninguna sesión.` : 'No se elimina ninguna sesión.';
     },
     moveSheetEmpty: 'No hay objetivos de movimiento disponibles',

@@ -11077,7 +11077,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `Zarchiwizowano ${archived} z ${total}. Otwórz pozostałe sesje i upewnij się, że zostały zatrzymane, zanim je zarchiwizujesz.`,
     sectionArchiveUnknown: "Nie udało się potwierdzić, które sesje zostały zarchiwizowane. Sprawdź sekcję i spróbuj ponownie.",
     removeSectionConfirmTitle: ({ name }: { name: string }) => `Usunąć „${name}”?`,
-    removeSectionConfirmDescription: "Sesje wracają do swoich projektów. Foldery tej sekcji staną się sekcjami.",
+    removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+        `${count > 0 ? `${count} ${plural({ count, one: 'sesja wraca do swojego projektu', few: 'sesje wracają do swoich projektów', many: 'sesji wraca do swoich projektów' })}.` : 'Sesje wracają do swoich projektów.'} Foldery tej sekcji staną się sekcjami.`,
     sectionDropHint: "Przeciągnij tu sesje",
     sessionFallbackLabel: 'Sesja',
     moveSheetTitle: ({ item }: { item: string }) => `Przenieś „${item}”`,
@@ -11090,8 +11091,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     sectionArchiveAllInSection: 'Archiwizuj wszystko w sekcji',
     folderArchiveAll: 'Archiwizuj wszystko w folderze',
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Usunąć „${name}”?`,
-    deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-        const items = [...folders, ...(sessionCount > 0 ? [sessionCount === 1 ? '1 sesja' : sessionCount % 10 >= 2 && sessionCount % 10 <= 4 && (sessionCount % 100 < 12 || sessionCount % 100 > 14) ? `${sessionCount} sesje` : `${sessionCount} sesji`] : [])].join(', ');
+    deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+        const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, one: 'sesja', few: 'sesje', many: 'sesji' })}`] : [])].join(', ');
         return items ? `Trafia do ${parent}: ${items}. Żadna sesja nie zostanie usunięta.` : 'Żadna sesja nie zostanie usunięta.';
     },
     moveSheetEmpty: 'Brak dostępnych celów ruchu',

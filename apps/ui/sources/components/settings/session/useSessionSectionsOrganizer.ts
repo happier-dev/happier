@@ -7,7 +7,6 @@ import {
   confirmSessionSectionRemoval,
   createSessionFolderWithPrompt,
   presentSessionSectionArchiveOutcome,
-  readSessionFolderMemberNames,
   requestSessionSectionName,
 } from '@/components/sessions/organization/sessionSectionEditing';
 import {
@@ -17,14 +16,13 @@ import {
   type EntityFlatReorderBinding,
 } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
 import { Modal } from '@/modal';
-import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import {
   buildSessionSectionGroupKey,
   projectSessionFolderSubtreeMembership,
   resolveSessionSectionDisplayTitle,
   type SessionSection,
 } from '@/sync/domains/session/organization/sections';
-import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
+import { buildSessionOrganizationListViewState, readSessionFolderDirectMemberCount } from '@/sync/domains/session/organization/viewState';
 import {
   archiveSessionSection,
   writeSessionSectionDefinition,
@@ -79,7 +77,7 @@ export function useSessionSectionRows() {
     }));
   }, [folders, memberKeysByFolder, membershipComplete, sections, serverId]);
 
-  return { scope, serverId, sections, rows, folders, memberKeysByFolder };
+  return { scope, serverId, sections, rows, viewState };
 }
 
 /**
@@ -88,9 +86,9 @@ export function useSessionSectionRows() {
  * Action the list and agents use; this owns no section state of its own.
  */
 export function useSessionSectionsOrganizer() {
-  const { scope, serverId, sections, rows, folders, memberKeysByFolder } = useSessionSectionRows();
-  const latest = React.useRef({ serverId, rows, sections, folders, memberKeysByFolder });
-  latest.current = { serverId, rows, sections, folders, memberKeysByFolder };
+  const { scope, serverId, sections, rows, viewState } = useSessionSectionRows();
+  const latest = React.useRef({ serverId, rows, sections, viewState });
+  latest.current = { serverId, rows, sections, viewState };
   const run = React.useCallback(
     async (mutation: (serverId: string) => Promise<void>) => {
       const current = latest.current.serverId;
@@ -159,10 +157,10 @@ export function useSessionSectionsOrganizer() {
           latest.current.sections.find(
             (candidate) => candidate.address.sectionId === sectionId,
           );
-        const { folders, memberKeysByFolder } = latest.current;
-        const names = readSessionFolderMemberNames(home, memberKeysByFolder[buildSessionOrganizationServerKey(home, sectionId)]);
+        const { viewState } = latest.current;
+        const count = section ? readSessionFolderDirectMemberCount(viewState, section.address) : undefined;
         const scope = await requireSessionOrganizationMutationScope(home);
-        await confirmSessionSectionRemoval(row.title, section, folders, names, async () => {
+        await confirmSessionSectionRemoval(row.title, section, viewState.sections, count, async () => {
           await writeSessionSectionDefinition({ scope, actionId: 'session.folders.delete', input: { folderId: sectionId } });
         });
       }),

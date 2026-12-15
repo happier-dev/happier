@@ -11344,7 +11344,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `Foram arquivadas ${archived} de ${total}. Abra as sessões restantes e confirme que estão paradas antes de as arquivar.`,
     sectionArchiveUnknown: "Não foi possível confirmar que sessões foram arquivadas. Verifique a secção e tente novamente.",
     removeSectionConfirmTitle: ({ name }: { name: string }) => `Remover “${name}”?`,
-    removeSectionConfirmDescription: "As sessões voltam aos seus projetos. As pastas desta secção tornam-se secções.",
+    removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+        `${count > 0 ? `${count} ${plural({ count, singular: 'sessão volta ao seu projeto', plural: 'sessões voltam aos seus projetos' })}.` : 'As sessões voltam aos seus projetos.'} As pastas desta secção tornam-se secções.`,
     sectionDropHint: "Arraste sessões para aqui",
     sessionFallbackLabel: 'Sessão',
     moveSheetTitle: ({ item }: { item: string }) => `Mover «${item}»`,
@@ -11357,8 +11358,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     sectionArchiveAllInSection: 'Arquivar tudo na secção',
     folderArchiveAll: 'Arquivar tudo na pasta',
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Eliminar «${name}»?`,
-    deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-        const items = [...folders, ...(sessionCount > 0 ? [sessionCount === 1 ? '1 sessão' : `${sessionCount} sessões`] : [])].join(', ');
+    deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+        const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'sessão', plural: 'sessões' })}`] : [])].join(', ');
         return items ? `Sobe para ${parent}: ${items}. Nenhuma sessão é apagada.` : 'Nenhuma sessão é apagada.';
     },
     moveSheetEmpty: 'Nenhum alvo de movimento disponível',

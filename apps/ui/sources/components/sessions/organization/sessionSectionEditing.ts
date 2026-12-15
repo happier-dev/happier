@@ -1,9 +1,5 @@
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { getStorage } from '@/sync/domains/state/storageStore';
-import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { resolveSessionSectionDisplayTitle, type SessionSection } from '@/sync/domains/session/organization/sections';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutcome';
@@ -57,14 +53,6 @@ export async function createSessionFolderWithPrompt<T>(
   return created;
 }
 
-export function readSessionFolderMemberNames(serverId: string, memberKeys: readonly string[] | undefined): readonly string[] {
-  if (!memberKeys?.length) return [];
-  const members = new Set(memberKeys);
-  const rows = readSessionListRowsForServerId(getStorage().getState().sessionListRowsByServerId, serverId);
-  return Object.values(rows ?? {}).flatMap(row =>
-    members.has(buildSessionOrganizationSessionKey(serverId, row.id)) ? [getSessionName(row, serverId)] : []);
-}
-
 export function confirmSessionFolderArchive(title: string, count: number | undefined): Promise<boolean> {
   return Modal.confirm(t('sessionsList.sectionArchiveAll'),
     count === undefined ? title : t('sessionsList.folderArchiveConfirm', { count }),
@@ -75,16 +63,17 @@ export function confirmSessionFolderArchive(title: string, count: number | undef
  * Remove asks once (P5 F4, lab fFolders-del); a failed write keeps the confirmation open with its reason and Try again
  * (lab fFolders-states 6). A folder (inside a Section or a Project) is deleted: one sentence names
  * its subfolders and counts its sessions that move up into its parent, and that nothing is deleted with it. A Section
- * is removed: its sessions return to their projects. Both confirm with the destructive verb they name.
+ * is removed: the counted sessions return to their projects and its named folders become sections.
  */
 export async function confirmSessionSectionRemoval(
   title: string,
   section: SessionSection | undefined,
   folders: readonly SessionSection[],
-  sessionNames: readonly string[],
+  directMemberCount: number | undefined,
   remove: () => Promise<void>,
   projectTitle?: string,
 ): Promise<boolean> {
+  const sessionCount = directMemberCount ?? 0;
   const name = title || t('common.unavailable');
   const parent = folders.find(folder => folder.address.serverId === section?.address.serverId
     && folder.address.sectionId === section?.parentId);
@@ -97,17 +86,16 @@ export async function confirmSessionSectionRemoval(
       t('sessionsList.deleteFolderConfirmTitle', { name }),
       // The sentence names the subfolders and counts the sessions; listing them again under it reads as stray text.
       t('sessionsList.deleteFolderConfirmDescription', {
-        folders: childNames, sessionCount: sessionNames.length, name, parent: parentName,
+        folders: childNames, sessionCount, parent: parentName,
       }),
       { confirmText: t('sessionsList.deleteFolder'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove,
         describeFailure: error => describeSessionFolderWriteFailure(error, 'folder', t('sessionsList.folderDeleteFailed', { name })) },
     );
   }
-  const contents = [...childNames, ...sessionNames];
-  const description = t('sessionsList.removeSectionConfirmDescription');
+  const description = t('sessionsList.removeSectionConfirmDescription', { count: sessionCount });
   return await Modal.confirm(
     t('sessionsList.removeSectionConfirmTitle', { name }),
-    contents.length ? [description, ...contents].join('\n') : description,
+    childNames.length ? [description, ...childNames].join('\n') : description,
     { confirmText: t('sessionsList.removeSection'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove,
       describeFailure: error => describeSessionFolderWriteFailure(error, 'section', t('sessionsList.sectionRemoveFailed', { name })) },
   );

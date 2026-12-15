@@ -11257,7 +11257,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `${archived} von ${total} archiviert. Öffne die übrigen Sitzungen und stelle sicher, dass sie beendet sind, bevor du sie archivierst.`,
         sectionArchiveUnknown: "Es ließ sich nicht bestätigen, welche Sitzungen archiviert wurden. Prüfe den Abschnitt und versuche es erneut.",
         removeSectionConfirmTitle: ({ name }: { name: string }) => `„${name}“ entfernen?`,
-        removeSectionConfirmDescription: "Sitzungen kehren zu ihren Projekten zurück. Die Ordner dieses Abschnitts werden zu Abschnitten.",
+        removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+            `${count > 0 ? `${count} ${plural({ count, singular: 'Sitzung kehrt zu ihrem Projekt zurück', plural: 'Sitzungen kehren zu ihren Projekten zurück' })}.` : 'Sitzungen kehren zu ihren Projekten zurück.'} Die Ordner dieses Abschnitts werden zu Abschnitten.`,
         sectionDropHint: "Sitzungen hierher ziehen",
         sessionFallbackLabel: 'Session',
         moveSheetTitle: ({ item }: { item: string }) => `„${item}“ verschieben`,
@@ -11270,8 +11271,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         sectionArchiveAllInSection: 'Alles im Abschnitt archivieren',
         folderArchiveAll: 'Alles im Ordner archivieren',
         deleteFolderConfirmTitle: ({ name }: { name: string }) => `„${name}“ löschen?`,
-        deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-            const items = [...folders, ...(sessionCount > 0 ? [sessionCount === 1 ? '1 Sitzung' : `${sessionCount} Sitzungen`] : [])].join(', ');
+        deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+            const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'Sitzung', plural: 'Sitzungen' })}`] : [])].join(', ');
             return items ? `Wandert nach ${parent}: ${items}. Keine Sitzung wird gelöscht.` : 'Keine Sitzung wird gelöscht.';
         },
         moveSheetEmpty: 'Keine Ziele zum Verschieben verfügbar',

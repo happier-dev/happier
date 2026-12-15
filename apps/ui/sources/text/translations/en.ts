@@ -12253,7 +12253,8 @@ const enSessionsList = {
   sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `Archived ${archived} of ${total}. Open the remaining sessions and make sure they have stopped before archiving them.`,
   sectionArchiveUnknown: "Couldn’t confirm which sessions were archived. Check the section and try again.",
   removeSectionConfirmTitle: ({ name }: { name: string }) => `Remove “${name}”?`,
-  removeSectionConfirmDescription: "Sessions return to their projects. This section’s folders become sections.",
+  removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+      `${count > 0 ? `${count} ${plural({ count, singular: 'Session returns to its project', plural: 'Sessions return to their projects' })}.` : 'Sessions return to their projects.'} This section’s folders become sections.`,
   sectionDropHint: "Drag sessions here",
   sessionFallbackLabel: 'Session',
   moveSheetTitle: ({ item }: { item: string }) => `Move “${item}”`,
@@ -12266,11 +12267,11 @@ const enSessionsList = {
   sectionArchiveAllInSection: 'Archive all in section',
   folderArchiveAll: 'Archive all in folder',
   deleteFolderConfirmTitle: ({ name }: { name: string }) => `Delete “${name}”?`,
-  deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-      const sessions = sessionCount === 1 ? `the 1 session in ${name}` : `the ${sessionCount} sessions in ${name}`;
+  deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+      const sessions = sessionCount > 0 ? `${sessionCount} ${plural({ count: sessionCount, singular: 'Session', plural: 'Sessions' })}` : '';
       const named = folders.length > 1 ? `${folders.slice(0, -1).join(', ')} and ${folders.at(-1)}` : folders[0] ?? '';
-      const what = named && sessionCount > 0 ? `${named} and ${sessions}` : named || (sessionCount > 0 ? `T${sessions.slice(1)}` : '');
-      const single = folders.length + Math.min(sessionCount, 2) === 1;
+      const what = [named, sessions].filter(Boolean).join(' and ');
+      const single = folders.length + sessionCount === 1;
       return what ? `${what} ${single ? 'moves' : 'move'} up into ${parent}. No session is deleted.` : 'No session is deleted.';
   },
   moveSheetEmpty: 'No move targets available',

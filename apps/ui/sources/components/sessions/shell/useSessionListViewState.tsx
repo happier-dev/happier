@@ -158,7 +158,7 @@ import {
     type SessionOrganizationMutationScope,
 } from '@/sync/ops/sessionOrganization';
 import { randomUUID } from '@/platform/randomUUID';
-import { confirmSessionFolderArchive, confirmSessionSectionRemoval, createSessionFolderWithPrompt, presentSessionSectionArchiveOutcome, readSessionFolderMemberNames, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
+import { confirmSessionFolderArchive, confirmSessionSectionRemoval, createSessionFolderWithPrompt, presentSessionSectionArchiveOutcome, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
 import { useSessionListFoldCommands, writeSessionListGroupCollapsed } from './useSessionListFoldCommands';
 import { useSessionListBranches } from './useSessionListBranches';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
@@ -167,7 +167,6 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { compareSessionFolderWorkspaceRefs, readSessionListHeaderProjectRef, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
 import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership } from '@/sync/domains/session/organization/sections';
-import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import {
     sessionSetManualReadStateWithServerScope,
@@ -184,6 +183,7 @@ import {
 import { openSessionFolderSelection } from '@/components/sessions/organization/SessionFolderSelection';
 import {
     buildSessionOrganizationListViewStateForServers,
+    readSessionFolderDirectMemberCount,
     completeSessionOrganizationOrderItemAddresses,
     projectAvailableSessionTagLabels,
 } from '@/sync/domains/session/organization/viewState';
@@ -2033,8 +2033,9 @@ export function useSessionListViewStateFromPaneState(
         if (!item.folderId) return;
         const serverId = item.serverId ?? item.workspace?.serverId;
         const section = serverId ? sectionByGroupKey.get(buildSessionSectionGroupKey({ serverId, sectionId: item.folderId })) : undefined;
-        const names = serverId ? readSessionFolderMemberNames(serverId,
-            organizationListViewState.sectionMemberSessionKeysBySectionKey[buildSessionOrganizationServerKey(serverId, item.folderId)]) : [];
+        const sessionCount = serverId
+            ? readSessionFolderDirectMemberCount(organizationListViewState, { serverId, sectionId: item.folderId })
+            : undefined;
         const projectHeader = section?.project ? renderedListItems.find(row => row.type === 'header'
             && row.headerKind === 'project' && row.serverId === serverId
             && (item.projectKey ? row.projectKey?.serverId === item.projectKey.serverId
@@ -2043,12 +2044,11 @@ export function useSessionListViewStateFromPaneState(
         const projectTitle = projectHeader?.type === 'header' ? projectHeader.title : undefined;
         runOrganizationMutation(async () => {
             const scope = await getAvailableOrganizationMutationScope(serverId);
-            await confirmSessionSectionRemoval(item.title, section, organizationListViewState.sections, names, async () => {
+            await confirmSessionSectionRemoval(item.title, section, organizationListViewState.sections, sessionCount, async () => {
                 await writeSessionSectionDefinition({ scope, actionId: 'session.folders.delete', input: { folderId: item.folderId } });
             }, projectTitle);
         });
-    }, [getAvailableOrganizationMutationScope, organizationListViewState.sectionMemberSessionKeysBySectionKey,
-        organizationListViewState.sections, renderedListItems, runOrganizationMutation, sectionByGroupKey]);
+    }, [getAvailableOrganizationMutationScope, organizationListViewState, renderedListItems, runOrganizationMutation, sectionByGroupKey]);
 
     const handleArchiveSection = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>) => {
         const sectionId = item.folderId;

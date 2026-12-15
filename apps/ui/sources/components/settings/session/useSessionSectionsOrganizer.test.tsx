@@ -10,6 +10,8 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { createSessionListOrganizationSnapshotRequest } from '@/sync/engine/sessions/sessionListOrganizationSnapshotRequest';
+import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot';
 
 const modal = vi.hoisted(() => ({
   prompt: vi.fn(),
@@ -26,10 +28,6 @@ vi.mock('@/modal', async () => {
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
-vi.mock('@/text', async () => {
-  const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock();
-});
 
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 afterEach(async () => {
@@ -80,7 +78,14 @@ describe('Settings section organizer', () => {
               orderEntries: [],
               labels: [],
               folders,
-              folderAssignments: [],
+              folderAssignments: request.url.searchParams.get('includeAllFolderAssignments') === 'true'
+                ? [
+                    { sessionId: 'off-page-first', folderId: 'existing-section' },
+                    { sessionId: 'off-page-second', folderId: 'existing-section' },
+                    { sessionId: 'off-page-third', folderId: 'existing-section' },
+                    { sessionId: 'filed-in-child', folderId: 'existing-child' },
+                  ]
+                : [],
             },
           });
         if (
@@ -217,12 +222,22 @@ describe('Settings section organizer', () => {
       expect(titles()).toEqual(['Existing', 'Backlog', 'Release']),
     );
 
-    // The Settings Section still previews its children even though they are not reorder rows.
+    // Load the authorized census through its real Home request and store. No Session list page supplies these rows.
+    await act(async () => {
+      await fetchAndApplySessionOrganizationSnapshot({
+        credentials, serverId: server.id, serverUrl: server.serverUrl,
+        request: createSessionListOrganizationSnapshotRequest(),
+      });
+    });
+    expect(organizer!.sections.find(section => section.sectionId === 'existing-section')?.memberCount).toBe(4);
+
+    // Delete previews only direct Sessions, while the named child moves up with its own Session still inside.
     modal.confirm.mockResolvedValueOnce(false);
     await act(async () => {
       await organizer!.remove('existing-section');
     });
     expect(modal.confirm.mock.lastCall?.[1]).toContain('Nested');
+    expect(modal.confirm.mock.lastCall?.[1]).toContain('3 Sessions');
 
     // Remove asks once; declining writes nothing.
     modal.confirm.mockResolvedValueOnce(false);

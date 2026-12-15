@@ -11467,7 +11467,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     sectionArchiveNeedsStop: ({ archived, total }: { archived: number; total: number }) => `Archiviate ${archived} su ${total}. Apri le sessioni rimanenti e assicurati che siano state arrestate prima di archiviarle.`,
     sectionArchiveUnknown: "Impossibile confermare quali sessioni sono state archiviate. Controlla la sezione e riprova.",
     removeSectionConfirmTitle: ({ name }: { name: string }) => `Rimuovere «${name}»?`,
-    removeSectionConfirmDescription: "Le sessioni tornano ai loro progetti. Le cartelle di questa sezione diventano sezioni.",
+    removeSectionConfirmDescription: ({ count }: { count: number } = { count: 0 }) =>
+        `${count > 0 ? `${count} ${plural({ count, singular: 'sessione torna al suo progetto', plural: 'sessioni tornano ai loro progetti' })}.` : 'Le sessioni tornano ai loro progetti.'} Le cartelle di questa sezione diventano sezioni.`,
     sectionDropHint: "Trascina qui le sessioni",
     sessionFallbackLabel: 'Sessione',
     moveSheetTitle: ({ item }: { item: string }) => `Sposta «${item}»`,
@@ -11480,8 +11481,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     sectionArchiveAllInSection: 'Archivia tutto nella sezione',
     folderArchiveAll: 'Archivia tutto nella cartella',
     deleteFolderConfirmTitle: ({ name }: { name: string }) => `Eliminare «${name}»?`,
-    deleteFolderConfirmDescription: ({ folders, sessionCount, name, parent }: { folders: readonly string[]; sessionCount: number; name: string; parent: string }) => {
-        const items = [...folders, ...(sessionCount > 0 ? [sessionCount === 1 ? '1 sessione' : `${sessionCount} sessioni`] : [])].join(', ');
+    deleteFolderConfirmDescription: ({ folders, sessionCount, parent }: { folders: readonly string[]; sessionCount: number; parent: string }) => {
+        const items = [...folders, ...(sessionCount > 0 ? [`${sessionCount} ${plural({ count: sessionCount, singular: 'sessione', plural: 'sessioni' })}`] : [])].join(', ');
         return items ? `Sale in ${parent}: ${items}. Nessuna sessione viene eliminata.` : 'Nessuna sessione viene eliminata.';
     },
     moveSheetEmpty: 'Nessun bersaglio di spostamento disponibile',
