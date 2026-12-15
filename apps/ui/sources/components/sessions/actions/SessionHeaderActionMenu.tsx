@@ -661,10 +661,10 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   // Open, the executable target follows the live row. Closed, the header needs only which Actions the
   // row offers, so it subscribes to those decisions: a streamed row write (seq, activity, thinking) or
   // a text-only message revision commits nothing, while a read, access or lifecycle change does.
-  const selectSessionActionState = React.useMemo(() => (
+  const selectSessionActionState = React.useMemo(() => (state: StorageState) => (
     detailPresented
-      ? (state: StorageState) => readSessionActionSnapshot(state)
-      : (state: StorageState) => cachedSessionActionTarget.getDecisions(
+      ? readSessionActionSnapshot(state)
+      : cachedSessionActionTarget.getDecisions(
           readSessionActionSnapshot(state),
           state.sessionMessages?.[props.sessionId],
         )

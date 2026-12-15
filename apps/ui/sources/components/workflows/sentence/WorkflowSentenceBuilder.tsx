@@ -370,6 +370,7 @@ function WorkflowSentenceBuilderBody(
               blockId={stepOptions.blockId}
               initialTab="settings"
               onChange={onChange}
+              onInsertPromptValue={composerCustody.insertPromptValue}
               editable
               compact={props.sheet}
               anchorRef={stepOptions.anchorRef}
