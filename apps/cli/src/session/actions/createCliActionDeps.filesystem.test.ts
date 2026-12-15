@@ -882,7 +882,7 @@ describe('exact-machine filesystem Actions', () => {
           return { machineTunnelId, endpointHandle: 'client', localPort: tunnel.localPort, connectionActive: true,
             remoteEndpointId: 'b'.repeat(64), observedPath: 'direct', startedAtMs: Date.now(), lastErrorCode: null } as const;
         },
-        stopMachineTunnel: async ({ machineTunnelId }) => {
+        stopMachineTunnel: async (machineTunnelId) => {
           const close = archiveTunnels.get(machineTunnelId);
           archiveTunnels.delete(machineTunnelId);
           await close?.();

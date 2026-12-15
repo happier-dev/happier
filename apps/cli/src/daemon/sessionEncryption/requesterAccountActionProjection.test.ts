@@ -1176,10 +1176,11 @@ describe('admitted requester Action projection', () => {
 
   it('uses admitted requester E2EE archive custody while the installed receiver keeps its own finite socket identity', async () => {
     const [{ callExactMachineRpc }, { socketRpcCodec }, { SOCKET_RPC_EVENTS }, { sealEncryptedDataKeyEnvelopeV1 },
-      { createMachineContentCodec }, { createDeploymentChildRequesterHarness }] = await Promise.all([
+      { createMachineContentCodec }, { createDeploymentChildRequesterHarness }, { admitDeploymentArchiveChildForHost }] = await Promise.all([
       import('@/session/transport/rpc/machineRpc'), import('@happier-dev/sync-client'),
       import('@happier-dev/protocol/socketRpc'), import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
       import('@/api/machine/machineStoredContent'), import('@/testkit/backends/deploymentChildRequesterHarness'),
+      import('@/api/deploymentChildExecutionAuthorization'),
     ]);
     const fixture = await createDeploymentChildRequesterHarness();
     const { receiver, installed, secret, bob, ann, machineKey, job, root, envelope } = fixture;
@@ -1243,16 +1244,16 @@ describe('admitted requester Action projection', () => {
         })().catch(error => { boundaryErrors.push(error); ack({ ok: false, error: 'archive boundary rejected' }); });
       });
     });
-    const call = (signal?: AbortSignal) => callExactMachineRpc({ credentials: ann, machineId: 'holder',
-      serverUrl: 'https://requester-home.test', method: RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD, request,
-      externalAction: { context: { externalActionExecutionAuthorization: prepared.authorization,
-        externalActionTarget: root.binding.target, originalActionEnvelope: ExternalActionRequestEnvelopeSchema.parse(envelope), ...(signal ? { signal } : {}) },
-        effectActionId: 'daemon.filesystem.download', installationId: installed.installationId, privateKey: receiver.secretKey,
-        deploymentArchiveOrigin: archiveOrigin },
-      ...(signal ? { signal } : {}) });
+    const context = { externalActionExecutionAuthorization: prepared.authorization,
+      externalActionTarget: root.binding.target, originalActionEnvelope: ExternalActionRequestEnvelopeSchema.parse(envelope) };
     try {
-      expect(await isReviewedDeploymentChild({ authorization: prepared.authorization, envelope: ExternalActionRequestEnvelopeSchema.parse(envelope),
-        actionId: job.actionId, machineId: job.machineId, params: job })).toBe(true);
+      const admittedReceiver = await admitDeploymentArchiveChildForHost({ context, machineId: job.machineId, installationId: installed.installationId });
+      const call = (signal?: AbortSignal) => callExactMachineRpc({ credentials: ann, machineId: 'holder',
+        serverUrl: 'https://requester-home.test', method: RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD, request,
+        externalAction: { context: { ...context, ...(signal ? { signal } : {}) },
+          effectActionId: 'daemon.filesystem.download', installationId: installed.installationId, privateKey: receiver.secretKey,
+          deploymentArchive: { origin: archiveOrigin, receiver: admittedReceiver } },
+        ...(signal ? { signal } : {}) });
       expect(await call()).toEqual({ archiveDescriptor: 'verified-source' });
       expect(boundaryErrors).toEqual([]);
       expect(archiveCalls).toBe(1);

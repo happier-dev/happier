@@ -86,7 +86,8 @@ describe('headless prepared filesystem client', () => {
     const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
     try {
       const client = createPreparedFilesystemTransferClient({
-        openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct', close }),
+        openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct',
+          finiteAdmission: { homeId: 'home', accountId: 'account-one', grantId: 'source-grant' }, close }),
         executeAction: async () => ({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }),
       });
       const result = await client.copy({
