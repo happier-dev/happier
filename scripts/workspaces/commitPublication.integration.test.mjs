@@ -690,10 +690,14 @@ test('only a single bundled plugin source change can share quick preparation cap
   assert.equal(await scope(['apps/ui/sources/views/example.ts']), 'none');
 });
 
-for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed']) {
+for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
+  'same viewer input', 'changed viewer input', 'expanded viewer input']) {
   test('a source packet must publish or name an outdated product declaration and plugin entry (' + scenario + ')', async t => {
     const staleCopy = scenario === 'stale copies';
-    const retry = scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
+    const viewerReplay = scenario.endsWith('viewer input');
+    const changedViewer = scenario === 'changed viewer input';
+    const expandedViewer = scenario === 'expanded viewer input';
+    const retry = viewerReplay || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
     allowFixtureCapture(t);
     const input = 'packages/plugins/design/src/manifest.ts';
     const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
@@ -709,6 +713,8 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
     const renderLog = join(mkdtempSync(join(tmpdir(), 'happier-bundle-replay-')), 'runs');
     t.after(() => rmSync(dirname(renderLog), { recursive: true, force: true }));
     const source = title => 'export const title = ' + JSON.stringify(title) + ';';
+    const [, , , schemaOutputs] = standaloneProductFixtures.find(([family]) => family === 'server schema');
+    const [, viewerWriter, , viewerOutputs] = standaloneProductFixtures.find(([family]) => family === 'artifact viewers');
     const entrySource = title => 'export const bundledTitle = ' + JSON.stringify(title) + ';';
     const { repo, git, base, commit } = fixture(t, {
       [input]: source('before'),
@@ -716,7 +722,26 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
       [pluginMetadata]: 'export const label = "initial";',
       'apps/server/scripts/schemaSync.ts': 'export {};',
 
-      [asset]: encoded('before'),
+      ...(viewerReplay && {
+        [viewerWriter]: `
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+          appendFileSync(${JSON.stringify(renderLog + '.viewer')}, 'render\\n');
+          const asset = readFileSync(${JSON.stringify(asset)}, 'utf8');
+          const title = asset.includes('after latest') ? 'after latest' : 'after';
+          for (const file of ${JSON.stringify(viewerOutputs)}) {
+            writeFileSync(file, 'export const bundledTitle = ' + JSON.stringify(title) + ';');
+          }
+        `,
+        ...Object.fromEntries(viewerOutputs.map(path => [path, entrySource('before')])),
+      }),
+      ...(expandedViewer && {
+        'apps/server/scripts/schemaSync.ts': `
+          import { writeFileSync } from 'node:fs';
+          for (const file of ${JSON.stringify(schemaOutputs)}) writeFileSync(file, 'export const copy = 1;');
+        `,
+        ...Object.fromEntries(schemaOutputs.map(path => [path, 'export const copy = 0;'])),
+      }),
+      [asset]: encoded(expandedViewer ? 'after' : 'before'),
       [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
       [entry]: entrySource('before'),
       'apps/cli/package.json': '{"name":"@fixture/cli"}',
@@ -741,18 +766,21 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
         }
         appendFileSync(${JSON.stringify(renderLog)}, 'render\\n');
         const { label } = await import(pathToFileURL(${JSON.stringify(pluginMetadata)}).href);
-        const { title } = await import(pathToFileURL(${JSON.stringify(input)}).href);
+        const { title: sourceTitle } = await import(pathToFileURL(${JSON.stringify(input)}).href);
+        const title = ${changedViewer} && label !== 'initial' ? sourceTitle + label : sourceTitle;
         writeFileSync(${JSON.stringify(asset)}, renderIndexedBundledDeclaration({
           summary: { v: 1, manifest: { title }, inputHintsByActionId: {},
             declarationDigest: title, canonicalDeclarationDigest: title },
           inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
         }));
-        writeFileSync(${JSON.stringify(entry)}, 'export const bundledTitle = ' + JSON.stringify(label === 'initial' ? title : title + label) + ';');
+        writeFileSync(${JSON.stringify(entry)}, 'export const bundledTitle = ' + JSON.stringify(label === 'initial' ? sourceTitle : sourceTitle + label) + ';');
       `,
     });
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
     let candidate = commit(input, source('after'));
+    if (scenario === 'same viewer input') candidate = commit(viewerOutputs[0], entrySource('after'));
+    if (expandedViewer) candidate = commit(schema, 'new schema');
     if (staleCopy) {
       commit(asset, encoded('stale packet'));
       candidate = commit(entry, entrySource('stale packet'));
@@ -761,8 +789,11 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
     let parent;
     if (retry) {
       git('read-tree', base);
-      parent = commit(schema, 'new parent');
-      if (scenario === 'rerender bundle') parent = commit(pluginMetadata, 'export const label = " latest";');
+      if (!viewerReplay) parent = commit(schema, 'new parent');
+      // The bundle repairs the parent's manifest back to the exact previous
+      // bytes. Its presence in the output delta newly selects the viewer.
+      if (expandedViewer) commit(asset, encoded('before'));
+      if (viewerReplay || scenario === 'rerender bundle') parent = commit(pluginMetadata, 'export const label = " latest";');
       if (scenario === 'membership changed') parent = commit('packages/plugins/design/package.json',
         '{"name":"@happier-dev/plugins-design","happier":{"pluginScaffold":{"shipping":"reservation_only"}}}');
     }
@@ -785,9 +816,14 @@ for (const scenario of ['source only', 'stale copies', 'reuse bundle', 'rerender
       assert.equal(git('rev-parse', ref), base);
     } else {
       assert.ok(result.commit, JSON.stringify(result));
-      assert.equal(git('show', result.commit + ':' + asset), encoded('after').trim());
+      const manifestTitle = changedViewer ? 'after latest' : 'after';
+      assert.equal(git('show', result.commit + ':' + asset), encoded(manifestTitle).trim());
+      if (viewerReplay) {
+        for (const output of viewerOutputs) assert.equal(git('show', result.commit + ':' + output), entrySource(manifestTitle));
+        assert.equal(readFileSync(renderLog + '.viewer', 'utf8').trim().split('\n').length, changedViewer ? 2 : 1);
+      }
       assert.equal(git('show', result.commit + ':' + entry), entrySource(
-        scenario === 'rerender bundle' ? 'after latest' : 'after'));
+        viewerReplay || scenario === 'rerender bundle' ? 'after latest' : 'after'));
       if (retry) {
         assert.equal(result.head, parent);
         const runs = readFileSync(renderLog, 'utf8').trim().split('\n');

@@ -382,7 +382,7 @@ async function finalizeAdmittedCommit({
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
   const replay = {};
-  const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle) => {
+  const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousInline) => {
     const prepareStarted = performance.now();
     if (rollingGeneratedOutputs && head !== base && !intervening) {
       const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
@@ -468,21 +468,36 @@ async function finalizeAdmittedCommit({
           const bundleEntries = (bundled?.files ?? []).map(([path, content]) => [path,
             content === null ? null : decodeOutput({ mode: '100644', content })]);
           const bundledTree = replaceOutputs(tree, bundleEntries, env);
-          const inline = await renderRuntimeGeneratedOutputs({
-            ...options, tree: bundledTree, translations: !bundled?.translations,
-            scopedOnly: scopedOnly && !bundled,
-            paths: [...new Set([...changedPaths, ...bundleEntries.map(([path]) => path)])],
-          });
-          if (inline.requiresFullPreparation) return inline;
-          const inlineEntries = inline.files.map(([path, content]) => [path, {
-            mode: '100644', blob: git(['hash-object', '-w', '--stdin'], { input: content }).trim(),
-          }]);
-          const inlineTree = replaceOutputs(bundledTree, inlineEntries, env);
+          const paths = new Set([...changedPaths, ...bundleEntries.map(([path]) => path)]);
+          const translations = !bundled?.translations;
+          let inline;
+          let actionRoutingMs;
+          if (bundled && previousInline?.inputs.length && previousInline.translations === translations) {
+            // Inline writers consume the repaired bundle. A manifest can enter or
+            // leave the render selection even when HEAD now supplies identical bytes.
+            const moved = commitChangedPaths({ repo, base: previousInline.tree, tree: bundledTree, git }).map(({ path }) => path);
+            moved.push(...paths.symmetricDifference(previousInline.paths));
+            if (!runtimeGeneratedInputsChanged({
+              repo, base: previousInline.tree, tree: bundledTree, paths: moved, inputs: previousInline.inputs, git,
+            })) inline = previousInline;
+          }
+          if (!inline) {
+            const rendered = await renderRuntimeGeneratedOutputs({
+              ...options, tree: bundledTree, translations, scopedOnly: scopedOnly && !bundled, paths: [...paths],
+            });
+            if (rendered.requiresFullPreparation) return rendered;
+            actionRoutingMs = rendered.actionRoutingMs;
+            const entries = rendered.files.map(([path, content]) => [path, {
+              mode: '100644', blob: git(['hash-object', '-w', '--stdin'], { input: content }).trim(),
+            }]);
+            inline = { tree: bundledTree, paths, translations, entries, inputs: rendered.inputs, verified: rendered.verified };
+          }
+          const inlineTree = replaceOutputs(bundledTree, inline.entries, env);
           const projections = await renderRegisteredProductOutputs({ ...options, tree: inlineTree });
           const projectedEntries = projections.entries.map(([path, output]) => [
             path, output === null ? null : decodeOutput(output),
           ]);
-          const entries = [...bundleEntries, ...inlineEntries, ...projectedEntries];
+          const entries = [...bundleEntries, ...inline.entries, ...projectedEntries];
           const unverifiable = suppliedProducts.filter(path => !inline.verified(path)
             && !projections.verified(path) && !bundled?.verified(path));
           if (unverifiable.length) return { gate: refusal('runtime generated outputs',
@@ -493,10 +508,10 @@ async function finalizeAdmittedCommit({
           if (staleProducts.length) return { gate: refusal('runtime generated outputs',
             staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
           const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
-          runtime = { entries, bundled, bundledInputs, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
+          runtime = { entries, bundled, bundledInputs, inline: bundled && inline, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
           if (entries.length) reportCommitPublicationSegment('runtime-generated', {
-            candidate, head, elapsedMs: Math.round(performance.now() - started), actionRoutingMs: inline.actionRoutingMs,
+            candidate, head, elapsedMs: Math.round(performance.now() - started), actionRoutingMs,
           });
         } catch (error) {
           const staleTooling = currentTooling('runtime-generated');
@@ -630,7 +645,8 @@ async function finalizeAdmittedCommit({
           reportCommitPublicationSegment('bundled-runtime-reused', { candidate, head, checkedHead: previous.head });
         }
       }
-      const prepared = await prepare(head, [], undefined, runtime, bundled).then(value => ({ value }), error => ({ error }));
+      const prepared = await prepare(head, [], undefined, runtime, bundled, previous?.runtime?.inline)
+        .then(value => ({ value }), error => ({ error }));
       // A refused preparation can also lose its turn before the gate can
       // return the refusal. Time it without treating its checks as reusable.
       publication.preparationMs = Math.max(publication.preparationMs ?? 0, performance.now() - started);
