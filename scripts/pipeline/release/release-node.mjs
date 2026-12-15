@@ -9,6 +9,7 @@ import { basename, dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { mintReleaseAppToken } from '../github/mint-release-app-token.mjs';
 import { createReleaseOutputRedactor } from '../lib/release-output-redaction.mjs';
+import { resolveWindowsCommandInvocation } from '../lib/windows/resolveWindowsCommandInvocation.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 import { advanceIssueStage, snapshotOpenIssueNumbers } from '../github/reconcile-issue-stage.mjs';
 import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
@@ -34,7 +35,11 @@ const linuxPtyPath = 'dist/native/node-pty/linux-arm64/pty.node';
 
 export async function runReleaseProcess(command, args, { cwd, env, secretValues = [], stdin = 'inherit' }) {
   const filter = secretValues.length > 0;
-  const child = spawn(command, args, { cwd, env, stdio: [stdin, filter ? 'pipe' : 'inherit', filter ? 'pipe' : 'inherit'] });
+  const invocation = resolveWindowsCommandInvocation({ command, args, env });
+  const child = spawn(invocation.command, invocation.args, {
+    cwd, env, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    stdio: [stdin, filter ? 'pipe' : 'inherit', filter ? 'pipe' : 'inherit'],
+  });
   const streams = filter ? [
     pipeline(child.stdout, createReleaseOutputRedactor(secretValues), process.stdout, { end: false }),
     pipeline(child.stderr, createReleaseOutputRedactor(secretValues), process.stderr, { end: false }),

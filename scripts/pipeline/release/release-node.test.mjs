@@ -6,8 +6,33 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createReleaseNodeExecutor } from './release-node.mjs';
+import { createReleaseNodeExecutor, runReleaseProcess } from './release-node.mjs';
 import { RELEASE_NODES } from './release-graph.mjs';
+
+test('release processes can run the Windows Corepack shim installed on PATH', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'release corepack-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const shim = '@if not "%~1 %~2"=="yarn install" exit /b 42\r\n@echo installed>installed.txt\r\n';
+  await writeFile(join(cwd, 'corepack.cmd'), shim);
+
+  const nativeWindows = process.platform === 'win32';
+  const env = { ...process.env, PATH: cwd, PATHEXT: '.CMD' };
+  if (!nativeWindows) {
+    // Stand in for cmd.exe at the OS boundary while keeping command resolution and spawning real.
+    const cmd = join(cwd, 'cmd.exe');
+    await writeFile(cmd, [
+      '#!/bin/sh',
+      'test "$1 $2 $3" = "/d /s /c" || exit 42',
+      'case "$4" in *corepack.cmd*yarn*install*) echo installed > installed.txt ;; *) exit 42 ;; esac',
+    ].join('\n'), { mode: 0o755 });
+    env.COMSPEC = cmd;
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    t.after(() => Object.defineProperty(process, 'platform', original));
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+  }
+  await runReleaseProcess('corepack', ['yarn', 'install'], { cwd, env });
+  assert.equal((await readFile(join(cwd, 'installed.txt'), 'utf8')).trim(), 'installed');
+});
 
 test('CLI verification refuses a published tag whose downloaded assets lack the signed envelope', async (t) => {
   const operationDir = await mkdtemp(join(tmpdir(), 'happier-verify-node-'));
