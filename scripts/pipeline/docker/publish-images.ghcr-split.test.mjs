@@ -14,7 +14,7 @@ function run(cmd, args, opts) {
   });
 }
 
-test('docker publish splits buildx pushes by registry when pushing to dockerhub + ghcr', () => {
+test('docker publish builds once per image when pushing to Docker Hub and GHCR', () => {
   const repoRoot = process.cwd();
   const scriptPath = path.join(repoRoot, 'scripts/pipeline/docker/publish-images.mjs');
 
@@ -30,11 +30,15 @@ test('docker publish splits buildx pushes by registry when pushing to dockerhub 
   assert.match(out, /--tag\s+happierdev\/relay-server:dev\b/);
   assert.match(out, /--tag\s+ghcr\.io\/happier-dev\/relay-server:dev\b/);
 
-  const relayBuildInvocations = out.match(/docker buildx build[\s\S]*?--target\s+relay-server/g) ?? [];
-  assert.ok(
-    relayBuildInvocations.length >= 2,
-    `expected >=2 relay-server buildx invocations (one per registry), got ${relayBuildInvocations.length}\n${out}`,
-  );
+  const builds = out.split('\n').filter((line) => line.includes('docker buildx build '));
+  const relay = builds.filter((line) => line.includes('--target relay-server '));
+  const devBox = builds.filter((line) => line.includes('docker/dev-box/Dockerfile '));
+  assert.equal(relay.length, 1, out);
+  assert.match(relay[0], /--tag happierdev\/relay-server:dev\b/);
+  assert.match(relay[0], /--tag ghcr\.io\/happier-dev\/relay-server:dev\b/);
+  assert.equal(devBox.length, 1, out);
+  assert.match(devBox[0], /--tag happierdev\/dev-box:dev\b/);
+  assert.match(devBox[0], /--tag ghcr\.io\/happier-dev\/dev-box:dev\b/);
 });
 
 test('docker publish fails when a selected registry push fails', () => {
@@ -107,6 +111,6 @@ if (args[0] === 'buildx' && args[1] === 'inspect') process.stdout.write('Driver:
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line));
-  assert.ok(calls.some((args) => args.includes('happierdev/relay-server:dev')), 'Docker Hub push should run first');
+  assert.ok(calls.some((args) => args.includes('happierdev/relay-server:dev')), 'Docker Hub tag must be included in the attempted push');
   assert.ok(calls.some((args) => args.includes('ghcr.io/happier-dev/relay-server:dev')), 'GHCR push should run');
 });

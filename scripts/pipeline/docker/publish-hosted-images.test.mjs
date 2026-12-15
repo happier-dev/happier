@@ -30,7 +30,7 @@ for (const [channel, pushLatest] of [['dev', 'true'], ['stable', 'false']]) test
       if (service !== 'ui') assert.match(invocation, /HAPPIER_RELAY_SERVER_VERSION=/);
     }
     assert.equal(images.api, images.worker);
-    assert.equal(stdout.split('\n').filter((line) => line.includes('--target relay-server ')).length, 2, 'one generic build per registry, shared by both roles');
+    assert.equal(stdout.split('\n').filter((line) => line.includes('--target relay-server ')).length, 1, 'one generic build shared across registries and roles');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
