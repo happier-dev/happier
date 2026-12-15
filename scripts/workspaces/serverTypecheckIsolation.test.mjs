@@ -135,6 +135,7 @@ test('Server compiler projects resolve the Prisma declarations generated for the
   installPrismaPackage(lenderModules);
   installPrismaPackage(join(owned, 'node_modules'));
   write(owned, 'node_modules/.prisma/client/default.d.ts', declarations);
+  write(borrowed, 'generated/default-client/index.js', 'module.exports = {};\n');
   write(borrowed, 'generated/default-client/index.d.ts', declarations);
   symlinkSync(lenderModules, join(borrowed, 'node_modules'), 'junction');
 

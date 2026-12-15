@@ -70,9 +70,10 @@
     "skipLibCheck": true,                           /* Skip type checking of declaration files. */
     "forceConsistentCasingInFileNames": true,        /* Disallow inconsistently-cased references to the same file. */
     "paths": {
-      // Borrowed installs generate the default client in this source tree.
+      // Borrowed installs generate both index.js and index.d.ts in this tree.
+      // The extensionless path lets the compiler find declarations and Vitest load JS.
       // Owned installs fall back to the package's usual generated client.
-      "@prisma/client": ["./generated/default-client/index.js"],
+      "@prisma/client": ["./generated/default-client/index"],
       // The bundled React renderer consumes plugin-ui's public declarations.
       // Its implementation belongs to plugin-ui's JSX compiler environment.
       "@happier-dev/plugin-ui": [
