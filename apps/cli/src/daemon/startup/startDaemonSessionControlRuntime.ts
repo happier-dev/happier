@@ -14228,14 +14228,14 @@ export async function startDaemonSessionControlRuntime(
               }
               tracked.admittedProviderBindingMetadata = undefined;
             }
-            if (attestation && operation.awaitProviderSessionIdPersistence && await identityPublication !== true) {
-              return {
-                ok: false as const,
-                error: {
-                  code: 'agent_runtime_daemon_service_provider_session_id_persistence_failed',
-                  message: 'Provider Session identity could not be persisted',
-                },
-              };
+            if (attestation && operation.awaitProviderSessionIdPersistence) {
+              const persisted = await identityPublication;
+              if (persisted !== true) {
+                return { ok: false as const, error: isPluginError(persisted)
+                  ? { code: persisted.code, message: persisted.message }
+                  : { code: 'agent_runtime_daemon_service_provider_session_id_persistence_failed',
+                    message: 'Provider Session identity could not be persisted' } };
+              }
             }
             return attestation
               ? {

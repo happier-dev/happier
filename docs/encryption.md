@@ -1315,8 +1315,11 @@ custody through the same metadata tuple writer.
 In 0.3 development, a follow-up create attestation carrying the provider
 Session ID can request persistence acknowledgement. The daemon acknowledges
 only after the Account-owned writer confirms that exact ID in the committed
-metadata. A missing or failed write returns
-`agent_runtime_daemon_service_provider_session_id_persistence_failed`.
+metadata. A refused write returns the writer's typed cause, such as
+`requester_session_not_current`. A missing or other failed write returns
+`agent_runtime_daemon_service_provider_session_id_persistence_failed`. The
+runner never writes this ID itself. A native transcript follow in a protected
+create waits for this acknowledgement and receives its refusal.
 
 A finite CLI requester Account admission takes one fresh observation for the
 binding's requester Account. Concurrent admissions each issue their own fresh

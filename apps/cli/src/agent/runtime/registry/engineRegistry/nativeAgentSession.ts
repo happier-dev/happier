@@ -6365,7 +6365,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     reportedIdentity = true;
                     // The native runtime can announce its identity after open.
                     // Give the daemon that fact under the existing runner attestation.
-                    void attestProviderIdentity(providerSessionId).catch(() => {
+                    const result = attestProviderIdentity(providerSessionId).then(() => ({ ok: true as const }));
+                    hostRuntimeParams.observeDaemonIdentityPublication?.({ providerSessionId, result });
+                    void result.catch(() => {
                         reportedIdentity = false;
                         logger.warn('[NativeAgentSession] Protected native identity attestation failed', { sessionId });
                     });

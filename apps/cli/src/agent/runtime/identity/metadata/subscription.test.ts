@@ -623,6 +623,35 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     }
   });
 
+  it.each(['persisted', 'runtime-ended', 'dispose'] as const)(
+    'settles every protected Create identity wait with the daemon write or its runtime (%s)', async outcome => {
+    const harness = createHarness();
+    let persist!: (result: { ok: true }) => void;
+    const result = new Promise<{ ok: true }>(resolve => { persist = resolve; });
+    const publication = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session, sessionState: harness.sessionState, runtime: harness.runtime,
+      daemonOpenIdentityPublication: 'create',
+      readDaemonIdentityPublication: () => ({ providerSessionId: 'native-open', result }),
+    });
+    const stamp = { sessionId: harness.session.sessionId, emittedAtMs: 1 };
+    const signal = new AbortController().signal;
+    const settled: string[] = [];
+    const first = publication.waitForProviderSessionIdPublication(null, signal);
+    publication.observeRuntimeEvent({ ...stamp, kind: 'provider-session-id', providerSessionId: 'native-open', sequence: 1 });
+    const exact = publication.waitForProviderSessionIdPublication('native-open', signal);
+    for (const wait of [first, exact]) void wait.then(() => settled.push('resolved'), () => settled.push('refused'));
+    try {
+      await setImmediate();
+      expect(settled).toEqual([]);
+      if (outcome === 'persisted') persist({ ok: true });
+      else if (outcome === 'dispose') publication();
+      else publication.observeRuntimeEvent({ ...stamp, kind: 'runtime-ended', sequence: 2 });
+      await setImmediate();
+      expect(settled).toEqual(outcome === 'persisted' ? ['resolved', 'resolved'] : ['refused', 'refused']);
+      expect(harness.sessionState.writeHappierField).not.toHaveBeenCalled();
+    } finally { persist({ ok: true }); publication(); }
+  });
+
   it('republishes an earlier provider session id after its write and a later overlapping write both fail', async () => {
     const harness = createHarness();
     const writes: Array<{ id: unknown; settle: (result: { ok: false; reason: 'unknown_error' } | { ok: true; version: number }) => void }> = [];

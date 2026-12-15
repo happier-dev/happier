@@ -22,6 +22,12 @@ export function createNativeSessionIdentityPublicationError(message: string): Er
   return Object.assign(new Error(message), { code: failureCause.code, failureCause });
 }
 
+/** One native Session id and the outcome of the single write that persists it. */
+export type NativeSessionIdentityPublication = Readonly<{
+  providerSessionId: string;
+  result: Promise<Readonly<{ ok: boolean }>>;
+}>;
+
 export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>;
   sessionState: Pick<SessionStateSyncEngine, 'writeHappierField'>;
@@ -30,6 +36,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   /** Whether the host can open and update the Account-owner tuple. */
   publishOwnerMetadata?: boolean;
   daemonOpenIdentityPublication?: DaemonOpenIdentityPublication;
+  /** Protected Create: the identity the daemon was asked to persist, with its own outcome. */
+  readDaemonIdentityPublication?: () => NativeSessionIdentityPublication | null;
   publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
   capabilitySelection?: CapabilityApplyTimingInputV1['agent'];
   resolveCapabilitySelectionForDescriptor?: (descriptor: RuntimeDescriptorV1) => Promise<CapabilityApplyTimingInputV1['agent']>;
@@ -45,10 +53,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   }> | null = null;
   // A failed write rolls back to the last acknowledged value, never to an unacknowledged earlier attempt.
   let acknowledgedNativeIdentity: typeof lastPublishedNativeIdentity = null;
-  let nativeIdentityPublication: Readonly<{
-    providerSessionId: string;
-    result: ReturnType<SessionStateSyncEngine['writeHappierField']>;
-  }> | null = null;
+  let nativeIdentityPublication: NativeSessionIdentityPublication | null = null;
   let initialProviderIdentity: Promise<string> | undefined;
   let resolveInitialProviderIdentity: ((providerSessionId: string) => void) | undefined;
   let openingPublicationLifetime: AbortController | undefined;
@@ -85,11 +90,22 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   };
   publishCapabilitySelection();
 
+  const observeNativeIdentityPublication = (publication: NativeSessionIdentityPublication): void => {
+    nativeIdentityPublication = publication;
+    resolveInitialProviderIdentity?.(publication.providerSessionId);
+    resolveInitialProviderIdentity = undefined;
+  };
+
   const publishProviderSessionId = (
     rawProviderSessionId: unknown,
     rawNativeSessionLogPath?: unknown,
   ): void => {
-    if (params.daemonOpenIdentityPublication === 'create') return;
+    if (params.daemonOpenIdentityPublication === 'create') {
+      // The daemon is the only writer. The wait consumes that write's outcome.
+      const publication = params.readDaemonIdentityPublication?.();
+      if (publication) observeNativeIdentityPublication(publication);
+      return;
+    }
     // An Agent with no catalog-declared flat `<vendor>SessionId` slot — every
     // external, manifest-contributed Agent — still publishes its native id
     // through the documented `provider-session-id` channel. Dropping the write
@@ -130,9 +146,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       metadataReason: 'runtime-provider-session-id',
       mirrorToProvider: false,
     });
-    nativeIdentityPublication = { providerSessionId, result };
-    resolveInitialProviderIdentity?.(providerSessionId);
-    resolveInitialProviderIdentity = undefined;
+    observeNativeIdentityPublication({ providerSessionId, result });
     void result.then((result) => {
       if (result.ok) acknowledgedNativeIdentity = nativeIdentityKey;
       else if (lastPublishedNativeIdentity === nativeIdentityKey) {
@@ -151,6 +165,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     if (message.kind === 'runtime-ended') {
       runtimeEnded = true;
       openingPublicationLifetime?.abort(createNativeSessionIdentityPublicationError('Agent ended before native Session identity publication completed'));
+      openingPublicationLifetime = undefined;
     }
     if (message.kind === 'provider-session-id') {
       publishProviderSessionId(
@@ -251,9 +266,9 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     async waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void> {
       signal.throwIfAborted();
       const unavailable = () => createNativeSessionIdentityPublicationError('Native Session identity publication is unavailable');
-      if (disposed || params.daemonOpenIdentityPublication === 'create') throw unavailable();
-      if (providerSessionId === null) {
-        if (runtimeEnded) throw unavailable();
+      if (disposed || (providerSessionId === null && runtimeEnded)) throw unavailable();
+      // A wait on the first identity or on the daemon's answer ends with its runtime.
+      if (providerSessionId === null || params.daemonOpenIdentityPublication === 'create') {
         openingPublicationLifetime ??= new AbortController();
         signal = AbortSignal.any([signal, openingPublicationLifetime.signal]);
       }

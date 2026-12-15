@@ -198,6 +198,7 @@ import {
 import {
   createNativeSessionIdentityPublicationError,
   subscribeSessionRuntimePublicationToMetadata,
+  type NativeSessionIdentityPublication,
 } from '@/agent/runtime/identity/metadata/subscription';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
 import { observeCanonicalSessionStateMetadata } from '@/agent/runtime/state/observeCanonicalSessionStateMetadata';
@@ -643,6 +644,8 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   memoryRecallGuidanceEnabled: boolean;
   sessionState?: SessionStateSyncEngine;
   waitForProviderSessionIdPublication?: (providerSessionId: string, signal: AbortSignal) => Promise<void>;
+  /** Reports the daemon's identity write for a protected Create; every replacement runtime shares it. */
+  observeDaemonIdentityPublication?: (publication: NativeSessionIdentityPublication) => void;
   recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
   runnerProcessIdentity: Readonly<{
     pid: number;
@@ -3385,6 +3388,7 @@ async function runHostedSessionRuntime(
     readOperationContext: readSessionOpenAccountOperation,
   });
   let runtimePublicationMetadata: ReturnType<typeof subscribeSessionRuntimePublicationToMetadata> | null = null;
+  let daemonIdentityPublication: NativeSessionIdentityPublication | null = null;
   let commitNativeForkOpen: (() => Promise<void>) | undefined;
   const sessionRuntimeParams: HostSessionRuntimeFactoryParams = {
     deferNativeForkOpenAttestation: commit => { commitNativeForkOpen = commit; },
@@ -3469,6 +3473,7 @@ async function runHostedSessionRuntime(
     resolveFreshSessionSystemPrompt,
     memoryRecallGuidanceEnabled,
     sessionState: sessionStateBridge.engine,
+    observeDaemonIdentityPublication: publication => { daemonIdentityPublication = publication; },
     waitForProviderSessionIdPublication: async (providerSessionId, signal) => {
       if (!runtimePublicationMetadata) {
         // A resumed runtime can bind while its factory opens; its existing
@@ -4259,6 +4264,7 @@ async function runHostedSessionRuntime(
     providerSessionMetadataKey: config.providerSessionMetadataKey,
     publishOwnerMetadata: currentLifecycleSession.canWriteOwnerMetadata(),
     ...(daemonOpenIdentityPublication ? { daemonOpenIdentityPublication } : {}),
+    readDaemonIdentityPublication: () => daemonIdentityPublication,
     ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),
     capabilitySelection: capabilitySelectionAgentFacts,
     resolveCapabilitySelectionForDescriptor: descriptor => resolveCapabilityApplyAgentFacts({ agentId: policyAgentId,

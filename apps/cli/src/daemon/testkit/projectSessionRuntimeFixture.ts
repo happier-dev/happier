@@ -42,7 +42,8 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   storeTerminalSignIn?: boolean;
   accountId?: string;
   homeServerIdentityId?: string;
-  machineAccess?: Readonly<{ custodianAccountId: string; role: 'use' | 'manage' }>;
+  /** `admitted` starts the requester with that Machine admission, as a Machine start does. */
+  machineAccess?: Readonly<{ custodianAccountId: string; role: 'use' | 'manage'; admitted?: true }>;
   agentIsolationEnabled?: boolean;
   mcpCatalog?: McpServerCatalogV1;
   additionalAccountCredentials?: readonly StoredCredentials[];
@@ -97,7 +98,7 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
     promptRows.set(key, { revision, content: mutation.content });
     return { status: 'updated', revision, cursor: revision };
   };
-  const machineAccess = options.machineAccess ?? { custodianAccountId: accountId, role: 'manage' as const };
+  const machineAccess: NonNullable<typeof options.machineAccess> = options.machineAccess ?? { custodianAccountId: accountId, role: 'manage' };
   const nativeFetch = globalThis.fetch;
   const fetchHome = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
@@ -152,6 +153,8 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   const createBootstrap = async () => {
     const prepared = await prepareRequesterSessionBootstrap({ credentials,
       attribution: { serverId, accountId, machineId: 'machine', installationId: installation.installationId },
+      ...(machineAccess.admitted ? { machineAdmission: { actorAccountId: accountId,
+        custodianAccountId: machineAccess.custodianAccountId, role: machineAccess.role } } : {}),
       boundary: { serverId, serverHttpBaseUrl: serverUrl, happyHomeDir: directory },
       ...(options.homeServerIdentityId ? { homeServerIdentityId: options.homeServerIdentityId } : {}),
       ...(options.boundSessionId ? { boundSessionId: options.boundSessionId } : {}),

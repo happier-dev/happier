@@ -64,6 +64,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { readSessionCapabilityApplyChange, sessionCapabilityApplyNotice } from '../../../../../../ui/sources/components/sessions/capabilities/sessionCapabilityApplyNotice';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, SessionOwnerMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readPendingCapabilityApplyV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { projectDaemonServiceRefusalCause } from '../process/agentRuntimeDaemonServiceAuthorityClient';
+import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { prepareSessionRunnerRestartAdmission } from '../input/sessionProviderInputAdmissionRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { CheckpointCodeRollbackResultSchema } from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
@@ -11845,6 +11847,103 @@ describe('runHostSessionRuntime', () => {
     expect(completed).toEqual(['first', 'later']);
     expect(opens).toBe(3);
     expect(failures).toBe(1);
+  });
+
+  it.each(['persisted', 'requester_session_not_current', 'protected_runner_owner_metadata_agent_mismatch', 'other_identity'] as const)(
+    'follows a protected Create transcript only after the daemon persisted that exact native identity (%s)', async outcome => {
+    const harness = createHarness();
+    harness.session.fetchCommittedTranscriptLocalIdBaseline = async () => ({ localIds: new Set<string>(), complete: true });
+    const abort = new AbortController();
+    const agentId = 'acme-protected-follow';
+    const contributions = createExternalContributionFixtures(agentId);
+    const steps: string[] = [];
+    const followRequested = createDeferred<void>();
+    let followFailure: unknown;
+    const credentials = bindRequesterSessionCredentialScope({ token: harness.opts.credentials.token, encryption: {
+      type: 'dataKey', machineKey: new Uint8Array(32), publicKey: new Uint8Array(32) } }, {
+      serverId: 'protected-home', serverHttpBaseUrl: 'https://protected-home.test',
+      requesterSession: { sessionId: harness.session.sessionId, attribution: {
+        serverId: 'protected-home', accountId: 'runtime-catalog-account', machineId: 'machine-1', installationId: 'installed' } },
+    });
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+      backend: contributions.backend, agent: contributions.agent, lease: createReplacementLease(agentId),
+      createSessionHostServiceOwners: () => createReplacementHostOwners(),
+      sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+      // The daemon is the system boundary: it answers an identity commit only after its own owner write.
+      attestSessionOpen: async input => {
+        if (!input.awaitProviderSessionIdPersistence) return;
+        steps.push(`daemon asked to persist ${input.providerSessionId}`);
+        // Answer only once the follow is already waiting.
+        await followRequested.promise;
+        await new Promise(resolve => setImmediate(resolve));
+        if (outcome !== 'persisted' && outcome !== 'other_identity') {
+          throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+            failureCause: projectDaemonServiceRefusalCause({ code: outcome, message: outcome }) });
+        }
+        steps.push('daemon persisted');
+      },
+      externalSessionHostOperations: { bindSession: () => ({
+        executeFollow: async () => ({ status: 'unavailable' as const, code: 'not-configured' }),
+        executeProviderSessionFollow: async request => {
+          steps.push(`following ${request.providerSessionId}`);
+          return { status: 'following', startingCursor: 'tail', failure: new Promise<Error>(() => undefined),
+            subscription: { dispose: async () => undefined } };
+        },
+        retire: async () => undefined,
+      }) },
+      // External Agent runtime boundary; like Claude's Unified Terminal, it
+      // announces its native id and then follows that id's transcript.
+      runtime: { sessions: { open: async (_request, context) => {
+        let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let sequence = 0;
+        const emit = (event: Record<string, unknown>) => listener?.({ sessionId: context.session.id,
+          emittedAtMs: ++sequence, sequence, ...event } as AgentSessionRuntimeEvent);
+        return {
+          async send(input) {
+            emit({ kind: 'provider-session-id', providerSessionId: 'native-first' });
+            emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+            await new Promise(resolve => setImmediate(resolve));
+            followRequested.resolve();
+            await context.session.services.transcripts.followSource!({
+              providerSessionId: outcome === 'other_identity' ? 'native-other' : 'native-first', replay: 'fresh',
+            }).catch((error: unknown) => { followFailure = error; });
+            emit({ kind: 'turn-complete', turnId: input.delivery.turnId });
+            return { status: 'admitted' as const };
+          },
+          watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+          async dispose() {},
+        };
+      } } },
+      sessionInput: buildPluginSessionBindingInput({ credentials, directory: '/tmp/protected-follow' }),
+    });
+    harness.config.createSessionRuntime = plan.config.createSessionRuntime;
+    harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+    harness.deps.createProviderEnforcedPermissionHandlerFn = () => new ProviderEnforcedPermissionHandler(
+      harness.session, { logPrefix: '[ProtectedFollow]' });
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      params.messageQueue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default' });
+      await runPermissionModePromptLoop({ ...params,
+        shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason === 'turn_completed') abort.abort();
+        },
+      });
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(steps[0]).toBe('daemon asked to persist native-first');
+    const follows = steps.filter(step => step.startsWith('following'));
+    if (outcome === 'persisted') {
+      expect(followFailure).toBeUndefined();
+      expect(steps).toEqual(['daemon asked to persist native-first', 'daemon persisted', 'following native-first']);
+    } else {
+      expect(follows).toEqual([]);
+      expect(followFailure).toMatchObject(outcome === 'other_identity'
+        ? { code: 'native_agent_identity_publication_unavailable' }
+        : { code: 'native_agent_privileged_effect_authority_unavailable',
+          failureCause: { actionCause: { errorCode: outcome } } });
+    }
   });
 
   it('delivers a reply after dispatch-initiated replacement through the public host owner', async () => {

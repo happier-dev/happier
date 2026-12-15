@@ -130,6 +130,78 @@ it('reports failed protected provider identity persistence to the explicit attes
   });
 });
 
+it('reports the typed refusal of a protected provider identity write to the runner awaiting it', async () => {
+  const sessionId = 'project-session';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
+  const machine = nacl.box.keyPair();
+  const contentRoot = nacl.randomBytes(32);
+  const credentials = { token, encryption: {
+    type: 'dataKey' as const, machineKey: machine.secretKey, publicKey: machine.publicKey, contentRoot,
+  } };
+  const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+  const currentness = createAccountEncryptionCurrentnessFixture({
+    mode: 'e2ee', accountScopedWriteV2At: 1, settingsVersion: 1,
+    contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(machine.publicKey),
+  });
+  const settings = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+    writePolicy, kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
+    payload: {}, randomBytes: nacl.randomBytes,
+  }) };
+  const admission = await createResourceDataKey({ credentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
+  if (admission.mode !== 'e2ee') throw new Error('Expected an encrypted Session key');
+  // The stored Session belongs to another Agent than the runner the daemon retains.
+  const fields = buildSessionMetadataEnvelopeFields({
+    credentials, writePolicy, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+    encryptionKey: admission.dataKey, encryptionVariant: 'dataKey', metadata: createTestMetadata({ flavor: 'opencode' }), agentState: null,
+  });
+  const row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+    metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
+    agentState: fields.agentState, dataEncryptionKey: admission.dataEncryptionKey, share: null });
+  let retireRequesterOnSessionRead: (() => Promise<void>) | undefined;
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0],
+    'codex', true, undefined, undefined, {
+      requesterCredentials: credentials,
+      machineAccess: { custodianAccountId: 'requester', role: 'manage', admitted: true },
+      freshRequesterCustody: true,
+      homeServerIdentityId: 'srv_open_attestation',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'srv_open_attestation' }),
+      readAdditionalHttpResponse: async (url, request) => {
+        if (request?.headers?.Authorization !== `Bearer ${token}`) return undefined;
+        const path = new URL(url).pathname;
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
+        if (path === `/v2/sessions/${sessionId}`) {
+          await retireRequesterOnSessionRead?.();
+          return { status: 200, data: { session: { ...row } } };
+        }
+        return undefined;
+      },
+    });
+  const { tracked, runner, retainedAgent } = fixture;
+  // The person's own Machine: the daemon may write this Session's native identity.
+  expect(fixture.requester.bootstrap.allowNativeAccountCredentials).toBe(true);
+  const authorityPath = join(fixture.f.directory, 'identity-refusal-authority.json');
+  tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
+  tracked.hostedSession = { end: async () => true, observed: Promise.resolve() };
+  await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+    startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+    runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
+  const patch = vi.spyOn(axios, 'patch');
+  const identity = { kind: 'session.open.attest' as const, phase: 'commit' as const,
+    request: { kind: 'create' as const, sessionId, cwd: fixture.cwd },
+    providerSessionId: 'native-first', awaitProviderSessionIdPersistence: true as const };
+  expect(await fixture.dispatch({ ...identity, requestId: 'wrong-agent-identity' })).toMatchObject({
+    ok: false, error: { code: 'protected_runner_owner_metadata_agent_mismatch' },
+  });
+  retireRequesterOnSessionRead = fixture.requester.dispose;
+  expect(await fixture.dispatch({ ...identity, requestId: 'stale-requester-identity' })).toMatchObject({
+    ok: false, error: { code: 'requester_session_not_current' },
+  });
+  expect(patch).not.toHaveBeenCalled();
+});
+
 it('seals the admitted Provider binding at a protected reopen and protected runtime facts only for the admitted guest Session', async () => {
   const sessionId = 'project-session';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
