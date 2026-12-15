@@ -101,6 +101,34 @@ describe('/thanks supporter code', () => {
     await secondReturn.unmount();
   });
 
+  it.each([
+    ['first checkout returns first', 0],
+    ['second checkout returns first', 1],
+  ])('keeps both codes when two checkouts start before either returns (%s)', async (_case, firstReturn) => {
+    const form = document.createElement('form');
+    form.innerHTML = '<button type="submit" data-polar-checkout="https://buy.polar.sh/fixture-once">Buy</button>';
+    document.body.append(form);
+    const destinations: string[] = [];
+    mountSupporterCheckout(form, (url) => destinations.push(url));
+    const launch = () => form.dispatchEvent(new SubmitEvent('submit', { cancelable: true, submitter: form.querySelector('button') }));
+    launch();
+    launch();
+    const codes = destinations.map((url) => new URL(url).searchParams.get('reference_id')!);
+    expect(new Set(codes).size).toBe(2);
+
+    // Polar's return carries only the checkout ID, so the page can't tell which launch it was.
+    // Every code this tab started stays reachable, newest first, each with its own app handoff.
+    const checkoutIds = [CHECKOUT_ID, '7d1e0f52-3a4b-4c5d-8e9f-0a1b2c3d4e5f'];
+    for (const checkoutId of [checkoutIds[firstReturn]!, checkoutIds[1 - firstReturn]!]) {
+      const page = await mountWith(undefined, `?checkout_id=${checkoutId}`);
+      expect([...page.container.querySelectorAll('code')].map((code) => code.textContent)).toEqual([codes[1], codes[0]]);
+      expect([...page.container.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(
+        [codes[1]!, codes[0]!].map((code) => `happier://settings/plan?supporterCode=${code}`),
+      );
+      await page.unmount();
+    }
+  });
+
   it('never shows a stored value the app would reject, and says where the purchase went', async () => {
     const { container, unmount } = await mountWith('not-a-supporter-code');
     expect(container.querySelector('code')).toBeNull();

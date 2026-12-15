@@ -69,6 +69,8 @@
 .thanks-page .lede { max-width: 56ch; }
 .tcode { margin-top: 32px; max-width: 640px; }
 .tcode--wait { min-height: 148px; }
+.tcode .lede + .tcode__item { margin-top: 24px; }
+.tcode__item + .tcode__item { margin-top: 48px; }
 .tcode__sheet { padding: clamp(20px, 2.4vw, 28px); }
 .tcode__label { display: block; font-size: 13.5px; color: var(--fg-3); }
 .tcode__row { display: flex; align-items: center; gap: 12px; margin-top: 10px; min-width: 0; }

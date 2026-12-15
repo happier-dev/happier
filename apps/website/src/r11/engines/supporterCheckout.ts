@@ -1,20 +1,26 @@
-// The code of the checkout this tab started last. Polar assigns the checkout ID only on return,
-// so the first return claims the pending code under its checkout ID; a later checkout's code
-// then can't replace it on reload. Kept per tab (sessionStorage).
+// Codes of the checkouts this tab started and no return has claimed yet, oldest first, space-separated.
+// Kept per tab (sessionStorage). Polar's return carries only its checkout ID (a Checkout Link's success URL
+// can't carry our reference), so a return can claim a code only when exactly one is pending. With several
+// pending the page offers them all and the app's apply decides which was paid; no code is ever dropped.
 export const SUPPORTER_CODE_STORAGE_KEY = 'happier.supporterCode';
 const CLAIMED_SUPPORTER_CODE_KEY_PREFIX = `${SUPPORTER_CODE_STORAGE_KEY}:`;
 
 // SupporterCodeV1Schema (packages/protocol/src/plans/supporterV1.ts). SupporterCodeIsland.test.tsx checks the two agree.
 export const SUPPORTER_CODE_PATTERN = /^[0-9a-f]{32}$/;
 
-/** The code for a Polar checkout ID that has already been validated; throws when storage is blocked. */
-export function readSupporterCodeForCheckout(checkoutId: string): string | null {
+function readPendingCodes(): string[] {
+    const stored = window.sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY) ?? '';
+    return stored.split(' ').filter((code) => SUPPORTER_CODE_PATTERN.test(code));
+}
+
+/** The codes for a Polar checkout ID that has already been validated, newest first; throws when storage is blocked. */
+export function readSupporterCodesForCheckout(checkoutId: string): string[] {
     const claimedKey = `${CLAIMED_SUPPORTER_CODE_KEY_PREFIX}${checkoutId.toLowerCase()}`;
     const claimed = window.sessionStorage.getItem(claimedKey);
-    if (claimed !== null) return SUPPORTER_CODE_PATTERN.test(claimed) ? claimed : null;
-    const pending = window.sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY);
-    if (!pending || !SUPPORTER_CODE_PATTERN.test(pending)) return null;
-    window.sessionStorage.setItem(claimedKey, pending);
+    if (claimed !== null) return SUPPORTER_CODE_PATTERN.test(claimed) ? [claimed] : [];
+    const pending = readPendingCodes();
+    if (pending.length !== 1) return pending.reverse();
+    window.sessionStorage.setItem(claimedKey, pending[0]!);
     window.sessionStorage.removeItem(SUPPORTER_CODE_STORAGE_KEY);
     return pending;
 }
@@ -54,7 +60,7 @@ export function mountSupporterCheckout(
         try {
             const bytes = window.crypto.getRandomValues(new Uint8Array(16));
             const code = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-            window.sessionStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, code);
+            window.sessionStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, [...readPendingCodes(), code].join(' '));
             destination.searchParams.set('reference_id', code);
         } catch {
             if (status) status.textContent = form.dataset.checkoutError ?? '';

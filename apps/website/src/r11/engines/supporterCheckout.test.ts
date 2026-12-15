@@ -39,7 +39,8 @@ describe('website anonymous Supporter checkout', () => {
         navigate.mockImplementation((destination) => {
             const code = new URL(destination).searchParams.get('reference_id');
             expect(code).toMatch(/^[a-f0-9]{32}$/);
-            expect(code).toBe(sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY));
+            // Kept in this tab before leaving; earlier unclaimed launches stay beside it.
+            expect(sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY)?.split(' ')).toContain(code);
             expect(localStorage.getItem(SUPPORTER_CODE_STORAGE_KEY)).toBeNull();
             observed.push(code!);
         });
