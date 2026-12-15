@@ -113,11 +113,14 @@ describe('groupActionSettingsEntriesByFamily', () => {
     });
 
     it('uses the person-facing catalog description in token rows when it differs from tool prose', () => {
-        const rows = new Map(buildApiTokenGrantActionGroups().flatMap(group => group.actions.map(row => [row.id, row] as const)));
-        const person = getActionSpec('artifact.folders.list');
-        expect(person.inputHints?.description).toBeTruthy();
-        expect(person.inputHints?.description).not.toBe(person.description);
-        expect(rows.get(person.id)?.description).toBe(person.inputHints?.description);
+        const spec = getActionSpec('artifact.folders.list');
+        const personDescription = 'Browse your library folders.';
+        const rows = buildApiTokenGrantActionGroups([{
+            ...spec,
+            description: 'List folders and their identifiers.',
+            inputHints: { description: personDescription, fields: [] },
+        }]).flatMap(group => group.actions);
+        expect(rows).toEqual([expect.objectContaining({ id: spec.id, description: personDescription })]);
     });
 
     it('shows readable text for a catalog Action without agent prose', () => {
