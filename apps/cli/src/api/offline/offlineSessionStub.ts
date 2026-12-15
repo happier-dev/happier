@@ -14,7 +14,7 @@ import { EventEmitter } from 'node:events';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import type { AgentState, Metadata, Usage, UserMessage } from '@/api/types';
+import type { AgentState, Metadata, UserMessage } from '@/api/types';
 
 type ApiSessionClientStubContract = Pick<
     ApiSessionClient,
@@ -45,7 +45,6 @@ type ApiSessionClientStubContract = Pick<
     | 'getCommittedUserMessageSeq'
     | 'waitForCommittedUserMessageSeq'
     | 'sendSessionDeath'
-    | 'sendUsageData'
     | 'updateMetadata'
     | 'updateAgentState'
     | 'onUserMessage'
@@ -108,7 +107,6 @@ class OfflineSessionStub extends EventEmitter implements ApiSessionClientStubCon
     getCommittedUserMessageSeq(_localId: string): number | null { return null; }
     async waitForCommittedUserMessageSeq(_localId: string): Promise<number | null> { return null; }
     async sendSessionDeath(): Promise<void> {}
-    sendUsageData(_usage: Usage): void {}
     async updateMetadata(_handler: (metadata: Metadata) => Metadata): Promise<void> {}
     async updateAgentState(_handler: (metadata: AgentState) => AgentState): Promise<void> {}
     onUserMessage(_callback: (data: UserMessage) => void): void {}
