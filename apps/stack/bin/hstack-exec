@@ -201,6 +201,11 @@ sibling_runs_dependency_reader() {
 }
 
 resolve_self_publisher_policy() {
+  # The native probe already ran the manifest policy for this browser payload.
+  if [ "${native_test_policy_resolved-0}" = 1 ] && [ "${policy_browserRunner-0}" = 1 ]; then
+    nested_worker_tool=$policy_workerTool
+    return 0
+  fi
   if [ "${policy_selfPublisher-0}" != 1 ] \
     && ! { [ "$policy_commandClass" = targeted-validation ] && [ "$policy_kind" = runtime ]; }; then
     case "$policy_command" in

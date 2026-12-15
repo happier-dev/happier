@@ -315,11 +315,6 @@ const FINAL_COMMAND_RULES = [
   { when: { script: ['types:check'], component: ['apps/docs'] }, set: { ...validation, kind: 'typecheck', workerTool: 'typescript-native' } },
   { when: { bootstrap: ['1'], heavyClass: [''] }, set: { heavyClass: 'dependency-install' } },
   { when: { entry: ['remote_runtime_build.mjs'] }, set: { heavyClass: 'compilation' } },
-  // The UI E2E config registers source exports. Its global setup and each
-  // runtime launcher prepare the artifacts they actually consume.
-  { when: { entryRepositoryPath: ['packages/tests/scripts/run-playwright-with-heartbeat.mjs'],
-    component: ['packages/tests'], config: ['playwright.ui.config.mjs', './playwright.ui.config.mjs'],
-    resolverOverride: ['0'] }, set: { kind: 'source-test', runnerKnown: '1' } },
   { when: { validation: ['1'] }, set: { commandClass: 'targeted-validation' } },
   { when: { validation: ['1'], component: ['.'] }, set: { commandClass: 'full-validation' } },
   { when: { family: ['build'] }, set: { heavyClass: 'compilation' } },
@@ -915,12 +910,16 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
     ...(facts.declaredRequiredTools ?? [])])].join(' ');
   if ((policy.kind === 'source-test' || facts.component === 'apps/cli') && policy.workerTool === 'vitest' && policy.generatorCheck === '0') {
     policy.requiredTools = resolveSourceTestRequiredTools(repoRoot, facts.component, policy.requiredTools);
-    // Composed tests can launch apps/cli/src directly from the same checkout.
-    if (facts.component === 'packages/tests'
-      && (preparation?.launchesCliFromSource ?? shouldUseCliSourceEntrypoint({ ...env, ...facts.commandEnvironment }))) {
-      policy.requiredTools = resolveSourceTestRequiredTools(repoRoot, 'apps/cli', policy.requiredTools);
-      policy.preparationScope = 'host-native';
-    }
+  }
+  const sessionPreparation = resolveSessionTestPreparation(facts, policy, {
+    repoRoot, env, launchesCliFromSource: preparation?.launchesCliFromSource,
+  });
+  if (sessionPreparation.preparationScope) {
+    policy.preparationScope = sessionPreparation.preparationScope;
+    policy.requiredTools = sessionPreparation.requiredTools;
+    if (sessionPreparation.sourceTest) Object.assign(policy, {
+      kind: 'source-test', runnerKnown: '1', preparationBuildMode: 'qa-runtime',
+    });
   }
   if (['node', 'nodejs'].includes(facts.command) && facts.nativeTest === '1' && facts.nativeTestPaths.length) {
     const demand = readNativeTestPreparationDemand(repoRoot, facts.nativeTestPaths, { sourceCondition: facts.sourceCondition === '1',
@@ -1697,7 +1696,9 @@ resolve_native_command_policy() {
   # Recursive argv normalization already resolved the actual payload. Reuse
   # its metadata child rather than parsing a package-manager alias twice.
   [ "$native_test_policy_resolved" = 0 ] || return 0
-  if { [ "$policy_nativeTest" = 1 ] || [ "$policy_workerTool" = vitest ] || { [ "$policy_compilerLeaf" = 1 ] && [ -z "$policy_project" ]; }; } && [ "$policy_generatorCheck" = 0 ] && [ "$policy_admissionWrapper" = 0 ]; then
+  if { [ "$policy_nativeTest" = 1 ] || [ "$policy_workerTool" = vitest ] \\
+    || { [ "$policy_component" = packages/tests ] && [ "$policy_browserRunner" = 1 ]; } \\
+    || { [ "$policy_compilerLeaf" = 1 ] && [ -z "$policy_project" ]; }; } && [ "$policy_generatorCheck" = 0 ] && [ "$policy_admissionWrapper" = 0 ]; then
     native_policy_request_cwd=$invoked_cwd
     if [ "\${explicit_relative_cwd_set-0}" = 1 ]; then
       case "$explicit_relative_cwd" in

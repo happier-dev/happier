@@ -503,10 +503,6 @@ native_command_policy_finish() {
   if { [ "$policy_entry" = 'remote_runtime_build.mjs' ]; }; then
     policy_heavyClass='compilation'
   fi
-  if { [ "$policy_entryRepositoryPath" = 'packages/tests/scripts/run-playwright-with-heartbeat.mjs' ]; } && { [ "$policy_component" = 'packages/tests' ]; } && { [ "$policy_config" = 'playwright.ui.config.mjs' ] || [ "$policy_config" = './playwright.ui.config.mjs' ]; } && { [ "$policy_resolverOverride" = '0' ]; }; then
-    policy_kind='source-test'
-    policy_runnerKnown='1'
-  fi
   if { [ "$policy_validation" = '1' ]; }; then
     policy_commandClass='targeted-validation'
   fi
@@ -898,7 +894,9 @@ resolve_native_command_policy() {
   # Recursive argv normalization already resolved the actual payload. Reuse
   # its metadata child rather than parsing a package-manager alias twice.
   [ "$native_test_policy_resolved" = 0 ] || return 0
-  if { [ "$policy_nativeTest" = 1 ] || [ "$policy_workerTool" = vitest ] || { [ "$policy_compilerLeaf" = 1 ] && [ -z "$policy_project" ]; }; } && [ "$policy_generatorCheck" = 0 ] && [ "$policy_admissionWrapper" = 0 ]; then
+  if { [ "$policy_nativeTest" = 1 ] || [ "$policy_workerTool" = vitest ] \
+    || { [ "$policy_component" = packages/tests ] && [ "$policy_browserRunner" = 1 ]; } \
+    || { [ "$policy_compilerLeaf" = 1 ] && [ -z "$policy_project" ]; }; } && [ "$policy_generatorCheck" = 0 ] && [ "$policy_admissionWrapper" = 0 ]; then
     native_policy_request_cwd=$invoked_cwd
     if [ "${explicit_relative_cwd_set-0}" = 1 ]; then
       case "$explicit_relative_cwd" in

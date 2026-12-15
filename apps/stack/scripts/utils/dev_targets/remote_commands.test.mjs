@@ -5660,9 +5660,30 @@ test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime o
   }
   const composed = await commandPolicy.resolvePackageCommandPolicy(['pnpm', 'run', 'test:ui:e2e', 'suites/ui-e2e/x.spec.ts'], options);
   assert.equal(composed.kind, 'source-test', 'the package script resolves to the same Playwright config');
-  for (const config of ['playwright.voice.config.mjs', 'fixture-artifact.config.mjs']) {
-    const policy = resolveRemoteCommandPolicy(['node', tail[0], '--config', config, 'suites/ui-e2e/x.spec.ts'], options);
-    assert.equal(policy.kind, 'runtime', config);
+  const other = resolveRemoteCommandPolicy(['node', tail[0], '--config', 'fixture-artifact.config.mjs'], options);
+  assert.equal(other.kind, 'runtime');
+});
+
+test('AUTO prepares host Session helpers for package Playwright journeys', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const cwd = join(repoRoot, 'packages/tests');
+  const spec = 'suites/ui-e2e/auth.oauth.provisioningChoice.optional.plain.github.spec.ts';
+  const wrapper = ['node', 'scripts/run-playwright-with-heartbeat.mjs'];
+  for (const [command, expected] of [
+    [[...wrapper, '--config', 'playwright.ui.config.mjs', spec], 'host-native,go'],
+    [['pnpm', 'exec', 'playwright', 'test', '--config=playwright.voice.config.mjs', spec], 'host-native,go'],
+    [[...wrapper, '--config', 'fixture-artifact.config.mjs'], ','],
+    [['playwright', 'show-trace', 'trace.zip'], ','],
+  ]) {
+    const policy = await commandPolicy.resolvePackageCommandPolicy(command, { repoRoot, cwd, env: {} });
+    assert.equal(`${policy.preparationScope},${policy.requiredTools}`, expected, command.join(' '));
+    if (expected !== ',') assert.equal(policy.kind, 'source-test', command.join(' '));
+    const native = spawnSync('/bin/sh', ['-c',
+      '. "$1"; repo_root=$2; invoked_cwd=$3; shift 3; resolve_native_command_policy "$@" || exit $?; printf "%s,%s" "$policy_preparationScope" "$policy_requiredTools"',
+      'policy', join(dirname(fileURLToPath(import.meta.url)), 'native_command_policy.sh'), repoRoot, cwd, ...command],
+    { encoding: 'utf8' });
+    assert.equal(native.status, 0, native.stderr);
+    assert.equal(native.stdout, expected, command.join(' '));
   }
 });
 

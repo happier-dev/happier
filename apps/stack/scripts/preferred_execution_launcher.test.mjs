@@ -5267,6 +5267,26 @@ test('automatic local execution does not pin descendant commands to the local ho
   assert.equal(result.stdout, 'unset\n');
 });
 
+test('AUTO resolves a browser Session launch with explicit cwd once', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 24_000_000, roomyAvailableKiB: 24_000_000 });
+  const policyReads = join(fixture.root, 'browser-package-policy.log');
+  const node = join(fixture.binDir, 'node');
+  await executable(`${node}.fixture`, await readFile(node, 'utf8'));
+  await writeFile(node, `#!/bin/sh
+case " $* " in *" --package-policy "*) printf '%s\\n' "$*" >> ${JSON.stringify(policyReads)} ;; esac
+exec ${JSON.stringify(`${node}.fixture`)} "$@"
+`, { mode: 0o755 });
+  const spec = 'suites/ui-e2e/auth.oauth.provisioningChoice.optional.plain.github.spec.ts';
+  const result = spawnSync('/bin/sh', [launcher, '--cwd=packages/tests', '--', 'node',
+    'scripts/run-playwright-with-heartbeat.mjs', '--config=playwright.ui.config.mjs', spec], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.match(trace, /--preparation-scope=host-native/);
+  assert.match(trace, /--required-tools=go/);
+  const reads = (await readFile(policyReads, 'utf8')).trim().split('\n');
+  assert.equal(reads.filter(request => request.includes(spec)).length, 1);
+});
+
 test('command policy output stays shell data when its process also writes to stdout', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-preferred-launcher-policy-channel-'));
   t.after(() => rm(root, { recursive: true, force: true }));
