@@ -10,6 +10,7 @@ import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/sta
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -115,7 +116,9 @@ function useBoardStore(bodyDemand = 'headers') {
                 context ??= captureLazyActionAccountContext(server.serverId);
                 const account = await context;
                 account.assertCurrent();
-                if (account.credentials.token !== capturedCredentials.token || !shouldContinue()) throw new Error('Board Account scope retired');
+                if (!shouldContinue() || !isCapturedActiveServerCredentialAdmitted(server.serverId, account.credentials, capturedCredentials)) {
+                    throw new Error('Board Account scope retired');
+                }
                 return account;
             };
             const transport: WorkBoardArtifactTransportV1 = {

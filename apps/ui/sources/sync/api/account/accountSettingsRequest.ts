@@ -8,6 +8,7 @@ import {
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createServerFetchAtEndpoint, isIdempotentServerRead, type ServerFetch } from '@/sync/http/client';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 
 export type CapturedAccountSettingsRequest = AccountEncryptionMigrationScope & Readonly<{
     endpointUrl: string;
@@ -60,12 +61,12 @@ export async function captureAccountSettingsRequest(params: Readonly<{
         abortController.abort('account-settings-request-settled');
     };
     // Settings can mount for the next Home before AuthContext publishes its
-    // credentials. Validate the supplied bearer against its captured endpoint.
-    const endpointCredentials = await TokenStorage.getCredentialsForServerUrl(
+    // credentials. Admit the endpoint credential against the rendered sign-in.
+    const endpointCredentials = (await TokenStorage.getCredentialsForServerUrl(
         activeServer.serverUrl,
         { serverId: params.settingsScope.serverId },
-    ).catch(() => null);
-    if (!isCurrent() || endpointCredentials?.token !== params.credentials.token) {
+    ).catch(() => null)) ?? undefined;
+    if (!isCurrent() || !isCapturedActiveServerCredentialAdmitted(params.settingsScope.serverId, endpointCredentials, params.credentials)) {
         dispose();
         return null;
     }
@@ -76,7 +77,7 @@ export async function captureAccountSettingsRequest(params: Readonly<{
             endpointUrl: activeServer.serverUrl,
             ...(activeServer.runtimeOrigin ? { runtimeOrigin: activeServer.runtimeOrigin } : {}),
             ...(homeCarrier ? { homeCarrier } : {}),
-            credentials: params.credentials,
+            credentials: endpointCredentials,
             serverId: params.settingsScope.serverId,
             ...(readOnly ? { signal: abortController.signal } : {}),
         });

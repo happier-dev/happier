@@ -14,6 +14,7 @@ import {
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { loadHomeHubLayoutWarmCache, peekHomeHubLayoutWarmCache, saveHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -123,7 +124,9 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
                 context ??= captureLazyActionAccountContext(server.serverId, controller.signal);
                 const account = await context;
                 account.assertCurrent();
-                if (account.credentials.token !== capturedCredentials.token || !isCurrent()) throw new Error('Home Account scope retired');
+                if (!isCurrent() || !isCapturedActiveServerCredentialAdmitted(server.serverId, account.credentials, capturedCredentials)) {
+                    throw new Error('Home Account scope retired');
+                }
                 return account;
             };
             const transport: HomeHubArtifactTransportV1 = {
