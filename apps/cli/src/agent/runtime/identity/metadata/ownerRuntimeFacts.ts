@@ -19,7 +19,10 @@ import {
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
-import { applySessionWorkStateSourcePublication } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkStateMerge';
+import {
+  applySessionWorkStateSourcePublication,
+  type SessionWorkStateSourcePublication,
+} from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkStateMerge';
 import { applyCapabilitySelectionApply, CapabilitySelectionApplyFactSchema } from '@/agent/runtime/capabilitySelectionApply';
 import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import {
@@ -62,7 +65,9 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   capabilitySelectionApply: z.optional(CapabilitySelectionApplyFactSchema),
 });
 
-export type SessionOwnerRuntimeFacts = z.infer<typeof SessionOwnerRuntimeFactsSchema>;
+/** The work state is the merge input itself, so a runner hands over its readonly publication unchanged. */
+export type SessionOwnerRuntimeFacts = Omit<z.infer<typeof SessionOwnerRuntimeFactsSchema>, 'workState'>
+  & Readonly<{ workState?: SessionWorkStateSourcePublication | undefined }>;
 
 export function applySessionOwnerRuntimeFacts(metadata: Metadata, facts: SessionOwnerRuntimeFacts): Metadata {
   const { agentRuntimeCapabilitiesV1, agentRuntimeFacetsV1, ...retained } = metadata;
