@@ -60,22 +60,22 @@ function withTranscriptExport<T>(options: ExportOptions, work: (read: {
                 });
             };
             async function* accountSessions(retrySessionIds?: readonly string[]): AsyncGenerator<TranscriptArchiveSession> {
-                const wanted = retrySessionIds ? new Set(retrySessionIds) : null;
+                // Named Sessions are read by id: the list holds no archived ones, and a leaving Session can be archived.
+                if (retrySessionIds) {
+                    for (const id of retrySessionIds) yield { id, read: () => transcript(id) };
+                    return;
+                }
                 let cursor: string | null = null;
-                while (wanted?.size !== 0) {
+                for (;;) {
                     const page = await fetchSessionListPageCompat({ request, token, cursor, limit: 50 });
                     check();
                     if (page.metadataUpgradeRequiredCount > 0) throw new Error('Session metadata upgrade required for export');
                     for (const row of page.sessions) {
-                        if (wanted && !wanted.delete(row.id)) continue;
                         yield { id: row.id, read: () => row.currentStorageState === 'machine_only' ? Promise.resolve(null) : transcript(row.id) };
                     }
                     if (!page.hasNext) break;
                     if (!page.nextCursor || page.nextCursor === cursor) throw new Error('Session list paging did not advance');
                     cursor = page.nextCursor;
-                }
-                for (const id of wanted ?? []) {
-                    yield { id, read: async () => { throw new Error('Session is no longer available'); } };
                 }
             }
             return await work({ transcript, accountSessions, check });

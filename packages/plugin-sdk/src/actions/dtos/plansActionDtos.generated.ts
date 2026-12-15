@@ -207,6 +207,8 @@ export type PlansActionInputById = {
         sessionId?: string | undefined;
         all?: true | undefined;
         seqs?: number[] | undefined;
+        includeSubagents?: boolean | undefined;
+        retrySessionIds?: string[] | undefined;
     } & {
         clientId?: string | undefined;
     };
@@ -541,6 +543,8 @@ export type PlansActionResultById = {
     };
     readonly "session.export": {
         saved: boolean;
+        fileName?: string | undefined;
+        byteCount?: number | undefined;
         failedSessionIds?: string[] | undefined;
         skippedExternalCount?: number | undefined;
     };

@@ -1,3 +1,4 @@
+import { BlobReader, TextWriter, ZipReader } from '@zip.js/zip.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -83,10 +84,49 @@ describe('file exports through answering-client Action composition', () => {
       saved = JSON.parse(new TextDecoder().decode(Uint8Array.from(native.fileSystem!.files.get(fileUri)!)));
       return { canceled: false };
     });
+    const phases: (string | undefined)[] = [];
     const result = await createDefaultActionExecutor().execute('session.export', { sessionId, seqs: [2], format: 'json' },
-      { surface: 'ui', serverId, expectedAccountId: accountId });
-    expect(result).toEqual({ ok: true, result: { saved: true } });
+      { surface: 'ui', serverId, expectedAccountId: accountId, operationProgress: { update: (progress) => phases.push(progress.phase) } });
+    // The sheet names the saved file and its size, and walks the same phases the job reports.
+    expect(phases).toEqual(['reading', 'saving']);
+    expect(result).toEqual({ ok: true, result: { saved: true, fileName: 'happier-export-session-selection.json', byteCount: expect.any(Number) } });
     expect(saved).toMatchObject([{ seq: 2, text: 'keep this' }]);
+  });
+
+  it('saves exactly the sessions the export sheet names, an archived one included', async () => {
+    const accountId = 'batch-owner';
+    const serverId = await homes.addHome({ name: 'Batch', serverUrl: 'https://export-batch.test',
+      accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    // The Home's session list answers with a third session only: archived sessions are never in it.
+    const ids = ['leaving-open', 'leaving-archived'];
+    for (const id of [...ids, 'not-leaving']) {
+      homes.answer(serverId, `GET /v2/sessions/${id}`, {
+        body: createPlainSessionByIdResponseFixture(createSessionFixture({ id, encryptionMode: 'plain', currentStorageState: 'hosted',
+          archivedAt: id === 'leaving-archived' ? 1 : null })),
+      });
+      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: id, scope: 'all' })}`, {
+        body: { messages: [{ id: `message-${id}`, seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `said in ${id}` } } } }], nextBeforeSeq: null, hasMore: false },
+      });
+    }
+    let archive: Uint8Array<ArrayBuffer> | null = null;
+    native.handoff.mockImplementation(async ({ fileUri }) => {
+      archive = Uint8Array.from(native.fileSystem!.files.get(fileUri)!);
+      return { canceled: false };
+    });
+    const progress: unknown[] = [];
+    const result = await createDefaultActionExecutor().execute('session.export',
+      { all: true, format: 'markdown', includeSubagents: true, retrySessionIds: ids },
+      { surface: 'ui', serverId, expectedAccountId: accountId, operationProgress: { update: (value) => { progress.push(value); } } });
+    expect(result).toEqual({ ok: true, result: { saved: true, fileName: expect.stringMatching(/^happier-export-\d{4}-\d{2}-\d{2}-2-sessions\.zip$/),
+      byteCount: archive!.byteLength, failedSessionIds: [], skippedExternalCount: 0 } });
+    const reader = new ZipReader(new BlobReader(new Blob([archive!])), { useWebWorkers: false, useCompressionStream: false });
+    const saved: Record<string, string> = {};
+    for (const entry of await reader.getEntries()) if (!entry.directory) saved[entry.filename] = await entry.getData(new TextWriter());
+    await reader.close();
+    expect(Object.keys(saved)).toEqual(['leaving-open.md', 'leaving-archived.md', 'README.txt']);
+    expect(saved['leaving-archived.md']).toContain('said in leaving-archived');
+    expect(progress).toEqual([{ phase: 'reading', current: 0 }, { phase: 'reading', current: 1 }, { phase: 'reading', current: 2 }, { phase: 'saving' }]);
   });
 
   it('refuses disabled UI file exports before writing any native file', async () => {

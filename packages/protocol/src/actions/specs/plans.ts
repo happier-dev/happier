@@ -90,12 +90,19 @@ const SessionExportInputSchema = z.strictObject({
   all: z.optional(z.literal(true)),
   seqs: z.optional(z.array(natural).check(z.minLength(1))),
   format: z.enum(['markdown', 'json']),
+  /** Subagent transcripts under the tool call that started them; included unless false. */
+  includeSubagents: z.optional(z.boolean()),
+  /** With `all`: only these sessions (a batch the person picked, or the ones a previous export could not read). */
+  retrySessionIds: z.optional(z.array(nonEmpty).check(z.minLength(1))),
 }).check(z.superRefine((value, ctx) => {
   if ((value.sessionId === undefined) === (value.all === undefined)) {
     ctx.addIssue({ code: 'custom', message: 'provide exactly one of sessionId or all', path: ['sessionId'] });
   }
   if (value.seqs !== undefined && value.sessionId === undefined) {
     ctx.addIssue({ code: 'custom', message: 'seqs requires sessionId', path: ['seqs'] });
+  }
+  if (value.retrySessionIds !== undefined && value.all === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'retrySessionIds requires all', path: ['retrySessionIds'] });
   }
 }));
 export type SessionExportInput = z.infer<typeof SessionExportInputSchema>;
@@ -816,7 +823,13 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     requiredAuthority: 'account_automation',
     surfaces: { ...UI_SURFACES, cli: true },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'export'], visibility: 'canonical' }] },
-    outputSchema: z.object({ saved: z.boolean(), failedSessionIds: z.optional(z.array(nonEmpty)), skippedExternalCount: z.optional(natural) }),
+    outputSchema: z.object({
+      saved: z.boolean(),
+      fileName: z.optional(nonEmpty),
+      byteCount: z.optional(natural),
+      failedSessionIds: z.optional(z.array(nonEmpty)),
+      skippedExternalCount: z.optional(natural),
+    }),
     inputSchema: SessionExportInputSchema,
     inputHints: {
       title: 'Export sessions',
@@ -834,6 +847,8 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
             { value: 'json', label: 'JSON' },
           ],
         },
+        { path: 'includeSubagents', title: 'Subagent transcripts', widget: 'boolean' },
+        { path: 'retrySessionIds', title: 'Only these sessions', widget: 'text_list', listSeparator: 'comma' },
       ],
     },
   },

@@ -5555,28 +5555,47 @@ function deferActionPort<T>(create: () => T): () => T {
       const { exportAccountTranscripts, exportSessionTranscript } = await import('@/sync/api/session/exportAccountTranscripts');
       const { saveFileBytes, saveFileStream } = await import('@/sync/runtime/files/saveFileBytes');
       const { signal } = context;
-      const { format, sessionId, seqs } = input;
-      const opts = { scope: accountContext.accountLifetime.scope, format, signal };
+      const { format, sessionId, seqs, retrySessionIds } = input;
+      const opts = { scope: accountContext.accountLifetime.scope, format, signal, includeSubagents: input.includeSubagents !== false };
+      const report = (phase: 'reading' | 'saving', current?: number) =>
+        context.operationProgress?.update({ phase, ...(current === undefined ? {} : { current }) });
       const isCurrent = () => {
         accountContext.assertCurrent();
         throwIfAborted(signal);
         return true;
       };
       if (sessionId === undefined) {
+        const day = new Date();
+        const stamp = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+        const fileName = `happier-export-${stamp}${retrySessionIds ? `-${retrySessionIds.length}-sessions` : ''}.zip`;
         let archive: Awaited<ReturnType<typeof exportAccountTranscripts>> | undefined;
+        let byteCount = 0;
+        report('reading', 0);
         const status = await saveFileStream({
-          fileName: 'happier-transcripts.zip', mimeType: 'application/zip', UTI: 'public.zip-archive', action: 'save', isCurrent,
-        }, async write => { archive = await exportAccountTranscripts({ ...opts, write }); });
-        return { saved: status === 'saved', ...archive };
+          fileName, mimeType: 'application/zip', UTI: 'public.zip-archive', action: 'save', isCurrent,
+        }, async write => {
+          archive = await exportAccountTranscripts({
+            ...opts,
+            ...(retrySessionIds ? { retrySessionIds } : {}),
+            onProgress: ({ done }) => report('reading', done),
+            write: async bytes => { byteCount += bytes.byteLength; await write(bytes); },
+          });
+          // Every transcript is in the archive; what is left is the platform's download or share sheet.
+          report('saving');
+        });
+        return { saved: status === 'saved', ...(status === 'saved' ? { fileName, byteCount } : {}), ...archive };
       }
+      report('reading');
       const text = await exportSessionTranscript({ ...opts, sessionId, seqs });
       if (text === null) return { saved: false, skippedExternalCount: 1 };
       const json = format === 'json';
+      const fileName = `happier-${sessionId.replace(/[^a-zA-Z0-9_-]/g, '_')}${seqs ? '-selection' : ''}.${json ? 'json' : 'md'}`;
+      const bytes = new TextEncoder().encode(text);
+      report('saving');
       const status = await saveFileBytes({
-        bytes: new TextEncoder().encode(text), fileName: `session.${json ? 'json' : 'md'}`,
-        mimeType: json ? 'application/json' : 'text/markdown', action: 'save', isCurrent,
+        bytes, fileName, mimeType: json ? 'application/json' : 'text/markdown', action: 'save', isCurrent,
       });
-      return { saved: status === 'saved' };
+      return status === 'saved' ? { saved: true, fileName, byteCount: bytes.byteLength } : { saved: false };
     },
     sessionTranscriptGet: async (input) => {
       // Natural Voice references acquire their exact Home at the target resolver,
