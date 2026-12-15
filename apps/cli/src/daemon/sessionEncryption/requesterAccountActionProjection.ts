@@ -19,7 +19,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, Action
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { requesterAccountEncryptionMode, requesterActionContext, rebindRequesterAccountActionContext, createAdmittedRequesterAccountActionContext, createRequesterAccountContextRetiredError, createRequesterEncryptionResolver, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { requesterAccountEncryptionMode, requesterActionContext, rebindRequesterAccountActionContext, createAdmittedRequesterAccountActionContext, createRequesterAccountContextRetiredError, createRequesterEncryptionResolver, readRequesterAccountActionTransportContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { createHash, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
@@ -411,6 +411,17 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
 
 export function readRequesterTokenAccountKvCredentials(authorization: ExternalActionExecutionAuthorizationV1): StoredCredentials | undefined {
   return (authorization.requesterAccountProjection as TokenProjection | undefined)?.[requesterTokenStorage];
+}
+
+/** A signed action that opens private Account content can only use the admitted requester's custody. */
+export function requireSignedRequesterAccountContentCredentials(authorization: ExternalActionExecutionAuthorizationV1) {
+  const apiToken = 'credentialId' in authorization.binding;
+  const credentials = apiToken
+    ? readRequesterTokenAccountKvCredentials(authorization)
+    : readRequesterAccountActionTransportContext(authorization)?.credentials;
+  if (credentials) return { ok: true as const, credentials };
+  const errorCode = apiToken ? 'credential_scope_denied' : 'requester_account_context_unavailable';
+  return { ok: false as const, errorCode, error: errorCode };
 }
 
 /** Whether an admitted API-token requester projection carries live Account content custody. */

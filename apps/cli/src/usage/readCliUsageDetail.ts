@@ -1,3 +1,4 @@
+import { adoptParsedNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import type { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
@@ -42,6 +43,7 @@ export async function readCliUsageDetail(input: Readonly<{
     accountStorageErrorCode?: string;
     recipientEnvelopeReadiness?: AccountRecipientEnvelopeReadiness;
     allowPrivateRead: boolean;
+    allowWorkRead?: boolean;
     nowMs: number;
     signal?: AbortSignal;
     resolveHeaders: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
@@ -82,7 +84,7 @@ export async function readCliUsageDetail(input: Readonly<{
             // Current metadata discovery cannot replace accounting's historical admission.
             plans.push({ query, sessionIds: [...sessionIds], evidence: true, queryKey: key });
         }
-        const workIds = query.includeWorkEvidence ? [...new Set(admittedTurns?.map(row => row.sessionId) ?? contributions
+        const workIds = input.allowWorkRead !== false && query.includeWorkEvidence ? [...new Set(admittedTurns?.map(row => row.sessionId) ?? contributions
             ?.flatMap(row => row.sessionId !== null && row.turnId !== null ? [row.sessionId] : []) ?? [])] : [];
         const evidenceIds = new Set(sessionIds);
         const missingWorkIds = workIds.filter(id => !evidenceIds.has(id));
@@ -120,8 +122,8 @@ export async function readCliUsageDetail(input: Readonly<{
     if (admitted && plans.length) {
         try {
             input.signal?.throwIfAborted();
-            const body = UsageSessionEvidenceRequestSchema.parse({ nowMs: input.nowMs,
-                requests: plans.map(({ evidence: _evidence, queryKey: _queryKey, ...request }) => request) });
+            const body = adoptParsedNativeJsonValueForTransport(UsageSessionEvidenceRequestSchema.parse({ nowMs: input.nowMs,
+                requests: plans.map(({ evidence: _evidence, queryKey: _queryKey, ...request }) => request) }));
             const headers = input.resolveHeaders({ method: 'POST', path: USAGE_SESSION_EVIDENCE_PATH, body });
             if (!headers) throw createExternalActionHeaderRefusalError();
             const response = await axios.post<Readable>(`${input.serverHttpBaseUrl}${USAGE_SESSION_EVIDENCE_PATH}`, body, {
@@ -355,6 +357,7 @@ export async function readCliUsageDetail(input: Readonly<{
     // Work admits accounting turns and resolves them from the opened Session metadata.
     const work = await collectUsageWorkSources({ queries: workQueries, accounting: input.accounting, assertCurrent: () => input.signal?.throwIfAborted(), now: Date.now,
         resolveSession: async sessionId => {
+            if (input.allowWorkRead === false) return { errorCode: RPC_ERROR_CODES.FORBIDDEN };
             const session = sessions.get(sessionId);
             if (!session) {
                 return requestFailure ?? workTargetFailures.get(sessionId) ?? null;

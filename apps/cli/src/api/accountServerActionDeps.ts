@@ -1,7 +1,8 @@
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectUsagePoolRoster } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
-import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -702,12 +703,13 @@ export function createAccountServerActionDeps(input: Readonly<{
   };
   const coachSuppressions = (context: ActionExecutorContext,
     effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? USAGE_COACH_DISMISS_ACTION_ID,
-    readStorage?: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>): UsageCoachSuppressionPort => {
+    readStorage?: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>,
+    readCredentials = credentials): UsageCoachSuppressionPort => {
     const open = async () => {
       const { createUsageCoachSuppressionPort, USAGE_COACH_SUPPRESSIONS_KV_KEY } =
         await import('@happier-dev/protocol/usage/coach/coachActions');
       return createUsageCoachSuppressionPort({
-        transport: createCliAccountKvJsonTransport({ credentials, key: USAGE_COACH_SUPPRESSIONS_KV_KEY, serverBaseUrl: serverHttpBaseUrl,
+        transport: createCliAccountKvJsonTransport({ credentials: readCredentials, key: USAGE_COACH_SUPPRESSIONS_KV_KEY, serverBaseUrl: serverHttpBaseUrl,
           signal: context.signal, readStorage, resolveAuthorizationHeaders: request => {
             const authorization = resolveRequestHeaders({ context, effectActionId, ...request });
             return requireExternalActionHeaders(authorization);
@@ -838,6 +840,12 @@ export function createAccountServerActionDeps(input: Readonly<{
       query: async (request, callerContext, readChild) => {
         const admissionFailure = await admitUsageAccountRead(callerContext);
         if (admissionFailure) return admissionFailure;
+        const authorization = callerContext.externalActionExecutionAuthorization;
+        const signedCoachRead = callerContext.usageQueryReadiness === 'coach_evidence'
+          && authorization?.binding.actionId === USAGE_COACH_APPLY_ACTION_ID ? authorization : undefined;
+        const coachCustody = signedCoachRead && requireSignedRequesterAccountContentCredentials(signedCoachRead);
+        if (coachCustody && !coachCustody.ok) return coachCustody;
+        const queryCredentials = coachCustody?.credentials ?? credentials;
         const lifetime = new AbortController();
         const signal = callerContext.signal ? AbortSignal.any([callerContext.signal, lifetime.signal]) : lifetime.signal;
         const context = { ...callerContext, signal };
@@ -886,7 +894,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             context.signal?.throwIfAborted();
             const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, method: 'GET', path: '/v1/account/encryption/currentness' });
             if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
-            return await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
+            return await resolveCliAccountContentStorageContext({ credentials: queryCredentials, serverBaseUrl: serverHttpBaseUrl,
               authorizationHeaders: authorization.headers, signal: context.signal, usage: 'identity' });
           })()) : undefined;
           const activeSettings = storageRead && !context.externalActionCredential && !context.externalActionExecutionAuthorization
@@ -906,7 +914,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             if (reusableSettings && reusableSettings.version === storage.settingsVersion) {
               return { storage, settings: reusableSettings, parsedSettings: accountSettingsParse(reusableSettings.raw) };
             }
-            const settings = await readAccountSettingsV2Raw({ credentials, signal: context.signal, deps: {
+            const settings = await readAccountSettingsV2Raw({ credentials: queryCredentials, signal: context.signal, deps: {
               resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
               fetchSettings: async () => {
                 if (!rawSettingsRead) return fetchSettings();
@@ -1166,7 +1174,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           // Reading legacy Coach suppressions can reseal Account KV, so start it only after Accounting admits the query.
           const suppressionsRead = coachQueryKeys.size > 0 && settingsRead
             ? settingsRead.then(result => result.ok
-              ? settleRead(coachSuppressions(context, USAGE_QUERY_ACTION_ID_V1, result.value.storage).read()) : undefined)
+              ? settleRead(coachSuppressions(context, USAGE_QUERY_ACTION_ID_V1, result.value.storage, queryCredentials).read()) : undefined)
             : undefined;
           const storageResult = await storageRead;
           const accountStorage = storageResult?.ok ? storageResult.value : null;
@@ -1177,10 +1185,11 @@ export function createAccountServerActionDeps(input: Readonly<{
           context.signal?.throwIfAborted();
           const accounting = snapshots.filter((snapshot): snapshot is UsageAccountingSourceSnapshot => !('ok' in snapshot));
           const detailRead = readCliUsageDetail({ queries: userQueries.filter(query => query.includeAccounting && (query.includeSessionEvidence || query.includeWorkEvidence)),
-            accounting, credentials, serverId, serverHttpBaseUrl, accountEncryptionMode: accountStorage?.mode ?? null,
+            accounting, credentials: queryCredentials, serverId, serverHttpBaseUrl, accountEncryptionMode: accountStorage?.mode ?? null,
             accountStorageErrorCode,
             recipientEnvelopeReadiness: accountStorage?.recipientEnvelopeReadiness,
-            allowPrivateRead: !context.externalActionCredential && !context.externalActionExecutionAuthorization,
+            allowPrivateRead: Boolean(coachCustody) || !signed,
+            ...(coachCustody ? { allowWorkRead: false } : {}),
             nowMs: accountingNowMs, signal: context.signal,
             resolveHeaders: request => {
               const authorization = resolveRequestHeaders({ context, effectActionId: USAGE_QUERY_ACTION_ID_V1, ...request });
@@ -1225,7 +1234,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           const accountSettings = settingsResult?.ok ? settingsResult.value.parsedSettings : undefined;
           const preferences = accountSettings?.usageCoachPreferencesV1;
           const pricingOverrides = accountSettings?.usageModelPriceOverridesV1;
-          const accountId = (connectedAccounts.ok ? connectedAccounts.value?.profile.id : undefined)
+          const accountId = signedCoachRead?.binding.accountId ?? (connectedAccounts.ok ? connectedAccounts.value?.profile.id : undefined)
             ?? readAccountIdFromToken(credentials.token) ?? context.runtimeAccountId;
           context.signal?.throwIfAborted();
           let suppressionState: UsageCoachSuppressionStateV1 | undefined;

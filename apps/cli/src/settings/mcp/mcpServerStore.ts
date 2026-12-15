@@ -14,6 +14,7 @@ import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSe
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema,
   McpServerCatalogRowMutationV1Schema, McpServerCatalogRowMutationResponseV1Schema, sealMcpServerCatalogContentV1,
   listMcpServerCatalogSavedSecretRefsV1, remapMcpServerCatalogSavedSecretReferencesV1, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { adoptParsedNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -84,8 +85,24 @@ export function createCliMcpServerStoreForOperation(input: Readonly<{
     publishSource: async snapshot => { await context.replaceAccountSettings(snapshot); } });
 }
 
+/** A signed finite effect never publishes to the installed Account's Settings snapshot. */
+export function createCliMcpServerStoreForRequester(input: Readonly<{
+  accountId: string; credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
+  isCurrent(): Promise<boolean>; resolveAuthorizationHeaders: McpServerStoreAuthorization;
+}>) {
+  return createCapturedStore({ ...input, base: input.serverHttpBaseUrl, requesterAccountId: input.accountId,
+    assertCurrent: () => input.signal?.throwIfAborted(),
+    verifyCurrent: async () => {
+      if (!await input.isCurrent()) throw Object.assign(new Error('Requester MCP Account retired'), { code: 'scope-retired' });
+    },
+    readSnapshot: () => null,
+    publishSource: async () => {},
+  });
+}
+
 function createCapturedStore(input: Readonly<{
   credentials: StoredCredentials; serverId: string; base: string; signal?: AbortSignal; operationContext?: SavedSecretOperationContextV1;
+  requesterAccountId?: string;
   hasPendingCleanup?: () => boolean;
   resolveAuthorizationHeaders?: McpServerStoreAuthorization;
   assertCurrent(): void; verifyCurrent?(): Promise<void>; readSnapshot(): ActiveAccountSettingsSnapshot | null;
@@ -94,7 +111,7 @@ function createCapturedStore(input: Readonly<{
   publishSource(snapshot: ActiveAccountSettingsSnapshot): Promise<void>;
 }>) {
   const base = input.base.replace(/\/+$/, '');
-  const accountId = readAccountIdFromToken(input.credentials.token);
+  const accountId = input.requesterAccountId ?? readAccountIdFromToken(input.credentials.token);
   const scope = accountId ? { serverId: input.serverId, accountId } : null;
   const headers = async (request: McpServerStoreAuthorizationRequest) => {
     const authorization = input.resolveAuthorizationHeaders
@@ -161,7 +178,11 @@ function createCapturedStore(input: Readonly<{
     let catalog = value.catalog;
     let referencedSavedSecretIds = [...new Set(listMcpServerCatalogSavedSecretRefsV1(catalog).map(ref => ref.secretId))];
     let savedSecretRevisions: { resourceId: string; expectedRevision: number }[] = [];
-    if (referencedSavedSecretIds.length) {
+    if (input.requesterAccountId && referencedSavedSecretIds.some(ref => parseSavedSecretRefV1(ref).kind !== 'personal')) {
+      // The signed catalog effect carries no Saved Secret resource-revision grant.
+      throw Object.assign(new Error('Shared MCP references are unavailable to this requester'), { code: 'reference_unavailable' });
+    }
+    if (referencedSavedSecretIds.length && !input.requesterAccountId) {
       const context = await operationContext();
       const scopeKey = context.readSnapshot()?.scopeKey;
       if (!scopeKey) throw Object.assign(new Error('MCP references are unavailable'), { code: 'invalid-reference' });
@@ -180,9 +201,9 @@ function createCapturedStore(input: Readonly<{
       if (proof.referenceRemapping) catalog = remapMcpServerCatalogSavedSecretReferencesV1(catalog, proof.referenceRemapping);
     }
     const context = await readStorageContext();
-    const mutation = McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
+    const mutation = adoptParsedNativeJsonValueForTransport(McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
       content: sealMcpServerCatalogContentV1({ ...context, writePolicy: context.admittedWritePolicy, catalog }), sourceSettingsVersion: value.sourceSettingsVersion,
-      referencedSavedSecretIds, savedSecretRevisions });
+      referencedSavedSecretIds, savedSecretRevisions }));
     const result = McpServerCatalogRowMutationResponseV1Schema.safeParse(await request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, mutation));
     if (!result.success) throw Object.assign(new Error('MCP mutation outcome is unknown'), { code: 'outcome_unknown' });
     return { result: result.data, catalog };

@@ -1,3 +1,6 @@
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { CAPABILITY_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import fastify, { type FastifyRequest } from 'fastify';
@@ -2067,6 +2070,38 @@ describe('installed Session proposal admission at the Home mint route', () => {
             storage.state.bound = false;
             expect(await verifyExternalActionDomainExecutionRequest(
                 signedRequestProof(authorization, '/v2/usage/query', body, 'usage.query'))).toBeNull();
+        } finally { await app.close(); }
+    });
+
+    it.each([USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID])('binds %s to the Account catalog and its conditional MCP effect', async actionId => {
+        const { app, mint } = createApp('account');
+        const [mcpRulesSet] = CAPABILITY_RULES_ACTION_IDS_V1;
+        const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } });
+        const reversal = { kind: 'mcp_binding', owner: { serverId: 'docs', rules: [], previous: [] }, appliedRevision: 40 };
+        try {
+            const minted = await mint(actionId, proposal(actionId, projectNativeJsonValueForTransport({
+                query, evidenceKey: 'finding', ...(actionId === USAGE_COACH_UNDO_ACTION_ID ? { reversal } : {}),
+            })));
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            const verify = (effect: string, method: 'GET' | 'POST', path: string, body?: unknown) =>
+                verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization, path, body, effect, method));
+            const content = { t: 'plain', v: { v: 1, servers: [], bindings: [] } };
+            const mutation = McpServerCatalogRowMutationV1Schema.parse({ expectedRevision: 40, content });
+            const catalogPath = MCP_SERVER_CATALOG_ROWS_ROUTE_V1;
+            if (actionId === USAGE_COACH_APPLY_ACTION_ID) {
+                expect(await verify('usage.query', 'GET', catalogPath)).toMatchObject({ binding: { accountId: 'account' } });
+            }
+            expect(await verify(mcpRulesSet, 'GET', catalogPath)).toMatchObject({ binding: { accountId: 'account' } });
+            expect(await verify(mcpRulesSet, 'POST', catalogPath, mutation)).toMatchObject({ binding: { accountId: 'account' } });
+            expect(await verify('usage.query', 'POST', catalogPath, mutation)).toBeNull();
+            expect(await verify(mcpRulesSet, 'POST', catalogPath, { ...mutation, content: null })).toBeNull();
+            expect(await verify(mcpRulesSet, 'POST', catalogPath, {
+                ...mutation, expectedRevision: 'absent', sourceSettingsVersion: 1,
+            })).toBeNull();
+            expect(await verify(mcpRulesSet, 'GET', `${catalogPath}?accountId=other-account`)).toBeNull();
+            storage.state.bound = false;
+            expect(await verify(mcpRulesSet, 'POST', catalogPath, mutation)).toBeNull();
         } finally { await app.close(); }
     });
 

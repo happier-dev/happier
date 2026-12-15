@@ -19,16 +19,19 @@ type UsageCoachActionSchemas = {
     [USAGE_COACH_SNOOZE_ACTION_ID]: { inputSchema: typeof UsageCoachSnoozeInputSchema; outputSchema: typeof UsageCoachPreferenceResultSchema };
 };
 type UsageCoachActionSpec = {
-    [Id in keyof UsageCoachActionSchemas]: ActionSpecProjectionMetadata & typeof common & Readonly<UsageCoachActionSchemas[Id]> & Readonly<{
+    [Id in keyof UsageCoachActionSchemas]: ActionSpecProjectionMetadata & typeof common & Readonly<UsageCoachActionSchemas[Id]>
+        & Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput'> & Readonly<{
         id: Id;
     }>;
 }[keyof UsageCoachActionSchemas];
 export const USAGE_COACH_ACTION_SPECS: readonly UsageCoachActionSpec[] = lazyActionSpecArray(() => [
     { ...common, id: USAGE_COACH_APPLY_ACTION_ID, title: 'Apply a Coach remedy',
         description: 'Re-read the exact authorized query and apply its current supported finding remedy through the canonical owner. Caller-supplied effects and confirmation flags are refused.',
+        requesterAccountContentDemandForInput: () => true,
         bindings: { mcpToolName: 'usage_coach_apply' }, inputSchema: UsageCoachApplyInputSchema, outputSchema: UsageCoachApplyResultSchema },
     { ...common, id: USAGE_COACH_UNDO_ACTION_ID, title: 'Undo a Coach remedy',
         description: 'Restore an exact captured owner value under its atomic conditional mutation and captured Home/Account authority. Incompatible intervening writes refuse restoration even when the original finding is no longer reported.',
+        requesterAccountContentDemandForInput: () => true,
         bindings: { mcpToolName: 'usage_coach_undo' }, inputSchema: UsageCoachUndoInputSchema, outputSchema: UsageCoachUndoResultSchema },
     { ...common, id: USAGE_COACH_DISMISS_ACTION_ID, title: 'Dismiss or re-enable a Coach finding',
         description: 'Persist dismissal for this exact finding evidence in Account KV. Materially different evidence remains visible.',

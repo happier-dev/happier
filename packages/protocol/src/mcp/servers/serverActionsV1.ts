@@ -121,7 +121,8 @@ export function projectMcpServerActionFailureV1(cause: unknown, signInStage?: Mc
     : rpcFailure.success ? rpcFailure.data : 'mcp_catalog_operation_failed';
   const errorCode = signInStage && projectedCode === 'mcp_catalog_operation_failed'
     ? `mcp_sign_in_${signInStage}_failed` : projectedCode;
-  return { ok: false, errorCode, error: errorCode,
+  const error = errorCode === 'reference_unavailable' ? 'A shared Saved Secret is unavailable for this MCP change.' : errorCode;
+  return { ok: false, errorCode, error,
     ...(signInStage ? { details: { stage: signInStage, errorClass: readUnexpectedActionErrorDiagnosticV1(cause).errorClass },
       failureCause: projectActionFailureCauseV1(cause instanceof ConnectedServiceActionRefusal ? cause.refusal : cause, `mcp.sign_in.${signInStage}`) } : {}) };
 }

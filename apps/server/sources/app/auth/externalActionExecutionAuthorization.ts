@@ -343,6 +343,7 @@ import { MACHINE_ACCESS_FACTS_SELECT } from '@/app/machines/machineAccessFactsSe
 import { hasAdmittedExternalActionHandoffScope, projectAdmittedExternalActionHandoffMachineFromRow, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionMachineInTx } from './externalActionHandoffAdmission';
 import { readExternalActionDeploymentDomainPurpose, type DomainHttpPurpose } from './externalActionDeploymentDomainPurpose';
 import { isAcceptedDeploymentDomainTransitionInTx, readAcceptedDeploymentDomainInTx, readAcceptedDeploymentTeardownDomainContentInTx } from '@/app/deployments/deploymentDomainService';
+import { MCP_RULES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
@@ -2288,6 +2289,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         workflowDeploymentRead: isWorkflowDeploymentApprovalScopeReadEffect(binding, effectActionId),
         memory: isMemoryExposureReadEffect(binding.actionId, effectActionId),
         personalUsage: isPersonalUsageReadEffect(binding, effectActionId),
+        coachMcp: effectActionId === MCP_RULES_SET_ACTION_ID_V1
+            && (binding.actionId === USAGE_COACH_APPLY_ACTION_ID || binding.actionId === USAGE_COACH_UNDO_ACTION_ID),
         personalSavedSecret: personalSavedSecretResourceMutationActionIdV1(binding.actionId) === effectActionId,
         connectedCredentialPromotion: isExternalActionConnectedCredentialPromotionHttpPurpose(binding.actionId, effectActionId, proof),
         publicProfile: isPublicProfilePreparationEffect(binding.actionId, effectActionId),
@@ -5159,6 +5162,16 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
                 && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
         }
     }
+    if (verified.signedChildPurpose.sibling.coachMcp) {
+        if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+        if (proof.path !== MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return false;
+        if (proof.method.toUpperCase() === 'GET') return proof.body === undefined
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
+        const mutation = proof.method.toUpperCase() === 'POST' ? McpServerCatalogRowMutationV1Schema.safeParse(proof.body) : null;
+        return mutation?.success === true && typeof mutation.data.expectedRevision === 'number' && mutation.data.content !== null
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, mutation.data));
+    }
     if (verified.signedChildPurpose.sibling.personalUsage) {
         const tokenGrant = readUsageAppCallsTokenGrant(verified.binding);
         const scopedTargets = tokenGrant?.targets;
@@ -5185,6 +5198,11 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
                     ? UsageAnalyticsQueryBatchRequestSchema.safeParse(proof.body).success
                     : proof.path === USAGE_SESSION_EVIDENCE_PATH && UsageSessionEvidenceRequestSchema.safeParse(proof.body).success;
             return admitted && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
+        }
+        if (root === USAGE_COACH_APPLY_ACTION_ID && proof.path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+            if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+            return proof.method.toUpperCase() === 'GET' && proof.body === undefined
+                && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
         }
         return isUsageCoachSuppressionsHttpRead(proof)
             || (proof.method.toUpperCase() === 'GET' && proof.body === undefined

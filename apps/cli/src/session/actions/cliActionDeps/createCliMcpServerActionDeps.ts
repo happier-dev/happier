@@ -1,3 +1,6 @@
+import { MCP_RULES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createMcpServerActionExecuteV1, projectMcpServerActionFailureV1,
@@ -44,9 +47,15 @@ export function createCliMcpServerActionExecuteV1(params: Readonly<{
     }
     try {
       context.signal?.throwIfAborted();
-      if (params.operationContext) {
+      const authorization = context.externalActionExecutionAuthorization;
+      const signedCoach = request.actionId === MCP_RULES_SET_ACTION_ID_V1 && authorization
+        && (authorization.binding.actionId === USAGE_COACH_APPLY_ACTION_ID || authorization.binding.actionId === USAGE_COACH_UNDO_ACTION_ID)
+        ? authorization : undefined;
+      const coachCustody = signedCoach && requireSignedRequesterAccountContentCredentials(signedCoach);
+      if (coachCustody && !coachCustody.ok) return coachCustody;
+      if (!signedCoach && params.operationContext) {
         if (!await params.operationContext.isCurrent()) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
-      } else {
+      } else if (!signedCoach) {
         const { getActiveAccountSettingsSnapshot } = await import("@/settings/accountSettings/activeAccountSettingsSnapshot");
         if (!getActiveAccountSettingsSnapshot()) {
           if (context.externalActionExecutionAuthorization || context.externalActionCredential)
@@ -55,7 +64,7 @@ export function createCliMcpServerActionExecuteV1(params: Readonly<{
           await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' });
         }
       }
-      const { createCliMcpServerStoreForOperation, createCliMcpServerStore } = await import("@/settings/mcp/mcpServerStore");
+      const { createCliMcpServerStoreForOperation, createCliMcpServerStoreForRequester, createCliMcpServerStore } = await import("@/settings/mcp/mcpServerStore");
       const resolveAuthorizationHeaders = (httpRequest: McpServerStoreAuthorizationRequest) => {
         if (params.resolveAuthorizationHeaders) return params.resolveAuthorizationHeaders(request.actionId, context, httpRequest);
         if (!context.externalActionExecutionAuthorization) return context.externalActionCredential ? null
@@ -63,13 +72,17 @@ export function createCliMcpServerActionExecuteV1(params: Readonly<{
         return resolveExternalActionRequesterServerRequestHeaders({ context, effectActionId: request.actionId,
           serverHttpBaseUrl: params.serverHttpBaseUrl, ...httpRequest });
       };
-      const store = params.operationContext
+      const store = signedCoach && coachCustody
+        ? createCliMcpServerStoreForRequester({ accountId: signedCoach.binding.accountId, credentials: coachCustody.credentials,
+          serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl, signal: context.signal, resolveAuthorizationHeaders,
+          isCurrent: async () => await signedCoach.requesterAccountProjection?.isCurrent() === true })
+        : params.operationContext
         ? createCliMcpServerStoreForOperation({ operationContext: params.operationContext, serverId: params.serverId, signal: context.signal, resolveAuthorizationHeaders })
         : createCliMcpServerStore({ credentials: params.credentials, serverId: params.serverId, signal: context.signal, resolveAuthorizationHeaders });
       store.assertCurrent();
       const assertCurrent = async () => {
         store.assertCurrent();
-        if (params.operationContext && !await params.operationContext.isCurrent()) {
+        if (!signedCoach && params.operationContext && !await params.operationContext.isCurrent()) {
           throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
         }
         store.assertCurrent();

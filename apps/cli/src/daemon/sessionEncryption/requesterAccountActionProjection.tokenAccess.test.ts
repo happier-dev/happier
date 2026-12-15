@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -13,6 +14,8 @@ import * as serverProfiles from '@/server/serverProfiles';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
 
 afterEach(() => {
@@ -27,6 +30,7 @@ const wrappingSecret = new Uint8Array(32).fill(3);
 const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey);
 
 function createTokenRoot(options?: Readonly<{
+  actionId?: string;
   grant?: ApiTokenGrantV1;
   source?: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
 }>) {
@@ -44,7 +48,7 @@ function createTokenRoot(options?: Readonly<{
         machineId: 'machine-a',
         installationId: 'installation-a',
         custodianAccountId: accountId,
-        actionId: 'action.invoke',
+        actionId: options?.actionId ?? 'action.invoke',
         requestId: 'request',
         requestEnvelopeDigest: 'a'.repeat(43),
         target: { kind: 'machine', machineId: 'machine-a' },
@@ -148,6 +152,39 @@ describe('v2 PAT content custody', () => {
       expect(contentRoot).toEqual(new Uint8Array(32).fill(51));
     } finally { custody?.dispose(); release(); }
   });
+
+  it.each([
+    { requesterAccountId: accountId, limited: false, accepted: true },
+    { requesterAccountId: 'other-account', limited: false, accepted: false },
+    { requesterAccountId: accountId, limited: true, accepted: false },
+  ])('opens admitted Coach Apply evidence only for the matching full-grant requester (%j)',
+    async ({ requesterAccountId, limited, accepted }) => {
+      const input = { query: normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: 'session' }),
+        evidenceKey: 'current-finding' };
+      const contentRoot = new Uint8Array(32).fill(51);
+      const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url');
+      const encryptionAccess = await wrapApiTokenEncryptionAccessV2({
+        context: { serverIdentityId: 'srv_home', accountId, tokenId, contentPublicKey, accountXWingPublicKey },
+        wrappingSecret, contentPrivateKey, contentRoot, randomBytes: tweetnacl.randomBytes,
+      });
+      const { authorization, release } = createTokenRoot({
+        actionId: USAGE_COACH_APPLY_ACTION_ID,
+        ...(limited ? { grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [USAGE_COACH_APPLY_ACTION_ID] } } } : {}),
+        source: { resolveAccountId: () => requesterAccountId, contentRoot, requestCiphertext: sealExternalActionTransportCiphertext({
+          material: { type: 'contentRoot', contentRoot },
+          framing: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+          payload: input, randomBytes: tweetnacl.randomBytes,
+        }) },
+      });
+      vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { v: 1, accountId, tokenId, encryptionAccess } });
+      const consumesContent = doesExternalActionConsumeRequesterAccountContentV1({ actionId: authorization.binding.actionId,
+        target: authorization.binding.target, input });
+      const custody = await prepareApiTokenDeploymentAccountProjection(authorization, undefined,
+        consumesContent ? undefined : { metadataOnly: true });
+      try {
+        expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(accepted);
+      } finally { custody?.dispose(); release(); }
+    });
 });
 
 it('keeps metadata-only MCP custody out of credential-backed content callers', async () => {

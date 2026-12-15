@@ -1,4 +1,11 @@
+import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { prepareApiTokenDeploymentAccountProjection, prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import * as installationStore from '@/daemon/identity/store';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -8,7 +15,7 @@ import { sealAccountSettingsV2RawContent } from '@/settings/accountSettings/upda
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDeferred } from '@/testkit/async/deferred';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -23,18 +30,18 @@ import { enforceExternalActionResponseEnvelopeLimitV1 } from '@happier-dev/proto
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { usageAppCallsSourceId } from '@happier-dev/plugin-sdk/usage';
-import { USAGE_PRICE_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { mintExternalActionExecutionAuthorization } from './externalActionAuthorizationHttp';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { createAccountEncryptionCurrentnessFixture, createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ScmPullRequestWorkEvidenceSchema, ScmWorkEvidenceReadResponseSchema } from '@happier-dev/protocol/scm';
@@ -49,7 +56,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createCliSettingsDeclarationAction } from '@/session/actions/settingsDeclarationAction';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { McpServerCatalogRowMutationV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, openMcpServerCatalogContentV1, sealMcpServerCatalogContentV1, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { UsageCoachApplyResultSchema, UsageCoachSuppressionStateV1Schema, USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { UsageMcpBindingUsageSchema } from '@happier-dev/protocol/usage/coach/usageMcpBindingUsage';
@@ -1401,13 +1408,27 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(await executor.execute('usage.recap.compose', request, { surface: 'cli', serverId: 'home' }))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_retired' });
   });
-  it.each(['full', 'summary', 'full with an intervening Coach edit'] as const)('opens admitted Session intervals and mixed Claude tools through the real HTTP owners and denies keyless E2EE (%s)', async detail => {
+  it.each(['full', 'summary', 'full with an intervening Coach edit', 'signed encrypted Coach',
+    'signed encrypted Coach without content access', 'signed encrypted Coach from a foreign agent Session',
+    'signed encrypted Coach from its own agent Session'] as const)('opens admitted Session intervals and mixed Claude tools through the real HTTP owners and denies keyless E2EE (%s)', async detail => {
     const app = fastify();
     const sessionId = 'c111111111111111111111111';
-    let mode: 'plain' | 'e2ee' = 'plain';
+    const signedCoach = detail.startsWith('signed encrypted Coach');
+    let mode: 'plain' | 'e2ee' = signedCoach ? 'e2ee' : 'plain';
+    const keyPair = tweetnacl.box.keyPair();
+    const encryption = { type: 'dataKey' as const, publicKey: keyPair.publicKey, machineKey: keyPair.secretKey };
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: signedCoach ? encryption : null };
+    const sessionKey = signedCoach ? randomBytes(32) : undefined;
+    const dataEncryptionKey = sessionKey && encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session',
+      dataKey: sessionKey, recipientPublicKey: keyPair.publicKey, randomBytes }));
+    const seal = (payload: unknown) => sessionKey
+      ? encryptSessionPayload({ ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' }, payload }) : JSON.stringify(payload);
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
     let sessionReads = 0;
     let malformed = false;
     let accountingAvailable = true;
+    let evidencePresent = true;
     const reads: string[] = [];
     app.addHook('preHandler', async request => { reads.push(request.url.split('?')[0]!); });
     const witness = ScmPullRequestWorkEvidenceSchema.parse({ sessionId, turnId: 'turn', repositoryKey: 'repo',
@@ -1441,9 +1462,12 @@ describe('CLI and MCP personal usage Account transport', () => {
       UsageAnalyticsQueryRequestSchema.parse(request.body);
       return accountingAvailable ? accounting : reply.code(503).send({ error: 'unavailable' });
     });
-    app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1, signingKeyFingerprint: null,
-      contentKeyFingerprint: null, updatedAt: 1 }));
-    app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    const currentness = signedCoach ? (await createAccountEncryptionCurrentnessRequestFixture(credentials)()).data : undefined;
+    const getCurrentness = async () => currentness ?? createAccountEncryptionCurrentnessFixture({ mode, version: 1 });
+    const getSettings = async () => ({ content: sealAccountSettingsV2RawContent({ credentials, raw: {}, writePolicy,
+      envelopeKind: signedCoach ? 'encrypted' : 'plain', randomBytes }), version: 1 });
+    app.get('/v1/account/encryption/currentness', getCurrentness);
+    app.get('/v2/account/settings', getSettings);
     app.get('/v1/account/profile', async () => ({ id: 'account', connectedAccountsV4: [], connectedAccountGroupsV4: [] }));
     let revision = 40;
     let catalog: McpServerCatalogV1 = { v: 1, servers: [{ id: 'docs', name: 'docs', transport: 'stdio', stdio: { command: 'docs', args: [] },
@@ -1457,12 +1481,17 @@ describe('CLI and MCP personal usage Account transport', () => {
       if (holdBroker) await releaseBroker.promise;
       return reply.code(404).send({ error: 'not_found' });
     });
-    app.get('/v1/account/entity-rows/mcp', async () => ({ status: 'present', revision, content: { t: 'plain', v: catalog } }));
-    app.post('/v1/account/entity-rows/mcp', async (request, reply) => {
+    const getCatalog = async () => ({ status: 'present', revision, content: sealMcpServerCatalogContentV1({
+      mode, catalog, writePolicy, material: credentials.encryption,
+    }) });
+    app.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, getCatalog);
+    app.post(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async (request, reply) => {
+      if (signedCoach && request.body === undefined) return getCatalog();
       const mutation = McpServerCatalogRowMutationV1Schema.parse(request.body);
       if (mutation.expectedRevision !== revision) return reply.code(409).send({ status: 'conflict', revision });
-      if (mutation.content?.t !== 'plain') throw new Error('Expected plain Account catalog');
-      catalog = mutation.content.v;
+      const opened = openMcpServerCatalogContentV1({ mode, material: credentials.encryption, content: mutation.content });
+      if (opened.status !== 'opened') throw new Error('Expected the signed requester catalog');
+      catalog = opened.catalog;
       return { status: 'updated', revision: ++revision, cursor: revision };
     });
     app.get('/v1/account/entity-rows/profiles/transfer', async () => ({ status: 'absent' }));
@@ -1473,10 +1502,11 @@ describe('CLI and MCP personal usage Account transport', () => {
     app.get('/v2/sessions/archived', async () => ({ sessions: [], hasNext: false }));
     const readSession = () => {
       sessionReads += 1;
-      return { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
+      return { session: createSessionRecordFixture({ id: sessionId, encryptionMode: signedCoach ? 'e2ee' : 'plain',
+        ...(sessionKey ? { dataEncryptionKey } : {}),
         ...(detail === 'summary' ? { agentState: JSON.stringify({ completedRequests: { permission: { tool: 'Read', arguments: {},
           turnId: 'turn', createdAt: 100, completedAt: 110, status: 'approved', answeringClientCategory: 'web' } } }) } : {}),
-        metadata: JSON.stringify({ path: '/repo', machineId: 'machine', agent: 'claude' }), share: null }) };
+        metadata: seal({ path: '/repo', machineId: 'machine', agent: 'claude' }), share: null }) };
     };
     app.get(`/v2/sessions/${sessionId}`, async () => readSession());
     const readTurns = () => ({ v: 1, sessionId, updatedAt: 180,
@@ -1484,7 +1514,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     app.get(`/v1/sessions/${sessionId}/turns`, async () => readTurns());
     const readMessages = (roles: readonly string[]) => {
       if (malformed) return { messages: [{ content: 'invalid' }], hasMore: false };
-      return { hasMore: false, messages: roles.includes('agent') ? [{ id: 'mixed', seq: 1, createdAt: 140,
+      const fixture = { hasMore: false, messages: roles.includes('agent') ? [{ id: 'mixed', seq: 1, createdAt: 140,
         messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: { type: 'output',
           data: { type: 'assistant', message: { role: 'assistant', content: [
             { type: 'text', text: 'private prose must never be disclosed' }, { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/secret' } },
@@ -1495,6 +1525,8 @@ describe('CLI and MCP personal usage Account transport', () => {
           } } }, { id: 'composition', seq: 3, createdAt: 150, messageRole: 'event', content: { t: 'plain', v: {
             role: 'agent', content: { type: 'event', id: 'composition-event', data: { type: 'prompt-composition', composition } },
           } } }] : [] };
+      return { ...fixture, messages: fixture.messages.filter(row => evidencePresent || row.id !== 'mcp')
+        .map(row => sessionKey ? { ...row, content: { t: 'encrypted', c: seal(row.content.v) } } : row) };
     };
     app.get(`/v1/sessions/${sessionId}/messages`, async request => readMessages(String((request.query as { roles?: string }).roles).split(',')));
     app.post(USAGE_SESSION_EVIDENCE_PATH, async request => {
@@ -1510,16 +1542,30 @@ describe('CLI and MCP personal usage Account transport', () => {
         })),
       });
     });
-    cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage.test' });
-    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`, encryption: null };
+    const origin = 'http://usage.test';
+    const keys = tweetnacl.sign.keyPair();
+    if (signedCoach) {
+      app.post('/v1/account/encryption/currentness', getCurrentness);
+      app.post('/v2/account/settings', getSettings);
+      for (const actionId of [USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID]) {
+        app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
+      }
+      app.addHook('preValidation', async request => {
+        const framed = decodeExternalActionHttpBodyV1(request.body);
+        if (framed) request.body = framed.body;
+      });
+    }
+    cleanup = installAxiosFastifyAdapter({ app, origin });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({ token: credentials.token, credentials,
-      serverId: 'home', serverHttpBaseUrl: 'http://usage.test' }),
+      serverId: 'home', serverHttpBaseUrl: origin, serverIdentityId: 'home',
+      externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' }),
       mcpServerAction: createCliMcpServerActionExecuteV1({ credentials, serverId: 'home', serverHttpBaseUrl: 'http://usage.test',
         callMachineAction: async () => { throw new Error('Binding mutation has no Machine effect'); } }),
     });
     const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: sessionId,
+      ...(signedCoach ? { includeWorkEvidence: false, includeQuota: false } : {}),
       ...(detail === 'summary' ? { includeTranscriptEvidence: false } : {}) });
     const read = async (selected = query) => {
       const result = await executor.execute('usage.query', { queries: [selected] }, { surface: 'cli', serverId: 'home' });
@@ -1541,6 +1587,158 @@ describe('CLI and MCP personal usage Account transport', () => {
       expect.soft(overlap, 'Coach MCP and broker quota should overlap').toBe(true);
     }
     const opened = await opening;
+    if (signedCoach) {
+      const nativeFinding = opened.coach?.findings.find(row => row.detectorId === 'mcp_overhead');
+      expect(nativeFinding).toMatchObject({ currentness: 'current', remedy: { kind: 'mcp_binding', bindingId: 'docs-binding' } });
+      const credentialId = '11111111-1111-4111-8111-111111111111';
+      const target = { kind: 'machine', machineId: 'machine' } as const;
+      const foreignAgent = detail === 'signed encrypted Coach from a foreign agent Session';
+      const ownAgent = detail === 'signed encrypted Coach from its own agent Session';
+      const sessionCaller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+      const makeAuthorization = (actionId: typeof USAGE_COACH_APPLY_ACTION_ID | typeof USAGE_COACH_UNDO_ACTION_ID) => {
+        const requestId = actionId === USAGE_COACH_APPLY_ACTION_ID ? 'approved-coach' : 'approved-coach-undo';
+        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding: {
+          accountId: 'account', custodianAccountId: foreignAgent ? 'installed-owner' : 'account',
+          ...(ownAgent || foreignAgent ? { authentication: { kind: 'account', tokenEpoch: 1 },
+            sessionActionSource: ownAgent ? { machineId: target.machineId, installationId: 'installation' }
+              : { machineId: 'agent-source', installationId: 'agent-installation' },
+            sessionActionOrigin: { v: 1, caller: sessionCaller,
+              sourceTurnId: 'agent-turn', callerPermissionMode: null, requestId },
+          } : { principalId: 'account', credentialId, grant: API_TOKEN_FULL_GRANT_V1 }),
+          accountEncryptionMode: 'e2ee', serverIdentityId: 'srv_home', machineId: target.machineId, installationId: 'installation',
+          actionId, requestId, requestEnvelopeDigest: 'A'.repeat(43), target,
+        } });
+      };
+      if (ownAgent) {
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+          installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+          privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        const execute = async (actionId: typeof USAGE_COACH_APPLY_ACTION_ID | typeof USAGE_COACH_UNDO_ACTION_ID, input: unknown) => {
+          const prepared = await prepareInstalledRequesterAccountActionContext({
+            authorization: makeAuthorization(actionId), purpose: { kind: 'external_action' },
+            machineId: target.machineId, serverId: 'home', serverHttpBaseUrl: origin,
+            resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: 'srv_home' }),
+            resolveRequesterSessionBootstrap: async (id, attribution) => id === sessionId ? {
+              attribution, credentials, serverHttpBaseUrl: origin, getBoundSessionId: () => sessionId,
+              isCurrent: async () => true, release: async () => {},
+            } : null,
+            createExecutor: admitted => createActionExecutor({
+              ...createUnavailableActionTransportDeps(),
+              actionAutomations: createEmptyActionAutomationPort(admitted.accountId),
+              ...createAccountServerActionDeps({ credentials: admitted.credentials, token, serverId: 'home',
+                serverIdentityId: 'srv_home', serverHttpBaseUrl: origin,
+                externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' }),
+              mcpServerAction: createCliMcpServerActionExecuteV1({ credentials: admitted.credentials, serverId: 'home',
+                serverHttpBaseUrl: origin, callMachineAction: async () => { throw new Error('Binding mutation has no Machine effect'); } }),
+            }),
+          });
+          if (!prepared) throw new Error('The original agent Session did not carry its admitted requester context');
+          try {
+            // Exercise the approved effect. The approval lifecycle itself has a live internal-MCP witness.
+            return await prepared.executor.execute(actionId, input, { surface: 'agent', serverId: 'home', serverIdentityId: 'srv_home',
+              authority: 'account_automation', actionCaller: sessionCaller, defaultSessionId: sessionId,
+              runtimeAccountId: 'account', bypassApprovals: true, externalActionTarget: target,
+              externalActionExecutionAuthorization: prepared.authorization });
+          } finally { await prepared.dispose(); }
+        };
+        try {
+          const reference = { query, evidenceKey: nativeFinding!.evidenceKey };
+          const applied = await execute(USAGE_COACH_APPLY_ACTION_ID, reference);
+          expect(applied, JSON.stringify(applied)).toMatchObject({ ok: true, result: { kind: 'applied', reversal: { kind: 'mcp_binding', appliedRevision: 41 } } });
+          expect(catalog.bindings[0]?.enabled).toBe(false);
+          const receipt = UsageCoachApplyResultSchema.parse(applied.ok ? applied.result : undefined);
+          expect(await execute(USAGE_COACH_UNDO_ACTION_ID, { ...reference, reversal: receipt.reversal }))
+            .toMatchObject({ ok: true, result: { kind: 'undone' } });
+          expect(catalog.bindings[0]?.enabled).toBe(true);
+          expect(revision).toBe(42);
+        } finally { await app.close(); }
+        return;
+      }
+      const authorization = makeAuthorization(USAGE_COACH_APPLY_ACTION_ID);
+      Object.defineProperty(authorization, 'requesterHttpProjection', { value: {
+        accountId: 'account', serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: origin, accountEncryptionMode: 'e2ee',
+        isCurrent: async () => true, createRequestHeaders: async (request: {
+          effectActionId: string; method: string; path: string; body?: unknown;
+        }) => createExternalActionAuthorizedRequestHeaders({ ...request, authorization, target, privateKey: keys.secretKey,
+          installationId: 'installation' }),
+      } });
+      const usage = createAccountServerActionDeps({ token: 'installed-custodian', serverId: 'home', serverIdentityId: 'srv_home',
+        serverHttpBaseUrl: origin, externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' });
+      const signedContext = { surface: foreignAgent ? 'agent' : 'api', serverId: 'home', externalActionTarget: target,
+        externalActionExecutionAuthorization: authorization, usageQueryReadiness: 'coach_evidence' } as const;
+      const readCoachEvidence = () => usage.usageActions!.query!({ queries: [query] }, signedContext);
+      const mcp = createCliMcpServerActionExecuteV1({ credentials: { token: 'installed-custodian', encryption: null },
+        serverId: 'home', serverHttpBaseUrl: origin,
+        callMachineAction: async () => { throw new Error('Binding mutation has no Machine effect'); } });
+      const setBinding = (expectedRevision: number) => mcp({ actionId: 'mcp.rules.set',
+        context: signedContext,
+        input: { expectedRevision, items: [{ serverId: 'docs' }],
+          change: { kind: 'write', write: { place: { t: 'allMachines' }, state: 'off' } } } });
+      if (detail === 'signed encrypted Coach without content access') {
+        const metadataOnly = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, { metadataOnly: true });
+        try {
+          const priorReads = reads.length;
+          expect(await readCoachEvidence()).toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+          expect(reads.slice(priorReads)).toEqual([]);
+          expect(catalog.bindings[0]?.enabled).toBe(true);
+        } finally { metadataOnly?.dispose(); await app.close(); }
+        return;
+      }
+      if (foreignAgent) {
+        try {
+          const priorReads = reads.length;
+          expect(await setBinding(40)).toEqual({ ok: false, errorCode: 'requester_account_context_unavailable',
+            error: 'requester_account_context_unavailable' });
+          expect(await readCoachEvidence()).toEqual({ ok: false, errorCode: 'requester_account_context_unavailable',
+            error: 'requester_account_context_unavailable' });
+          expect(reads.slice(priorReads)).toEqual([]);
+          expect(catalog.bindings[0]?.enabled).toBe(true);
+        } finally { await app.close(); }
+        return;
+      }
+      const wrappingSecret = randomBytes(32);
+      const contentPublicKey = encodeBase64(keyPair.publicKey);
+      const release = retainApiTokenDeploymentContentAccess(authorization, {
+        contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+      });
+      const encryptionAccess = wrapApiTokenEncryptionAccessV1({
+        context: { accountId: 'account', tokenId: credentialId, serverIdentityId: 'srv_home', contentPublicKey },
+        wrappingSecret, contentPrivateKey: keyPair.secretKey, randomBytes,
+      });
+      const request = axios.request.bind(axios);
+      vi.spyOn(axios, 'request').mockImplementation(config => config.url === `${origin}/v1/auth/api-tokens/encryption-access`
+        ? Promise.resolve({ status: 200, data: { v: 1, accountId: 'account', tokenId: credentialId, encryptionAccess } }) : request(config));
+      const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+      try {
+        expect(custody).not.toBeNull();
+        const signedEvidence = await readCoachEvidence();
+        expect(signedEvidence, JSON.stringify({ reads, sources: UsageQueryBatchResultSchema.safeParse(signedEvidence).data?.results[0]?.sources }))
+          .toMatchObject({ results: [{ coach: { currentness: 'current', findings: expect.arrayContaining([
+          expect.objectContaining({ evidenceKey: nativeFinding?.evidenceKey, remedy: { kind: 'mcp_binding', bindingId: 'docs-binding',
+            serverId: 'docs', target: { t: 'allMachines' }, expectedRevision: 40, enabled: false } }),
+        ]) } }] });
+        evidencePresent = false;
+        const staleEvidence = UsageQueryBatchResultSchema.parse(await readCoachEvidence()).results[0];
+        expect(staleEvidence?.key).toBe(getUsageQueryKey(query));
+        expect(staleEvidence?.coach?.findings).toBeDefined();
+        expect(staleEvidence?.coach?.findings).not.toContainEqual(expect.objectContaining({ evidenceKey: nativeFinding?.evidenceKey }));
+        expect(catalog.bindings[0]?.enabled).toBe(true);
+
+        expect(await setBinding(39)).toMatchObject({ ok: true, result: { ok: false, code: 'conflict' } });
+        expect(catalog.bindings[0]?.enabled).toBe(true);
+        const ordinaryCatalog = catalog;
+        catalog = { ...catalog, servers: catalog.servers.map(server => ({ ...server,
+          env: { ...server.env, EXAMPLE: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:fixture-shared' } },
+        })) };
+        expect(await setBinding(40)).toEqual({ ok: false, errorCode: 'reference_unavailable',
+          error: 'A shared Saved Secret is unavailable for this MCP change.' });
+        expect(catalog.bindings[0]?.enabled).toBe(true);
+        catalog = ordinaryCatalog;
+        expect(await setBinding(40)).toMatchObject({ ok: true, result: { ok: true, revision: 41 } });
+        expect(catalog.bindings[0]?.enabled).toBe(false);
+      } finally { custody?.dispose(); release(); await app.close(); }
+      return;
+    }
     expect(workPackets).toHaveLength(1);
     if (detail === 'summary') {
       expect(opened.howYouWork).toMatchObject({ intervals: { agentTimeMs: 60, elapsedWaitMs: 10 }, detailStatus: 'partial',
