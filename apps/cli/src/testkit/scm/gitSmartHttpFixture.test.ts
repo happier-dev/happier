@@ -45,9 +45,10 @@ it('requires the fixture credential and preserves binary Git clone and push traf
         expect(await git(fixture.bareRepositoryPath, ['rev-parse', `refs/heads/${fixture.branch}`])).toBe(await git(checkout, ['rev-parse', 'HEAD']));
         expect((await execute('git', ['show', `${fixture.branch}:binary.bin`], { cwd: fixture.bareRepositoryPath, encoding: 'buffer' })).stdout).toEqual(pushed);
         expect(fixture.requests).toEqual(expect.arrayContaining([
-            { method: 'GET', path: '/repository.git/info/refs', status: 401 },
-            { method: 'POST', path: '/repository.git/git-upload-pack', status: 200 },
-            { method: 'POST', path: '/repository.git/git-receive-pack', status: 200 },
+            { method: 'GET', path: '/repository.git/info/refs', status: 401, hadAuthorizationHeader: false },
+            { method: 'GET', path: '/repository.git/info/refs', status: 401, hadAuthorizationHeader: true },
+            { method: 'POST', path: '/repository.git/git-upload-pack', status: 200, hadAuthorizationHeader: true },
+            { method: 'POST', path: '/repository.git/git-receive-pack', status: 200, hadAuthorizationHeader: true },
         ]));
         expect(JSON.stringify(fixture.requests)).not.toContain(authorization);
     } finally {

@@ -7,7 +7,12 @@ import { Transform } from 'node:stream';
 
 import { runScmExecutable } from './scmBackendContractFixtures';
 
-export type GitSmartHttpRequest = Readonly<{ method: string; path: string; status: number }>;
+export type GitSmartHttpRequest = Readonly<{
+    method: string;
+    path: string;
+    status: number;
+    hadAuthorizationHeader: boolean;
+}>;
 
 export type GitSmartHttpFixture = Readonly<{
     url: string;
@@ -19,9 +24,9 @@ export type GitSmartHttpFixture = Readonly<{
     close: () => Promise<void>;
 }>;
 
-/** Real Git smart HTTP, with a fixture-only credential checked before invoking CGI. */
+/** Real Git smart HTTP, with an optional fixture credential checked before invoking CGI. */
 export async function startGitSmartHttpFixture(input: Readonly<{
-    authorization: string;
+    authorization?: string;
     branch?: string;
     host?: string;
 }>): Promise<GitSmartHttpFixture> {
@@ -34,7 +39,12 @@ export async function startGitSmartHttpFixture(input: Readonly<{
     const server = createServer((request, response) => {
         const url = new URL(request.url ?? '/', 'http://fixture.invalid');
         response.once('close', () => {
-            requests.push({ method: request.method ?? 'GET', path: url.pathname, status: response.statusCode });
+            requests.push({
+                method: request.method ?? 'GET',
+                path: url.pathname,
+                status: response.statusCode,
+                hadAuthorizationHeader: request.headers.authorization !== undefined,
+            });
         });
         if (request.headers.authorization !== input.authorization) {
             response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="git-fixture"' });
