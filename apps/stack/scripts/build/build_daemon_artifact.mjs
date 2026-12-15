@@ -67,6 +67,7 @@ export async function resolveDaemonSupportArtifactFingerprint({
   resolveCurrentBinaryTargetImpl = resolveCurrentBinaryTarget,
   readCliBinaryArtifactSupportIdentityImpl = readCliBinaryArtifactSupportIdentity,
   dependencyRootDir,
+  sourceTree = false,
 } = {}) {
   const repoDir = resolveDaemonArtifactRepoDir({ rootDir, sourceMetadata });
   if (!repoDir) throw new Error('[build] daemon support identity requires a repository directory.');
@@ -80,6 +81,7 @@ export async function resolveDaemonSupportArtifactFingerprint({
     repoRoot: repoDir,
     target,
     goVersion,
+    sourceTree,
     ...(dependencyRootDir ? { dependencyRootDir } : {}),
   });
   const fingerprint = String(identity?.fingerprint ?? '').trim();
@@ -159,6 +161,7 @@ async function buildDaemonSupportArtifact({
   runCaptureImpl,
   buildDaemonSupportArtifactPayloadImpl,
   dependencyRootDir,
+  sourceTree = false,
 }) {
   const artifactDir = resolveStackComponentArtifactDir({
     stackBaseDir,
@@ -203,6 +206,7 @@ async function buildDaemonSupportArtifact({
         env,
         supportArtifactFingerprint,
         goVersion,
+        sourceTree,
         ...(dependencyRootDir ? { dependencyRootDir } : {}),
       });
       await writeArtifactManifest({
@@ -239,21 +243,21 @@ async function buildDaemonSupportArtifact({
 }
 
 /**
- * The daemon support artifact (native executables and their runtime packages) for
+ * Native support for source revision trees, which mount their own packages. Uses
  * the sources at `repoDir`, built once per support identity under `stackBaseDir`.
- * Source revision trees consume it beside their source graph.
  * @returns {Promise<{ fingerprint: string, payloadDir: string }>}
  */
 export async function ensureDaemonSupportArtifact({ stackBaseDir, repoDir, dependencyRootDir, env = process.env,
   runtimeTarget = { platform: process.platform, arch: process.arch } }) {
+  const inputs = { dependencyRootDir, sourceTree: true };
   const fingerprint = await resolveDaemonSupportArtifactFingerprint({ sourceMetadata: { repoDir }, env, target: runtimeTarget,
-    dependencyRootDir });
+    ...inputs });
   // The support identity is derived from these sources alone.
   const sourceMetadata = { repoDir, sourceFingerprint: fingerprint, builtAt: new Date().toISOString() };
   const support = await buildDaemonSupportArtifact({ stackBaseDir, supportArtifactFingerprint: fingerprint, sourceMetadata,
     target: resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS, platform: runtimeTarget.platform, arch: runtimeTarget.arch }),
     runtimeTarget, env, runCaptureImpl: runCapture, buildDaemonSupportArtifactPayloadImpl: buildCliBinaryArtifactSupportPayload,
-    dependencyRootDir });
+    ...inputs });
   return { fingerprint, payloadDir: support.payloadDir };
 }
 

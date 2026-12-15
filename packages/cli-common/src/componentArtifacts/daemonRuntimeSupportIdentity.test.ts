@@ -301,12 +301,16 @@ async function createIrohNativeFixture(root: string): Promise<void> {
   await writeFixtureFile(cliPackagePath, JSON.stringify({ ...cliPackage,
     bundledDependencies: [...cliPackage.bundledDependencies, '@happier-dev/iroh-native'] }));
   const manifest = JSON.stringify({ name: '@happier-dev/iroh-native', version: '0.0.0', main: './dist/index.js',
+    dependencies: { 'fixture-native-dep': '1.0.0' },
     files: ['dist', 'native/*.node', 'native/happier-session-holder.*', 'native/targets/happier-session-holder.*', 'scripts'] });
   for (const packageDir of [join(root, 'packages/iroh-native'), join(root, 'apps/cli/node_modules/@happier-dev/iroh-native')]) {
     await writeFixtureFile(join(packageDir, 'package.json'), manifest);
     await writeFixtureFile(join(packageDir, 'dist/index.js'), 'export {};\n');
   }
   const irohSource = join(root, 'packages/iroh-native');
+  await writeFixtureFile(join(irohSource, 'node_modules/fixture-native-dep/package.json'),
+    JSON.stringify({ name: 'fixture-native-dep', version: '1.0.0', main: './index.js' }));
+  await writeFixtureFile(join(irohSource, 'node_modules/fixture-native-dep/index.js'), 'export {};\n');
   await mkdir(join(irohSource, 'scripts'), { recursive: true });
   await copyFile(fileURLToPath(new URL('../../../iroh-native/scripts/build-node-addon.mjs', import.meta.url)),
     join(irohSource, 'scripts/build-node-addon.mjs'));
@@ -1209,7 +1213,7 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     ).toBe(false);
   });
 
-  it('builds the Iroh addon, every Session holder and target custody helper into support instead of copying checkout outputs', async () => {
+  it.each([false, true])('builds the Iroh addon, every Session holder and custody helper, vendoring dependencies only for standalone support (sourceTree=%s)', async (sourceTree) => {
     const root = await makeTempRepo();
     await createSupportIdentityFixture(root);
     const target = targetForHost();
@@ -1223,7 +1227,7 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     const prebuiltRuntimePath = join(root, 'prebuilt', 'happier-cliproxyapi-managed');
     await writeFixtureFile(prebuiltCustodyPath, 'prebuilt custody\n');
     await writeFixtureFile(prebuiltRuntimePath, 'prebuilt runtime\n');
-    const identityInput = { repoRoot: root, target, goVersion: 'go version go1.fixture',
+    const identityInput = { repoRoot: root, target, goVersion: 'go version go1.fixture', sourceTree,
       cliProxyApiManagedRuntimeExecutablePath: prebuiltRuntimePath, processCustodyRuntimeExecutablePath: prebuiltCustodyPath };
     const identity = readCliBinaryArtifactSupportIdentity(identityInput);
     const payloadDir = join(root, 'artifacts', 'daemon-support', 'fixture', 'payload');
@@ -1236,6 +1240,13 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
       runCommand: fakeNativeToolchainRunCommand,
     });
 
+    expect.soft(existsSync(join(payloadDir, 'node_modules/sharp/package.json'))).toBe(!sourceTree);
+    expect.soft(existsSync(join(payloadDir, 'node_modules/@happier-dev/iroh-native/node_modules/fixture-native-dep/package.json'))).toBe(!sourceTree);
+    expect(await readFile(join(payloadDir, 'tools/unpacked/fixture-tool'), 'utf8')).toBe('fixture tool');
+    if (sourceTree) {
+      const standalone = { ...identityInput, sourceTree: false };
+      expect(readCliBinaryArtifactSupportIdentity(standalone).fingerprint).not.toBe(identity.fingerprint);
+    }
     const stagedNative = join(payloadDir, 'node_modules/@happier-dev/iroh-native/native');
     const holder = `happier-session-holder.${platform}-${process.arch}${exe}`;
     expect([
@@ -1253,6 +1264,12 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     // Identity follows the Rust inputs, not whatever outputs the checkout holds.
     await writeFixtureFile(join(irohSource, `native/happier-session-holder.${platform}-${process.arch}${exe}`), 'another stale holder');
     expect(readCliBinaryArtifactSupportIdentity(identityInput).fingerprint).toBe(identity.fingerprint);
+    // The guest payload still consumes this fingerprint for its complete runtime.
+    const mounted = join(root, 'apps/cli/node_modules/sharp/index.js');
+    const before = await readFile(mounted, 'utf8');
+    await writeFixtureFile(mounted, 'export const changed = true;\n');
+    expect(readCliBinaryArtifactSupportIdentity(identityInput).fingerprint).not.toBe(identity.fingerprint);
+    await writeFixtureFile(mounted, before);
     await writeFixtureFile(join(irohSource, 'rust/happier-session-holder/src/main.rs'), 'fn main() { /* changed */ }\n');
     expect(readCliBinaryArtifactSupportIdentity(identityInput).fingerprint).not.toBe(identity.fingerprint);
   });

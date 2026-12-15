@@ -379,6 +379,7 @@ export function readCliBinaryArtifactSupportIdentity({
   cliProxyApiManagedRuntimeExecutablePath,
   processCustodyRuntimeExecutablePath,
   dependencyRootDir = repoRoot,
+  sourceTree = false,
 }: Readonly<{
   repoRoot: string;
   target?: BinaryTarget;
@@ -387,6 +388,7 @@ export function readCliBinaryArtifactSupportIdentity({
   processCustodyRuntimeExecutablePath?: string;
   /** Installed packages resolve under this root (default: repoRoot). */
   dependencyRootDir?: string;
+  sourceTree?: boolean;
 }>): CliBinaryArtifactSupportIdentity {
   const normalizedGoVersion = String(goVersion ?? '').trim();
   if (!normalizedGoVersion) {
@@ -397,6 +399,9 @@ export function readCliBinaryArtifactSupportIdentity({
 
   const hash = createHash('sha256');
   hash.update('happier:daemon-runtime-support:v3\0');
+  // Source trees mount their packages, but retained guest payloads still use
+  // this fingerprint to invalidate on changes to those installed inputs.
+  if (sourceTree) hash.update('source-tree\0');
   hash.update(`target\0${target.os}\0${target.arch}\0${target.exeExt}\0`);
   hash.update(`node\0${process.version}\0`);
   hash.update(`go\0${normalizedGoVersion}\0`);
@@ -936,7 +941,7 @@ export async function prepareCliBinaryArtifactCodePayload({
   }
 }
 
-async function stageCliBinaryArtifactSupportPayload({
+export async function buildCliBinaryArtifactSupportPayload({
   repoRoot,
   payloadDir,
   target = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS }),
@@ -949,6 +954,7 @@ async function stageCliBinaryArtifactSupportPayload({
   preserveCompilePayloadAssets = false,
   includeIrohNativeReleaseEvidence = false,
   dependencyRootDir = repoRoot,
+  sourceTree = false,
 }: {
   repoRoot: string;
   payloadDir: string;
@@ -963,6 +969,7 @@ async function stageCliBinaryArtifactSupportPayload({
   includeIrohNativeReleaseEvidence?: boolean;
   /** Installed packages resolve under this root (default: repoRoot); a source revision tree mounts its checkout's installation. */
   dependencyRootDir?: string;
+  sourceTree?: boolean;
 }): Promise<
   Readonly<{
     entrypoint: string;
@@ -988,6 +995,7 @@ async function stageCliBinaryArtifactSupportPayload({
       cliProxyApiManagedRuntimeExecutablePath,
       processCustodyRuntimeExecutablePath,
       dependencyRootDir,
+      sourceTree,
     });
     if (before.fingerprint !== expectedSupportFingerprint) {
       throw new Error(
@@ -1007,12 +1015,14 @@ async function stageCliBinaryArtifactSupportPayload({
     }),
   );
 
-  vendorBundledPackageRuntimeDependencies({
-    srcPackageJsonPath: join(repoRoot, 'apps/cli/package.json'),
-    destPackageDir: payloadDir,
-    dereferenceRootDir: dependencyRootDir,
-    excludeRootDependencies: CLI_OPTIONAL_RUNTIME_PACKAGES,
-  });
+  if (!sourceTree) {
+    vendorBundledPackageRuntimeDependencies({
+      srcPackageJsonPath: join(repoRoot, 'apps/cli/package.json'),
+      destPackageDir: payloadDir,
+      dereferenceRootDir: dependencyRootDir,
+      excludeRootDependencies: CLI_OPTIONAL_RUNTIME_PACKAGES,
+    });
+  }
   const workspaceBundles = resolveWorkspaceBundlesFromPackageJson({
     repoRoot,
     hostPackageDir: join(repoRoot, 'apps/cli'),
@@ -1023,11 +1033,13 @@ async function stageCliBinaryArtifactSupportPayload({
       'node_modules',
       ...packageName.split('/'),
     );
-    vendorBundledPackageRuntimeDependencies({
-      srcPackageJsonPath: join(srcDir, 'package.json'),
-      destPackageDir: destination,
-      dereferenceRootDir: dependencyRootDir,
-    });
+    if (!sourceTree) {
+      vendorBundledPackageRuntimeDependencies({
+        srcPackageJsonPath: join(srcDir, 'package.json'),
+        destPackageDir: destination,
+        dereferenceRootDir: dependencyRootDir,
+      });
+    }
     // Native/static support is consumed beside the source-bundled graph.
     // Authored TypeScript and private package dist never enter this tree.
     if (packageName === IROH_NATIVE_PACKAGE_NAME)
@@ -1045,13 +1057,15 @@ async function stageCliBinaryArtifactSupportPayload({
         join(destination, 'package.json'),
       );
   }
-  await stageCliTargetRuntimeDependencies({
-    repoRoot,
-    payloadDir,
-    target,
-    runCommand,
-    commandProbe,
-  });
+  if (!sourceTree) {
+    await stageCliTargetRuntimeDependencies({
+      repoRoot,
+      payloadDir,
+      target,
+      runCommand,
+      commandProbe,
+    });
+  }
   await copyCliRuntimeTools(repoRoot, payloadDir, target);
   const cliProxyApiManagedRuntime = await stageCliProxyApiManagedRuntime({
     repoRoot,
@@ -1106,6 +1120,7 @@ async function stageCliBinaryArtifactSupportPayload({
       cliProxyApiManagedRuntimeExecutablePath,
       processCustodyRuntimeExecutablePath,
       dependencyRootDir,
+      sourceTree,
     });
     if (after.fingerprint !== expectedSupportFingerprint) {
       throw new Error(
@@ -1126,56 +1141,6 @@ async function stageCliBinaryArtifactSupportPayload({
         ),
     ).replaceAll('\\', '/'),
   };
-}
-
-export async function buildCliBinaryArtifactSupportPayload({
-  repoRoot,
-  payloadDir,
-  target = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS }),
-  runCommand = execOrThrow,
-  commandProbe = commandExists,
-  cliProxyApiManagedRuntimeExecutablePath,
-  processCustodyRuntimeExecutablePath,
-  supportArtifactFingerprint,
-  goVersion,
-  preserveCompilePayloadAssets = false,
-  includeIrohNativeReleaseEvidence = false,
-  dependencyRootDir = repoRoot,
-}: {
-  repoRoot: string;
-  payloadDir: string;
-  target?: BinaryTarget;
-  runCommand?: RunCommand;
-  commandProbe?: (cmd: string) => boolean;
-  cliProxyApiManagedRuntimeExecutablePath?: string;
-  processCustodyRuntimeExecutablePath?: string;
-  supportArtifactFingerprint?: string;
-  goVersion?: string;
-  preserveCompilePayloadAssets?: boolean;
-  includeIrohNativeReleaseEvidence?: boolean;
-  /** Installed packages resolve under this root (default: repoRoot); a source revision tree mounts its checkout's installation. */
-  dependencyRootDir?: string;
-}): Promise<
-  Readonly<{
-    entrypoint: string;
-    workspaceRuntimeIdentity: string;
-    runtimeAssetRelativePath: string;
-  }>
-> {
-  return await stageCliBinaryArtifactSupportPayload({
-    repoRoot,
-    payloadDir,
-    target,
-    runCommand,
-    commandProbe,
-    cliProxyApiManagedRuntimeExecutablePath,
-    processCustodyRuntimeExecutablePath,
-    supportArtifactFingerprint,
-    goVersion,
-    preserveCompilePayloadAssets,
-    includeIrohNativeReleaseEvidence,
-    dependencyRootDir,
-  });
 }
 
 /**
