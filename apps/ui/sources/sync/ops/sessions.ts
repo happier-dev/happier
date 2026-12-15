@@ -13,6 +13,7 @@ import { publishDisplayTitleToMetadata } from '@/sync/state/displayTitlePublish'
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { createRpcCallError, isRpcMethodNotAvailableError, readRpcErrorCode as readSessionRpcErrorCode } from '../runtime/rpcErrors';
 import { isRpcError } from '@happier-dev/protocol/rpcErrors';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertRpcResponseWithSuccess } from '../runtime/assertRpcResponseWithSuccess';
 import { buildResumeHappySessionRpcParams, ResumeSessionInputValidationError, type ResumeHappySessionRpcParams } from '../domains/session/resume/resumeSessionPayload';
@@ -219,6 +220,7 @@ export type ResumeSessionResult = Exclude<SpawnSessionResult, { type: 'error' }>
         errorCode: Extract<SpawnSessionResult, { type: 'error' }>['errorCode'] | 'plugin_disabled';
         rpcErrorCode?: string;
         failureCause?: ActionExecuteFailure['failureCause'];
+        effectAttempted?: ActionExecuteFailure['effectAttempted'];
     }>);
 /** Local pending-input projection, not a daemon spawn acknowledgement. */
 export type PendingInputRuntimeEnsureResult = ResumeSessionResult | Readonly<{ type: 'pending' }>;
@@ -569,13 +571,15 @@ async function runResumeSession(
         }
         // Lifecycle decisions consume the spawn envelope. Action callers consume the owner's refusal.
         const detail = normalizedResult.errorDetail;
-        const failureCause = actionFailure?.failureCause ?? (detail?.kind === 'launch_error' ? detail.failureCause?.actionCause : undefined);
+        const failure = actionFailure ?? readActionFailureEnvelope(result);
+        const failureCause = failure?.failureCause ?? (detail?.kind === 'launch_error' ? detail.failureCause?.actionCause : undefined);
         const detailCode = readSpawnSessionRefusalCode(detail);
         const actionErrorCode = actionFailure?.errorCode;
         const refusalCode = actionErrorCode && actionErrorCode !== 'resume_failed' ? actionErrorCode : detailCode ?? actionErrorCode;
         return { ...normalizedResult,
             ...(refusalCode && refusalCode !== normalizedResult.errorCode ? { rpcErrorCode: refusalCode } : {}),
-            ...(failureCause ? { failureCause } : {}) };
+            ...(failureCause ? { failureCause } : {}),
+            ...(failure?.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }) };
     } catch (error) {
         if (shouldPresentAsResuming && canProjectResumePresentation()) {
             storage.getState().clearSessionResuming(options.sessionId);

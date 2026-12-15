@@ -269,7 +269,7 @@ export async function handleResumeCommand(
       waitForReady: true,
       executionAuthority: hasStoredSessionCredentialProvenance(credentials) ? 'present_user' : 'account_automation',
     });
-    if (!result.ok) throw new Error(result.message);
+    if (!result.ok) throw Object.assign(new Error(result.message), result);
     console.log(`Session is running in the background: ${rawSession.id}`);
     return;
   }

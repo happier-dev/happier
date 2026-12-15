@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { buildHappyCliSubprocessLaunchSpec, type HappyCliSubprocessLaunchOptions, type HappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
 import { configuration } from '@/configuration';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import {
   buildSystemdUserScopedLaunchSpec,
@@ -97,7 +98,18 @@ export async function buildSystemdScopedHappyCliLaunchSpec(params: Readonly<{
   if (!scope) return null;
   const unit = params.unit ?? `happier-session-${randomUUID().replaceAll('-', '')}.scope`;
   const executable = process.platform === 'linux' ? resolveProcessCustodySupportExecutable('linux') : null;
-  if (process.platform === 'linux' && !executable) throw new Error('Session scope exit helper unavailable');
+  if (process.platform === 'linux' && !executable) {
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+      error: 'Session scope exit helper unavailable',
+      effectAttempted: false,
+      failureCause: {
+        phase: 'session_spawn.scope_readiness', errorClass: 'Error',
+        errorCode: 'session_scope_exit_helper_unavailable', httpStatus: null,
+      },
+    });
+  }
   return buildCgroupProcessLaunchSpec({ launchSpec: baseLaunchSpec, unit, scope, memoryHighBytes: params.memoryHighBytes,
     ...(executable ? { sessionExitCapture: { executable, evidencePath: sessionScopeExitEvidencePath(configuration.activeServerDir, unit) } } : {}),
   });

@@ -809,6 +809,30 @@ describe('requestInactiveSessionResume', () => {
     }));
   });
 
+  it('retains the daemon’s typed spawn-readiness refusal and no-effect fact', async () => {
+    const failureCause = {
+      phase: 'session_spawn.scope_readiness', errorClass: 'Error',
+      errorCode: 'session_scope_exit_helper_unavailable', httpStatus: null,
+    };
+    callMachineRpc.mockResolvedValueOnce({ type: 'error', errorCode: 'SPAWN_FAILED',
+      errorMessage: 'Session scope exit helper unavailable', effectAttempted: false, failureCause });
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
+      rawSession: rawSession(), metadata })).resolves.toMatchObject({
+      ok: false, code: 'SPAWN_FAILED', effectAttempted: false, failureCause,
+    });
+  });
+
+  it('keeps the OS spawn failure and does not report it as a pre-launch readiness refusal', async () => {
+    const errorDetail = { kind: 'spawn_failure', reason: 'other', errno: 'EACCES',
+      cwd: '/repo' };
+    callMachineRpc.mockResolvedValueOnce({ type: 'error', errorCode: 'SPAWN_FAILED',
+      errorMessage: 'Failed to spawn Happier process', errorDetail });
+    const result = await requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
+      rawSession: rawSession(), metadata });
+    expect(result).toMatchObject({ ok: false, code: 'SPAWN_FAILED', errorDetail });
+    expect(result).not.toHaveProperty('effectAttempted');
+  });
+
   it('retains custody when resume times out', async () => {
     const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     callMachineRpc.mockRejectedValue(Object.assign(new Error('timed out'), { code: 'MACHINE_RPC_TIMEOUT' }));

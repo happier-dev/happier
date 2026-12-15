@@ -8,6 +8,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
@@ -2358,6 +2359,7 @@ export async function executeSpawnSessionRequest(
             const terminalDetail = readSessionCreationTerminalSpawnErrorDetail(error)
                 ?? resolveTerminalHostUnavailableSpawnErrorDetail(error);
             const failureCause = readSessionRuntimeFailureCause(error, 'client_start');
+            const actionFailure = parseActionExecuteFailure(error);
             const errorMessage = launchResourceScope.sanitize(error);
             const rawCauseCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                 ? launchResourceScope.sanitize(error.code) : SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED;
@@ -2399,6 +2401,8 @@ export async function executeSpawnSessionRequest(
                 errorCode: terminalDetail && !incompleteRetirement
                     ? SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
                     : SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                ...(actionFailure?.failureCause ? { failureCause: actionFailure.failureCause } : {}),
+                ...(actionFailure?.effectAttempted === undefined ? {} : { effectAttempted: actionFailure.effectAttempted }),
                 errorDetail: terminalDetail && !incompleteRetirement ? terminalDetail
                     : launchCause.success ? launchCause.data : { kind: 'launch_error',
                         code: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,

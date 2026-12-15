@@ -1,4 +1,5 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { getPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -9,6 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
   return { ...actual, getPriority: vi.fn(() => 0) };
+});
+
+// The installed native executable is an OS filesystem boundary.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, existsSync: vi.fn(actual.existsSync) };
 });
 
 const mocks = vi.hoisted(() => ({
@@ -56,6 +63,36 @@ describe('buildSystemdScopedHappyCliLaunchSpec', () => {
     expect(result.args.join(' ')).not.toMatch(/MemoryHigh|MemoryMax|MemoryAccounting/);
     // One launch-time manager observation; no poll or memory-controller requirement.
     expect(execFile.mock.calls.filter(([, args]) => args.includes('--property=ControlGroup'))).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === 'linux')('reports a typed no-effect refusal when the Linux Session scope helper is missing', async () => {
+    sandboxDir = await mkdtemp(join(tmpdir(), 'happier-scope-missing-helper-'));
+    const systemdRunPath = join(sandboxDir, 'systemd-run');
+    await writeFile(systemdRunPath, '#!/bin/sh\n', { mode: 0o755 });
+    const checkPath = vi.mocked(existsSync);
+    const exists = checkPath.getMockImplementation()!;
+    checkPath.mockImplementation(path =>
+      String(path).endsWith('/happier-process-custody') ? false : exists(path));
+    try {
+      await expect(buildSystemdScopedHappyCliLaunchSpec({
+        launchSpec: { runtime: 'node', filePath: '/unused-target', args: [] },
+        environment: { PATH: sandboxDir, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/fixture/bus' },
+        systemdUserResourceGovernorExecFile: async (_command, args) => ({
+          stdout: args.includes('--property=ControlGroup')
+            ? 'ControlGroup=/user.slice/user@501.service\nVersion=253\n' : '',
+          stderr: '',
+        }),
+      })).rejects.toMatchObject({
+        errorCode: 'SPAWN_FAILED',
+        effectAttempted: false,
+        failureCause: {
+          phase: 'session_spawn.scope_readiness', errorClass: 'Error',
+          errorCode: 'session_scope_exit_helper_unavailable', httpStatus: null,
+        },
+      });
+    } finally {
+      checkPath.mockImplementation(exists);
+    }
   });
 
   it('requires a systemd scope for explicit ceilings and permits direct unbounded launches', async () => {

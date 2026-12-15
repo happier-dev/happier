@@ -1,5 +1,6 @@
 import type { LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { z } from 'zod/mini';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SessionIdSchema, TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -305,7 +306,7 @@ export type SpawnSessionResult =
     sessionId?: string;
     /** Host-private probe fact; public spawn transport continues to project its established error shape. */
     runtimeFailureReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationFailureDetailsV1['runtimeReason'];
-  };
+  } & Pick<ActionExecuteFailure, 'failureCause' | 'effectAttempted'>;
 
 export function projectWorkspaceSpawnFailure(
   errorCode: SpawnSessionErrorCode,

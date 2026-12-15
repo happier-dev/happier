@@ -52,6 +52,7 @@ import { resolveAccountConfiguredAcpLaunchForAgent } from '@/agent/runtime/regis
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { executeSpawnSessionRequest, type ExecuteSpawnSessionRequestParams } from './executeSpawnSessionRequest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createAgentIsolationMemberPreparationBoundary } from '../agentIsolation/agentIsolationEffects.testkit';
 import { createSessionAgentIsolationMemberPreparation } from '../agentIsolation/sessionPreparation';
@@ -4009,6 +4010,22 @@ describe('Custom ACP fresh daemon launch composition', () => {
           errorDetail: cause === 'requester_home_unavailable' ? { kind: cause } : { kind: 'launch_error', code: cause } });
     },
   );
+
+  it('carries a typed launch-readiness refusal through the daemon spawn result', async () => {
+    installPlainLaunchHomeBoundary();
+    const failureCause = {
+      phase: 'session_spawn.scope_readiness', errorClass: 'Error',
+      errorCode: 'session_scope_exit_helper_unavailable', httpStatus: null,
+    } as const;
+    const result = await executeSpawnSessionRequest(params('alpha', async () => {
+      // The final launch-readiness boundary refused before native spawn.
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'SPAWN_FAILED',
+        error: 'Session scope exit helper unavailable', effectAttempted: false, failureCause });
+    }));
+    expect(result).toMatchObject({
+      type: 'error', errorCode: 'SPAWN_FAILED', failureCause, effectAttempted: false,
+    });
+  });
 
   it.each(['permission', 'ceiling'] as const)('retains a thrown typed %s launch cause through the Session result presenter', async cause => {
     installPlainLaunchHomeBoundary();

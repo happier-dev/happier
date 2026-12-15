@@ -243,6 +243,20 @@ describe('session resume and fork routing through the Home and Account boundary'
         });
     });
 
+    it('preserves a same-Account Machine’s typed spawn-readiness refusal', async () => {
+        const failureCause = {
+            phase: 'session_spawn.scope_readiness', errorClass: 'Error',
+            errorCode: 'session_scope_exit_helper_unavailable', httpStatus: null,
+        };
+        boundary.respond(RPC_METHODS.SPAWN_HAPPY_SESSION, {
+            type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Session scope exit helper unavailable',
+            failureCause, effectAttempted: false,
+        });
+        await expect(ops.resumeSession(resumeOptions())).resolves.toMatchObject({
+            type: 'error', errorCode: 'SPAWN_FAILED', failureCause, effectAttempted: false,
+        });
+    });
+
     it('preserves a disabled Agent launch refusal and resumes after it is re-enabled', async () => {
         boundary.respond(RPC_METHODS.SPAWN_HAPPY_SESSION, { type: 'error', errorCode: 'SPAWN_FAILED',
             errorMessage: 'Plugin disabled', errorDetail: { kind: 'launch_error', code: 'plugin_disabled', message: 'Plugin disabled' } });

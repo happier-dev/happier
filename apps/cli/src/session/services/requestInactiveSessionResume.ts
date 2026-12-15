@@ -8,6 +8,7 @@ import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCod
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { readSessionPreparationFailureCode, readSessionRuntimeIssueCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { buildInactiveSessionResumeSpawnOptions, type InactiveSessionResumeRuntimeOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
@@ -64,7 +65,7 @@ function readNonEmptyString(value: unknown): string | null {
 
 /** Preserve the spawn owner's closed refusal facts at the transport boundary. */
 function readResumeSpawnFailureFacts(response: unknown, requestId: string): Pick<
-  Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'spawnErrorCode' | 'spawnRefusalReason' | 'runtimeFailureReason' | 'failureCause'
+  Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'spawnErrorCode' | 'spawnRefusalReason' | 'runtimeFailureReason' | 'failureCause' | 'effectAttempted'
 > {
   if (!response || typeof response !== 'object') return {};
   const code = Reflect.get(response, 'errorCode');
@@ -98,10 +99,13 @@ function readResumeSpawnFailureFacts(response: unknown, requestId: string): Pick
     ?? (code === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
       ? readSessionRuntimeIssueCode(errorDetail?.kind === 'launch_error' ? errorDetail.code : errorDetail?.kind)
       : null);
-  const failureCause = errorDetail?.kind === 'launch_error' ? errorDetail.failureCause?.actionCause : undefined;
+  const actionFailure = readActionFailureEnvelope(response);
+  const failureCause = actionFailure?.failureCause
+    ?? (errorDetail?.kind === 'launch_error' ? errorDetail.failureCause?.actionCause : undefined);
   return {
     ...(errorDetail ? { errorDetail } : {}),
     ...(failureCause ? { failureCause } : {}),
+    ...(actionFailure?.effectAttempted === undefined ? {} : { effectAttempted: actionFailure.effectAttempted }),
     ...(spawnRefusalReason ? { spawnRefusalReason } : {}),
     ...(spawnErrorCode.success ? { spawnErrorCode: spawnErrorCode.data } : {}),
     ...(runtimeFailureReason.success ? { runtimeFailureReason: runtimeFailureReason.data } : {}),
