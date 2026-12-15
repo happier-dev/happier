@@ -1,3 +1,13 @@
+import {
+    createActionExecutor, createWorkflowAccountRunActionOwner, deriveWorkflowSessionInputLocalIdV2,
+    sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol';
+import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowDetachedExecutionRunStepExecutor } from '@/daemon/workflows/executionRunStepExecutor';
+import { createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { DurableWorkflowCoordinatorStore } from '@/daemon/workflows/production';
+import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentStaticModels } from '@happier-dev/agents';
@@ -462,6 +472,100 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally {
             unsubscribe?.();
             try { await backend.dispose(); } finally { await provider.dispose(); }
+        }
+    });
+
+    it('records an uncertain OpenCode Send in Workflow History exactly once on managed exit', async () => {
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const { accountId, machineId } = requester;
+        const provider = await createOpenCodeManagedCustodyFixture(requester);
+        const runId = 'retained-open-code-conversation';
+        const workflowRunId = 'workflow-open-code-exit';
+        const rootRecordId = 'workflow-open-code-root';
+        const backend = createRetainedOpenCodeBackend(provider, runId);
+        const { manager, rpc, read, resume } = composeDetachedCustodyRun({ runId, cwd: provider.cwd, backendId: 'opencode',
+            providerSessionId: provider.nativeSessionId, requester });
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+        const blockId = 'send';
+        const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+        const workspace = { machineId, directory: provider.cwd, checkoutRootPath: provider.cwd };
+        const storage = createWorkflowRunStorageTestkit({ runId: workflowRunId, accountId, machineId,
+            origin: { kind: 'direct' }, acceptedEnvelope: 'fixture-admitted-workflow' });
+        const start = async () => {
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain',
+                binding: { v: 1, purpose: 'invocation_progress', accountId, runId: workflowRunId,
+                    recordId: rootRecordId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+                    blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId },
+            }));
+            await storage.execute({ operation: 'initialize', runId: workflowRunId, expectedRevision: 0,
+                checkpointEnvelope: 'fixture-checkpoint', rootInvocation: { id: rootRecordId, contentEnvelope } });
+            const store = await DurableWorkflowCoordinatorStore.load({
+                accountId, runId: workflowRunId, parentAttempt: 0, rootRecordId, revision: storage.run().revision,
+                encryption: { witness, runCrypto: { mode: 'plain' } },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+                    frontier: { nextBlockOrdinal: 0, paused: false } },
+                storage,
+            });
+            const coordinator = createTestWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
+                requesterWorkAttributionV1: requester,
+                resolveWorkspace: async () => ({ ok: true, workspace }),
+                executeStep: createWorkflowDetachedExecutionRunStepExecutor({
+                    actionExecutor: createActionExecutor(rpc), workDepth: 0,
+                    buildActionContext: () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+                        requesterWorkAttributionV1: requester }),
+                    // The preceding occurrence is loaded from its retained facts above.
+                    resolveSharedRunConversation: async () => ({ runId, machineId, directory: provider.cwd,
+                        runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1({ agentTarget, permissionMode: 'read-only' }) }),
+                    resolveProducerConversation: async () => null,
+                }),
+            });
+            return await coordinator.run({ runId: workflowRunId, inputs: {}, executionTarget: { kind: 'detached_run' },
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+                definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only',
+                    conversation: { kind: 'shared_run' } }, blocks: [{ kind: 'step', id: blockId,
+                    document: { text: 'Send from Workflow', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+            });
+        };
+        const history = createWorkflowAccountRunActionOwner({ storage, resolveAccountId: async () => accountId,
+            definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
+            resolveEncryption: async () => ({ kind: 'available', witness }),
+            normalizeAbsolutePath: path => path,
+            randomBytes: () => { throw new Error('plain_history_uses_no_keys'); },
+        });
+        const readStep = async () => WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(
+            await history.execute({ actionId: 'workflow.run.invocations.list', input: { runId: workflowRunId, includeContent: true },
+                context: { surface: 'ui', authority: 'present_user' } }),
+        ).invocationDetails?.filter(row => row.progress.invocationPath.blockId === blockId);
+        let work: ReturnType<typeof start> | undefined;
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            work = start();
+            await Promise.race([provider.inventoryRequested, work.then(result => {
+                throw new Error(`Workflow settled before the native Send acknowledgement: ${JSON.stringify(result)}`);
+            })]);
+            expect(provider.submissions).toEqual([[{ type: 'text', text: 'Send from Workflow' }]]);
+            await provider.exitProcess();
+            await expect(work).resolves.toMatchObject({ reason: 'execution_run_send_outcome_unknown' });
+            await manager.waitForTerminal(runId);
+            const first = await readStep();
+            expect(first).toMatchObject([{ index: { lifecycle: 'outcome_uncertain' },
+                progress: { reason: { code: 'execution_run_send_outcome_unknown' } } }]);
+            const recordId = first![0]!.index.id;
+            const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: workflowRunId,
+                invocationRecordId: recordId });
+            expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last)
+                .toMatchObject({ state: 'failed', inputIds: [localInputId] });
+            expect(await readStep()).toEqual(first);
+            expect(provider.submissions).toHaveLength(1);
+            expect(provider.requestsAfterExit).toEqual([]);
+        } finally {
+            provider.releaseInventory();
+            try { await backend.dispose(); } finally {
+                await provider.dispose();
+                await work?.catch(() => undefined);
+            }
         }
     });
 
