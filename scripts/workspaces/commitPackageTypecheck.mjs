@@ -4705,6 +4705,14 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   // By hand: one or more packets, each against its parent (or --base/--tree).
   const rev = spec => execFileSync('git', ['rev-parse', '--verify', spec], { cwd: repo, encoding: 'utf8' }).trim();
   const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const replayWorker = scope => {
+    // Native Windows has no remote replay pool. The local compiler owns its worktree lock.
+    if (process.platform === 'win32') return null;
+    const state = commitPackageTypecheckStateDir(repo);
+    mkdirSync(state, { recursive: true });
+    const env = { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now()) };
+    return workerTreeRows({ repo, state, scope, env, lane: 'replay', queueFirst: argv.includes('--queue-first') });
+  };
   if (option('scope')) {
     const scope = option('scope');
     if (!option('tree')) {
@@ -4712,10 +4720,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
       return 2;
     }
     const tree = rev(`${option('tree')}^{tree}`);
-    const state = commitPackageTypecheckStateDir(repo);
-    mkdirSync(state, { recursive: true });
-    const remote = process.platform === 'win32' ? null : workerTreeRows({ repo, state, scope, lane: 'replay' });
-    const result = await commitPackageTypecheck({ repo, tree, scope, remote });
+    const result = await commitPackageTypecheck({ repo, tree, scope, remote: replayWorker(scope) });
     console.log(`[typecheck-replay] tree=${tree} scope=${scope}`);
     return reportManualPackageReplay(scope, result);
   }
@@ -4729,9 +4734,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     console.error('usage: commitPackageTypecheck.mjs --kick | --rolling [--follow] | --base=<rev> --tree=<tree-ish> | <commit>...');
     return 2;
   }
-  const state = commitPackageTypecheckStateDir(repo);
-  // Native Windows has no remote replay pool. The local compiler owns its worktree lock.
-  const remote = process.platform === 'win32' ? null : workerTreeRows({ repo, state, lane: 'replay' });
+  const remote = replayWorker();
   let exit = 0;
   for (const target of targets) {
     const result = await commitPackageTypecheck({ repo, base: target.base, tree: target.tree, remote });

@@ -1599,7 +1599,8 @@ one arrival time captured before routing. This keeps the run's age in each
 queue, including when it joins a later queue during preparation.
 
 For a run named by P03 on the board, pass `--queue-first` to
-`scripts/testing/runExactTree.mjs`, `scripts/workspaces/checkCommitTypeCoherence.mjs`,
+`scripts/testing/runExactTree.mjs`, `scripts/workspaces/checkCommitTypeCoherence.mjs`, a manual
+`scripts/workspaces/commitPackageTypecheck.mjs` replay,
 or to `hstack-exec` before the command delimiter (after `--target` when pinned).
 On a Linux worker, the run's separately admitted dependency installs, package
 distributions, native custody and source assets inherit this priority. These
@@ -2336,6 +2337,8 @@ The repository deliberately separates the compiler from the programmatic TypeScr
 ### Agent rules (moved from root AGENTS.md "TypeScript compiler ownership")
 
 For a fixed-revision app replay in 0.3 development, run `node scripts/workspaces/commitPackageTypecheck.mjs --scope=apps/ui --tree=<revision>` (also supports `apps/cli` and `apps/server`). This uses the existing exact-tree worker, including its worktree lock, pinned HEAD and dependency generation, before route/partition derivation and declaration preparation. It reports all diagnostics for that revision, exits 1 for diagnostics and 2 for an incomplete or unavailable replay. Ordinary public package typechecks continue to use the live tree.
+
+For a manual replay named by P03 on the board, append `--queue-first` to the app command above or to `node scripts/workspaces/commitPackageTypecheck.mjs --base=<revision> --tree=<revision>` (or `node scripts/workspaces/commitPackageTypecheck.mjs <commit>` for a comparison against its parent). Linux worker selection, dependency preparation and both compiler admissions share the replay’s priority and arrival. For an authorized replacement, preserve the original `HAPPIER_COMMIT_GATE_ARRIVED_AT` in epoch milliseconds. Other manual replays use ordinary priority. Native Windows runs locally without a worker queue.
 
 Remote execution refuses raw TypeScript project checks with `HSTACK_RAW_PROJECT_TYPECHECK_REFUSED`, including `pnpm exec tsc -p <config>` for a private config. From the repository root, use `pnpm --dir apps/ui run typecheck` (or the corresponding package path) to enter normal placement and admission. Explicit source-file checks retain their existing executor behavior.
 

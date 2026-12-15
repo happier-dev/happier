@@ -2499,6 +2499,7 @@ done
 [ "$1" = configured-worker ] || exit 90
 export HOME=${JSON.stringify(workerHome)}
 unset HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED
+unset HAPPIER_COMMIT_GATE_ARRIVED_AT
 cd "$HOME" || exit
 exec /bin/bash -c "$2"
 `, 0o755);
@@ -2510,6 +2511,17 @@ exec /bin/bash -c "$2"
     await write('scripts/workspaces/rollingChangedTestsRunner.mjs', readFileSync(join(source, 'scripts/workspaces/rollingChangedTestsRunner.mjs')));
   }
   await write('apps/stack/bin/hstack-exec', `#!/bin/sh
+if [ -n "\${FIXTURE_REPLAY_LOG-}" ]; then
+  case "$1" in
+    --select-git-worker|--heavyweight-admission)
+      priority=ordinary
+      for arg do
+        [ "$arg" != -- ] || break
+        if [ "$arg" = --queue-first ]; then priority=first; fi
+      done
+      printf '%s %s %s\\n' "$1" "$priority" "\${HAPPIER_COMMIT_GATE_ARRIVED_AT-}" >> "$FIXTURE_REPLAY_LOG" ;;
+  esac
+fi
 if [ "$1" = --execution-workers-with-memory-floor=gate-entry-loads ]; then
   printf '%s\\0' nl3 configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
   exit 0
@@ -2583,6 +2595,49 @@ if (project !== 'tsconfig.json') {
 
   return { repo, state, workerHome, bin, sha, treeId, write, git, source, admissionLog, script, result };
 }
+
+test('manual replay preserves priority and arrival through selection, dependency preparation and each compiler', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, write, git, source, admissionLog } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  const log = join(state, 'replay.log');
+  await write('pnpm-workspace.yaml', 'packages:\n  - apps/cli\n  - packages/leaf\n');
+  await write('apps/cli/package.json', JSON.stringify({ name: '@fixture/cli', scripts: {
+    'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json',
+  } }));
+  await write('apps/cli/src/index.ts', 'export const value = 41;');
+  await write('scripts/workspaces/runTypeScriptCli.mjs', 'process.exitCode = 0;');
+  await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', `
+    import { symlinkSync } from 'node:fs';
+    symlinkSync(${JSON.stringify(join(source, 'node_modules'))}, 'node_modules', 'dir');
+  `);
+  git('commit', '-qam', 'prepare app and package compiler fixture');
+  await write('packages/leaf/src/index.ts', 'export const value = 42;');
+  git('commit', '-qam', 'change leaf');
+  const entry = join(source, 'scripts/workspaces/commitPackageTypecheck.mjs');
+  const replay = (args, name, arrival) => {
+    fs.writeFileSync(log, '');
+    fs.writeFileSync(admissionLog, '');
+    const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`,
+      HAPPIER_COMMIT_TYPECHECK_DIR: join(state, name), FIXTURE_REPLAY_LOG: log };
+    if (arrival) env.HAPPIER_COMMIT_GATE_ARRIVED_AT = arrival;
+    else delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
+    const result = spawnSync(process.execPath, [entry, ...args], { cwd: repo, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    return { trace: readFileSync(log, 'utf8').trimEnd().split('\n'), stages: readFileSync(admissionLog, 'utf8').trim().split('\n') };
+  };
+  const app = replay(['--scope=apps/cli', '--tree=HEAD', '--queue-first'], 'app', '1797334308994');
+  const pair = replay(['--base=HEAD^', '--tree=HEAD', '--queue-first'], 'pair', '1797334329238');
+  const ordinary = replay(['HEAD'], 'ordinary');
+  assert.deepEqual(app.stages, ['admit dependency-install', 'admit compilation-cli']);
+  assert.deepEqual(pair.stages, ['admit dependency-install', 'admit compilation', 'admit compilation']);
+  assert.deepEqual(ordinary.stages, pair.stages);
+  const expected = (run, priority, age) => [`--select-git-worker ${priority} ${age}`,
+    ...run.stages.map(() => `--heavyweight-admission ${priority} ${age}`)];
+  const fresh = ordinary.trace.at(-1).split(' ')[2];
+  assert.ok(Number(fresh) > 0);
+  assert.deepEqual([app.trace, pair.trace, ordinary.trace], [
+    expected(app, 'first', '1797334308994'), expected(pair, 'first', '1797334329238'), expected(ordinary, 'ordinary', fresh),
+  ]);
+});
 
 test('a live rolling follower completes its worker turn and then batches the latest HEAD', { skip: process.platform === 'win32' }, async t => {
   const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
