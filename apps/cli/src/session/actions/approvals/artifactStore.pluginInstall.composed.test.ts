@@ -1,4 +1,9 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowMutationV1Schema, type PromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
+import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -13,7 +18,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
@@ -23,10 +28,10 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { projectApprovalExecutionFailureV2 } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { StoredCredentials } from '@/persistence';
-import { PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
+  PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { normalizeActionExecutorThrownError, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -41,7 +46,10 @@ import { createDaemonPluginDevelopmentReviewApprovalPublisher } from '@/plugins/
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { configuration } from '@/configuration';
-import { updateSettings } from '@/persistence';
+import { updateSettings, writeCredentialsDataKey, writeCredentialsTokenOnly } from '@/persistence';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { getServerProfile } from '@/server/serverProfiles';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import * as daemonPublication from '@/daemon/multiDaemon';
@@ -60,7 +68,7 @@ import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction'
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { createExternalActionHomeProcessForTests } from '../../../../../server/sources/testkit/externalActionExecution.testkit.mjs';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -75,7 +83,8 @@ import { createCliApprovalsArtifactStore } from './artifactStore';
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn(), defaults: {} }));
 vi.mock('axios', async (importOriginal) => {
   const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...http, isAxiosError: actual.default.isAxiosError } };
+  return { ...actual, default: { ...http, interceptors: actual.default.interceptors,
+    getUri: actual.default.getUri, isAxiosError: actual.default.isAxiosError } };
 });
 // Process startup is outside this composed in-process daemon fixture.
 vi.mock('@/daemon/ensureDaemon', () => ({ ensureDaemonRunningForSessionCommand: async () => undefined }));
@@ -88,12 +97,115 @@ const pendingChangeId = '00000000-0000-4000-8000-000000000051';
 const rows = new Map<string, Record<string, unknown>>();
 let accountMode: 'plain' | 'e2ee' = 'plain';
 const machineKey = new Uint8Array(32).fill(7);
-const token = 'header.eyJzdWIiOiJhY2NvdW50LTEifQ.signature';
+const accountToken = 'header.eyJzdWIiOiJhY2NvdW50LTEifQ.signature';
+const terminalToken = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', session: 'fixture-terminal' })).toString('base64url')}.signature`;
+let token = accountToken;
 
 function credentials(): StoredCredentials {
   return { token, encryption: accountMode === 'plain' ? null : {
-    type: 'dataKey', publicKey: libsodiumPublicKeyFromSecretKey(machineKey), machineKey,
+    type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey,
   } };
+}
+
+const mcpContribution = { mcp: { servers: [{ id: 'fixture-mcp', title: 'Fixture',
+  kind: 'static', transport: { kind: 'http', url: 'https://mcp.example.test' } }] } };
+
+function catalogWrites() {
+  return http.post.mock.calls.filter(([url]) => new URL(url).pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1);
+}
+
+function skillRuleWrites() {
+  return http.post.mock.calls.filter(([url]) => new URL(url).pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-rules`);
+}
+
+async function preparePluginDefaultsAccount(happyHomeDir: string, custody: StoredCredentials) {
+  const serversDir = join(happyHomeDir, 'servers');
+  const activeServerDir = join(serversDir, configuration.activeServerId);
+  const previous = { happyHomeDir: configuration.happyHomeDir, serversDir: configuration.serversDir,
+    activeServerDir: configuration.activeServerDir, privateKeyFile: configuration.privateKeyFile, settingsFile: configuration.settingsFile };
+  Object.assign(configuration, { happyHomeDir, serversDir, activeServerDir, privateKeyFile: join(activeServerDir, 'access.key'),
+    settingsFile: join(happyHomeDir, 'settings.json') });
+  onTestFinished(() => {
+    Object.assign(configuration, previous);
+    resetActiveAccountSettingsSnapshotForTests();
+  });
+  if (custody.encryption?.type === 'dataKey') {
+    await writeCredentialsDataKey({ token: custody.token, ...custody.encryption });
+  } else {
+    await writeCredentialsTokenOnly({ token: custody.token });
+  }
+  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(custody) });
+
+  const accountChanges = await createRequesterCurrentnessSocketHarness();
+  onTestFinished(() => accountChanges.close());
+  const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(custody);
+  const writePolicy = admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null });
+  const settings = sealAccountSettingsV2RawContent({ writePolicy, credentials: custody,
+    raw: {}, envelopeKind: accountMode === 'plain' ? 'plain' : 'encrypted', randomBytes: length => new Uint8Array(length).fill(9) });
+  const skillRulesPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-rules`;
+  let skillRulesRevision = 1;
+  let skillRules: PromptLibraryContentV1 = { t: 'plain', v: { key: 'skill-rules', value: { v: 1, rules: [] } } };
+  let revision = 1;
+  let content = sealMcpServerCatalogContentV1({ mode: accountMode,
+    material: resolveCliAccountScopedCryptoMaterial(custody, 'exclude'),
+    writePolicy,
+    catalog: { v: 1, servers: [], bindings: [] } });
+  const get = http.get.getMockImplementation()!;
+  http.get.mockImplementation(async (url: string, ...args: unknown[]) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/account/encryption/currentness') {
+      const { data } = await readCurrentness();
+      return { status: 200, data: { ...data, settingsVersion: 1 } };
+    }
+    if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
+    if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
+    if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision, content } };
+    if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [
+      { key: 'skill-rules', revision: skillRulesRevision, content: skillRules },
+    ] } };
+    return get(url, ...args);
+  });
+  const post = http.post.getMockImplementation()!;
+  http.post.mockImplementation(async (url: string, body, ...args: unknown[]) => {
+    const path = new URL(url).pathname;
+    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+      const { pluginIds = [] } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
+      return { status: 200, data: PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+        availabilityCursor: 0, pluginIds, failedPluginIds: [],
+        intentReads: pluginIds.map(pluginId => ({ pluginId, response: {
+          availabilityCursor: 0, hostingCapability: { enabled: false }, intent: null, release: null,
+          uiArtifacts: [], packageAssets: [], managedResources: [], managedResourcesReviewed: true,
+        } })),
+      }) };
+    }
+    if (path === skillRulesPath) {
+      const mutation = PromptLibraryRowMutationV1Schema.parse(body);
+      expect(mutation.expectedRevision).toBe(skillRulesRevision);
+      if (!mutation.content) throw new Error('Expected a Skill rules write');
+      skillRules = mutation.content;
+      skillRulesRevision += 1;
+      return { status: 200, data: { status: 'updated', revision: skillRulesRevision, cursor: skillRulesRevision } };
+    }
+    if (path !== MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return post(url, body, ...args);
+    const mutation = McpServerCatalogRowMutationV1Schema.parse(body);
+    expect(mutation.expectedRevision).toBe(revision);
+    if (!mutation.content) throw new Error('Expected an MCP catalog write');
+    content = mutation.content;
+    revision += 1;
+    return { status: 200, data: { status: 'updated', revision, cursor: revision } };
+  });
+}
+
+function expectPluginDefaultWrite(pluginId: string) {
+  const writes = catalogWrites();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.[1]).toMatchObject({
+    content: accountMode === 'plain' ? { t: 'plain', v: { bindings: [
+      { serverId: mcpPluginItemIdV1({ pluginId, localId: 'fixture-mcp' }), enabled: true, target: { t: 'allMachines' } },
+    ] } } : { t: 'encrypted' },
+  });
+  expect(writes[0]?.[2]).toMatchObject({ headers: { Authorization: `Bearer ${token}` } });
 }
 
 function installRequest() {
@@ -128,6 +240,7 @@ function persist(body: Record<string, unknown>) {
 
 beforeEach(() => {
   accountMode = 'plain';
+  token = accountToken;
   rows.clear();
   http.get.mockReset();
   http.post.mockReset();
@@ -181,9 +294,10 @@ describe('plugin install approval Artifact rejoin', () => {
 
 
   it('decides a Machine plugin install without adding an index subject to the matched header', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-plugin-approval-decide-'));
+    token = terminalToken;
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'happier-plugin-approval-decide-'));
     const happyHomeDir = join(root, 'home');
-    const pluginRoot = join(root, 'source');
+    const pluginArchive = join(root, 'plugin.tgz');
     const pluginId = 'acme.approval-decide';
     const origin = { machineId: 'machine-1', serverIdentityId: 'home-identity' };
     const serverId = 'home-1';
@@ -198,16 +312,21 @@ describe('plugin install approval Artifact rejoin', () => {
       resolveCurrentMachineExecutionOriginContext: async () => origin,
     });
     try {
-      const manifestDir = join(pluginRoot, '.happier-plugin');
-      await mkdir(manifestDir, { recursive: true });
-      await writeFile(join(manifestDir, 'plugin.json'), JSON.stringify(createPluginManifestV2Fixture({
-        id: pluginId, entrypoints: undefined, engines: undefined,
-      })));
+      await preparePluginDefaultsAccount(happyHomeDir, credentials());
+      await writeFile(pluginArchive, await createTestNpmTarball([
+        { name: 'package/package.json', body: JSON.stringify({ name: '@acme/approval-decide', version: '1.0.0', keywords: ['happier-plugin'],
+          files: ['.happier-plugin', 'skills'], happier: { manifest: '.happier-plugin/plugin.json' } }) },
+        { name: 'package/.happier-plugin/plugin.json', body: JSON.stringify(createPluginManifestV2Fixture({
+          id: pluginId, entrypoints: undefined, engines: undefined,
+          contributes: { ...mcpContribution, skills: [{ id: 'fixture', directory: 'skills/fixture' }] },
+        })) },
+        { name: 'package/skills/fixture/SKILL.md', body: '---\nname: fixture\ndescription: Check a fixture\n---\nCheck the fixture.' },
+      ]));
       const candidate = await owner.changeService.requestPluginChange(
-        { kind: 'installPath', locator: pluginRoot }, { retainReview: true });
+        { kind: 'installArchive', locator: pluginArchive }, { retainReview: true });
       if (candidate.kind !== 'reviewRequired') throw new Error(JSON.stringify(candidate));
       const created = await store.approvalsCreate({ serverId, request: ApprovalRequestV2Schema.parse({
-        ...installRequest(), actionArgs: { kind: 'path', path: pluginRoot },
+        ...installRequest(), actionArgs: { kind: 'archive', path: pluginArchive },
         preview: { pluginInstall: { pendingReview: candidate } },
       }) });
       expect(await store.approvalsGet(created)).toMatchObject({ status: 'open' });
@@ -225,7 +344,13 @@ describe('plugin install approval Artifact rejoin', () => {
       });
       const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
       const { registerApprovalRpcHandlers } = await import('@/rpc/handlers/approvals');
-      const rpc = new RpcHandlerManager({ scopePrefix: origin.machineId, encryptionMode: 'plain', logger: () => {} });
+      const installationId = 'installation-1';
+      const rpc = new RpcHandlerManager({ scopePrefix: origin.machineId, localMachineId: origin.machineId,
+        encryptionMode: 'plain', logger: () => {}, authorizeRequest: (rpcRequest, source) =>
+          authorizeMachineRpcRequest(rpcRequest, { machineId: origin.machineId,
+            resolveCustodianAccountId: async () => 'account-1', resolveInstallationId: () => installationId,
+            verifyMachineAdmission: async () => { throw new Error('Expected authenticated Home ingress'); },
+          }, source) });
       registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: daemonExecutor });
       let approvedHeader: Readonly<Record<string, unknown>> | undefined;
       const artifacts = createAccountArtifactStore({ credentials: credentials(), getAccountEncryptionMode: async () => 'plain' });
@@ -236,7 +361,16 @@ describe('plugin install approval Artifact rejoin', () => {
         // The receiving daemon can predate Plugin Machine indexing. Its strict
         // subject binding expects this field to be absent on built-in installs.
         approvedHeader = (await artifacts.read(created.artifactId, { prepareRecipients: false }))?.header;
-        return rpc.handleRequest({ method: `${origin.machineId}:${method}`, params: request, callerAuthority: 'present_user' });
+        const replayFrom = (actorAccountId: string) => rpc.handleRequest({ method: `${origin.machineId}:${method}`,
+          params: request, callerAuthority: 'present_user', machineAdmission: { actorAccountId, custodianAccountId: 'account-1',
+            machineId, installationId, role: 'manage', encryptionMode: 'plain' },
+        }, undefined, 'authenticated_home_socket');
+        expect(await replayFrom('another-account')).toMatchObject({
+          ok: false, effectAttempted: false, errorCode: 'requester_account_material_unavailable',
+        });
+        expect(catalogWrites()).toHaveLength(0);
+        expect(skillRuleWrites()).toHaveLength(0);
+        return replayFrom('account-1');
       });
       try {
         const executor = createCliActionExecutorFromCredentials({ credentials: { ...credentials(),
@@ -254,6 +388,12 @@ describe('plugin install approval Artifact rejoin', () => {
       }
       expect(await store.approvalsGet(created)).toMatchObject({ status: 'executed' });
       expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.install.manifestVersion).toBe('1.0.0');
+      expectPluginDefaultWrite(pluginId);
+      const skillWrites = skillRuleWrites();
+      expect(skillWrites).toHaveLength(1);
+      expect(skillWrites[0]?.[1]).toMatchObject({ content: { t: 'plain', v: { key: 'skill-rules', value: { v: 1, rules: [
+          expect.objectContaining({ skillId: pluginSkillIdV1({ pluginId, localId: 'fixture' }) }),
+      ] } } } });
     } finally {
       await owner.changeService.shutdown();
       await reloadController.shutdown();
@@ -694,10 +834,12 @@ describe('plugin install approval Artifact rejoin', () => {
   it.each([['install', 'plain'], ['install', 'e2ee'], ['cancel', 'plain'], ['unmounted', 'plain']] as const)(
     'uses product confirmation for the exact Machine candidate: %s in %s', async (outcome, mode) => {
       accountMode = mode;
-      const root = await mkdtemp(join(tmpdir(), 'happier-plugin-approval-machines-'));
+      if (outcome === 'install') token = terminalToken;
+      const root = await mkdtemp(join(await realpath(tmpdir()), 'happier-plugin-approval-machines-'));
       const store = createStore();
       const pluginId = 'acme.machine-review';
       const serverIdentityId = 'srv_machine_review';
+      if (outcome === 'install') await preparePluginDefaultsAccount(join(root, 'machine-a', 'home'), credentials());
       const machines = await Promise.all(['machine-a', 'machine-b'].map(async machineId => {
         const happyHomeDir = join(root, machineId, 'home');
         const source = join(root, machineId, 'plugin.tgz');
@@ -707,6 +849,7 @@ describe('plugin install approval Artifact rejoin', () => {
             happier: { manifest: '.happier-plugin/plugin.json' } }) },
           { name: 'package/.happier-plugin/plugin.json', body: JSON.stringify(createPluginManifestV2Fixture({
             id: pluginId, version, entrypoints: undefined, engines: undefined,
+            ...(outcome === 'install' ? { contributes: mcpContribution } : {}),
           })) },
         ]));
         await writeCandidate('1.0.0');
@@ -789,6 +932,7 @@ describe('plugin install approval Artifact rejoin', () => {
         }
         // Native product review must never manufacture an agent approval Artifact.
         expect(rows.size).toBe(0);
+        if (outcome === 'install') expectPluginDefaultWrite(pluginId);
       } finally {
         for (const machine of machines) {
           await machine.owner.changeService.shutdown();

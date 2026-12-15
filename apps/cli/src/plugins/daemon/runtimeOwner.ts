@@ -49,8 +49,8 @@ import { readPluginSkills } from '@/prompts/skills/library/readPluginSkills';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { readSkillLibraryCatalog } from '@happier-dev/protocol/prompts/library/skills/readSkillLibraryCatalog';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { createCliMcpServerStore, type CliMcpServerStore } from '@/settings/mcp/mcpServerStore';
-import { readCredentials } from '@/persistence';
+import { createCliMcpServerStore } from '@/settings/mcp/mcpServerStore';
+import { readStoredCredentials } from '@/persistence';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import type {
   ManagedServiceSessionBaseUrlResolver,
@@ -155,7 +155,6 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
   /** Captured daemon Account source owner, shared by staging and review revalidation. */
   readRegistrySources?: MarketplaceRegistrySourcesReaderV1;
   marketplaceRegistryHost?: MarketplaceRegistryHostV1;
-  mcpServerStore?: Pick<CliMcpServerStore, 'readCatalogForOperation' | 'mutate'>;
   managedResourcePreflight?: PluginManagedResourcePreflightBinding;
   /** Daemon-owned live machine identity for host-stamped nested Action callers. */
   resolveCurrentMachineId?: () => string | null;
@@ -285,11 +284,10 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       const declarations = (registry.contributes.mcpServers ?? []).filter(entry => entry.pluginId && pluginIds.includes(entry.pluginId));
       const skillDeclarations = (registry.contributes.skills ?? []).filter(entry => firstInstallPluginIds.includes(entry.pluginId));
       if (declarations.length === 0 && skillDeclarations.length === 0) return;
-      const credentials = !params.mcpServerStore || skillDeclarations.length > 0 ? await readCredentials() : null;
+      const credentials = await (params.accountStorageDependencies?.readCredentials ?? readStoredCredentials)();
       if (declarations.length > 0) {
-        const store = params.mcpServerStore ?? (credentials ? createCliMcpServerStore({ credentials }) : null);
-        if (!store) throw new Error('mcp_plugin_defaults_account_unavailable');
-        await seedPluginMcpServerDefaults({ declarations, store });
+        if (!credentials) throw new Error('mcp_plugin_defaults_account_unavailable');
+        await seedPluginMcpServerDefaults({ declarations, store: createCliMcpServerStore({ credentials }) });
       }
       if (skillDeclarations.length > 0) {
         if (!credentials) throw new Error('skill_plugin_defaults_account_unavailable');
