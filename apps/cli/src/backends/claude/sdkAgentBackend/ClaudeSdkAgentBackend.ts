@@ -7,6 +7,10 @@ import type { CanCallToolCallback, SDKAssistantMessage, SDKMessage, SDKResultMes
 import { createSubprocessStderrAppender, type BoundedTextFileAppender } from '@/agent/runtime/subprocessArtifacts';
 import { emitCanonicalTurnDiffTool } from '@/agent/runtime/emitCanonicalTurnDiffTool';
 import { ensureClaudeJsRuntimeExecutable } from '@/backends/claude/utils/ensureClaudeJsRuntimeExecutable';
+import { getDefaultClaudeCodePath } from '../sdk/utils';
+import { prepareClaudeSubprocessEnv } from '../spawn/buildClaudeSubprocessEnv';
+import { buildClaudeEffortCliArgs } from '../utils/claudeEffort';
+import { probeClaudeInstalledRuntimeCapabilities, resolveClaudeHelpProbeTimeoutMs } from '../sessionControls/probeClaudeInstalledRuntimeCapabilities';
 import { ClaudeTurnChangeTracker } from '../utils/ClaudeTurnChangeTracker';
 import { isClaudeExplicitDiffToolInput } from '../utils/isClaudeExplicitDiffToolInput';
 import { createClaudeSdkResultError } from './failure';
@@ -70,6 +74,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
     private readonly opts: Readonly<{
       cwd: string;
       modelId: string;
+      reasoningEffort?: string | null;
       permissionHandler: AcpPermissionHandler;
       settingsPath?: string;
       env?: NodeJS.ProcessEnv;
@@ -137,11 +142,23 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       label: 'claude-sdk',
     });
     const runtimeExecutable = await ensureClaudeJsRuntimeExecutable();
+    const effortArgs = buildClaudeEffortCliArgs({ modelId: model, effort: this.opts.reasoningEffort });
+    const pathToClaudeCodeExecutable = effortArgs.length > 0 ? getDefaultClaudeCodePath() : undefined;
+    const supportsEffort = pathToClaudeCodeExecutable && (await probeClaudeInstalledRuntimeCapabilities({
+      cwd: this.opts.cwd,
+      processEnv: prepareClaudeSubprocessEnv({
+        baseEnv: process.env,
+        envOverlay: { ...this.env, HAPPIER_CLAUDE_PATH: pathToClaudeCodeExecutable },
+      }),
+      timeoutMs: resolveClaudeHelpProbeTimeoutMs(),
+    })).supportsEffort;
     const q = query({
       prompt: this.promptStream,
       options: {
         cwd: this.opts.cwd,
         model: model ?? undefined,
+        ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
+        extraArgs: supportsEffort ? effortArgs : [],
         executable: runtimeExecutable,
         // Execution runs are noninteractive and their admitted permission mode is enforced by
         // canCallTool. Pin Claude's outer mode so an ambient bypass default cannot open a blocking

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -8,11 +8,16 @@ import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/polic
 
 import type { ClaudeSdkAgentBackend } from './ClaudeSdkAgentBackend';
 
-function createFakeClaudeEntrypointSource(): string {
+function createFakeClaudeEntrypointSource(supportsEffort = true): string {
   return `
 const fs = require('node:fs');
 const readline = require('node:readline');
 
+if (process.argv.includes('--help')) {
+  if (process.env.FAKE_CLAUDE_LOG_PATH && process.env.FAKE_CLAUDE_OVERLAY !== 'applied') process.exit(1);
+  process.stdout.write(${JSON.stringify(supportsEffort ? '--effort <level>' : '--model <model>')});
+  process.exit(0);
+}
 const logPath = process.env.FAKE_CLAUDE_LOG_PATH || '';
 if (logPath) {
   fs.appendFileSync(logPath, JSON.stringify({ argv: process.argv.slice(2), env: { XDG_STATE_HOME: process.env.XDG_STATE_HOME || null } }) + '\\n', 'utf8');
@@ -992,6 +997,51 @@ describe('ClaudeSdkAgentBackend', () => {
         expect(settled).toContain('rejected:Claude Code process exited with code 17');
       },
     );
+  });
+
+  it.each([
+    { modelId: 'claude-opus-5-5', requested: 'medium', expected: 'medium', resume: false },
+    { modelId: 'claude-opus-5-5', requested: 'medium', expected: 'medium', resume: true },
+    { modelId: 'claude-opus-5-5', requested: 'high', expected: 'high', resume: false },
+    { modelId: 'claude-opus-5-5', requested: undefined, expected: 'medium', resume: false },
+    { modelId: 'claude-opus-5-5[1m]', requested: undefined, expected: 'medium', resume: true },
+    { modelId: 'custom-opus-5-preview', requested: undefined, expected: null, resume: false },
+    { modelId: 'claude-haiku-4-5', requested: 'high', expected: null, resume: false },
+    { modelId: 'claude-opus-5-5', requested: 'high', expected: null, resume: false, oldCli: true },
+    { modelId: 'claude-opus-5-5', requested: undefined, expected: null, resume: true, oldCli: true },
+    { modelId: 'default', requested: undefined, expected: null, resume: false },
+  ])('delivers Run effort to Claude for $modelId (requested $requested, resume $resume, old CLI $oldCli)', async ({ modelId, requested, expected, resume, oldCli }) => {
+    const { executionRunBackendFactory } = await import('../executionRuns/executionRunBackendFactory');
+    const { buildAcpConfigOptionOverridesV1FromConfigOptions } = await import('@happier-dev/protocol');
+    const dir = await mkdtemp(join(tmpdir(), 'happier-run-effort-'));
+    const logPath = join(dir, 'argv.jsonl');
+    const entry = join(dir, 'fake-claude.cjs');
+    try {
+      await writeFile(entry, createFakeClaudeEntrypointSource(!oldCli), 'utf8');
+      process.env.HAPPIER_CLAUDE_PATH = entry;
+      process.env.FAKE_CLAUDE_LOG_PATH = logPath;
+      const backend = executionRunBackendFactory({
+        cwd: dir, backendId: 'claude', modelId, permissionMode: 'no_tools',
+        isolation: { env: { FAKE_CLAUDE_OVERLAY: 'applied', HAPPIER_CLAUDE_PATH: join(dir, 'unselected.cjs') } },
+        permissionHandler: createExecutionRunPermissionHandler({ backendId: 'claude', permissionMode: 'no_tools' }),
+        ...(requested ? { sessionConfigOptionOverrides: buildAcpConfigOptionOverridesV1FromConfigOptions({
+          configOptions: { reasoning_effort: requested },
+        })! } : {}),
+      });
+      try {
+        const previous = 'aada10c6-9299-4c45-abc4-91db9c0f935d';
+        const opened = resume ? await backend.loadSession!(previous) : await backend.startSession();
+        await backend.sendPrompt(opened.sessionId, 'hi');
+        await backend.waitForResponseComplete!();
+        const { argv }: { argv: string[] } = JSON.parse((await readFile(logPath, 'utf8')).split('\n')[0]!);
+        if (resume) expect(argv.slice(argv.indexOf('--resume'), argv.indexOf('--resume') + 2)).toEqual(['--resume', previous]);
+        expect(argv.flatMap((arg, index) => arg === '--effort' ? [argv[index + 1]] : [])).toEqual(expected ? [expected] : []);
+      } finally {
+        await backend.dispose();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('supports loadSession by passing --resume and emitting vendor_session_id', async () => {

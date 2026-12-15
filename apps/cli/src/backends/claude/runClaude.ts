@@ -103,6 +103,7 @@ import { resolveRequestedSessionDirectory } from '@/agent/runtime/resolveRequest
 import { publishClaudeSessionModelsMetadataBestEffort } from '@/backends/claude/sessionControls/publishClaudeSessionModelsMetadataBestEffort';
 import {
     probeClaudeInstalledRuntimeCapabilities,
+    resolveClaudeHelpProbeTimeoutMs,
     resolveClaudeInstalledRuntimeSessionMode,
 } from '@/backends/claude/sessionControls/probeClaudeInstalledRuntimeCapabilities';
 import {
@@ -713,12 +714,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Used by hook server to notify Session when Claude changes session ID
     let currentSession: import('./session').Session | null = null;
     let didPublishSessionModelsMetadata = false;
-    const resolveClaudeHelpProbeTimeoutMs = (): number => {
-        const raw = process.env.HAPPIER_CLAUDE_HELP_PROBE_TIMEOUT_MS;
-        const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN;
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-        return process.env.CI ? 3_000 : 1_500;
-    };
     const installedRuntimeCapabilities = await probeClaudeInstalledRuntimeCapabilities({
         cwd: workingDirectory,
         timeoutMs: resolveClaudeHelpProbeTimeoutMs(),
@@ -1578,12 +1573,6 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
             defaultSystemPromptText,
         });
         currentAppendSystemPromptSeeded = true;
-    };
-    const resolveClaudeHelpProbeTimeoutMs = (): number => {
-        const raw = process.env.HAPPIER_CLAUDE_HELP_PROBE_TIMEOUT_MS;
-        const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN;
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-        return process.env.CI ? 3_000 : 1_500;
     };
     const installedRuntimeCapabilities = await probeClaudeInstalledRuntimeCapabilities({
         cwd: workingDirectory,

@@ -26,6 +26,13 @@ const MAX_PROBE_OUTPUT_BYTES = 256 * 1024;
  */
 const INSTALLED_RUNTIME_CAPABILITIES_TTL_MS = 12 * 60 * 60 * 1_000;
 
+export function resolveClaudeHelpProbeTimeoutMs(): number {
+    const raw = process.env.HAPPIER_CLAUDE_HELP_PROBE_TIMEOUT_MS;
+    const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    return process.env.CI ? 3_000 : 1_500;
+}
+
 export type ClaudeInstalledRuntimeCapabilities = Readonly<{
   supportsEffort: boolean;
   supportsUltracode: boolean;

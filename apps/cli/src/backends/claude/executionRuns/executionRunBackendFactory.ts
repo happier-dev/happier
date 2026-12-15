@@ -1,3 +1,6 @@
+import { readSpawnConfigOptionOverrideValue } from '@happier-dev/protocol';
+import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
+import { resolveClaudeDefaultEffortForModel } from '../utils/claudeEffort';
 import { ClaudeSdkAgentBackend } from '@/backends/claude/sdkAgentBackend/ClaudeSdkAgentBackend';
 import type { ExecutionRunBackendFactory } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { BackendIsolationBundle, BackendIsolationRequest } from '@/runtime/isolation/types';
@@ -11,6 +14,9 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
   return new ClaudeSdkAgentBackend({
     cwd: opts.cwd,
     modelId: opts.modelId ?? 'default',
+    reasoningEffort: readNonBlankSessionControlIdentifier(
+      readSpawnConfigOptionOverrideValue(opts.sessionConfigOptionOverrides, 'reasoning_effort'),
+    ) ?? resolveClaudeDefaultEffortForModel(opts.modelId),
     permissionHandler: opts.permissionHandler,
     settingsPath: opts.isolation?.settingsPath,
     env: {
