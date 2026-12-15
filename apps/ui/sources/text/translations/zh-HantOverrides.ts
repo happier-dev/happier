@@ -1561,6 +1561,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     planInterval: planIntervalTranslations['zh-Hant'],
     },
     planSurface: {
+        publishGitHubLogin: '公開我的 GitHub 使用者名稱，以便使用 Supporter 標籤',
         estimatedBeforeTax: "稅前估算",
         checkoutPendingTitle: "請在瀏覽器中完成",
         checkoutPendingLead: ({ plan }: { plan: string }) => `結帳頁面已在新分頁中開啟。完成後 ${plan} 立即生效。`,

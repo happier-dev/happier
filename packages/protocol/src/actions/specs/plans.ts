@@ -617,8 +617,11 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     placements: [],
     executionPlacement: 'client',
     surfaces: UI_SURFACES,
-    inputSchema: EmptyObjectSchema,
-    inputHints: { title: 'Link GitHub', fields: [] },
+    inputSchema: z.strictObject({ publishGitHubLogin: z.optional(z.boolean()) }),
+    inputHints: {
+      title: 'Link GitHub',
+      fields: [{ path: 'publishGitHubLogin', title: 'Publish GitHub username', widget: 'boolean', required: false }],
+    },
   },
   {
     id: 'supporter.ask.close',

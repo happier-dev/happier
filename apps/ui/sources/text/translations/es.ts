@@ -1683,6 +1683,7 @@ export const es: TranslationStructure = {
         sheetLeadShort: "Cualquier cantidad desbloquea el pack de apoyo completo. Es tuyo, en cualquier servidor.",
         pasteCodeShort: "Pega tu código",
         claimGitHubShort: "Reclamar un patrocinio de GitHub",
+        publishGitHubLogin: "Publicar mi nombre de usuario de GitHub para la etiqueta Supporter",
         perkKeyNumber: "número de apoyo",
         perkValueNumber: "tuyo para siempre",
         perkValueNumberWith: ({ number }: { number: string }) => `N.º ${number} · tuyo para siempre`,

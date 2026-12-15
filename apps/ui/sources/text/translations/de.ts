@@ -1462,6 +1462,7 @@ export const de: TranslationStructure = {
         sheetLeadShort: "Jeder Betrag schaltet das ganze Supporter-Paket frei. Es gehört dir, auf jedem Server.",
         pasteCodeShort: "Code einfügen",
         claimGitHubShort: "GitHub-Sponsoring einlösen",
+        publishGitHubLogin: "Meinen GitHub-Benutzernamen für das Supporter-Label veröffentlichen",
         perkKeyNumber: "Supporter-Nummer",
         perkValueNumber: "gehört dir für immer",
         perkValueNumberWith: ({ number }: { number: string }) => `Nr. ${number} · gehört dir für immer`,

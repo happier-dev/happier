@@ -1682,6 +1682,7 @@ export const it: TranslationStructure = {
         sheetLeadShort: "Ogni importo sblocca il pacchetto sostenitore completo. Resta tuo, su qualsiasi server.",
         pasteCodeShort: "Incolla il codice",
         claimGitHubShort: "Riscatta una sponsorizzazione GitHub",
+        publishGitHubLogin: "Pubblica il mio nome utente GitHub per l’etichetta Supporter",
         perkKeyNumber: "numero sostenitore",
         perkValueNumber: "tuo per sempre",
         perkValueNumberWith: ({ number }: { number: string }) => `N. ${number} · tuo per sempre`,

@@ -1667,6 +1667,7 @@ export const ja: TranslationStructure = {
         sheetLeadShort: "どの金額でもサポーターパックのすべてが手に入ります。どのサーバーでもずっとあなたのものです。",
         pasteCodeShort: "コードを貼り付け",
         claimGitHubShort: "GitHub スポンサーを申請",
+        publishGitHubLogin: "Supporter ラベル用に GitHub ユーザー名を公開する",
         perkKeyNumber: "サポーター番号",
         perkValueNumber: "ずっとあなたのもの",
         perkValueNumberWith: ({ number }: { number: string }) => `No. ${number} · ずっとあなたのもの`,

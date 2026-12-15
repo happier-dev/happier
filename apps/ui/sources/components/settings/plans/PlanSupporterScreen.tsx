@@ -9,12 +9,13 @@ import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
-import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnInterval, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
+import { openSupporterGitHubLink } from '@/components/plans/offer/openSupporterGitHubLink';
 import { PlanIntervalSwitch } from '@/components/plans/offer/PlanIntervalSwitch';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
@@ -876,9 +877,9 @@ function AlreadySupporterGroup(props: Readonly<{
         setGithubPending(true);
         setGithubFailed(false);
         try {
-            const result = await actions.execute(SUPPORTER_GITHUB_LINK_ACTION_ID_V1, {}, { surface: 'ui' });
-            if (result.ok) onGitHubOpened();
-            else setGithubFailed(true);
+            const result = await openSupporterGitHubLink(actions);
+            if (result === 'opened') onGitHubOpened();
+            if (result === 'unavailable') setGithubFailed(true);
         } catch {
             setGithubFailed(true);
         } finally {

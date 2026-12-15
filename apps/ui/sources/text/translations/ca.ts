@@ -1650,6 +1650,7 @@ export const ca: TranslationStructure = {
         sheetLeadShort: "Qualsevol import desbloqueja el paquet de suport complet. És teu, a qualsevol servidor.",
         pasteCodeShort: "Enganxa el codi",
         claimGitHubShort: "Reclama un patrocini de GitHub",
+        publishGitHubLogin: "Publica el meu nom d’usuari de GitHub per a l’etiqueta Supporter",
         perkKeyNumber: "número de suport",
         perkValueNumber: "teu per sempre",
         perkValueNumberWith: ({ number }: { number: string }) => `Núm. ${number} · teu per sempre`,

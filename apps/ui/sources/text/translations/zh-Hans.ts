@@ -1683,6 +1683,7 @@ export const zhHans: TranslationStructure = {
         sheetLeadShort: "任何金额都能解锁完整的支持者礼包，在任何服务器上永久归你。",
         pasteCodeShort: "粘贴代码",
         claimGitHubShort: "认领 GitHub 赞助",
+        publishGitHubLogin: "公开我的 GitHub 用户名，以便使用 Supporter 标签",
         perkKeyNumber: "支持者编号",
         perkValueNumber: "永久归你",
         perkValueNumberWith: ({ number }: { number: string }) => `No. ${number} · 永久归你`,

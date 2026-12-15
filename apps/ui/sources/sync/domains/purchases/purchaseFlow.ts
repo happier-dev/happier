@@ -328,7 +328,7 @@ export async function loadSupporterStorePackages(offer: SupporterOfferV1, accoun
     return scope ? readSupporterStorePackages(scope, offer.storeOfferingId) : [];
 }
 
-export async function openSupporterGitHubClaim(accountId: string): Promise<boolean> {
+export async function openSupporterGitHubClaim(accountId: string, publishGitHubLogin = false): Promise<boolean> {
     if (!supportsHostedCheckout()) return false;
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime || lifetime.scope.accountId !== accountId) return false;
@@ -342,7 +342,11 @@ export async function openSupporterGitHubClaim(accountId: string): Promise<boole
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             // Where GitHub sends the person once they approve: this app, not happier.dev.
-            body: JSON.stringify({ code, returnUrl: resolvePlanReturnUrl() }),
+            body: JSON.stringify({
+                code,
+                returnUrl: resolvePlanReturnUrl(),
+                ...(publishGitHubLogin ? { publishGitHubLogin: true } : {}),
+            }),
         }, { includeAuth: hosted });
         if (!response.ok || !current()) return false;
         const { url } = z.object({ url: z.url({ protocol: /^https$/, hostname: /^github\.com$/ }) }).parse(await response.json());

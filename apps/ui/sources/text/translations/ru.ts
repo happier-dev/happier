@@ -1697,6 +1697,7 @@ export const ru: TranslationStructure = {
         sheetLeadShort: "Любая сумма открывает весь пакет поддержки. Он остаётся у вас на любом сервере.",
         pasteCodeShort: "Вставить код",
         claimGitHubShort: "Получить спонсорство GitHub",
+        publishGitHubLogin: "Опубликовать моё имя пользователя GitHub для метки Supporter",
         perkKeyNumber: "номер",
         perkValueNumber: "навсегда ваш",
         perkValueNumberWith: ({ number }: { number: string }) => `№ ${number} · навсегда ваш`,

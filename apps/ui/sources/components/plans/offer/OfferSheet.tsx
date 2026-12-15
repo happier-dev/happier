@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { SupporterOfferV1 } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -24,6 +23,7 @@ import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import type { Package } from '@/sync/domains/purchases/types';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { openSupporterGitHubLink } from './openSupporterGitHubLink';
 import { t } from '@/text';
 
 import { formatMinorAmount, formatPlanCheckoutActionError, formatSupporterNumber, HOSTED_CHECKOUT_SELLER } from '../planSurfaceCopy';
@@ -99,8 +99,7 @@ export function OfferSheet(props: OfferSheetProps) {
     const claimGitHub = React.useCallback(async () => {
         setGithubPending(true);
         try {
-            const result = await actions.execute(SUPPORTER_GITHUB_LINK_ACTION_ID_V1, {}, { surface: 'ui' });
-            if (!result.ok) setError(t('planSurface.checkFailed'));
+            if (await openSupporterGitHubLink(actions) === 'unavailable') setError(t('planSurface.checkFailed'));
         } finally {
             setGithubPending(false);
         }

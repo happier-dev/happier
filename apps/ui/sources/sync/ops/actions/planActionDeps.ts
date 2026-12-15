@@ -273,9 +273,9 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             });
             return { ok: true };
         }),
-        [SUPPORTER_GITHUB_LINK_ACTION_ID_V1]: async () => {
+        [SUPPORTER_GITHUB_LINK_ACTION_ID_V1]: async ({ input }) => {
             if (!await readFocusedPlan()) return refusal('plans_unavailable');
-            return await claimGithubSponsorship(account.accountId) ? opened : refusal('github_link_unavailable');
+            return await claimGithubSponsorship(account.accountId, input.publishGitHubLogin) ? opened : refusal('github_link_unavailable');
         },
         'supporter.ask.close': ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             await postSupporterAskClose(input.ask, signal, account.request);

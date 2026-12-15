@@ -39,7 +39,7 @@ vi.mock('react-native-unistyles', async () =>
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
 // GitHub opens in the system browser: that is the boundary.
 const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
-const confirm = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => false));
+const confirm = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<boolean | { confirmed: boolean; checked: boolean }>>(async () => false));
 const replace = vi.hoisted(() => vi.fn());
 vi.mock('@/modal', async () =>
   (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm } }).module,
@@ -145,7 +145,8 @@ describe('PlanSupporterScreen after GitHub', () => {
 
   const refreshes = () => homes.requestsFor('/v1/billing/refresh').length;
 
-  it('keeps a GitHub claim pending once it opens, and checks again when the person comes back to the tab', async () => {
+  it.each([false, true])('returns from a GitHub claim and sends publication consent only when checked=%s', async (checked) => {
+    confirm.mockResolvedValue({ confirmed: true, checked });
     const screen = await renderScreen(
       <PlanSupporterScreen plans={false} supporter />,
     );
@@ -162,6 +163,8 @@ describe('PlanSupporterScreen after GitHub', () => {
         'https://github.com/login/oauth/authorize?state=x',
       ),
     );
+    const [start] = homes.requestsFor('/v1/supporter/github/start');
+    expect(start?.input).toEqual({ returnUrl: expect.any(String), ...(checked ? { publishGitHubLogin: true } : {}) });
     await vi.waitFor(() =>
       expect(
         screen.findAllByTestId('plan-checkout-pending').length,

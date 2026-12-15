@@ -26279,6 +26279,7 @@ const enPlanSurface = {
         sheetLeadShort: "Every amount unlocks the full Supporter Pack. It’s yours to keep, on any server.",
         pasteCodeShort: "Paste your code",
         claimGitHubShort: "Claim a GitHub sponsorship",
+        publishGitHubLogin: "Publish my GitHub username for the Supporter label",
         perkKeyNumber: "supporter number",
         perkValueNumber: "yours for good",
         perkValueNumberWith: ({ number }: { number: string }) => `No. ${number} · yours for good`,
