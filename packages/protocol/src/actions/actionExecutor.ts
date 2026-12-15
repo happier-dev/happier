@@ -833,6 +833,11 @@ function readConfirmedRequesterDisclosureV1(preview: unknown) {
     ? { custodianAccountId, effectiveAccessClass: effectiveAccessClass.data } : undefined;
 }
 
+/** A start that names a launch Profile; its approval request records the admitted Profile settings. */
+function namesLaunchProfile(actionId: string, input: unknown): boolean {
+  return actionId === 'session.spawn_new' && typeof readRecord(input).profileId === 'string';
+}
+
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
   /** The ordinary Artifact viewer uses the addressed audience without the Inbox's private notice admission. */
   artifactGetAudience?: 'addressed';
@@ -1110,6 +1115,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(requesterConfirmation ? { requesterConfirmation } : {}),
       ...(args.discussionDraftReview ? { discussionDraftReview: true as const } : {}),
       ...(args.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: args.sessionCreationDirectoryApproval } : {}),
+      ...(namesLaunchProfile(actionId, input) ? { launchProfileAdmitted: true as const } : {}),
       ...(args.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: args.handoffTargetReplacementApproval } : {}),
       // The effective scope the preference reader answers on: an inherited Environment template keys the rung.
       ...(args.approvalScope ? { approvalScope: args.approvalScope.kind === 'machine'
@@ -2159,6 +2165,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // terminal rows discovered above remain authoritative and idempotent.
     let request = args.request;
     if (request.v === 2) {
+      // A request from before its Profile settings were recorded can't run what the person saw: ask again.
+      if (!request.launchProfileAdmitted && namesLaunchProfile(request.actionId, request.actionArgs)) {
+        return await persistExecutionFailure(request, { ...buildApprovalOriginFailure('launch_profile_unrecorded'), effectAttempted: false });
+      }
       const admission = await admitApprovalRequesterDecisionV1({ request, context: args.ctx });
       if (!admission.ok) return await persistExecutionFailure(request, admission);
       const approvalOrigin = ApprovalExecutionOriginV1Schema.safeParse(request.executionOriginV1);
@@ -4429,6 +4439,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const confirmedReviewDigest = nativeConfirmation ? ctx.presentUserConfirmation?.reviewDigest : undefined;
     if (!existingAdmission) admittedInput = materializeSessionCreationActionInput(actionId,
       discussionParticipantLaunch ? parsed.data : admittedInput, ctx);
+    // A start's Profile is admitted once, here: its skills and tool-call choice join the admitted input, so an
+    // approval request, a confirmation and dispatch carry them. Dispatch never reads the Profile again, and a
+    // Profile edited while a person decides doesn't change what they approved.
+    let withAdmittedProfile = (input: unknown): unknown => input;
+    if (actionId === 'session.spawn_new' && !existingAdmission && options?.approvalReplay !== true) {
+      const request = readRecord(admittedInput);
+      const profileAdmission = await resolveProfileSkillSeedsAtAdmissionV1(request, deps, ctx);
+      if (!profileAdmission.ok) return profileAdmission;
+      const { capabilitySelection } = profileAdmission.input;
+      const initialToolCalls = request.initialToolCalls ?? profileAdmission.profileToolCalls;
+      withAdmittedProfile = input => ({ ...readRecord(input),
+        ...(capabilitySelection === undefined ? {} : { capabilitySelection }),
+        ...(initialToolCalls === undefined ? {} : { initialToolCalls }) });
+      admittedInput = withAdmittedProfile(admittedInput);
+    }
     const nativeReview = nativeConfirmation
       ? recordPresentUserApprovalV1({ ...nativeConfirmation, input: admittedInput,
         ...(confirmedReviewDigest ? { reviewDigest: confirmedReviewDigest } : {}) }) : null;
@@ -4845,12 +4870,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
       }
       if ((approvalRouting.required || approvalRouting.uiConfirmationRequired) && !isApprovalAction) {
-        if (actionId === 'session.spawn_new') {
-          // Review only a Profile that exists after Role/target preparation.
-          // Dispatch projects fresh seeds after the approval wait.
-          const profileAdmission = await resolveProfileSkillSeedsAtAdmissionV1(readRecord(admittedInput), deps, ctx);
-          if (!profileAdmission.ok) return profileAdmission;
-        }
         // A person is asked to approve only an add whose inputs this host's input owner already admits.
         if (actionId === 'widgets.item.add' && !existingAdmission && widgetTarget && deps.widgetInputs) {
           const added = admittedInput as z.infer<(typeof WidgetInstanceActionInputSchemasV1)['widgets.item.add']>;
@@ -4921,7 +4940,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             // Native confirmation and prepared dispatch retain the same admitted facts.
             // Re-entering as fresh caller input would discard resolved consequences and choices.
             const reviewedAdmission = { ...retainPreparedAdmission(executionInput, executionContext), reviewAdmitted: true as const };
-            return await executeCoreTerminal(actionId, discussionParticipantLaunch ? parsed.data : executionInput,
+            return await executeCoreTerminal(actionId, discussionParticipantLaunch ? withAdmittedProfile(parsed.data) : executionInput,
               executionContext, true, legacyMetadataLabel, reviewedAdmission);
           });
         }
@@ -4943,7 +4962,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
             const admission: PreparedCoreAdmission = {
               actionId,
-              input: discussionParticipantLaunch ? parsed.data : admittedInput,
+              input: discussionParticipantLaunch ? withAdmittedProfile(parsed.data) : admittedInput,
               context: { ...ctx, bypassApprovals: true },
               ...(legacyMetadataLabel ? { legacyMetadataLabel } : {}),
             };
@@ -7887,11 +7906,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
           }
           if (!deps.sessionSpawnNew) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          const profileAdmission = await resolveProfileSkillSeedsAtAdmissionV1(admittedSpawnInput, deps, ctx);
-          if (!profileAdmission.ok) return profileAdmission;
-          const initialToolCalls = admittedSpawnInput.initialToolCalls ?? profileAdmission.profileToolCalls;
-          const spawnInput = profileAdmission.input;
-          const permissionResolution = assertAgentPermission(ctx, spawnInput.permissionMode, undefined,
+          const permissionResolution = assertAgentPermission(ctx, admittedSpawnInput.permissionMode, undefined,
             ctx.sessionCreationDefaults?.defaultPermissionMode);
           if (!permissionResolution.ok) {
             return permissionResolution.error;
@@ -7901,8 +7916,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return createPermissionPolicyResult(ctx, permissionDecision);
           }
           const effectiveSpawnInput = permissionDecision?.ok === true
-            ? { ...spawnInput, permissionMode: permissionDecision.normalizedMode }
-            : spawnInput;
+            ? { ...admittedSpawnInput, permissionMode: permissionDecision.normalizedMode }
+            : admittedSpawnInput;
           const spawnArgs = buildSessionSpawnNewArgs(
             effectiveSpawnInput,
             ctx,
@@ -7912,9 +7927,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!spawnArgs) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
-          const args = { ...spawnArgs, admittedInput: initialToolCalls === undefined
-            ? admittedSpawnInput
-            : { ...admittedSpawnInput, initialToolCalls },
+          const args = { ...spawnArgs, admittedInput: admittedSpawnInput,
             executeSessionIsolationAcquire: (childInput: import('../machines/managed/actionsV1.js').ManagedAcquireInputV1, childContext: ActionExecutorContext) =>
               executeHostChild(MANAGED_ACQUIRE_ACTION_ID_V1, childInput, childContext),
             invokeAgentReadinessAction: (childId: SessionAgentReadinessActionIdV1, childInput: unknown) => {

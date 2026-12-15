@@ -838,6 +838,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   preview: z.ZodMiniOptional<z.ZodMiniUnknown>;
   approval: z.ZodMiniOptional<typeof ActionApprovalSchema>;
   sessionCreationDirectoryApproval: z.ZodMiniOptional<typeof SessionCreationDirectoryApprovalV1Schema>;
+  launchProfileAdmitted: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   handoffTargetReplacementApproval: z.ZodMiniOptional<typeof HandoffTargetReplacementApprovalV1Schema>;
   executionOriginV1: typeof ApprovalExecutionOriginV1Schema;
   requestInputDigest: z.ZodMiniOptional<z.ZodMiniString>;
@@ -870,6 +871,8 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
   /** Immutable private presentation fact; it grants no publication or decision authority. */
   discussionDraftReview: z.optional(z.literal(true)),
+  /** `actionArgs` already carries the start's Profile skills and tool-call choice; replay never reads the Profile again. */
+  launchProfileAdmitted: z.optional(z.literal(true)),
   /**
    * The Machine or Environment that scope admission resolved for this invocation, never raw
    * input. Presentation only: the approval sheet offers "allow on this Machine/Environment in
@@ -896,6 +899,9 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   const terminal = isApprovalRequestV2TerminalStatus(value.status);
   if (!terminal && value.settledReceiptV1) {
     ctx.addIssue({ code: 'custom', path: ['settledReceiptV1'], message: 'Receipt facts require a terminal approval' });
+  }
+  if (value.launchProfileAdmitted && value.actionId !== 'session.spawn_new') {
+    ctx.addIssue({ code: 'custom', path: ['launchProfileAdmitted'], message: 'An admitted launch Profile belongs to session.spawn_new' });
   }
   if (value.discussionDraftReview && value.actionId !== 'discussion.post' && value.actionId !== 'discussion.reply') {
     ctx.addIssue({ code: 'custom', path: ['discussionDraftReview'], message: 'Draft review describes a Discussion publication' });

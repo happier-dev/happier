@@ -12,6 +12,8 @@ export const ApprovalStaleReasonSchema = z.enum([
   'workflow_authorization_unavailable', 'workflow_authorization_changed',
   'spawn_policy_unavailable', 'spawn_policy_changed',
   'directory_approval_missing', 'directory_changed', 'live_invocation_unavailable',
+  // The request predates recording the start's Profile settings; only a new request can show what will run.
+  'launch_profile_unrecorded',
 ]);
 export type ApprovalStaleReason = z.infer<typeof ApprovalStaleReasonSchema>;
 export type ReportApprovalOriginStale = (reason: ApprovalStaleReason, failureCause?: ActionFailureCauseV1) => void;
