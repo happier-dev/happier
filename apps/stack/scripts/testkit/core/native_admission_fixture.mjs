@@ -174,6 +174,7 @@ esac
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh'), join(targets, 'remote_execution_custody.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_execution_signals.sh'), join(targets, 'native_execution_signals.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_placement.sh'), join(targets, 'native_placement.sh')),
+    copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/placement_ssh_probe.sh'), join(targets, 'placement_ssh_probe.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_rust_environment.sh'), join(targets, 'native_rust_environment.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_go_toolchain.sh'), join(targets, 'native_go_toolchain.sh')),
   ]);
@@ -190,14 +191,13 @@ esac
     const canonicalEntry = join(sourceRoot, 'apps/stack/scripts/utils/dev_targets', entry);
     if (entry === 'native_execution_projection.mjs') {
       // --repo imports prepareCommandRepository from this owner as well as
-      // invoking its CLI. Preserve both surfaces on an isolated controller.
+      // invoking its CLI. Preserve both surfaces and the producer PID so an
+      // isolated controller can signal the actual preparation process.
       await writeFile(join(targets, entry), `export * from ${JSON.stringify(pathToFileURL(canonicalEntry).href)};
-import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  try { execFileSync(process.execPath, [${JSON.stringify(canonicalEntry)}, ...process.argv.slice(2)], { stdio: 'inherit' }); }
-  catch (error) { process.exit(error.status ?? 1); }
+  process.execve(process.execPath, [process.execPath, ${JSON.stringify(canonicalEntry)}, ...process.argv.slice(2)], process.env);
 }
 `);
       continue;

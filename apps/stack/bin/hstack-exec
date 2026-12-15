@@ -99,7 +99,9 @@ native_policy_loaded=1
 # These metadata operations import authored MJS and built-ins only. Remove
 # only the source bootstrap's own inherited preload; payloads and unrelated
 # Node options/preloads retain their normal behavior and import custody.
-run_dependency_free_node() (
+run_dependency_free_node() (exec_dependency_free_node "$@")
+
+exec_dependency_free_node() {
   source_bootstrap_option="--import=\"$repo_root/apps/stack/bin/localSourceRuntimeBootstrap.mjs\""
   case "${NODE_OPTIONS-}" in
     *"$source_bootstrap_option"*)
@@ -110,7 +112,7 @@ run_dependency_free_node() (
       ;;
   esac
   exec node "$@"
-)
+}
 
 executor_signal_pid() {
   # Custody owns signal emission; admission and controller cleanup supply only
@@ -1581,16 +1583,40 @@ EOF
 }
 
 flush_selected_sync() {
+  # A controller publication failure is common to every target. Only failures
+  # in the selected replica or transport can exclude a worker and retry.
+  if [ -z "$command_repo_root" ] && { [ "$requires_remote_dependencies" -eq 1 ] || [ "$requires_remote_workspace_preparation" -eq 1 ]; }; then
+    # Background the exec directly so $! is the producer that handles TERM.
+    exec_dependency_free_node "$projection_generator" --prepare-protocol-exports "$repo_root" "$@" 8>&- >&2 &
+    wait_for_selected_flush "$!" || {
+      printf '%s\n' '[preferred-execution] controller Protocol preparation failed before synchronization' >&2
+      exit 1
+    }
+  fi
+  (exec 8>&-; flush_selected_replica "$@") &
+  wait_for_selected_flush "$!"
+}
+
+wait_for_selected_flush() {
+  flush_pid=$1
+  trap 'cancel_selected_flush' HUP INT TERM
+  wait "$flush_pid"
+  flush_status=$?
+  trap - HUP INT TERM
+  return "$flush_status"
+}
+
+cancel_selected_flush() {
+  executor_signal_pid controller_flush_cleanup "$flush_pid"
+  wait "$flush_pid" 2>/dev/null || true
+  exit 130
+}
+
+flush_selected_replica() {
+  # A private --repo checkout prepares Protocol on the executing worker.
   if [ -n "$command_repo_root" ]; then
     node "$projection_generator" --prepare-command-repository "$command_executor_config_path" \
       "$executor_repo_root" "$command_repo_root" "$selected_name" >&2 || return $?
-  fi
-  # The primary checkout publishes its authored projection before capture.
-  # A private --repo checkout need not have installed tools: its executing
-  # worker prepares Protocol after admitting that checkout's dependencies.
-  if [ -z "$command_repo_root" ] && { [ "$requires_remote_dependencies" -eq 1 ] || [ "$requires_remote_workspace_preparation" -eq 1 ]; }; then
-    run_dependency_free_node "$projection_generator" --prepare-protocol-exports \
-      "${command_repo_root:-$repo_root}" "$@" >&2 || return $?
   fi
   selected_sync_name=$(sync_name_for_target "$selected_name" "$selected_number") || return 1
   configure_mutagen_environment
@@ -3011,18 +3037,10 @@ handle_selected_command_connection_failure() {
 cleanup_probe_tmp
 trap - EXIT HUP INT TERM
 [ -z "$command_repo_root" ] || replica_cleanup_armed=1
-(exec 8>&-; flush_selected_sync "$@") &
-flush_pid=$!
-cancel_selected_flush() {
-  executor_signal_pid controller_flush_cleanup "$flush_pid"
-  wait "$flush_pid" 2>/dev/null || true
-  release_reservation
-  exit 130
-}
-trap 'cancel_selected_flush' HUP INT TERM
-wait "$flush_pid"
+trap release_reservation EXIT
+flush_selected_sync "$@"
 flush_status=$?
-trap - HUP INT TERM
+trap - EXIT
 if [ "$flush_status" -ne 0 ]; then
   printf '[preferred-execution] selected target sync flush failed: %s\n' "$selected_name" >&2
   release_reservation

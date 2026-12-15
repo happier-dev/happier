@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
@@ -20,10 +21,11 @@ test('AUTO synchronization publishes Protocol exports on the controller before t
   await writeFile(join(packageRoot, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'] }));
   await writeFile(join(packageRoot, 'export-aliases.json'), '{}');
   await writeFile(join(packageRoot, 'src/added.ts'), 'export const value = 1;');
-  // A fresh sibling has its own source generator but no installed tools.
-  // Controller preparation must use the executor's tools for this package root.
+  // Keep the real generator's module closure: copying only its entrypoint
+  // strands its TypeScript and workspace imports outside their owning package.
   const generator = new URL('../../../../../packages/protocol/scripts/generate-exports.mjs', import.meta.url).href;
-  await writeFile(join(packageRoot, 'scripts/generate-exports.mjs'), await readFile(new URL(generator)));
+  await writeFile(join(packageRoot, 'scripts/generate-exports.mjs'),
+    `export { prepareProtocolExports } from ${JSON.stringify(generator)};`);
   await assert.rejects(stat(fixture.path('node_modules')), { code: 'ENOENT' });
   const launcher = await readFile(new URL('../../../bin/hstack-exec', import.meta.url), 'utf8');
   const start = launcher.indexOf('\nflush_selected_sync() {');
@@ -48,7 +50,7 @@ selected_name=worker
 selected_number=1
 sync_name_for_target() { printf '%s' fixture; }
 configure_mutagen_environment() { :; }
-run_dependency_free_node() { node "$@"; }
+exec_dependency_free_node() { exec node "$@"; }
 ${launcher.slice(start, end)}
 shift 3
 flush_selected_sync "$@"
@@ -60,7 +62,7 @@ flush_selected_sync "$@"
   { env, encoding: 'utf8' });
   let result = flush();
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(await readFile(manifestPath, 'utf8')).exports['./added'].default, './dist/added.js');
+  assert.equal(JSON.parse(await readFile(manifestPath, 'utf8')).exports['./*'].default, './dist/*.js');
   const marker = new Date('2020-01-01T00:00:00Z');
   await utimes(manifestPath, marker, marker);
   result = flush();
