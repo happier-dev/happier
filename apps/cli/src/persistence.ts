@@ -708,7 +708,9 @@ export type Credentials = CredentialProvenanceMarker & {
   token: string,
   refreshCredential?: string,
   encryption: AccountEncryptionCredentials,
-  encryptionUnavailable?: undefined,
+  /** Set only beside `encryption: null` (see TokenOnlyCredentials); typed alike on both members so a
+   * spread that replaces `encryption` stays a StoredCredentials. */
+  encryptionUnavailable?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure,
   /**
    * Only this computer's explicit custody write bound to the expected
    * credential writes `historical`; a Home's reported mode or a keyless

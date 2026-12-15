@@ -35,7 +35,7 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
 import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, type Credentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
@@ -217,7 +217,8 @@ export function projectInstalledCredentialsForCall(credentials: StoredCredential
   const encryptionUnavailable = authorization
     && (readRemoteAssistantContentRefusal(authorization) ?? readApiTokenContentRefusal(authorization));
   if (!encryptionUnavailable) return credentials;
-  const { accountE2eeCustody: _custody, ...signIn } = credentials;
+  const withCustody: StoredCredentials & Pick<Credentials, 'accountE2eeCustody'> = credentials;
+  const { accountE2eeCustody: _custody, ...signIn } = withCustody;
   return { ...signIn, encryption: null, encryptionUnavailable };
 }
 
