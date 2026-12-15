@@ -1,3 +1,4 @@
+import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { openFiniteAgentConversation } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { assertAgentExecutionRunConversationContract } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,13 +18,14 @@ import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/pr
 function createDetachedClaudeExec(
     sdk: ReturnType<typeof createSdkExecFixture>,
     observeWrite?: (value: unknown) => void | Promise<void>,
+    help = '--effort <level>',
 ): ExecService {
     // Genuine capsule boundary: only native process/system-tool ports are faked, not the opener or event codecs.
     return {
         readEnvironment: () => ({}),
         systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
         run: async () => ({ termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-            stdout: new TextEncoder().encode('--effort <level>'), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false }),
+            stdout: new TextEncoder().encode(help), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false }),
         clients: { spawn: async () => {
             const handle = await sdk.service.spawnClient({ launch: { kind: 'agent-cli', agentId: 'claude' },
                 transport: { kind: 'stdio', framing: { kind: 'strict-lf-json' } }, protocol: { kind: 'json-stream' } });
@@ -317,6 +319,58 @@ describe('Claude SDK turn failure diagnostics', () => {
         }), ({ input, output }) => {
             expect(output).toBe(`native reply ${input === 'first input' ? 1 : 2}`);
         });
+    });
+
+    it.each([
+        { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: 'medium' },
+        { model: 'claude-opus-5-5[1m]', resume: true, requested: undefined, expected: 'medium' },
+        { model: 'claude-opus-5-5', resume: true, requested: 'high', expected: 'high' },
+        { model: 'claude-opus-5', resume: false, requested: 'medium', expected: 'medium' },
+        { model: 'claude-haiku-4-5', resume: false, requested: undefined, expected: null },
+        { model: 'custom-opus-4-7-preview', resume: false, requested: undefined, expected: null },
+        { model: 'opus', resume: false, requested: undefined, expected: 'medium' },
+        { model: 'claude-opus-4-7', resume: false, requested: undefined, expected: 'xhigh' },
+        { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: null, route: 'ultracode' },
+        { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: null, route: 'gateway' },
+        { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: null, route: 'old-cli' },
+    ])('passes native Run effort to $model on resume=$resume with selection $requested ($route)', async ({ model, resume, requested, expected, route }) => {
+        const sdk = createSdkExecFixture();
+        const exec = createDetachedClaudeExec(sdk, undefined, route === 'old-cli' ? '' : '--effort <level>');
+        const spy = vi.spyOn(exec.clients, 'spawn');
+        const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+        const signal = new AbortController().signal;
+        const runtime = createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
+            agent: { id: 'claude' }, signal });
+        const runId = 'claude-effort';
+        const conversation = await runtime.sessions.executionRunContextV1!.openConversation({
+            ...(resume ? { kind: 'resume', checkpointId: 'native-checkpoint' } as const
+                : { kind: 'create', input: { text: 'first input' } } as const),
+            runId, cwd: '/tmp/claude-diagnostics', profile: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            ...(route === 'gateway' ? { providerBinding: {
+                connectionId: 'pc_selected_claude', model: { id: model, name: 'Gateway model' },
+                upstream: { protocol: 'anthropic', normalizedUrl: null, credential: 'apiKey' as const },
+                materialization: { v: 1 as const, kind: 'spawnEnv' as const },
+            } } : {}),
+            configuration: AgentSessionConfigurationSnapshotV1Schema.parse({
+                mode: { value: null, updatedAtMs: 1 }, model: { value: model, updatedAtMs: 1 },
+                permissionIntent: { value: 'default', updatedAtMs: 1 },
+                options: requested ? { reasoning_effort: { value: requested, updatedAtMs: 1 } } :
+                    route === 'ultracode' ? { ultracode: { value: true, updatedAtMs: 1 } } : {},
+            }),
+        }, {
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+            signal, scope: { kind: 'execution_run', executionRunId: runId }, executionRun: { id: runId, services: {} },
+        } as unknown as AgentExecutionRunRuntimeContextV1);
+        try {
+            await conversation.send({ inputIds: ['input'], input: { text: 'first input' },
+                delivery: { kind: 'newTurn', turnId: 'turn' } });
+            await vi.waitFor(() => expect(spy).toHaveBeenCalledOnce());
+            const args: readonly string[] = spy.mock.calls[0]![0].launch.args ?? [];
+            const values = (name: string) => args.flatMap((arg, index) => arg === name ? [args[index + 1]] : []);
+            expect(values('--model')).toEqual([model]);
+            expect(values('--resume')).toEqual(resume ? ['native-checkpoint'] : []);
+            expect(values('--effort')).toEqual(expected ? [expected] : []);
+        } finally { await conversation.dispose(); }
     });
 
     it('retains the admitted Anthropic service through a real native Execution Run failure', async () => {

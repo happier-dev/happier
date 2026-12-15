@@ -97,21 +97,23 @@ export function resolveClaudeDefaultEffortLevelForModelId(modelIdRaw: unknown): 
     return resolveAnthropicDefaultEffortLevelForModelId(modelIdRaw);
 }
 
-export function resolveClaudeDefaultEffortForKnownAliasOrModel(modelIdRaw: unknown): ClaudeEffortLevel | null {
+// Automatic Run defaults require a catalog identity. A custom id containing
+// a family name is not evidence that the CLI accepts that family's default.
+export function resolveClaudeNativeModelDefaultEffort(modelIdRaw: unknown): ClaudeEffortLevel | null {
     const modelId = normalizeModelId(modelIdRaw);
-    if (!modelId) return null;
+    return resolveClaudeDefaultEffortLevelForModelId(modelId === 'opus' ? CLAUDE_FLAGSHIP_MODEL_ID : modelId);
+}
 
-    const direct = resolveClaudeDefaultEffortLevelForModelId(modelId);
+export function resolveClaudeDefaultEffortForKnownAliasOrModel(modelIdRaw: unknown): ClaudeEffortLevel | null {
+    const direct = resolveClaudeNativeModelDefaultEffort(modelIdRaw);
     if (direct) return direct;
 
+    const modelId = normalizeModelId(modelIdRaw);
     if (modelId === 'fable' || modelId.includes('fable-5')) {
         return resolveClaudeDefaultEffortLevelForModelId('claude-fable-5');
     }
     if (modelId.includes('opus-5')) {
         return resolveClaudeDefaultEffortLevelForModelId('claude-opus-5');
-    }
-    if (modelId === 'opus') {
-        return resolveClaudeDefaultEffortLevelForModelId(CLAUDE_FLAGSHIP_MODEL_ID);
     }
     if (modelId.includes('opus-4-8')) {
         return resolveClaudeDefaultEffortLevelForModelId('claude-opus-4-8');
