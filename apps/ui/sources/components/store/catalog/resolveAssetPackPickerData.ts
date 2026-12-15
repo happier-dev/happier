@@ -34,6 +34,24 @@ export type InstalledAssetPackArtifactLike = Pick<
   'id' | 'title' | 'rawHeader' | 'body'
 >;
 
+export function installedAssetPackTitle(artifact: Omit<InstalledAssetPackArtifactLike, 'body'>): string {
+  const headerTitle = typeof artifact.rawHeader?.title === 'string' ? artifact.rawHeader.title.trim() : '';
+  return artifact.title?.trim() || headerTitle || artifact.id;
+}
+
+export function projectInstalledAssetPackHeader(artifact: Omit<InstalledAssetPackArtifactLike, 'body'>) {
+  const storeCopy = artifact.rawHeader?.storeCopy;
+  const lineage = RegistryCopyLineageV1Schema.safeParse(
+    typeof storeCopy === 'object' && storeCopy !== null && 'lineage' in storeCopy ? storeCopy.lineage : undefined,
+  );
+  const publishedPackId = lineage.success ? makeRegistryPublishedAssetPackIdV1(lineage.data.source) : null;
+  return {
+    packId: artifact.id,
+    title: installedAssetPackTitle(artifact),
+    publication: publishedPackId && lineage.success ? { packId: publishedPackId, version: lineage.data.source.version } : null,
+  };
+}
+
 /**
  * The single parser from an admitted Account `asset_pack.v1` Artifact into its validated Store pack entry.
  * Returns null for non-asset artifacts, unloaded bodies, or invalid payloads.
@@ -52,19 +70,9 @@ export function parseInstalledAssetPackArtifact(
   }
   const parsed = RegistryAssetPackPayloadV1Schema.safeParse(parsedJson);
   if (!parsed.success) return null;
-  const headerTitle =
-    typeof artifact.rawHeader.title === 'string'
-      ? artifact.rawHeader.title.trim()
-      : '';
-  const title = artifact.title?.trim() || headerTitle || artifact.id;
-  const storeCopy = artifact.rawHeader.storeCopy;
-  const lineage = RegistryCopyLineageV1Schema.safeParse(
-    typeof storeCopy === 'object' && storeCopy !== null && 'lineage' in storeCopy ? storeCopy.lineage : undefined,
-  );
-  const publishedPackId = lineage.success && lineage.data.source.version === parsed.data.version
-    ? makeRegistryPublishedAssetPackIdV1(lineage.data.source)
-    : null;
-  return { packId: artifact.id, title, pack: parsed.data, ...(publishedPackId ? { publishedPackId } : {}) };
+  const { packId, title, publication } = projectInstalledAssetPackHeader(artifact);
+  const publishedPackId = publication?.version === parsed.data.version ? publication.packId : undefined;
+  return { packId, title, pack: parsed.data, ...(publishedPackId ? { publishedPackId } : {}) };
 }
 
 /** Projects all admitted Account `asset_pack.v1` Artifacts with loaded bodies into installed pack entries. */
@@ -122,4 +130,14 @@ export function resolveAssetPackPickerData(
     if (current) recentItems.set(key, current);
   }
   return { items: [...items.values()], recent: [...recentItems.values()] };
+}
+
+export function readPackAssetKey(itemRef: string): Readonly<{ packId: string; assetId: string; version: string }> | undefined {
+    try {
+        const key: unknown = JSON.parse(itemRef);
+        if (!Array.isArray(key) || key.length !== 3) return;
+        const [packId, assetId, version]: unknown[] = key;
+        if (typeof packId === 'string' && typeof assetId === 'string' && typeof version === 'string'
+            && packAssetKey({ packId, assetId, version }) === itemRef) return { packId, assetId, version };
+    } catch { /* An unknown item reference has no pack to acquire. */ }
 }

@@ -6,8 +6,8 @@ import {
     type PluginUiMediaSourceV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
 
-import { packAssetKey, projectInstalledPackMember, type InstalledAssetPackEntry } from '@/components/store/catalog/resolveAssetPackPickerData';
-import { readInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
+import { packAssetKey, readPackAssetKey, projectInstalledPackMember, type InstalledAssetPackEntry } from '@/components/store/catalog/resolveAssetPackPickerData';
+import { readInstalledAssetPackHeaders, readInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createCopiedStockMediaSource } from '@/sync/api/mediaSources/copiedStockMediaClient';
 import { createUnsplashMediaClient } from '@/sync/api/mediaSources/unsplashMediaClient';
@@ -37,17 +37,36 @@ export type BrowseMediaContext = Readonly<{
 }>;
 
 /** Installed Store packs answer like any other source: each pack is one collection. */
-function createInstalledPacksSource(kind: PluginMediaKindV1, packs: readonly InstalledAssetPackEntry[]): BrowsableMediaSource {
-    const members = packs.flatMap(entry => entry.pack.items.flatMap(member => {
+function installedPacksSource(kind: PluginMediaKindV1): PluginUiMediaSourceV1 {
+    return { sourceId: INSTALLED_PACKS_MEDIA_SOURCE_ID, kind, name: t('capabilities.store.kinds.asset.title'), delivery: 'copied', offline: true };
+}
+
+function packMembers(packs: readonly InstalledAssetPackEntry[]) {
+    return packs.flatMap(entry => entry.pack.items.flatMap(member => {
         const ref = projectInstalledPackMember(entry, member);
         return ref ? [{ entry, member, itemRef: packAssetKey(ref), label: ref.label }] : [];
     }));
+}
+
+function packCollection(entry: InstalledAssetPackEntry) {
     return {
-        source: { sourceId: INSTALLED_PACKS_MEDIA_SOURCE_ID, kind, name: t('capabilities.store.kinds.asset.title'), delivery: 'copied', offline: true },
-        async search({ query, collection, cursor }) {
+        id: entry.packId, title: entry.title, itemCount: entry.pack.items.length,
+        ...(entry.pack.rights ? { rights: entry.pack.rights } : {}),
+        ...(entry.publishedPackId ? {} : { own: true as const }),
+    };
+}
+
+function createInstalledPacksSource(kind: PluginMediaKindV1, lifetime: ServerAccountScopeLifetime,
+    headers: Awaited<ReturnType<typeof readInstalledAssetPackHeaders>>): BrowsableMediaSource {
+    const readPacks = async (collection: string | undefined, signal?: AbortSignal) =>
+        (await readInstalledAssetPacks(signal, undefined, collection, lifetime)).filter(entry => entry.pack.itemType === kind);
+    return {
+        source: installedPacksSource(kind),
+        async search({ query, collection, cursor }, signal) {
+            const packs = await readPacks(collection, signal);
             const needle = query.trim().toLowerCase();
-            const matches = members.filter(({ entry, label }) => (!collection || entry.packId === collection)
-                && (!needle || label.toLowerCase().includes(needle) || entry.title.toLowerCase().includes(needle)));
+            const matches = packMembers(packs).filter(({ entry, label }) =>
+                !needle || label.toLowerCase().includes(needle) || entry.title.toLowerCase().includes(needle));
             const start = cursor ? Number(cursor) : 0;
             const end = start + INSTALLED_PACK_PAGE_ITEMS;
             return {
@@ -57,20 +76,27 @@ function createInstalledPacksSource(kind: PluginMediaKindV1, packs: readonly Ins
                     previewUrl: `data:${member.mediaType};base64,${member.contentBase64}`,
                     ...(entry.pack.credit ? { credit: entry.pack.credit } : {}),
                 })),
-                collections: packs.map(entry => ({
-                    id: entry.packId, title: entry.title, itemCount: entry.pack.items.length,
-                    ...(entry.pack.rights ? { rights: entry.pack.rights } : {}),
-                    ...(entry.publishedPackId ? {} : { own: true as const }),
-                })),
+                // A filtered page keeps the existing All response's collection list in the panel.
+                ...(collection === undefined ? { collections: packs.map(packCollection) } : {}),
                 ...(end < matches.length ? { nextCursor: String(end) } : {}),
             };
         },
-        async acquire(itemRef) {
-            const found = members.find(candidate => candidate.itemRef === itemRef);
-            if (!found) return { kind: 'refused', code: 'pack_asset_unavailable' };
-            const { entry: { pack }, member } = found;
-            return { kind: 'bytes', mediaType: member.mediaType, contentBase64: member.contentBase64,
-                rights: pack.rights ?? { label: t('settingsPets.store.notStated') }, credit: pack.credit ?? null };
+        async acquire(itemRef, signal) {
+            const ref = readPackAssetKey(itemRef);
+            if (ref) {
+                for (const header of headers) {
+                    if (header.packId !== ref.packId && (header.publication?.packId !== ref.packId || header.publication.version !== ref.version)) continue;
+                    const [entry] = await readPacks(header.packId, signal);
+                    if (!entry) continue;
+                    const { pack } = entry;
+                    const member = pack.items.find(candidate => candidate.id === ref.assetId);
+                    const projected = member && projectInstalledPackMember(entry, member);
+                    if (!member || !projected || packAssetKey(projected) !== itemRef) continue;
+                    return { kind: 'bytes', mediaType: member.mediaType, contentBase64: member.contentBase64,
+                        rights: pack.rights ?? { label: t('settingsPets.store.notStated') }, credit: pack.credit ?? null };
+                }
+            }
+            return { kind: 'refused', code: 'pack_asset_unavailable' };
         },
     };
 }
@@ -98,12 +124,9 @@ function createUnsplashSource(lifetime: ServerAccountScopeLifetime): BrowsableMe
     };
 }
 
-async function resolveBrowsableMediaSources(kind: PluginMediaKindV1, { accountLifetime, readMediaContext }: BrowseMediaContext,
-    signal?: AbortSignal): Promise<readonly BrowsableMediaSource[]> {
+function resolveBrowsableMediaSources(kind: PluginMediaKindV1, { accountLifetime, readMediaContext }: BrowseMediaContext,
+    packs?: BrowsableMediaSource): readonly BrowsableMediaSource[] {
     const { scope } = accountLifetime;
-    // The installed inventory belongs to the active Account.
-    const packs = areServerAccountScopesEqual(captureActiveServerAccountScopeLifetime()?.scope, scope)
-        ? (await readInstalledAssetPacks(signal)).filter(entry => entry.pack.itemType === kind) : [];
     const media = readMediaContext();
     const contributed = areServerAccountScopesEqual(media.accountLifetime?.scope, scope) ? resolvePluginMediaSources({ ...media, kind }) : [];
     const builtInServicesEnabled = readHomeBuiltInMediaServicesEnabled(scope.serverId);
@@ -116,7 +139,7 @@ async function resolveBrowsableMediaSources(kind: PluginMediaKindV1, { accountLi
         ...(kind === 'illustration' && configured?.pixabayConfigured ? [createCopiedStockMediaSource('pixabay', accountLifetime)] : []),
         ...(iconify ? [iconify] : []),
         ...(kind === 'icon' ? [iconifyStarterSource] : []),
-        ...(packs.length > 0 ? [createInstalledPacksSource(kind, packs)] : []),
+        ...(packs ? [packs] : []),
         ...contributed.map((source): BrowsableMediaSource => ({
             source: { sourceId: source.id, kind, name: source.providerName, delivery: 'copied' },
             async search(input, searchSignal) {
@@ -134,11 +157,17 @@ async function resolveBrowsableMediaSources(kind: PluginMediaKindV1, { accountLi
 /** The one catalog a mounted page browses: the Home's photo service, installed packs, then contributed sources. */
 export async function browseMediaSources(request: PluginUiBrowseMediaRequestV1, context: BrowseMediaContext,
     signal?: AbortSignal): Promise<PluginUiBrowseMediaResultV1> {
+    // The installed inventory belongs to the active Account. External source searches have no Store demand.
+    const active = request.op === 'sources' || request.sourceId === INSTALLED_PACKS_MEDIA_SOURCE_ID
+        ? captureActiveServerAccountScopeLifetime() : null;
+    const lifetime = active && areServerAccountScopesEqual(active.scope, context.accountLifetime.scope) ? active : null;
+    const headers = lifetime ? await readInstalledAssetPackHeaders(lifetime, signal) : [];
+    const installed = (kind: PluginMediaKindV1) => lifetime && headers.length > 0 ? createInstalledPacksSource(kind, lifetime, headers) : undefined;
     if (request.op === 'sources') {
-        const sources = await Promise.all(request.kinds.map(kind => resolveBrowsableMediaSources(kind, context, signal)));
-        return { kind: 'sources', sources: sources.flat().map(candidate => candidate.source) };
+        const sources = request.kinds.flatMap(kind => resolveBrowsableMediaSources(kind, context, installed(kind)).map(candidate => candidate.source));
+        return { kind: 'sources', sources };
     }
-    const selected = (await resolveBrowsableMediaSources(request.kind, context, signal))
+    const selected = resolveBrowsableMediaSources(request.kind, context, installed(request.kind))
         .find(candidate => candidate.source.sourceId === request.sourceId);
     if (!selected) return { kind: 'refused', code: 'media_source_unavailable' };
     if (request.op === 'acquire') return selected.acquire(request.itemRef, signal);

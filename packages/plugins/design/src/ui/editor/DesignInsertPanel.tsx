@@ -271,7 +271,8 @@ function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, o
     body = results.query
       ? <Empty title={`No ${media.noun} match`} body={`Nothing in ${chosenCollection?.title ?? source?.name} is called “${results.query}”. Try a shorter word.`} />
       : <Empty title={source?.offline ? `No ${media.noun} here yet` : `Search ${source?.name}`}
-          body={source?.offline ? undefined : `Type a word to find ${media.noun}.`} />;
+          body={source?.offline ? `No ${media.noun} source is on for this Home and no ${media.noun} pack is installed. Packs you add from the Store appear here.` : `Type a word to find ${media.noun}.`}
+          {...(source?.offline && upload ? { action: <button type="button" className="dce-btn secondary" onClick={upload}><DesignIcon name="upload" />Upload…</button> } : {})} />;
   } else {
     body = (
       <div className="dci-results" aria-busy={results.loading || undefined}>

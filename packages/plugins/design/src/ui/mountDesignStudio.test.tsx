@@ -1505,3 +1505,14 @@ it('opens a Project-linked Work through its Project Source and renames it from t
     expect.anything(),
   );
 });
+
+it('keeps Upload available in Illustrations when only a sticker pack is installed', async () => {
+  const { browseMedia: catalog } = mediaCatalog();
+  const browseMedia: NonNullable<StudioScenario['browseMedia']> = async request => request.op === 'sources' && request.kinds.includes('illustration')
+    ? { kind: 'sources', sources: [{ sourceId: 'happier.packs', kind: 'illustration', name: 'Packs', delivery: 'copied', offline: true }] }
+    : request.op === 'search' && request.kind === 'illustration' ? { kind: 'results', collections: [], items: [] } : catalog(request);
+  const { root } = await mountStudio({ subPath: 'work/scratch', browseMedia });
+  const panel = await openInsertPanel(root, 'illustrations');
+  await vi.waitFor(() => expect(panel.textContent).toContain('No illustrations here yet'));
+  expect(button(panel, 'Upload…')).toBeDefined();
+});

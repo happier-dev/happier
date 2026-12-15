@@ -11,6 +11,7 @@ import {
 import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginMediaSourceHostContext } from './resolvePluginMediaSources';
 
@@ -68,34 +69,46 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
             happierCloud: { builtInContentServices: { enabled: true } } } }) } });
         const browse = mountPage(accountLifetime, { accountLifetime, readProjection: () => null });
-
-        const listed = await browse({ op: 'sources', kinds: ['photo', 'sticker'] });
-        expect(listed).toMatchObject({ sources: [
-            { sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo', name: 'Unsplash', delivery: 'linked' },
-            { kind: 'sticker', delivery: 'copied', offline: true },
-        ] });
-        if (listed.kind !== 'sources') throw new Error('Expected the source list');
-        const packs = { sourceId: listed.sources.find(source => source.kind === 'sticker')!.sourceId, kind: 'sticker' as const };
-
-        const first = await browse({ op: 'search', ...packs, query: 'ship' });
-        if (first.kind !== 'results') throw new Error('Expected installed stickers');
-        expect([...first.collections ?? []].sort((a, b) => a.id.localeCompare(b.id))).toMatchObject([
-            { id: ships.id, title: 'Ships', itemCount: 60, rights: { label: 'CC BY 4.0' } }, { id: faces.id, title: 'Faces', itemCount: 1, own: true }]);
-        expect(first.collections?.find(entry => entry.id === ships.id)).not.toHaveProperty('own');
-        expect(first.items[0]).toMatchObject({ label: 'ship 0', collection: ships.id, previewUrl: 'data:image/png;base64,Z2lm', credit: { text: 'Ada Example' } });
-        const rest = await browse({ op: 'search', ...packs, query: 'ship', cursor: first.nextCursor });
-        if (rest.kind !== 'results') throw new Error('Expected the next sticker page');
-        expect(new Set([...first.items, ...rest.items].map(item => item.label)).size).toBe(60);
-        expect(rest.nextCursor).toBeUndefined();
-        expect(await browse({ op: 'search', ...packs, query: '', collection: faces.id })).toMatchObject({ items: [{ label: 'face 0' }] });
-        expect(await browse({ op: 'acquire', ...packs, itemRef: first.items[0]!.itemRef })).toEqual({ kind: 'bytes', mediaType: 'image/png',
-            contentBase64: 'Z2lm', rights: { label: 'CC BY 4.0', termsUrl: 'https://creativecommons.org/licenses/by/4.0/' }, credit: { text: 'Ada Example' } });
-
+        const packBodies = () => fixture.bodyReads.flat().filter(id => id === ships.id || id === faces.id);
         const unsplash = { sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo' as const };
         expect(await browse({ op: 'search', ...unsplash, query: 'print' })).toEqual({ kind: 'results', items: [{ itemRef: photo.photoId,
             label: 'A blue print', previewUrl, credit: { text: photo.credit.text, url: photo.credit.url } }] });
+        expect(packBodies()).toEqual([]);
+
+        const listed = await browse({ op: 'sources', kinds: ['photo', 'sticker'] });
+        expect(listed).toMatchObject({ sources: expect.arrayContaining([
+            expect.objectContaining({ sourceId: UNSPLASH_MEDIA_SOURCE_ID_V1, kind: 'photo', name: 'Unsplash', delivery: 'linked' }),
+            expect.objectContaining({ kind: 'sticker', delivery: 'copied', offline: true }),
+        ]) });
+        expect(packBodies()).toEqual([]);
+        if (listed.kind !== 'sources') throw new Error('Expected the source list');
+        const packs = { sourceId: listed.sources.find(source => source.kind === 'sticker')!.sourceId, kind: 'sticker' as const };
+
+        const first = await browse({ op: 'search', ...packs, query: 'ship', collection: ships.id });
+        if (first.kind !== 'results') throw new Error('Expected installed stickers');
+        expect(packBodies()).toEqual([ships.id]);
+        expect(first.items[0]).toMatchObject({ label: 'ship 0', collection: ships.id, previewUrl: 'data:image/png;base64,Z2lm', credit: { text: 'Ada Example' } });
+        const rest = await browse({ op: 'search', ...packs, query: 'ship', collection: ships.id, cursor: first.nextCursor });
+        if (rest.kind !== 'results') throw new Error('Expected the next sticker page');
+        expect(new Set([...first.items, ...rest.items].map(item => item.label)).size).toBe(60);
+        expect(rest.nextCursor).toBeUndefined();
+        expect(packBodies()).toEqual([ships.id]);
+        const faceKey = packAssetKey({ packId: faces.id, assetId: 'face-0', version: '2' });
+        expect(await browse({ op: 'acquire', ...packs, itemRef: faceKey })).toMatchObject({ kind: 'bytes', mediaType: 'image/png' });
+        expect(packBodies()).toEqual([ships.id, faces.id]);
+        expect(await browse({ op: 'search', ...packs, query: '', collection: faces.id })).toMatchObject({ items: [{ label: 'face 0' }] });
+        expect(packBodies()).toEqual([ships.id, faces.id]);
+        const all = await browse({ op: 'search', ...packs, query: '' });
+        if (all.kind !== 'results') throw new Error('Expected the pack collection list');
+        expect([...all.collections ?? []].sort((a, b) => a.id.localeCompare(b.id))).toMatchObject([
+            { id: ships.id, title: 'Ships', itemCount: 60, rights: { label: 'CC BY 4.0' } }, { id: faces.id, title: 'Faces', own: true }]);
+        expect(all.collections?.find(entry => entry.id === ships.id)).not.toHaveProperty('own');
+        expect(await browse({ op: 'acquire', ...packs, itemRef: first.items[0]!.itemRef })).toEqual({ kind: 'bytes', mediaType: 'image/png',
+            contentBase64: 'Z2lm', rights: { label: 'CC BY 4.0', termsUrl: 'https://creativecommons.org/licenses/by/4.0/' }, credit: { text: 'Ada Example' } });
+
         expect(await browse({ op: 'acquire', ...unsplash, itemRef: photo.photoId })).toEqual({ kind: 'linked_image', image: photo });
         expect(queries).toEqual(['print']);
+        expect(packBodies()).toEqual([ships.id, faces.id]);
     } finally {
         if (serverId) deleteServerFeaturesSnapshot({ serverId });
         await fixture.dispose();
