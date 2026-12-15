@@ -50,6 +50,7 @@ export async function fetchGitRemoteCheckoutRef(input: Readonly<{
     snapshot: Pick<ScmWorkingSnapshot, 'repo'>;
     remoteName?: string;
     remoteRef: string;
+    publicWithoutSignIn?: true;
     signal?: AbortSignal;
 }>): Promise<ScmRemoteResponse> {
     const validation = validateRemoteCheckoutRef(input.remoteRef);
@@ -60,7 +61,8 @@ export async function fetchGitRemoteCheckoutRef(input: Readonly<{
     const remoteValidation = validateFetchRemoteName(remoteName);
     if (!remoteValidation.ok) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, error: remoteValidation.error };
     input.signal?.throwIfAborted();
-    const fetched = await runGitRemoteCommand({ remote: remoteName, direction: 'fetch', command: {
+    const fetched = await runGitRemoteCommand({ remote: remoteName, direction: 'fetch',
+        ...(input.publicWithoutSignIn ? { publicWithoutSignIn: true } : {}), command: {
         bin: 'git', cwd: input.context.cwd, args: ['fetch', remoteName, input.remoteRef],
         timeoutMs: 30_000, env: buildScmNonInteractiveEnv(), signal: input.signal,
     } });

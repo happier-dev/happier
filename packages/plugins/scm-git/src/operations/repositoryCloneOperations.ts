@@ -73,7 +73,8 @@ type CloneTargetSelectionResult =
         ok: true;
         repository: ScmHostingRepositorySummary;
         initialCheckout?: { branch: string | null; commit?: string };
-        authorizationHeader?: string;
+        /** The host's relay carries this repository's Git traffic, with the header when there is one. */
+        relay?: Readonly<{ authorizationHeader?: string }>;
         target: ScmRepositoryCloneTarget & { protocol: 'ssh' | 'https' };
     }>
     | Readonly<{ ok: false; response: ScmRepositoryCloneOutput }>;
@@ -323,8 +324,13 @@ async function describeCloneTargets(input: Readonly<{
         let selected = selectCloneTarget(description, requesterAccountOnly && input.request.protocol === 'auto'
             ? 'https' : input.request.protocol, registeredProvider);
         if (!selected.ok) return selected;
-        const requiresBoundAccount = requesterAccountOnly || input.request.authentication === 'connected_account'
+        // Someone with no account for this host reads a repository the provider saw as public through the
+        // host relay, without any sign-in. An account they chose, or one that can't be read, never gets here.
+        const withoutSignIn = requesterAccountOnly && selected.target.protocol === 'https'
+            && input.request.authentication !== 'connected_account' && description.auth?.profileKind === 'no_auth';
+        const requiresBoundAccount = (requesterAccountOnly && !withoutSignIn) || input.request.authentication === 'connected_account'
             || (selected.target.protocol === 'https' && description.auth?.profileKind === 'connected_account');
+        if (withoutSignIn) selected = { ...selected, relay: {} };
         if (requiresBoundAccount) {
             const authentication = selected.target.protocol === 'https'
                 ? await adapter.resolveCloneAuthentication?.({ provider: registeredProvider,
@@ -335,7 +341,7 @@ async function describeCloneTargets(input: Readonly<{
                 { remediation: { kind: 'auth_required', label: 'Connect a Git account with repository access and use HTTPS.' },
                     failureCause: { phase: 'scm.repository_auth.connected_account', errorClass: 'Error', errorCode: null, httpStatus: null } },
             ) };
-            selected = { ...selected, authorizationHeader: authentication.authorizationHeader };
+            selected = { ...selected, relay: { authorizationHeader: authentication.authorizationHeader } };
         }
         const requested = input.request.initialCheckout;
         if (!requested) return selected;
@@ -413,7 +419,7 @@ export function createGitRepositoryCloneOperation(
                 const selected = await describeCloneTargets({ request, deps });
                 if (!selected.ok) return selected.response;
                 const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
-                if (selected.authorizationHeader && !transport) return errorResponse(
+                if (selected.relay && !transport) return errorResponse(
                     'Host-authenticated Git transport is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
                 const origin = await runCommand({ bin: 'git', cwd: repositoryRoot, args: ['remote', 'get-url', 'origin'],
                     timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
@@ -424,10 +430,10 @@ export function createGitRepositoryCloneOperation(
                     args: ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--',
                         selected.target.url, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
                     timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal };
-                const fetched = selected.authorizationHeader && transport
-                    ? await transport.run({ repositories: [{ url: selected.target.url, authorizationHeader: selected.authorizationHeader }], command })
+                const fetched = selected.relay && transport
+                    ? await transport.run({ repositories: [{ url: selected.target.url, ...selected.relay }], command })
                     : await runCommand({ ...command, bin: 'git' });
-                if (!fetched.success) return mapCloneCommandFailure(fetched, Boolean(selected.authorizationHeader));
+                if (!fetched.success) return mapCloneCommandFailure(fetched, Boolean(selected.relay));
                 const revision = await runCommand({ bin: 'git', cwd: repositoryRoot,
                     args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${branch}^{commit}`],
                     timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
@@ -468,7 +474,7 @@ export function createGitRepositoryCloneOperation(
             });
             if (!cloneTarget.ok) return cloneTarget.response;
             const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
-            if (cloneTarget.authorizationHeader && !transport) return errorResponse(
+            if (cloneTarget.relay && !transport) return errorResponse(
                 'Host-authenticated Git transport is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
 
             const finalDestination = await preflightDestination(request);
@@ -483,8 +489,8 @@ export function createGitRepositoryCloneOperation(
                     timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
                     env: buildScmNonInteractiveEnv(), signal,
                 };
-                return cloneTarget.authorizationHeader && transport
-                    ? transport.run({ repositories: [{ url: cloneTarget.target.url, authorizationHeader: cloneTarget.authorizationHeader }],
+                return cloneTarget.relay && transport
+                    ? transport.run({ repositories: [{ url: cloneTarget.target.url, ...cloneTarget.relay }],
                         command: { ...command, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } })
                     : runCommand({ ...command, bin: 'git' });
             };
@@ -494,7 +500,7 @@ export function createGitRepositoryCloneOperation(
                     ['clone', '--', cloneTarget.target.url, reservedDestination.cloneDestinationPath]);
             } catch (error) {
                 await reservedDestination.privateTempHandle.close();
-                if (cloneTarget.authorizationHeader) return errorResponse('Authenticated repository clone failed.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
+                if (cloneTarget.relay) return errorResponse('Authenticated repository clone failed.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
                 throw error;
             }
             if (!clone.success) {
@@ -503,7 +509,7 @@ export function createGitRepositoryCloneOperation(
                     path: reservedDestination.privateTempPath,
                     identity: reservedDestination.privateTempIdentity,
                 });
-                return mapCloneCommandFailure(clone, Boolean(cloneTarget.authorizationHeader));
+                return mapCloneCommandFailure(clone, Boolean(cloneTarget.relay));
             }
 
             if (cloneTarget.initialCheckout) {
@@ -532,7 +538,7 @@ export function createGitRepositoryCloneOperation(
                     await reservedDestination.privateTempHandle.close();
                     await cleanupPrivateCloneDestination({ path: reservedDestination.privateTempPath, identity: reservedDestination.privateTempIdentity });
                     signal?.throwIfAborted();
-                    if (originFetchFailed && cloneTarget.authorizationHeader) {
+                    if (originFetchFailed && cloneTarget.relay) {
                         return errorResponse('Authenticated repository clone failed.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
                     }
                     throw error;
@@ -543,7 +549,7 @@ export function createGitRepositoryCloneOperation(
                         path: reservedDestination.privateTempPath,
                         identity: reservedDestination.privateTempIdentity,
                     });
-                    return mapCloneCommandFailure(checkout, originFetchFailed && Boolean(cloneTarget.authorizationHeader));
+                    return mapCloneCommandFailure(checkout, originFetchFailed && Boolean(cloneTarget.relay));
                 }
             }
 
@@ -566,7 +572,7 @@ export function createGitRepositoryCloneOperation(
                 cloneUrl: cloneTarget.target.url,
                 repository: cloneTarget.repository,
                 snapshot,
-                ...(!cloneTarget.authorizationHeader ? { stdout: clone.stdout, stderr: clone.stderr } : {}),
+                ...(!cloneTarget.relay ? { stdout: clone.stdout, stderr: clone.stderr } : {}),
             };
         },
     });

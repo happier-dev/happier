@@ -17,6 +17,22 @@ repository's configuration. For the Machine custodian, Git handles repository
 identity and native fallback directly. The custodian's personal identity supplies
 the overlay when configured and there is no valid repository identity.
 
+## Guest Git sign-in (0.3 development)
+
+When a person from another Account works on a Machine, the Git network commands
+Happier runs for them use only their own Connected Account for that host, through
+the host's repository relay. The Machine owner's Git configuration, credential
+helpers and native logins are never used. `selectScmRequesterCustody` in
+`apps/cli/src/scm/accountScope.ts` decides custody once per request; Project Open
+applies the same rule on the daemon when Agent isolation is off.
+
+A guest with no account for that host, who didn't choose one, can clone or open a
+repository the hosting provider reports as public over HTTPS without any sign-in.
+The provider's `describeCloneTargets` decides that. A chosen account they don't
+have, an account that can't be opened, an account the host refuses, a private
+repository and every push end in "authentication required". Happier never retries
+without a sign-in. Ordinary fetch and pull still need the guest's own account.
+
 ## Project launch environment composition (0.3 development)
 
 `workspaces/projectSetup/projectLaunchEnvironment.ts` owns Project launch inputs.

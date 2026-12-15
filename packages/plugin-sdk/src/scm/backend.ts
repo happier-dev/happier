@@ -837,7 +837,7 @@ export type BackendRuntimeServices = Readonly<{
         /** Another person's request on this Machine: every Git network command uses only their connected account,
          * through `run`, against the repository's own configured remote. Nothing else may authenticate. */
         readonly requesterAccountOnly?: true;
-        run(input: Readonly<{ repositories: readonly Readonly<{ url: string; authorizationHeader: string }>[];
+        run(input: Readonly<{ repositories: readonly Readonly<{ url: string; authorizationHeader?: string }>[];
             command: BackendCommandRunInput }>): Promise<BackendCommandRunResult>;
     }>;
     /** Optional host operation: every path addresses the admitted workspace's filesystem. */

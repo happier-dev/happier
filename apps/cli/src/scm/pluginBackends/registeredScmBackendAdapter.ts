@@ -201,7 +201,12 @@ function createWorkspaceIntegrationAdapter(
 
     return {
         ...(handlers.checkoutRef ? { checkoutRef: async (input) => await runWithScmBackendRuntimeServices(
-            services, async () => await handlers.checkoutRef!(input),
+            services,
+            async () => await runWithScmHostingProviderRuntimeServices(
+                hostingServices,
+                async () => await handlers.checkoutRef!(input),
+                { signal: input.signal },
+            ),
         ) } : {}),
         ...(handlers.fetchCommitRef ? { fetchCommitRef: async (input) => await runWithScmBackendRuntimeServices(
             services, async () => await handlers.fetchCommitRef!(input),

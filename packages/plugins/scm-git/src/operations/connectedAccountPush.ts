@@ -4,6 +4,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { ScmHostingProviderKindSchema } from '@happier-dev/plugin-sdk/scm/hosting';
 import { readCurrentHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 import { GIT_INSTALLABLE_DEP_ID } from '../installables/gitInstallable.js';
+import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import { runScmCommand, type ScmExecResult } from '../runtime.js';
 import { resolveDefaultPullRequestStatusProjectionRegistry } from './pullRequestStatusProjection.js';
 
@@ -31,7 +32,8 @@ function isLocalRepositoryUrl(url: string): boolean {
 const authRequired = (): ScmExecResult => ({ success: false, exitCode: 128, stdout: '',
     stderr: 'fatal: Authentication failed: connect a Git account with repository access and use HTTPS.' });
 
-async function resolveRemoteAuthorization(remote: string, url: string): Promise<string | null> {
+/** `publicWithoutSignIn`: someone with no account for this host may read a repository the provider sees as public. */
+async function resolveRemoteAccess(remote: string, url: string, publicWithoutSignIn = false): Promise<Readonly<{ authorizationHeader?: string }> | null> {
     const registry = await resolveDefaultPullRequestStatusProjectionRegistry();
     const runtimeServices = readCurrentHostingProviderRuntimeServices();
     const detected = registry.detectRemote({ remoteName: remote, remoteUrl: url });
@@ -42,12 +44,22 @@ async function resolveRemoteAuthorization(remote: string, url: string): Promise<
     try { parsed = new URL(url); } catch { return null; }
     if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
     const capability = registry.getRepositoryClone(detected.providerId);
-    const authentication = await capability?.resolveCloneAuthentication?.({ provider: {
+    const provider = {
         id: detected.provider.id, kind: kind.data, displayName: detected.provider.displayName, baseUrl: detected.provider.baseUrl,
         ...(detected.provider.nameWithOwner ? { nameWithOwner: detected.provider.nameWithOwner } : {}),
         urlSafety: { ...detected.provider.urlSafety, allowedSchemes: [...(detected.provider.urlSafety?.allowedSchemes ?? ['https:'])] },
-    }, ...(runtimeServices ? { runtimeServices } : {}) });
-    return authentication?.kind === 'available' ? authentication.authorizationHeader : null;
+    };
+    const authentication = await capability?.resolveCloneAuthentication?.({ provider, ...(runtimeServices ? { runtimeServices } : {}) });
+    if (authentication?.kind === 'available') return { authorizationHeader: authentication.authorizationHeader };
+    if (!publicWithoutSignIn || !detected.provider.nameWithOwner) return null;
+    // The provider refuses here when the person's account can't be read, or the repository isn't public.
+    const description = await capability?.describeCloneTargets({ provider,
+        repository: { nameWithOwner: detected.provider.nameWithOwner, visibility: 'private' }, ...(runtimeServices ? { runtimeServices } : {}) })
+        .catch((error: unknown) => {
+            if (classifyHostingProviderError(error).code === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED) return undefined;
+            throw error;
+        });
+    return description?.auth?.profileKind === 'no_auth' ? {} : null;
 }
 
 /**
@@ -58,6 +70,8 @@ async function resolveRemoteAuthorization(remote: string, url: string): Promise<
  */
 async function runGitRemoteWithRequesterAccount(input: Readonly<{
     remote: string | undefined; direction: 'fetch' | 'push'; command: Parameters<typeof runScmCommand>[0];
+    /** Opening a repository: the same rule as its clone. Ordinary fetches still need the person's account. */
+    publicWithoutSignIn?: true;
 }>, transport: NonNullable<NonNullable<ReturnType<typeof readCurrentBackendRuntimeServices>>['repositoryTransport']>): Promise<ScmExecResult> {
     const config = (key: string) => runScmCommand({ ...input.command, args: ['config', '--get-all', key] });
     let remote = input.remote;
@@ -71,15 +85,17 @@ async function runGitRemoteWithRequesterAccount(input: Readonly<{
     const configured = urls.success ? urls.stdout.split(/\r?\n/).map(url => url.trim()).filter(Boolean) : [];
     if (configured.length === 1 && isLocalRepositoryUrl(configured[0])) return runScmCommand(input.command);
     if (configured.length !== 1 || !configured[0].startsWith('https://')) return authRequired();
-    const authorizationHeader = await resolveRemoteAuthorization(remote, configured[0]);
-    if (!authorizationHeader) return authRequired();
-    return transport.run({ repositories: [{ url: configured[0], authorizationHeader }],
+    const access = await resolveRemoteAccess(remote, configured[0], input.publicWithoutSignIn);
+    if (!access) return authRequired();
+    return transport.run({ repositories: [{ url: configured[0], ...access }],
         command: { ...input.command, args: input.command.args, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } });
 }
 
 /** Every Git network command of the backend: the connected account where the host requires one. */
 export async function runGitRemoteCommand(input: Readonly<{
     remote: string | undefined; direction: 'fetch' | 'push'; command: Parameters<typeof runScmCommand>[0];
+    /** Opening a repository: the same rule as its clone. Ordinary fetches still need the person's account. */
+    publicWithoutSignIn?: true;
 }>): Promise<ScmExecResult> {
     const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
     if (transport?.requesterAccountOnly) return runGitRemoteWithRequesterAccount(input, transport);
@@ -117,10 +133,10 @@ export async function runGitPushWithConnectedAccount(input: Readonly<{
         && normalizedSourceUrl === repositoryUrl && repositoryUrl.startsWith('https://') ? `${repositoryUrl}.git` : undefined;
     const pushUrl = destination === normalizedSourceUrl ? sourceUrl : destination === cloneEndpoint ? cloneEndpoint : undefined;
     if (!pushUrl) return destinationMismatch();
-    const authorizationHeader = await resolveRemoteAuthorization(input.remote, pushUrl);
-    if (!authorizationHeader) return authRequired();
+    const access = await resolveRemoteAccess(input.remote, pushUrl);
+    if (!access) return authRequired();
     // Preserve the remote name so Git updates refs/remotes/<name>; the host transport supplies
     // the credential and rewrites only the matching source URL for the admitted command.
-    return transport.run({ repositories: [{ url: pushUrl, authorizationHeader }],
+    return transport.run({ repositories: [{ url: pushUrl, ...access }],
         command: { ...input.command, args: input.command.args, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } });
 }

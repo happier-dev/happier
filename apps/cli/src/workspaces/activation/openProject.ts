@@ -19,6 +19,7 @@ import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2, type ManagedWorksp
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1, workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { StoredCredentials } from '@/persistence';
+import { runWithScmRequesterCredentials, selectScmRequesterCustody } from '@/scm/accountScope';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
@@ -63,6 +64,8 @@ export type ProjectOpenRuntime = Readonly<{
   readCredentials(): Promise<StoredCredentials | null>;
   registry?: ScmBackendRegistry;
   privateCheckout?: PrivateProjectCheckoutOpenRuntime;
+  /** Another person's own connected accounts for one checkout on this daemon. */
+  prepareRequesterCredentials?: Parameters<typeof runWithScmRequesterCredentials>[0]['prepare'];
   /** The Machine isolation policy the receiving admission reads; it places a grantee's own work. */
   readAgentIsolation?: Parameters<typeof isRequesterOwnWorkPlacedOnDaemonForHost>[1];
   setupPreparation?: Pick<ProjectSetupPreparationInput, 'nativeIo' | 'platform'> & Partial<Pick<ProjectSetupPreparationInput,
@@ -659,7 +662,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         copyOnceBaseline = copyFacts.copyOnceBaseline;
         copyOnceExcludedPaths = copyFacts.copyOnceExcludedPaths;
       }
-      const checkout = privateCheckout ? await privateCheckout.materialize() : await materializeProjectCheckout((remoteSyncSource || sameSyncEndpoint) && input.materialization.kind === 'sync' ? {
+      const materialize = () => materializeProjectCheckout((remoteSyncSource || sameSyncEndpoint) && input.materialization.kind === 'sync' ? {
         materialization: { kind: 'attach' }, sourceDirectory: input.materialization.targetPath,
         subdir, signal: context.signal,
       } : {
@@ -680,6 +683,12 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
             ?? context.transportRequestId ?? context.callerInputAuthorization?.binding.requestId } } : {}),
         onEffectsIssued: () => { effectsIssued = true; },
       });
+      // Placement decides where a guest's checkout runs; SCM custody decides whose Git sign-in it uses.
+      const custody = selectScmRequesterCustody(context, false);
+      const checkout = privateCheckout ? await privateCheckout.materialize()
+        : custody.kind !== 'another_account' ? await materialize()
+        : await runWithScmRequesterCredentials({ account: readRequesterAccountActionContext(custody.authorization),
+          ...(runtime.prepareRequesterCredentials ? { prepare: runtime.prepareRequesterCredentials } : {}), signal: context.signal }, materialize);
       const cloneSource = input.cloneSource ? privateCheckout ? checkout.cloneSource : await readProjectCloneSource({
         directory: checkout.directory, registry: runtime.registry, signal: context.signal,
       }) : undefined;

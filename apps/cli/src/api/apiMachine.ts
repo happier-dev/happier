@@ -2891,6 +2891,8 @@ export class ApiMachineClient {
                             openManagedProjectWorkspace: this.lifecycleDependencies.openManagedProjectWorkspace,
                         } : {}),
                         privateCheckout: { prepareNativeOperation: input => this.prepareNativeOperation(input) },
+                        prepareRequesterCredentials: async (requesterAccount, signal) => await prepareRequesterOperationMaterial({
+                            requesterAccount, reloadController: pluginReloadController, signal }),
                         readAgentIsolation: () => this.getAgentIsolationSnapshot(),
                         serverId: executionRunServerId,
                         serverHttpBaseUrl: resolveServerHttpBaseUrl(),
