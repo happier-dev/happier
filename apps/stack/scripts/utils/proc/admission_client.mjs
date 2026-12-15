@@ -87,6 +87,12 @@ export async function connectAdmissionBroker(root, { queuedSignal } = {}) {
     queuedSignal?.throwIfAborted();
     try { return await connect(root); }
     catch (error) {
+      // A replacement's Unix listen queue can fill as waiters reconnect.
+      // It is already listening. Let it drain before retrying the same request.
+      if (queuedSignal && error.code === 'EAGAIN') {
+        await waitForBrokerEndpointChange(root, address, readBrokerSocketIdentity(address), queuedSignal);
+        continue;
+      }
       if (!brokerDisconnected(error)) throw error;
       if (!['ECONNREFUSED', 'ENOENT'].includes(error.code)) continue;
     }

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { once, setMaxListeners } from 'node:events';
 import fs from 'node:fs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer, Socket } from 'node:net';
@@ -119,6 +119,60 @@ test('a waiting client carries its arrival and reports only changed queue positi
     assert.equal(client.stdout(), '');
     const waiting = client.stderr().split('\n').filter(line => line.includes('waiting for admission'));
     assert.deepEqual(waiting.map(line => Number(line.match(/position=(\d+)/u)?.[1])), [2, 1]);
+  });
+
+test('queued admission reconnects survive a full broker listen queue without spinning and remain cancellable',
+  { skip: process.platform !== 'linux' }, async t => {
+    for (const cancel of [false, true]) await t.test(cancel ? 'cancel' : 'resume', async t => {
+      const fixture = await restartFixture(t);
+      const root = fixture.native.admissionRoot;
+      // The nl3 restart had 360 waiters. Linux accepts backlog + 1 pending connections.
+      const count = cancel ? 3 : 360;
+      const server = createServer(socket => socket.end());
+      server.listen(brokerAddress(root), Math.floor(count / 2));
+      await once(server, 'listening');
+      t.after(() => new Promise(resolve => server.close(resolve)));
+
+      // Synchronize the first wave at the OS boundary, so libuv cannot drain the
+      // listen queue while the clients are still checking the root directory.
+      const connect = Socket.prototype.connect;
+      const wave = [];
+      const waveFinished = Promise.withResolvers();
+      let attempts = 0;
+      t.mock.method(Socket.prototype, 'connect', function (...args) {
+        if (++attempts > count) return connect.apply(this, args);
+        wave.push({ socket: this, args });
+        if (wave.length === count) {
+          waveFinished.resolve(Promise.allSettled(wave.map(({ socket }) => once(socket, 'connect'))));
+          for (const peer of wave) connect.apply(peer.socket, peer.args);
+        }
+        return this;
+      });
+      const stop = new AbortController();
+      setMaxListeners(count, stop.signal);
+      const results = Promise.allSettled(Array.from({ length: count }, async () => {
+        const socket = await admissionClient.connectAdmissionBroker(root, { queuedSignal: stop.signal });
+        socket.destroy();
+      }));
+      try {
+        const initial = await Promise.race([waveFinished.promise, results]);
+        assert.ok(initial.some(result => result.reason?.code === 'EAGAIN'));
+        await new Promise(setImmediate);
+        assert.equal(attempts, count, 'a full listener must not trigger immediate reconnects');
+        if (cancel) stop.abort();
+        const failures = (await results).filter(result => result.status === 'rejected');
+        if (cancel) {
+          assert.equal(failures.length, 1);
+          assert.equal(failures[0].reason, stop.signal.reason);
+        } else {
+          assert.equal(failures.length, 0, failures[0]?.reason?.message);
+          assert.ok(attempts > count, 'the real backlog must have forced a retry');
+        }
+      } finally {
+        stop.abort();
+        await results;
+      }
+    });
   });
 
 test('admitted callbacks preserve their result and failure, and refusal never runs their work',
