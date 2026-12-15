@@ -147,7 +147,7 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
    column: { title: 'Requests', qualifier: '24 h', width: 112, align: 'end', priority: 20, defaultHidden: true },
   }, ...Object.entries(TELEMETRY_SERVICE_SUMMARY_FIELDS).map(([id, { title, unit, columnPriority }]) => ({
    id, title, source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1, fact: id }, value: { kind: 'number' as const, unit },
-   byline: true as const,
+   // A column the person chooses. Healthy figures stay off the row's own line; a failing check speaks as the row's state.
    column: { width: 112, align: 'end' as const, priority: columnPriority, defaultHidden: true },
   })), TELEMETRY_OPEN_ISSUES_FIELD],
  } }, views: [...TELEMETRY_WIDGET_VIEWS, {

@@ -746,7 +746,12 @@ it.each([false, true])('offers the existing telemetry setup for a flagged servin
   const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
   const { t } = await import('@/text');
   const collectorId = 'collector';
-  const detail = environmentDetailForHome({ environment: environmentHeaderForHome({ telemetryMachineId: collectorId }) });
+  const base = environmentDetailForHome({ environment: environmentHeaderForHome({ telemetryMachineId: collectorId }) });
+  const detail = { ...base, content: { ...base.content, template: {
+    templateRef: { sourceId: 'apps', itemId: 'shop', version: '1', ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } },
+    definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
+    services: ['api', 'worker', 'database'], data: [{ engine: 'postgres' as const, service: 'database', port: 5432 }],
+  } } };
   const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
   if (!servingId) throw new Error('Expected a serving receipt in the fixture');
   const fixture = createDeploymentReceiptDetailV1();
@@ -754,6 +759,8 @@ it.each([false, true])('offers the existing telemetry setup for a flagged servin
     content: { ...fixture.content, machineResults: fixture.content.machineResults.map(member => ({ ...member,
       activation: 'succeeded', currentDeploymentId: servingId, telemetryMachineId: collectorId, telemetryTokenHash: 'a'.repeat(64),
       telemetrySampling: [{ service: 'api', provenance: 'managed' as const },
+        // The template's database declares no OTLP keys either; it is never asked to send telemetry.
+        { service: 'database', declaresNoOtlpKeys: true as const },
         ...(flagged ? [{ service: 'worker', declaresNoOtlpKeys: true as const }] : [])],
     })) } });
   const { controller } = controllerFor({ detail, receipt: serving });
@@ -777,6 +784,7 @@ it.each([false, true])('offers the existing telemetry setup for a flagged servin
     if (flagged) {
       expect(requests?.findAll(node => typeof node.props.children === 'string' && node.props.children.includes('worker'))).not.toHaveLength(0);
       expect(requests?.findAll(node => typeof node.props.children === 'string' && node.props.children.includes('api'))).toHaveLength(0);
+      expect(requests?.findAll(node => typeof node.props.children === 'string' && node.props.children.includes('database'))).toHaveLength(0);
       expect(handoff).not.toBeNull();
     } else {
       expect(handoff).toBeNull();

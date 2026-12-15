@@ -6,8 +6,10 @@ import { MAX_PLUGIN_DYNAMIC_RESOURCE_DECLARED_BYTES_V2 } from '@happier-dev/prot
 import type { PluginUiResourceClient } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { PluginDynamicResourceInvocationOptionsV1, ResourcesService } from '@happier-dev/plugin-sdk/resources';
-import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { resolvePluginUiAccountResourceRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
+import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { isPluginUiClientExecutableAccountCurrent } from '@/components/plugins/reactNative/clientActionAdmission';
+import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiAccountResourceRefusal,
+    resolvePluginUiAccountResourceRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { createPluginUiProjectedActionResolver, readPluginUiResourceProjection, resolvePluginUiClientExecutablePlatform,
     type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
@@ -15,6 +17,7 @@ import { readPluginAccountAvailability } from '@/sync/domains/plugins/availabili
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createPluginUiAccountStorageScope } from '@/sync/api/plugins/data/pluginUiDataClient';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { createPluginConnectionSettlement } from './connectionSettlement';
 import { readPluginSurfaceResourceReference } from './pluginSurfaceResourceRead';
 import { createPluginSurfaceResourceActionServices } from './pluginSurfaceResourceActionServices';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
@@ -67,7 +70,8 @@ export function createPluginAccountResourceClient(input: Readonly<{
             return { dispose() { cancellations.delete(cancel); if (cancellations.size === 0) producerSignal?.removeEventListener('abort', retire); } };
         },
     });
-    const resolve = async (signal?: AbortSignal) => {
+    /** The exact declared Resource with its committed executable, or why that executable was refused. */
+    const admit = () => {
         if (!input.isCurrent() || !input.accountLifetime.isCurrent() || !projectedOrigin
             || projectedOrigin.accountId !== input.accountLifetime.scope.accountId
             || projectedOrigin.serverId !== input.accountLifetime.scope.serverId) {
@@ -83,8 +87,42 @@ export function createPluginAccountResourceClient(input: Readonly<{
         if (!current || currentOrigin?.custodyId !== projectedOrigin.custodyId) {
             throw Object.assign(new Error('Account Resource unavailable'), { code: 'plugin_resource_not_found' });
         }
-        const selected = resolvePluginUiAccountResourceRegistration({ resource: current, platform: resolvePluginUiClientExecutablePlatform() });
-        if (!selected) throw Object.assign(new Error('Account Resource activation unavailable'), { code: 'plugin_resource_unavailable' });
+        const target = { resource: current, platform: resolvePluginUiClientExecutablePlatform() };
+        const selected = resolvePluginUiAccountResourceRegistration(target);
+        return { current, selected, refusal: selected ? null : resolvePluginUiAccountResourceRefusal(target) };
+    };
+    // The app commits a declaration before its executable finishes loading. A read or watch that starts in between
+    // waits for that activation to settle, as a contributed Action does, instead of failing until somebody retries.
+    const settleActivation = async (signal?: AbortSignal) => {
+        const source = readCommittedAppShellClientActionAdmission();
+        const isPending = () => {
+            const admission = source?.read();
+            if (admission?.activation.status !== 'establishing'
+                || !isPluginUiClientExecutableAccountCurrent(admission.accountLifetime, input.accountLifetime)) return false;
+            try {
+                const { selected, refusal } = admit();
+                return !selected && !refusal;
+            } catch { return false; }
+        };
+        if (!source || !isPending()) return;
+        const settlement = createPluginConnectionSettlement();
+        const unsubscribeAdmission = source.subscribe(settlement.notify);
+        const unsubscribeRegistration = getInstalledPluginUiClientExecutableComposition().subscribe(settlement.notify);
+        const retirement = input.accountLifetime.onRetire(settlement.notify);
+        try { await settlement.wait({ isPending, isCurrent: input.isCurrent, signal }); }
+        finally {
+            unsubscribeAdmission();
+            unsubscribeRegistration();
+            retirement.dispose();
+            settlement.dispose();
+        }
+        if (signal?.aborted) throw Object.assign(new Error('Resource operation was aborted'), { code: 'plugin_resource_aborted' });
+    };
+    const resolve = async (signal?: AbortSignal) => {
+        if (!admit().selected) await settleActivation(signal);
+        const { current, selected, refusal } = admit();
+        if (!selected) throw Object.assign(new Error('Account Resource activation unavailable'), { code: 'plugin_resource_unavailable',
+            ...(refusal ? { diagnostics: [refusal.code] } : {}) });
         await selected.registration.prepare?.(signal);
         if (selected.runtime.createProducer) {
             throw Object.assign(new Error('Context producers require daemon Resource placement'), { code: 'plugin_resource_producer_placement_unavailable' });

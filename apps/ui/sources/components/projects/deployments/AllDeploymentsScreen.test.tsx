@@ -538,10 +538,9 @@ describe('Projects → All deployments', () => {
     const screen = await render(controller, 'all-deployments');
     // A band title may be drawn in more than one text run (it middle-ellipsizes), so compare without spaces.
     const text = screen.getTextContent().replace(/\s/g, '');
-    // One band rule (UI refinements 2026-11-18): every Project of a several-Project list has its band, so the band and
-    // the Environment row say the name, and what is live never says it a third time.
-    expect(text.split('maria-db').length - 1).toBe(2);
-    expect(text.split('pgbouncer').length - 1).toBe(2);
+    // The flat row names "{project} · {environment}": one shared name is said once, and what is live never repeats it.
+    expect(text.split('maria-db').length - 1).toBe(1);
+    expect(text.split('pgbouncer').length - 1).toBe(1);
     expect(text.indexOf('maria-db')).toBeLessThan(text.indexOf('pgbouncer'));
     controller.retire();
   });

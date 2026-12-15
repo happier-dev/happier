@@ -59,6 +59,8 @@ import type { PluginUiProjectionModel, PluginUiResourceProjection } from '@/sync
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { readProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { createPluginMountedResourceDemand } from './pluginMountedResourceDemand';
+import { DeploymentTelemetryPanel } from '@/components/projects/deployments/DeploymentTelemetryPanel';
+import { TelemetryExceptionSummary } from '@/components/projects/deployments/TelemetryExceptionSummary';
 import { ServiceColumnResourceBatch, ServiceColumnResources, useServiceColumnValue, type ServiceColumnDemand, type ServiceColumnValue } from '@/components/projects/deployments/ServiceColumnResources';
 import { admitPluginListFilterFieldV1, PluginServiceListFieldResourceInputV1Schema } from '@happier-dev/plugin-sdk/ui';
 import { createServiceColumnSource } from '../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source';
@@ -439,6 +441,8 @@ it('batches mounted Services subjects once at the real Resource boundary and pre
         unavailable = true;
         await act(async () => { await screen.findHostByTestId(`${freshnessId}-action`)!.props.onPress(); });
         await vi.waitFor(() => expect(screen.findByTestId(freshnessId)).not.toBeNull());
+        // The person reads a sentence, never the failure's own code or message.
+        expect(screen.getTextContent()).not.toContain('plugin_resource_unavailable');
         expect(owner.read('busy')?.value).toBe(7);
         unavailable = false;
         selectedValues.busy++;
@@ -1253,7 +1257,7 @@ it('fails factory-backed Resource admission explicitly in an unsupported Account
 
 async function createPortableAccountResourceHarness(runtime?: PluginDynamicResourceRuntime,
     dependencies: Readonly<Record<string, PluginDynamicResourceRuntime>> = {}, scope: 'global' | 'session' | 'surface' = 'session',
-    named: Readonly<{ pluginId?: string; resourceId?: string }> = {}) {
+    named: Readonly<{ pluginId?: string; resourceId?: string; activation?: 'deferred' }> = {}) {
     const account = await createAccountLifetime({ accountId: 'portable-resource-account' });
     const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
     const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
@@ -1270,7 +1274,14 @@ async function createPortableAccountResourceHarness(runtime?: PluginDynamicResou
     const declarations = [declaration, ...Object.keys(dependencies).map(id => ({ ...declaration, id }))];
     const resourcesById = Object.fromEntries(declarations.map(resource => [`${pluginId}/${resource.id}`, resource]));
     const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, resourcesById };
-    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+    // The app's own readiness fact: activation is establishing until every target settled.
+    let activationStatus: 'establishing' | 'ready' = named.activation === 'deferred' ? 'establishing' : 'ready';
+    const admissionListeners = new Set<() => void>();
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, {
+            read: () => ({ projection, platform: 'web' as const, activation: { status: activationStatus }, accountLifetime: account.lifetime }),
+            subscribe(listener) { admissionListeners.add(listener); return () => { admissionListeners.delete(listener); }; },
+        });
     const cache = createPluginReactNativeBundleCache();
     const identity = { pluginId, contributionId: `resources/${resourceId}`, artifactId: target.artifactId,
         artifactDigest: `sha256:${'a'.repeat(64)}` as const, platform: 'web' as const };
@@ -1280,7 +1291,7 @@ async function createPortableAccountResourceHarness(runtime?: PluginDynamicResou
     const composition = getInstalledPluginUiClientExecutableComposition();
     let activationEntered = false;
     let activationError: unknown;
-    try {
+    const reconcile = async (refuse = false) => {
         const reconciled = await composition.reconcile([{ pluginId, contributes: { resources: declarations }, target,
             executionOrigin: null, occurrenceId: hostAccountOrigin.custodyId, pluginVersion: '1.0.0', accountLifetime: account.lifetime,
             hostUiApiRange: '^1.0.0', cache, identity, moduleReference: { exportName: 'activate' },
@@ -1289,6 +1300,7 @@ async function createPortableAccountResourceHarness(runtime?: PluginDynamicResou
             backend: runtime ? { backendId: 'commonJs', available: true, diagnostics: [],
                 loadInstalledBundle: async () => (api: PluginAccountApi) => {
                     activationEntered = true;
+                    if (refuse) throw new Error('fixture refuses activation');
                     try {
                         api.resources.registerDynamicResource(resourceId, runtime);
                         for (const [id, dependency] of Object.entries(dependencies)) api.resources.registerDynamicResource(id, dependency);
@@ -1297,21 +1309,49 @@ async function createPortableAccountResourceHarness(runtime?: PluginDynamicResou
                 : createPluginUiCommonJsLoaderBackend(),
             authority: { kind: 'account', ...account.lifetime.scope, custodyId: hostAccountOrigin.custodyId },
             isCurrent: account.lifetime.isCurrent }]);
+        activationStatus = 'ready';
+        for (const listener of [...admissionListeners]) listener();
+        if (refuse) return;
         expect(reconciled, JSON.stringify({ results: reconciled.map(row => row.result), activationEntered,
             activationError: activationError instanceof Error ? { name: activationError.name, message: activationError.message, stack: activationError.stack }
                 : activationError ?? null })).toMatchObject([{ result: { ok: true } }]);
+    };
+    try {
+        if (named.activation !== 'deferred') await reconcile();
         const input = { accountLifetime: account.lifetime, pluginId, machineId: null, serverId: account.lifetime.scope.serverId,
             expectedCallerOccurrenceId: hostAccountOrigin.custodyId, resourcesById, resourceDeclarationsComplete: true, sessionId: 'session-portable' };
-        return { account, input, composition, pluginId,
+        return { account, input, composition, pluginId, reconcile,
             async dispose() { unpublish(); await composition.invalidatePlugin(pluginId); } };
     } catch (error) { unpublish(); await composition.invalidatePlugin(pluginId); throw error; }
 }
+
+it.each(['activates', 'is refused'] as const)('holds an Account Resource opened before its plugin %s, without a failure the person must retry', async (outcome) => {
+    const harness = await createPortableAccountResourceHarness({
+        read: () => JSON.stringify({ reads: 1 }), observe: () => ({ dispose() {} }),
+    }, {}, 'session', { activation: 'deferred' });
+    const store = createPluginDeclaredResourceStore(harness.input);
+    const errors: unknown[] = [];
+    const entry = store!.getEntry('status');
+    const release = entry.subscribe(() => { const { error } = entry.getSnapshot(); if (error) errors.push(error); }, true);
+    try {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(entry.getSnapshot()).toMatchObject({ pending: 'initial' });
+        expect(errors).toEqual([]);
+        await harness.reconcile(outcome === 'is refused');
+        if (outcome === 'activates') {
+            await vi.waitFor(() => expect(entry.getSnapshot().value).toBeDefined());
+            expect(errors).toEqual([]);
+        } else {
+            await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ pending: 'idle',
+                error: { code: 'plugin_resource_unavailable', diagnostics: ['activation_failed'] } }));
+        }
+    } finally { release(); store!.dispose(); await harness.dispose(); }
+});
 
 it.each(['retained sample', 'offline collector'] as const)('offers the latest Account issue on the Telemetry tab (%s)', async (scenario) => {
     const { TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } =
         await import('@happier-dev/plugins-telemetry/capture-views');
     const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
-    const { TelemetryExceptionSummary } = await import('@/components/projects/deployments/TelemetryExceptionSummary');
     const entry = buildTriageEntryRouteSegmentV1({ source: { pluginId: 'happier.telemetry', localId: 'exceptions' },
         kindId: 'exception', collisionScope: 'account:self', entryId: 'checkout-failure' });
     const harness = await createPortableAccountResourceHarness({
@@ -1330,7 +1370,6 @@ it.each(['retained sample', 'offline collector'] as const)('offers the latest Ac
         widgetInstalledPackage(harness.pluginId, 'Telemetry')), resourcesById: harness.input.resourcesById };
     let surface = <TelemetryExceptionSummary active environmentId="env-billing" lifetime={lifetime} retainedLastSeen={1_795_800_000_000} />;
     if (scenario === 'offline collector') {
-        const { DeploymentTelemetryPanel } = await import('@/components/projects/deployments/DeploymentTelemetryPanel');
         const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
         const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
         const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ id: 'env-billing' }) });

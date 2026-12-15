@@ -107,26 +107,46 @@ export type PluginUiClientExecutableFailure = Readonly<{
 }>;
 
 /** Exact portable Resource from the same committed Account registration transaction. */
+function resolvePluginUiAccountResourceAddress(resource: PluginUiResourceProjection, platform: PluginContributionClientPlatform) {
+    if (resource.execution?.target !== 'account') return null;
+    const origin = readPluginUiAccountExecutableOrigin(resource);
+    if (!origin || resource.occurrenceId !== origin.custodyId) return null;
+    const address = {
+        family: 'resources' as const, pluginId: resource.pluginId, localId: resource.id,
+        target: { realm: 'account' as const, ...resource.execution.account, platform },
+        executionOrigin: null, occurrenceId: origin.custodyId,
+    } satisfies PluginUiClientExecutableRegistrationAddress;
+    return { address, origin };
+}
+
 export function resolvePluginUiAccountResourceRegistration(input: Readonly<{
     resource: PluginUiResourceProjection;
     platform: PluginContributionClientPlatform;
     reader?: PluginUiClientExecutableRegistrationReader;
 }>): Readonly<{ registration: PluginUiClientExecutableRegistration; runtime: PluginDynamicResourceRuntime }> | null {
-    const { resource } = input;
-    if (resource.execution?.target !== 'account') return null;
-    const origin = readPluginUiAccountExecutableOrigin(resource);
-    if (!origin || resource.occurrenceId !== origin.custodyId) return null;
-    const registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read({
-        family: 'resources', pluginId: resource.pluginId, localId: resource.id,
-        target: { realm: 'account', ...resource.execution.account, platform: input.platform },
-        executionOrigin: null, occurrenceId: origin.custodyId,
-    });
+    const resolved = resolvePluginUiAccountResourceAddress(input.resource, input.platform);
+    if (!resolved) return null;
+    const { address, origin } = resolved;
+    const registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read(address);
     if (!registration || registration.registration.family !== 'resources' || registration.right.target.realm !== 'account'
         || !registration.authority || !('kind' in registration.authority)
         || registration.authority.serverId !== origin.serverId || registration.authority.accountId !== origin.accountId
         || registration.authority.custodyId !== origin.custodyId) return null;
     // The SDK registration scope validates the declared Resource runtime ABI.
     return Object.freeze({ registration, get runtime() { return registration.registration.value as PluginDynamicResourceRuntime; } });
+}
+
+/** Why this exact Resource's executable will not register, when its activation settled as refused. */
+export function resolvePluginUiAccountResourceRefusal(input: Readonly<{
+    resource: PluginUiResourceProjection;
+    platform: PluginContributionClientPlatform;
+    reader?: PluginUiClientExecutableRegistrationReader;
+}>): PluginUiClientExecutableFailure | null {
+    const resolved = resolvePluginUiAccountResourceAddress(input.resource, input.platform);
+    if (!resolved) return null;
+    const { serverId, accountId, custodyId } = resolved.origin;
+    return (input.reader ?? getInstalledPluginUiClientExecutableComposition())
+        .readRefusal?.(resolved.address, { kind: 'account', serverId, accountId, custodyId }) ?? null;
 }
 
 /** The selected Account authentication uses the same committed lazy index as Resources and Actions. */

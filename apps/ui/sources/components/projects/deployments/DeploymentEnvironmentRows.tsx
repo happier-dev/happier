@@ -31,7 +31,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccoun
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
+import { isSameDeploymentName, useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
 import { currentStep } from './DeploymentStepStrip';
 import { deploymentActorIsViewer, deploymentActorLabel } from './deploymentPresentation';
 import { useDeploymentActorPresentations, type DeploymentActorPresentation } from './useDeploymentActorPresentations';
@@ -210,6 +210,9 @@ function useEnvironmentRowActions(row: Row): CollectionRowActions {
 
 const environmentRowKey = (row: Row) => row.environmentId;
 
+/** The Project's name before the Environment's, said once when both carry the same name. */
+const rowProjectName = (row: Row) => row.projectName !== null && isSameDeploymentName(row.projectName, row.title) ? null : row.projectName;
+
 function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & Readonly<{
   contributed?: ReturnType<typeof deploymentEnvironmentFields>;
 }>) {
@@ -263,8 +266,8 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
     titleMinWidth: DEPLOYMENT_ENVIRONMENT_TITLE_MIN_WIDTH,
     titleTruncates: truncateTitle,
     testID,
-    title: row => [row.projectName, row.title, row.titleQualifier].filter(Boolean).join(' · '),
-    accessibilityLabel: row => [row.projectName, row.title, row.titleQualifier, row.state?.text, row.state?.causeTitle, row.runsOn]
+    title: row => [rowProjectName(row), row.title, row.titleQualifier].filter(Boolean).join(' · '),
+    accessibilityLabel: row => [rowProjectName(row), row.title, row.titleQualifier, row.state?.text, row.state?.causeTitle, row.runsOn]
       .filter(Boolean).join(', '),
     glyph: row => <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />,
     titleMetaAlign: 'row',
@@ -274,8 +277,9 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
     },
     byline: (row, layout) => {
       const columns = layout?.fieldColumns === true;
+      // Beside the columns, a fact that has one shows only where the person chose it in Columns, never under the name.
       const facts = columns
-        ? contributed.byline.filter(fact => !layout?.shownColumnKeys?.has(fact.field.id))
+        ? contributed.byline.filter(fact => fact.field.declaration.column === undefined)
         : contributed.byline.slice(0, 2);
       const deploying = row.steps?.some(step => step.state === 'running') === true;
       const caption = deploying ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;

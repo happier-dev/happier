@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { PluginServiceListFieldResourceResultV1Schema, type AdmittedPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
@@ -12,8 +11,10 @@ import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/useP
 import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
+import { serviceFactsFailure } from './serviceFactsFailure';
 import { projectServiceColumnResourceValues, type ServiceColumnValue } from './serviceColumnResourceValues';
 export type { ServiceColumnValue } from './serviceColumnResourceValues';
 
@@ -114,25 +115,26 @@ const ServiceColumnGroup = React.memo(function ServiceColumnGroup(props: Readonl
   const binding = declaration && resolvePluginContextualResourceBinding({ projection, accountLifetime: props.lifetime,
     machineId: props.machineId, serverId: props.lifetime.scope.serverId, requireReadAuthority: true,
     isCurrent: () => account || current.interactionEnabled }, declaration, context);
-  if (binding) return <ServiceColumnResourceBatch owner={props.owner} demands={props.demands} binding={binding} resource={first.resource} />;
+  if (binding) return <ServiceColumnResourceBatch owner={props.owner} demands={props.demands} binding={binding} resource={first.resource}
+    projection={props.projection} />;
   // The currentness owner withdrew this collector. Retained figures stay readable with one explanation for the source.
   const reading = current.phase === 'establishing';
   const retained = props.demands.some(demand => props.owner.read(demand.key)?.value != null);
   if (!props.machineId || reading && !retained) return null;
-  return <SurfaceFreshnessLine busy={reading} reason={reading ? t('common.loading') : t('common.unavailable')}
-    {...(reading ? {} : { action: { label: t('common.retry'), onPress: reload } })} />;
+  return <PageContentColumn><SurfaceFreshnessLine busy={reading} {...(reading ? { reason: t('common.loading') } : serviceFactsFailure(props.projection, first.resource.pluginId, undefined))}
+    {...(reading ? {} : { action: { label: t('common.retry'), onPress: reload } })} /></PageContentColumn>;
 });
 
 /** One already-admitted collector group; transport and push lifetime stay in the incumbent contextual store. */
 export function ServiceColumnResourceBatch(props: Readonly<{ owner: Owner; demands: readonly ServiceColumnDemand[];
-  binding: PluginContextualResourceBinding; resource: Resource }>) {
+  binding: PluginContextualResourceBinding; resource: Resource; projection?: PluginUiProjectionModel | null }>) {
   return <PluginContextualResourceState binding={props.binding} resource={props.resource}>
     {(snapshot, controls) => <ServiceColumnResourcePublication {...props} snapshot={snapshot} refresh={controls.refresh} />}
   </PluginContextualResourceState>;
 }
 
 function ServiceColumnResourcePublication(props: Readonly<{ owner: Owner; demands: readonly ServiceColumnDemand[];
-  resource: Resource; snapshot: PluginUiResourceSnapshot | null; refresh: () => Promise<unknown> }>) {
+  resource: Resource; projection?: PluginUiProjectionModel | null; snapshot: PluginUiResourceSnapshot | null; refresh: () => Promise<unknown> }>) {
   const content = props.snapshot?.value;
   const authorityLost = props.snapshot !== null && isPluginUiResourceReadAuthorityLost(props.snapshot);
   React.useLayoutEffect(() => {
@@ -158,8 +160,8 @@ function ServiceColumnResourcePublication(props: Readonly<{ owner: Owner; demand
     }
   }, [props.owner, props.demands, rows]);
   const invalid = content !== undefined && rows === null;
-  return props.snapshot?.error || props.snapshot?.freshness === 'stale' || invalid ? <View><SurfaceFreshnessLine
+  return props.snapshot?.error || props.snapshot?.freshness === 'stale' || invalid ? <PageContentColumn><SurfaceFreshnessLine
     testID={`services.columns.${props.resource.pluginId}.${props.resource.localId}.${props.demands[0]?.collectorMachineId ?? 'account'}.freshness`}
-    reason={props.snapshot?.error?.message ?? t(invalid ? 'pluginRuntime.responseInvalid' : 'common.unavailable')}
-    action={{ label: t('common.retry'), onPress: () => { void props.refresh(); } }} /></View> : null;
+    {...serviceFactsFailure(props.projection, props.resource.pluginId, invalid ? { code: 'response_invalid', message: '' } : props.snapshot?.error)}
+    action={{ label: t('common.retry'), onPress: () => { void props.refresh(); } }} /></PageContentColumn> : null;
 }

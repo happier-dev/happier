@@ -169,8 +169,15 @@ describe('lazy bundled plugin brand presentation', () => {
             isCurrent: () => true,
         };
 
-        const hook = await renderHook(() => useInstalledPluginBrandPresentation(input));
+        const seen: Array<ReturnType<typeof useInstalledPluginBrandPresentation>> = [];
+        const hook = await renderHook(() => {
+            const presentation = useInstalledPluginBrandPresentation(input);
+            seen.push(presentation);
+            return presentation;
+        });
         try {
+            // The slot stays blank until the declared artwork arrives; a letter would read as a package without any.
+            expect(seen[0]).toEqual({ displayName: 'Inspector', resolving: true });
             await vi.waitFor(() => {
                 expect(hook.getCurrent()).toMatchObject({
                     displayName: 'Inspector',

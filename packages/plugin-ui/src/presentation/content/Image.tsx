@@ -95,6 +95,8 @@ export function HappierImage(props: Readonly<{
   testID?: string;
   /** Internal: manifest-owned single-color glyph, never a backing tile. */
   monochrome?: boolean;
+  /** Internal: the artwork is still being read, so the slot stays blank; the letter means there is none to draw. */
+  resolving?: boolean;
   /** Internal: marks and their text fallback remain bare; ordinary media keeps its placeholder. */
   brandMark?: boolean;
   /** Internal: an adjacent canonical label makes this fallback initial decorative. */
@@ -153,7 +155,7 @@ export function HappierImage(props: Readonly<{
         ? { textScale: 1, style: { color: props.theme.colors.secondaryText, fontSize: pixels * 0.75, lineHeight: pixels, fontWeight: '600', textAlign: 'center' } }
         : { tone: 'secondary' })}
       >
-        {resolveHappierImageFallback(props.fallback)}
+        {props.resolving ? '' : resolveHappierImageFallback(props.fallback)}
       </HappierText>
     </View>
   );
@@ -205,6 +207,8 @@ export type HostCatalogMark = Readonly<{
   light?: ImageHostSource;
   dark?: ImageHostSource;
   monochrome?: boolean;
+  /** The declared artwork is still being read: the mark's slot stays blank rather than drawing a letter first. */
+  resolving?: true;
   /** Drawn this much smaller inside its box, so a solid mark carries an open mark's weight (bundled marks' producer). */
   opticalScale?: number;
 }>;
@@ -214,6 +218,7 @@ export function HappierBrandMarkInternal(props: HappierBrandMarkProps & Readonly
   source?: ImageHostSource;
   imageHost?: ComponentType<ImageHostProps>;
   opticalScale?: number;
+  resolving?: boolean;
 }>): ReactElement {
   const showName = props.showName === true;
   const fallback = resolveHappierBrandFallback(props.displayName);
@@ -224,6 +229,7 @@ export function HappierBrandMarkInternal(props: HappierBrandMarkProps & Readonly
       imageHost={props.imageHost}
       size={props.size}
       fallback={fallback}
+      resolving={props.resolving}
       theme={props.theme}
       brandMark
       monochrome={props.monochrome}

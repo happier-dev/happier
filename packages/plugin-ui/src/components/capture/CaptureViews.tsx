@@ -115,20 +115,14 @@ export function CaptureEndpoints(
         minWidth: ENDPOINT_FIELD_MIN_WIDTHS.errors,
         priority: 3,
         align: 'end',
-        render: (view) => (
-          <Stack gap="none" align="flex-end">
-            <Text variant="body" {...(endpointFailing(view) ? { tone: 'danger' as const } : {})} value={formatCaptureShare(view.errorRate, locale)} />
-            {endpointFailing(view) ? (
-              <Text
-                variant="meta"
-                tone="danger"
-                value={text('plugins.telemetry.capture.failed', '{count} failed', {
-                  count: formatHappierDataValue(view.endpoint.errorCount, locale),
-                })}
-              />
-            ) : null}
-          </Stack>
-        ),
+        // One line, as the row is (lab dbCapture-endpoints "9 · 24%"): how many failed, then their share.
+        render: (view) => {
+          const share = formatCaptureShare(view.errorRate, locale);
+          return endpointFailing(view)
+            ? <Text variant="body" tone="danger" numberOfLines={1}
+                value={`${formatHappierDataValue(view.endpoint.errorCount, locale)} · ${share}`} />
+            : <Text variant="body" value={share} />;
+        },
       },
       {
         key: 'mean',

@@ -85,7 +85,10 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
     }) ?? [], [activeId, detail.memberVersions, members]);
     const collectorServicesKey = [...new Set(sampling.filter(fact => fact.collectorOrigin === 'appOwned').map(fact => fact.service))].join('\0');
     const collectorServices = React.useMemo(() => collectorServicesKey ? collectorServicesKey.split('\0') : EMPTY_SERVICES, [collectorServicesKey]);
-    const servicesWithoutOtlpKey = [...new Set(sampling.filter(fact => fact.declaresNoOtlpKeys).map(fact => fact.service))].join('\0');
+    // The deploy reports every service without OTLP keys. A database service sends no telemetry of its own, so it needs none.
+    const databases = detail.content?.template?.data;
+    const servicesWithoutOtlpKey = [...new Set(sampling.filter(fact => fact.declaresNoOtlpKeys
+        && !databases?.some(data => data.service === fact.service)).map(fact => fact.service))].join('\0');
     const servicesWithoutOtlp = React.useMemo(() => servicesWithoutOtlpKey ? servicesWithoutOtlpKey.split('\0') : EMPTY_SERVICES,
         [servicesWithoutOtlpKey]);
 

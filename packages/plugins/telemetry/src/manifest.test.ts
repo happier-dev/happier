@@ -62,9 +62,8 @@ describe('Telemetry plugin manifest', () => {
         value: { kind: 'number', unit: '{request}' },
         column: { title: 'Requests', qualifier: '24 h', width: 112, align: 'end', priority: 20, defaultHidden: true } }],
     ));
+    // Only a fact that says something is off stands on the row's own line; healthy figures are columns the person chooses.
     expect(extension?.filterFields?.filter(field => field.byline)).toMatchObject([
-      { id: 'http-p95', source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1, fact: 'http-p95' }, value: { kind: 'number', unit: 'ms' } },
-      { id: 'http-error-rate', source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1, fact: 'http-error-rate' }, value: { kind: 'number', unit: '1' } },
       { id: 'open-issues', source: { resource: 'environment-open-issues', fact: 'open-issues' }, value: { kind: 'number', unit: '{issue}' } },
     ]);
     const serviceColumns = projectPluginPortableUiDeclarationsV1(manifest)[`listExtension:happier.telemetry:${TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1}`];
@@ -72,7 +71,7 @@ describe('Telemetry plugin manifest', () => {
     expect(serviceColumns).toMatchObject({ listExtension: {
       entity: 'service',
       filterFields: expect.arrayContaining(['http-p95', 'http-error-rate', 'open-issues'].map(id =>
-        expect.objectContaining({ id, source: expect.objectContaining({ fact: id }), byline: true,
+        expect.objectContaining({ id, source: expect.objectContaining({ fact: id }),
           column: expect.objectContaining(optionalColumn) }))),
     } });
     const requestsColumn = extension?.filterFields?.find(field => field.id === TELEMETRY_REQUESTS_FIELD_ID_V1)?.column;

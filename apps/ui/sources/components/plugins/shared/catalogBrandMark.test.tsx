@@ -68,6 +68,11 @@ describe('catalog identity recovery', () => {
         expect(screen.findByType('Image').props.source.uri).toBe('https://example.test/b.png');
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLabel === first.displayName)).toHaveLength(1);
     });
+    it('keeps the slot blank, still named, while its artwork is being read', async () => {
+        const screen = await renderScreen(<HappierBrandMark brand={{ displayName: 'Example agent', resolving: true }} pixelSize={20} />);
+        expect(screen.getTextContent()).toBe('');
+        expect(screen.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLabel === 'Example agent')).toHaveLength(1);
+    });
     it('keeps absent or refused catalog URLs at the same named fallback without platform acquisition', async () => {
         const screen = await renderScreen(<></>);
         for (const iconUrl of [undefined, 'file:///catalog-mark.svg', 'not a URL', 'https://user:fixture@example.test/mark.svg']) {

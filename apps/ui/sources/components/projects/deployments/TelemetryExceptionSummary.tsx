@@ -19,12 +19,15 @@ import { PluginContextualResourceState, PluginContextualResourceStoreProvider } 
 import { Item } from '@/components/ui/lists/Item';
 import { SectionRowBleedContext } from '@/components/ui/lists/bareRowBleed';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { serviceFactsFailure } from './serviceFactsFailure';
 
 const RESOURCE = {
   pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
@@ -54,6 +57,9 @@ export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionS
   const { projection, accountLifetime } = useAppShellPluginUiDeclarationSources();
   const serverId = props.lifetime?.scope.serverId;
   const lifetimeScope = props.lifetime?.scope;
+  // Opened by its address, nothing else on this page asks for the Telemetry plugin's declarations: without its own
+  // demand the issue count and the way to the issue never arrive.
+  usePluginAccountAvailabilityDemand(lifetimeScope ?? null, props.active, RESOURCE.pluginId);
   const declaration = readPluginUiResourceProjection(projection?.resourcesById, RESOURCE);
   const binding = React.useMemo(() => accountLifetime && serverId && areServerAccountScopesEqual(lifetimeScope, accountLifetime.scope) && declaration
     ? resolvePluginContextualResourceBinding({ projection, accountLifetime, machineId: null, serverId,
@@ -82,6 +88,7 @@ export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionS
           })}
           mode="info"
           showChevron={false}
+          showDivider={false}
           // The action is wider than a value: on a phone it moves beneath the summary (DESIGN "Phones recompose").
           accessoryLayout="adaptive"
           rightElementOutsidePressable
@@ -90,7 +97,7 @@ export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionS
             onPress={() => router.push(buildPluginAppPageRoutePath(buildTriageEntryPageV1(entry)) as never)} /> : undefined}
         />
         {snapshot?.error || snapshot?.freshness === 'stale' ? <SurfaceFreshnessLine
-          reason={snapshot.error?.message ?? t('common.unavailable')}
+          {...serviceFactsFailure(projection, RESOURCE.pluginId, snapshot.error)}
           action={refresh ? { label: t('common.retry'), onPress: refresh } : undefined}
         /> : null}
       </View>
@@ -106,5 +113,6 @@ export const TelemetryExceptionSummary = React.memo(function TelemetryExceptionS
 });
 
 const styles = StyleSheet.create({
-  edge: { paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
+  // The page's text edge, so the summary starts under the same line as the page title and its sections' titles.
+  edge: { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx },
 });

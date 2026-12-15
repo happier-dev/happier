@@ -988,13 +988,13 @@ describe('installed package brand presentation', () => {
             accountLifetime: secondLifetime.lifetime,
             signal: secondAbortController.signal,
         }));
-        expect(hook.getCurrent()).toEqual({ displayName: 'Next Brand' });
+        expect(hook.getCurrent()).toEqual({ displayName: 'Next Brand', resolving: true });
 
         await act(async () => {
             resolveFirst(brandReadResult());
             await Promise.resolve();
         });
-        expect(hook.getCurrent()).toEqual({ displayName: 'Next Brand' });
+        expect(hook.getCurrent()).toEqual({ displayName: 'Next Brand', resolving: true });
 
         await act(async () => {
             resolveSecond(brandReadResult({

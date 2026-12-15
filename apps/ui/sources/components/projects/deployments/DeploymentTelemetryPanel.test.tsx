@@ -800,6 +800,9 @@ describe('Environment Telemetry tabs', () => {
       refused.resolve({ ok: false, code: 'capture_source_unavailable' });
       await settle();
       expect(screen.findByTestId('project-deployments.telemetry.unavailable')).not.toBeNull();
+      // The failure says what happened beside Retry; its code stays in the technical details.
+      expect(screen.getTextContent().toLowerCase()).toContain(t('deploymentTelemetry.unavailable.reason').toLowerCase());
+      expect(screen.getTextContent()).not.toContain('capture_source_unavailable');
       expect(screen.findByTestId(traceRow)).toBeNull();
       await screen.pressByTestIdAsync('project-deployments.telemetry.tab:endpoints');
       await settle();

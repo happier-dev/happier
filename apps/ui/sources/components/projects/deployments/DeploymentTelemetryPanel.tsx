@@ -65,6 +65,7 @@ import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readDeploymentActionError } from './deploymentActionOutcome';
+import { readDeploymentReadRefusalRecovery } from './deploymentPresentation';
 import { alertActionFailure, formatActionFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { HappyError } from '@/utils/errors/errors';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -669,7 +670,9 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       testID={offline ? 'project-deployments.telemetry.offline' : 'project-deployments.telemetry.unavailable'}
       kind="unavailable"
       title={offline ? t('deploymentTelemetry.offline.title', { machine }) : t('deploymentTelemetry.unavailable.title')}
-      reason={offline ? t('deploymentTelemetry.offline.body') : undefined}
+      reason={offline ? t('deploymentTelemetry.offline.body')
+        : readDeploymentReadRefusalRecovery(state.failure?.code, state.failure?.context, undefined, state.failure?.failureCause?.errorCode)?.remedy
+          ?? t('deploymentTelemetry.unavailable.reason').replace(/^./u, first => first.toLocaleUpperCase(locale))}
       diagnosticCode={offline ? null : state.failure?.code}
       diagnosticDetail={!offline && state.failure ? formatActionFailureDetails(state.failure) : undefined}
       action={{ label: t('common.retry'), onPress: retry, testID: 'project-deployments.telemetry.retry' }}
@@ -723,6 +726,16 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     <SurfaceStateCard testID="project-deployments.telemetry.reading" kind="loading" size="line" title={t('common.loading')} />
   );
 
+  // Before the first data, what each choice waits for leads (lab p7Setup-waiting). Once requests arrive the data leads
+  // and what is still missing follows it (lab p7Setup-tab).
+  const setupLeads = status?.lastReceivedAt === null;
+  const readinessSection = (
+    <TelemetryCapabilityReadiness lastReceivedAt={status?.capabilityLastSampleAt ? status.lastReceivedAt : undefined}
+      samples={status?.lastReceivedAt === undefined ? undefined : status.capabilityLastSampleAt}
+      servicesWithoutOtlp={props.servicesWithoutOtlp} recorded={capabilities}
+      onAddTelemetry={addTelemetry} addingTelemetry={openingSetup} />
+  );
+
   return (
     <PageContentColumn testID="project-deployments.telemetry.recording">
     <View style={styles.panel}>
@@ -730,10 +743,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
         <TelemetryExceptionSummary active={active} environmentId={environment.id} lifetime={lifetime}
           retainedLastSeen={status?.capabilityLastSampleAt?.exceptions} />
       ) : null}
-      <TelemetryCapabilityReadiness lastReceivedAt={status?.capabilityLastSampleAt ? status.lastReceivedAt : undefined}
-        samples={status?.lastReceivedAt === undefined ? undefined : status.capabilityLastSampleAt}
-        servicesWithoutOtlp={props.servicesWithoutOtlp} recorded={capabilities}
-        onAddTelemetry={addTelemetry} addingTelemetry={openingSetup} />
+      {setupLeads ? readinessSection : null}
       <View style={styles.lines}>
       {!failed && statusFailure ? (
         <SurfaceStateCard kind="unavailable" size="line" title={t('deploymentTelemetry.unavailable.title')}
@@ -810,6 +820,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
       <CoreCollectionScope>{body}</CoreCollectionScope>
+      {setupLeads ? null : readinessSection}
       {addingCheck && checkSetup ? (
         <AddCheckSetup
           testID="project-deployments.telemetry.add-check"

@@ -279,6 +279,16 @@ async function loadInstalledBundledBrandPresentation(
     return presentation ? Object.freeze({ ...presentation, displayName: installedPackage.displayName }) : null;
 }
 
+/** Whether a package names artwork this client can still be reading; without any, its letter is already the answer. */
+function declaresBrandArtwork(installedPackage: PluginProjectionInstalledPackageV2 | null | undefined): boolean {
+    return installedPackage?.source.kind === 'bundled' || installedPackage?.brand?.state === 'available';
+}
+
+function resolvingFallback(input: InstalledPluginBrandPresentationInput): InstalledPluginBrandPresentation | null {
+    const fallback = neutralFallback(input);
+    return fallback && declaresBrandArtwork(input.installedPackage) ? Object.freeze({ ...fallback, resolving: true }) : fallback;
+}
+
 function neutralFallback(input: InstalledPluginBrandPresentationInput): InstalledPluginBrandPresentation | null {
     const installedPackage = input.installedPackage;
     if (!installedPackage || installedPackage.enabled !== true || !isCurrent(input)) return null;
@@ -608,7 +618,7 @@ export function useInstalledPluginBrandPresentation(
         };
     }, [availabilityReader, input, readsPackageAssets]);
     const key = presentationKey(effectiveInput);
-    const fallback = neutralFallback(effectiveInput);
+    const fallback = resolvingFallback(effectiveInput);
     const inputRef = React.useRef(effectiveInput);
     inputRef.current = effectiveInput;
     const [state, setState] = React.useState<InstalledPluginBrandPresentationState>(() => ({
@@ -657,6 +667,7 @@ export function useInstalledPluginBrandPresentation(
                     && current.packageAssets?.reader === capturedState.packageAssets?.reader
                     && current.packageAssets?.source === capturedState.packageAssets?.source
                     && current.presentation?.displayName === presentation?.displayName
+                    && current.presentation?.resolving === presentation?.resolving
                     && current.presentation?.bytes === presentation?.bytes
                     && current.presentation?.light === presentation?.light
                     && current.presentation?.dark === presentation?.dark
@@ -692,7 +703,7 @@ export function useInstalledPluginBrandPresentation(
         // Bundled bytes and neutral identities have no asynchronous Resource
         // boundary. Admit them in this commit instead of scheduling one Promise
         // publication per newly mounted mark.
-        publish(immediate === undefined ? capturedFallback : immediate);
+        publish(immediate === undefined ? resolvingFallback(capturedInput) : immediate);
         const retirement = capturedInput.accountLifetime?.onRetire(retire);
         capturedInput.signal.addEventListener('abort', retire, { once: true });
         if (capturedInput.signal.aborted) retire();

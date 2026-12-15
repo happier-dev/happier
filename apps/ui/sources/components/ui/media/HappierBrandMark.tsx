@@ -27,6 +27,7 @@ export function HappierBrandMark(props: Readonly<{
         imageHost={SafeExpoImage}
         monochrome={props.brand.monochrome}
         opticalScale={props.brand.opticalScale}
+        resolving={props.brand.resolving}
         size={props.size ?? (props.pixelSize === undefined ? 'medium' : 'small')}
         pixelSize={props.pixelSize}
         theme={presentationTheme}
