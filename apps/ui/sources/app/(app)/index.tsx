@@ -1,5 +1,5 @@
 import { useAuth } from "@/auth/context/AuthContext";
-import { View, Platform, Linking } from 'react-native';
+import { View, Platform, Linking, Pressable } from 'react-native';
 import * as React from 'react';
 import { encodeBase64 } from "@/encryption/base64";
 import { authGetToken } from "@/auth/flows/getToken";
@@ -41,6 +41,7 @@ import {
     type RemoteSignupOptions,
 } from "@/components/account/auth/useRemoteAuthEntryOptions";
 import { DesktopLocalSetupPanel } from "@/setup/DesktopLocalSetupPanel";
+import { Text } from '@/components/ui/text/Text';
 
 const DEFAULT_WELCOME_SERVER_CHECK_TIMEOUT_MS = 6_000;
 const DEFAULT_WELCOME_SERVER_CHECK_RETRY_DELAY_MS = 1_000;
@@ -457,6 +458,14 @@ function NotAuthenticated() {
         >
             <View style={styles.welcomeBody}>
                 {renderDecisionPanel()}
+                <Pressable
+                    testID="unauth-open-pets-settings"
+                    accessibilityRole="button"
+                    onPress={() => router.push('/settings/pets' as never)}
+                    style={styles.localPetsLink}
+                >
+                    <Text style={styles.localPetsLinkText}>{t('settings.pets')}</Text>
+                </Pressable>
             </View>
         </UnauthenticatedSplitShell>
     )
@@ -477,5 +486,14 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
         width: '100%',
+    },
+    localPetsLink: {
+        marginTop: 16,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+    },
+    localPetsLinkText: {
+        fontSize: 13,
+        textDecorationLine: 'underline',
     },
 }));

@@ -167,15 +167,16 @@ describe('App RootLayout pets', () => {
         expect(runtimeRenderCounts.releaseNotes).toBe(renderCountsAfterMount.releaseNotes);
     });
 
-    it('does not mount pet runtimes on unauthenticated public routes', async () => {
+    it('mounts local pet runtimes on unauthenticated public routes while keeping auth-only runtimes gated', async () => {
         authState.isAuthenticated = false;
         const RootLayout = (await import('@/app/(app)/_layout')).default;
 
         const screen = await renderScreen(React.createElement(RootLayout));
         await flushHookEffects();
 
-        expect(screen.findAllByTestId('pet-app-shell-companion-mount')).toHaveLength(0);
-        expect(screen.findAllByTestId('desktop-pet-overlay-runtime-mount')).toHaveLength(0);
+        expect(screen.findAllByTestId('pet-app-shell-companion-mount')).toHaveLength(1);
+        expect(screen.findAllByTestId('desktop-pet-overlay-runtime-mount')).toHaveLength(1);
+        expect(runtimeRenderCounts.releaseNotes).toBe(0);
         expect(screen.findAllByType(Stack.Screen).map((node) => node.props?.name)).toContain('index');
     });
 

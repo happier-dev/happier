@@ -15,6 +15,9 @@ export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
     if (first === 'server') return true;
     if (first === 'settings' && normalized[1] === 'server') return true;
 
+    // Local pet and external-source settings must work without an account.
+    if (first === 'settings' && (normalized[1] === 'pets' || normalized[1] === 'external-sources')) return true;
+
     // Terminal connect links must be reachable before authentication so users can sign in and continue.
     if (first === 'terminal') return true;
 

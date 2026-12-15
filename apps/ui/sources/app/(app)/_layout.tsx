@@ -106,11 +106,18 @@ function NewSessionKeyboardDismissHeaderTitle(): React.ReactElement {
     );
 }
 
-const AuthenticatedAppShellRuntimes = React.memo(function AuthenticatedAppShellRuntimes(): React.ReactElement {
+const LocalPetCompanionRuntimes = React.memo(function LocalPetCompanionRuntimes(): React.ReactElement {
     return (
         <>
             <DesktopPetOverlayRuntimeMount />
             <PetAppShellCompanionMount />
+        </>
+    );
+});
+
+const AuthenticatedAppShellRuntimes = React.memo(function AuthenticatedAppShellRuntimes(): React.ReactElement {
+    return (
+        <>
             <ReleaseNotesAutoShowMount />
             <PushNotificationPermissionPrimingRuntime />
         </>
@@ -194,6 +201,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
             <ActivityBadgeRuntime />
             <ActivityLocalNotificationRuntime />
             <DesktopTrayRuntime />
+            <LocalPetCompanionRuntimes />
             {auth.isAuthenticated ? <AuthenticatedAppShellRuntimes /> : null}
             <NavigatorSafeAreaBleed>
             <Stack screenOptions={baseStackScreenOptions} screenLayout={renderAppStackScreenWithVoiceSurface}>

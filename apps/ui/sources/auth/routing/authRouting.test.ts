@@ -28,6 +28,8 @@ describe('isPublicRouteForUnauthenticated', () => {
         { name: 'nested desktop pet overlay route', segments: ['(app)', 'desktop', 'pet-overlay'], expected: true },
         { name: 'oauth return route', segments: ['oauth', 'github'], expected: true },
         { name: 'grouped oauth return route', segments: ['(app)', 'oauth', 'github'], expected: true },
+        { name: 'local pets settings route', segments: ['(app)', 'settings', 'pets'], expected: true },
+        { name: 'local external sources settings route', segments: ['(app)', 'settings', 'external-sources'], expected: true },
         { name: 'private settings route', segments: ['settings'], expected: false },
         { name: 'grouped private settings route', segments: ['(app)', 'settings'], expected: false },
         { name: 'private non-server settings route', segments: ['(app)', 'settings', 'features'], expected: false },
