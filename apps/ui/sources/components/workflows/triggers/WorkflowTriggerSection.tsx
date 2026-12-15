@@ -5,7 +5,6 @@ import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -228,11 +227,20 @@ function LegacyWorkflowTriggerSummary(props: Readonly<{ legacy: NonNullable<Retu
 /** A trigger that is not complete yet (no Session or Event chosen): held beside the draft, never in it. */
 type PendingStart = WorkflowTriggerIncomplete['pending'][number];
 
+/** The fields a trigger hands the steps after it: an Event's declared payload or an Action's evidence. */
 function readTriggerInputSchema(when: TriggerWhenValue | null, retained?: WorkflowTriggerRowModel['payloadSchema']) {
     if (when === null) return retained ?? null;
     if (when.kind === 'pluginEvent') return when.payloadSchema === undefined ? retained ?? null : when.payloadSchema;
     if (when.kind === 'action') return createWorkflowActionTriggerEventDeclarationV1(when.phase).payloadSchema;
-    return isSessionLifecycleWhen(when) ? AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 : null;
+    return null;
+}
+
+/**
+ * A schedule or a session event starts the run without a value a step can read. A session event's facts
+ * (changed files, cost, context use) only decide whether it matches; the run never receives them.
+ */
+function startsWithoutValues(when: TriggerWhenValue | null): boolean {
+    return when !== null && (when.kind === 'schedule' || isSessionLifecycleWhen(when));
 }
 
 /**
@@ -614,7 +622,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 : summary === title || row.trigger.kind === 'runLifecycle' ? t('workflows.page.inspector.options') : summary }),
                     onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next)),
                     onRemove: () => removeRow(row),
-                    payloadless: when?.kind === 'schedule',
+                    payloadless: startsWithoutValues(when),
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     historyHref,
@@ -629,7 +637,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
                 onSelectStart: (id) => selectStart(item.when, id, (next) => editPending(item.clientId, next)),
                 onRemove: () => removePending(item.clientId, title),
-                payloadless: item.when.kind === 'schedule',
+                payloadless: startsWithoutValues(item.when),
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
         ];
