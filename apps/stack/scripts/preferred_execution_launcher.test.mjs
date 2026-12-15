@@ -1631,7 +1631,7 @@ test('AUTO Docker demand selects the capable worker rather than the lower-load w
   // SSH is the capability boundary: the lower-load host has no Docker
   // executable. Preserve the real policy, probe construction and selection.
   await executable(ssh, (await readFile(ssh, 'utf8')).replace('  *getconf*)',
-    `  *getconf*)\n    case "$*" in *starved-host*"command -v 'docker'"*) exit 127 ;; esac`));
+    `  *getconf*)\n    case "$*" in *starved-host*"docker info"*) exit 127 ;; esac`));
   const ordinary = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
   assert.equal(ordinary.status, 0, ordinary.stderr);
   assert.equal(ordinary.stdout, 'remote:starved\n');
@@ -2741,6 +2741,51 @@ test('unclassified AUTO placement records the executable family without command 
   assert.equal(row.commandClass, 'unclassified');
   assert.equal(row.commandFamily, 'node');
   assert.equal(log.includes('private-caller-input'), false);
+});
+
+test('exact database runner placement needs a reachable Docker daemon on fresh and cached samples', { skip: process.platform === 'win32' }, async t => {
+  for (const cached of [false, true]) {
+    await t.test(cached ? 'daemon becomes unavailable after selection warms the load cache' : 'daemon unavailable before the first probe', async t => {
+      const fixture = await placementFleet(t, {
+        'fast-worker': placementSample({ load: 0.1, availableKiB: gibKiB(16) }),
+        'ready-worker': placementSample({ load: 12, availableKiB: gibKiB(16) }),
+      });
+      const ssh = join(fixture.binDir, 'ssh');
+      const normalSsh = join(fixture.binDir, 'normal-ssh');
+      const unavailable = join(fixture.root, 'daemon-unavailable');
+      const samples = join(fixture.root, 'load-samples');
+      await executable(normalSsh, await readFile(ssh, 'utf8'));
+      await executable(ssh, `#!/bin/sh
+case "$*" in
+  *getconf*) printf 'sample\\n' >> "$DOCKER_LOAD_SAMPLES" ;;
+esac
+case "$*" in
+  *fast-worker-host*"docker info"*) [ ! -e "$DOCKER_DAEMON_UNAVAILABLE" ] || exit 1 ;;
+esac
+case "$*" in
+  *getconf*) ;;
+  *"docker info"*) exit 0 ;;
+esac
+exec ${JSON.stringify(normalSsh)} "$@"
+`);
+      const select = () => spawnSync('/bin/sh', [launcher, '--select-git-worker', '--',
+        'node', 'packages/tests/scripts/run-extended-db-docker.mjs', '--db', 'postgres', '--mode', 'contract'], {
+        ...fixture.invocation,
+        env: { ...fixture.invocation.env, DOCKER_DAEMON_UNAVAILABLE: unavailable, DOCKER_LOAD_SAMPLES: samples },
+      });
+      if (cached) {
+        const warm = select();
+        assert.equal(warm.status, 0, warm.stderr);
+        assert.equal(warm.stdout, 'fast-worker\n');
+      }
+      await writeFile(unavailable, '');
+      const result = select();
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'ready-worker\n', result.stderr);
+      assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=fast-worker reason=prerequisite/);
+      assert.equal(await readFile(samples, 'utf8'), 'sample\nsample\n', 'cached placement must reuse both load samples');
+    });
+  }
 });
 
 test('AUTO routes away when the remote disk check refuses its configured host floor', { skip: process.platform !== 'linux' }, async t => {

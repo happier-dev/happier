@@ -1642,12 +1642,16 @@ flush_selected_replica() {
 
 remote_load_probe() {
   number=$1
-  disk_only=${2-}
+  probe_mode=${2-}
+  docker_probe_command=:
+  case " $policy_requiredTools " in
+    *' docker '*) docker_probe_command='docker info >/dev/null 2>&1' ;;
+  esac
   disk_probe_floor=
   if [ "$command_class" != host-observation ]; then
     disk_probe_floor=$(value_for_target host_disk_floor_bytes "$number")
   fi
-  if [ "$disk_only" = disk-only ] && [ "${disk_probe_floor:-0}" -eq 0 ]; then
+  if [ "$probe_mode" = readiness-only ] && [ "${disk_probe_floor:-0}" -eq 0 ] && [ "$docker_probe_command" = : ]; then
     return 0
   fi
   ssh_target=$(value_for_target ssh "$number")
@@ -1686,8 +1690,9 @@ remote_load_probe() {
     placement_probe_budget=$(placement_probe_connect_timeout_seconds)
     set -- -o "ConnectTimeout=$placement_probe_budget"
   fi
-  if [ "$disk_only" = disk-only ]; then
-    run_remote_ssh_probe "$path_setup$disk_probe_command" "$@"
+  if [ "$probe_mode" = readiness-only ]; then
+    [ "${disk_probe_floor:-0}" -gt 0 ] || disk_probe_command=:
+    run_remote_ssh_probe "$path_setup$disk_probe_command && $docker_probe_command" "$@"
     return $?
   fi
   if [ "$rust_toolchain_required" = 1 ]; then
@@ -1706,6 +1711,8 @@ remote_load_probe() {
     *) availability="command -v $(quote_remote "$preflight_command") >/dev/null 2>&1" ;;
   esac
   for required_tool in $policy_requiredTools; do
+    # The daemon probe also establishes whether the Docker client exists.
+    [ "$required_tool" != docker ] || continue
     # An explicitly invoked compiler is already covered by availability.
     [ "$required_tool" != bun ] || [ "$requested_command_name" != bun ] || continue
     availability="$availability && command -v $(quote_remote "$required_tool") >/dev/null 2>&1"
@@ -1715,7 +1722,7 @@ remote_load_probe() {
     [ "$requested_command_name" != bun ] || bun_compiler=$requested_command
     availability="{ installed_bun_version=\$($(quote_remote "$bun_compiler") --version 2>/dev/null) || exit 78; [ \"\$installed_bun_version\" = $(quote_remote "$required_bun_version") ] || exit 78; $availability; }"
   fi
-  availability="$availability && $disk_probe_command"
+  availability="$availability && $disk_probe_command && $docker_probe_command"
   capability_setup='runtime_worker_target=-; '
   if [ "$go_toolchain_required" = 1 ]; then
     availability="{ $go_toolchain_probe
@@ -1933,8 +1940,8 @@ probe_target() {
   if [ -n "$cached" ]; then
     cached_available=${cached%% *}
     if [ "$cached_available" = 1 ]; then
-      # Cached load can rank the worker, but only current disk can admit it.
-      remote_load_probe "$number" disk-only >/dev/null 2>"$probe_tmp/diagnostics/$number.stderr"
+      # Cached load ranks workers. Disk space and Docker readiness can change.
+      remote_load_probe "$number" readiness-only >/dev/null 2>"$probe_tmp/diagnostics/$number.stderr"
       load_probe_status=$?
       if [ "$load_probe_status" -ne 0 ]; then
         [ "$load_probe_status" -ne 76 ] || report_disk_probe_refusal "$name" "$probe_tmp/diagnostics/$number.stderr"
