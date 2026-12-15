@@ -275,6 +275,11 @@ export type SessionLifecycleActionResultById = {
             restoredScopes: ('conversation' | 'workspace')[];
             failedScopes?: ActionDtoShape_9b0f5bcb480cd718;
         };
+        rangePublicationFailure?: undefined | {
+            [x: string]: unknown;
+            code: 'session_rollback_range_not_recorded';
+            message?: string | undefined;
+        };
     };
     readonly "session.checkpoint_code_rollback": {
         status: 'aborted' | 'applied' | 'conflict' | 'conversation_only' | 'unavailable';

@@ -234,6 +234,7 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
 import { createNativeAgentSessionWorkStateService } from './nativeAgentSessionWorkState';
+import { recoverNativeSessionRollbackRanges } from './nativeAgentSessionRollbackRanges';
 import { createPluginInvocationPresentation } from '@/plugins/runtime/invocation/services/interactions';
 import { createPluginSessionMediaHostAdapter } from './nativeAgentSessionMedia';
 import type { McpServerConfig } from '@/agent/core/AgentTypes';
@@ -3418,22 +3419,26 @@ export function createNativeAgentSessionOperations(
                         };
                         const restoredConversation = effects?.restoredScopes.includes('conversation') ?? request.mode !== 'workspace_only';
                         if (!restoredConversation) return receipt;
+                        // The range and the turn marks share one time, so a reopen can rebuild a range
+                        // that was not recorded from the marks the turn store kept.
+                        const observedAtMs = Date.now();
+                        let publicationFailed = !rollbackRange
+                            || !interactionLifecycle?.publishRollbackRanges
+                            || !interactionLifecycle?.onRollbackApplied;
                         if (rollbackRange && interactionLifecycle?.publishRollbackRanges) {
-                            const rolledBackAt = Date.now();
-                            await Promise.resolve(interactionLifecycle.publishRollbackRanges([{
-                                target: request.target,
-                                ...rollbackRange,
-                                rolledBackAt,
-                            }])).catch((error) => {
-                                logger.debug(
-                                    '[NativeAgentSession] failed to publish conversation rollback range metadata (non-fatal)',
-                                    error,
-                                );
-                            });
+                            try {
+                                await interactionLifecycle.publishRollbackRanges([{
+                                    target: request.target,
+                                    ...rollbackRange,
+                                    rolledBackAt: observedAtMs,
+                                }]);
+                            } catch (error) {
+                                publicationFailed = true;
+                                logger.debug('[NativeAgentSession] failed to publish conversation rollback range metadata', error);
+                            }
                         }
                         const removedTurns = rollbackTurns.splice(targetIndex);
                         const restoredToTurnId = removedTurns[0]!.turnId;
-                        const observedAtMs = Date.now();
                         for (const removedTurn of removedTurns) {
                             const boundary = removedTurn.rollbackBoundaryEvent;
                             try {
@@ -3449,7 +3454,8 @@ export function createNativeAgentSessionOperations(
                                         : {}),
                                 });
                             } catch {
-                                logger.debug('[NativeAgentSession] failed to publish applied rollback lifecycle (non-fatal)');
+                                publicationFailed = true;
+                                logger.debug('[NativeAgentSession] failed to publish applied rollback lifecycle');
                             }
                         }
                         for (const removedTurn of removedTurns) {
@@ -3457,7 +3463,10 @@ export function createNativeAgentSessionOperations(
                                 pendingRollbackJoinByLocalId.delete(removedTurn.localId);
                             }
                         }
-                        return receipt;
+                        return publicationFailed ? {
+                            ...receipt,
+                            rangePublicationFailure: { code: 'session_rollback_range_not_recorded' as const },
+                        } : receipt;
                     },
                 }
                 : {}),
@@ -5764,6 +5773,14 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     await attestOpenOutcome('commit', { ownerRuntimeFacts });
                 }
                 : undefined;
+            // The one rollback-range publication: the live rewind and the reopen recovery both use it.
+            const publishSessionRollbackRanges = (ranges: readonly SessionRollbackRangeV1[]) => writeSessionOwnerRuntimeFacts({
+                session: { canWriteOwnerMetadata: () => hostRuntimeParams.session.canWriteOwnerMetadata?.() ?? true },
+                facts: { rollbackRanges: { ranges: [...ranges] } },
+                writeLocally: () => hostRuntimeParams.session.updateMetadata((current) =>
+                    appendSessionRollbackRanges(current, ranges)),
+                publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
+            });
             const terminalHostScope = sessionHostServices.terminalHost
                 ? createNativeAgentTerminalHostScope({
                     owner: sessionHostServices.terminalHost,
@@ -6394,25 +6411,34 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const rollbackControl = resolveAgentSessionRollbackControl(
                 session.conversationRollback, sessionCapabilities.conversationRollback,
             );
-            const persistedRollbackTurns = resumeId && rollbackControl
-                ? await hostRuntimeParams.session.readSessionTurnsProjection()
-                    .then((projection) => projection?.turns.flatMap((turn) => (
-                        turn.rollback?.state !== 'rolled_back'
-                        && turn.status !== 'in_progress'
-                          ? [Object.freeze({
-                              turnId: turn.turnId,
-                              userMessageSeq: turn.transcriptAnchors?.startUserMessageSeq ?? null,
-                              rollbackEligible: turn.rollback?.state === 'eligible'
-                                  && turn.rollback.providerCheckpoint !== undefined
-                                  && typeof turn.transcriptAnchors?.startUserMessageSeq === 'number',
-                              ...(turn.rollback?.providerCheckpoint !== undefined
-                                  ? { providerCheckpoint: turn.rollback.providerCheckpoint }
-                                  : {}),
-                            })]
-                          : []
-                    )) ?? [])
-                    .catch(() => [])
+            const enqueueSessionTurnMutation = hostRuntimeParams.session.enqueueSessionTurnMutation?.bind(hostRuntimeParams.session);
+            const retainedTurns = resumeId && rollbackControl
+                ? (await hostRuntimeParams.session.readSessionTurnsProjection().catch(() => null))?.turns ?? []
                 : [];
+            // A rewind whose range was not recorded is rebuilt from the turn marks on reopen.
+            const recoveredRanges = recoverNativeSessionRollbackRanges(retainedTurns);
+            if (recoveredRanges.length > 0) {
+                const recorded = hostRuntimeParams.session.getMetadataSnapshot();
+                if (!recorded || appendSessionRollbackRanges(recorded, recoveredRanges) !== recorded) {
+                    await publishSessionRollbackRanges(recoveredRanges).catch((error) => {
+                        logger.debug('[NativeAgentSession] failed to recover conversation rollback range metadata', error);
+                    });
+                }
+            }
+            const persistedRollbackTurns = retainedTurns.flatMap((turn) => (
+                turn.rollback?.state !== 'rolled_back' && turn.status !== 'in_progress'
+                    ? [Object.freeze({
+                        turnId: turn.turnId,
+                        userMessageSeq: turn.transcriptAnchors?.startUserMessageSeq ?? null,
+                        rollbackEligible: turn.rollback?.state === 'eligible'
+                            && turn.rollback.providerCheckpoint !== undefined
+                            && typeof turn.transcriptAnchors?.startUserMessageSeq === 'number',
+                        ...(turn.rollback?.providerCheckpoint !== undefined
+                            ? { providerCheckpoint: turn.rollback.providerCheckpoint }
+                            : {}),
+                    })]
+                    : []
+            ));
             recordOpenPhase('resume_projection');
             let disposeOnScopeAbort: (() => void) | null = null;
             const toolExecutionCapability = runtime.toolExecution?.capability;
@@ -6638,15 +6664,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         : {}),
                     getLastObservedMessageSeq: () => hostRuntimeParams.session.getLastObservedMessageSeq(),
                     updateMetadata: (updater) => hostRuntimeParams.session.updateMetadata(updater),
-                    publishRollbackRanges: (ranges) => writeSessionOwnerRuntimeFacts({
-                        session: { canWriteOwnerMetadata: () => hostRuntimeParams.session.canWriteOwnerMetadata?.() ?? true },
-                        facts: { rollbackRanges: { ranges: [...ranges] } },
-                        writeLocally: () => hostRuntimeParams.session.updateMetadata((current) =>
-                            appendSessionRollbackRanges(current, ranges)),
-                        publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
-                    }),
-                    onRollbackApplied: (input) => (
-                        hostRuntimeParams.session.enqueueSessionTurnMutation?.({
+                    publishRollbackRanges: publishSessionRollbackRanges,
+                    // Without the turn store the rewind can't record its marks, so it reports the range as not recorded.
+                    onRollbackApplied: enqueueSessionTurnMutation
+                        ? input => enqueueSessionTurnMutation({
                             v: 1,
                             sessionId,
                             mutationId: `native-rollback-applied-${randomUUID()}`,
@@ -6660,7 +6681,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 ? { agentRollbackOrdinal: input.agentRollbackOrdinal }
                                 : {}),
                         })
-                    ),
+                        : undefined,
                 },
                 sanitizeBoundaryError,
                 params.authorizeNewTurn,

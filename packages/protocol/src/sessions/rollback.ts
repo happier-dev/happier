@@ -32,12 +32,19 @@ export const SessionRollbackRpcParamsSchema = lazyZodSchema(() => z.strictObject
   }));
 export type SessionRollbackRpcParams = z.infer<typeof SessionRollbackRpcParamsSchema>;
 
+export const SessionRollbackRangePublicationFailureSchema = lazyZodSchema(() => z.looseObject({
+  code: z.literal('session_rollback_range_not_recorded'),
+  message: z.optional(z.string().check(z.minLength(1))),
+}));
+export type SessionRollbackRangePublicationFailure = z.infer<typeof SessionRollbackRangePublicationFailureSchema>;
+
 export const SessionRollbackRpcResultSchema = lazyZodSchema(() => z.union([
   z.looseObject({
       ok: z.literal(true),
       target: SessionRollbackTargetSchema,
       threadId: z.optional(z.string().check(z.minLength(1))),
       effects: z.optional(SessionRollbackEffectsSchema),
+      rangePublicationFailure: z.optional(SessionRollbackRangePublicationFailureSchema),
     }),
   z.looseObject({
       ok: z.literal(false),

@@ -90,14 +90,24 @@ export function applySessionOwnerRuntimeFacts(metadata: Metadata, facts: Session
   return next;
 }
 
-/** A conversation rollback's metadata write, used by the runner and by its daemon. */
+/**
+ * A conversation rollback's metadata write, used by the runner and by its daemon.
+ * A range an earlier-or-equal rollback already covers adds nothing, so replaying a
+ * recovered range is a no-op and returns the same metadata.
+ */
 export function appendSessionRollbackRanges(metadata: Metadata, ranges: readonly SessionRollbackRangeV1[]): Metadata {
   const existing = readSessionRollbackRangesV1FromMetadata(metadata);
+  const added = ranges.filter((candidate) => !existing?.ranges.some((range) => (
+    range.rolledBackAt <= candidate.rolledBackAt
+    && range.startSeqInclusive <= candidate.startSeqInclusive
+    && range.endSeqInclusive >= candidate.endSeqInclusive
+  )));
+  if (added.length === 0) return metadata;
   return {
     ...metadata,
     sessionRollbackRangesV1: buildSessionRollbackRangesV1({
-      updatedAt: ranges.reduce((latest, range) => Math.max(latest, range.rolledBackAt), 0),
-      ranges: [...(existing?.ranges ?? []), ...ranges],
+      updatedAt: added.reduce((latest, range) => Math.max(latest, range.rolledBackAt), existing?.updatedAt ?? 0),
+      ranges: [...(existing?.ranges ?? []), ...added],
     }),
   };
 }

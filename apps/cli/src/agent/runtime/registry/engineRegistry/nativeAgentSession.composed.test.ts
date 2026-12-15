@@ -5522,8 +5522,13 @@ describe('native Agent session host adapter', () => {
         ['resume', 'applied', false],
         ['resume', 'notApplied', false],
         ['resume', 'missingCheckpoint', false],
-        // Blocker 23: an encrypted Session's runner holds only the Session key, so its daemon records the ranges.
+        ['resume', 'publicationFailure', false],
+        ['live', 'missingRange', false],
+        ['live', 'enqueueFailure', false],
+        // Blocker 23: an encrypted Session's runner holds only the Session key, so its daemon records the ranges,
+        // for the live rewind and for the range a reopen rebuilds after that publication failed.
         ['live', 'revert', true],
+        ['resume', 'publicationFailure', true],
     ] as const)('rolls back completed and interrupted Codex turns through native evidence (%s, %s, Session key only: %s)', async (attachment, outcome, sessionKeyOnly) => {
         // Load the actual cross-package UI consumer without pulling its UI-owned @ alias
         // source graph into the CLI compiler program. Vitest resolves its real imports.
@@ -5551,11 +5556,33 @@ describe('native Agent session host adapter', () => {
             const mutations: SessionTurnMutationV1[] = [];
             const events: AgentSessionRuntimeEvent[] = [];
             let persisted: ReturnType<typeof SessionTurnsProjectionV1Schema.parse> | null = null;
-            const ownerFactsSentToDaemon: SessionOwnerRuntimeFacts[] = [];
+            let failRangeWrite = outcome === 'publicationFailure';
+            let rangeWrites = 0;
+            let turnProjectionReads = 0;
+            const metadataPort = createNativeSessionClientTestPort(sessionId);
             const hostSession = createNativeSessionClientTestPort(sessionId, {
-                readSessionTurnsProjection: async () => persisted,
-                getLastObservedMessageSeq: () => 25,
-                enqueueSessionTurnMutation: (mutation: SessionTurnMutationV1) => { mutations.push(mutation); },
+                readSessionTurnsProjection: async () => { turnProjectionReads++; return persisted; },
+                getLastObservedMessageSeq: () => outcome === 'missingRange' ? Number.NaN : 25,
+                getMetadataSnapshot: metadataPort.getMetadataSnapshot,
+                updateMetadataAsCurrentPublisher: metadataPort.updateMetadataAsCurrentPublisher,
+                updateMetadata: (updater: Parameters<typeof metadataPort.updateMetadata>[0]) => (
+                    metadataPort.updateMetadata((current) => {
+                        const next = updater(current);
+                        if (next.sessionRollbackRangesV1 !== current.sessionRollbackRangesV1) {
+                            // The runner's own refusal: a Session-key-only runner can't write owner fields.
+                            if (sessionKeyOnly) throw new Error('metadata_privacy_upgrade_required');
+                            rangeWrites++;
+                            if (failRangeWrite) throw new Error('test metadata transport failure');
+                        }
+                        return next;
+                    })
+                ),
+                enqueueSessionTurnMutation: (mutation: SessionTurnMutationV1) => {
+                    if (outcome === 'enqueueFailure' && mutation.action === 'mark_rolled_back' && mutation.turnId === 'host-turn-a') {
+                        throw new Error('test durable outbox failure');
+                    }
+                    mutations.push(mutation);
+                },
                 ...(sessionKeyOnly ? { canWriteOwnerMetadata: () => false } : {}),
             });
             const openHost = async (resume: boolean) => {
@@ -5568,9 +5595,15 @@ describe('native Agent session host adapter', () => {
                         ...(resume ? { resume: 'fresh-thread' } : {}),
                     }),
                     createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
-                    // The runner→daemon process boundary; the daemon applies the facts with the owner key.
+                    // The runner→daemon process boundary. The daemon seals the facts with the owner key and
+                    // persists them through the real owner-fact merge into the same Session record.
                     ...(sessionKeyOnly ? { attestSessionOpen: async ({ ownerRuntimeFacts }) => {
-                        if (ownerRuntimeFacts) ownerFactsSentToDaemon.push(ownerRuntimeFacts);
+                        if (!ownerRuntimeFacts) return;
+                        if (ownerRuntimeFacts.rollbackRanges) {
+                            rangeWrites++;
+                            if (failRangeWrite) throw new Error('test daemon transport failure');
+                        }
+                        await metadataPort.updateMetadata((current) => applySessionOwnerRuntimeFacts(current, ownerRuntimeFacts));
                     } } : {}),
                 });
                 if (!plan.config.createSessionRuntime) throw new Error('Expected native session runtime');
@@ -5638,7 +5671,7 @@ describe('native Agent session host adapter', () => {
                             turnId, status: index === 0 ? 'completed' : 'cancelled', startedAt: 1, updatedAt: 2,
                             transcriptAnchors: outcome === 'missingCheckpoint' && index === 1
                                 ? { startUserMessageSeq: boundary.transcriptAnchors?.startUserMessageSeq }
-                                : boundary.transcriptAnchors,
+                                : { ...boundary.transcriptAnchors, endSeqInclusive: index === 0 ? 11 : 25 },
                             rollback: outcome === 'missingCheckpoint' && index === 1
                                 ? { state: 'not_eligible', updatedAt: 2 }
                                 : { state: 'eligible', providerCheckpoint: boundary.transcriptAnchors?.providerCheckpoint, updatedAt: 2 },
@@ -5653,14 +5686,17 @@ describe('native Agent session host adapter', () => {
                 }
                 if (outcome === 'methodNotFound' || outcome === 'applied' || outcome === 'notApplied') fixture.failNextRevert(outcome);
                 const controls = created.nativeRuntime as typeof created.nativeRuntime & Readonly<{
-                    rollbackConversation(request: Readonly<{ v: 1; target: Readonly<{ type: 'before_user_message'; userMessageSeq: number }> }>): Promise<unknown>;
+                    rollbackConversation(request: import('@happier-dev/protocol/sessions/rollback').SessionRollbackRpcParams): Promise<unknown>;
                 }>;
                 if (outcome === 'missingCheckpoint') {
                     expect(await controls.rollbackConversation({ v: 1, target: { type: 'before_user_message', userMessageSeq: 21 } })).toMatchObject({
                         ok: false, errorCode: 'native_conversation_rollback_target_unavailable',
                     });
                 }
-                const result = await controls.rollbackConversation({ v: 1, target: { type: 'before_user_message', userMessageSeq: 10 } });
+                const result = await controls.rollbackConversation({ v: 1, target: outcome === 'missingRange'
+                    ? { type: 'latest_turn' }
+                    : { type: 'before_user_message', userMessageSeq: 10 },
+                });
                 if (outcome === 'missingCheckpoint' || outcome === 'notApplied') {
                     expect(result).toMatchObject({ ok: false, errorCode: outcome === 'missingCheckpoint' ? 'codex_rollback_checkpoint_unavailable' : 'native_conversation_rollback_not_applied' });
                     expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
@@ -5669,16 +5705,67 @@ describe('native Agent session host adapter', () => {
                     return;
                 }
                 expect(result).toMatchObject({ ok: true });
-                expect(mutations.filter((mutation) => mutation.action === 'mark_rolled_back').map((mutation) => mutation.turnId)).toEqual(['host-turn-a', 'host-turn-b']);
+                const appliedMutations = mutations.filter((mutation) => mutation.action === 'mark_rolled_back');
+                expect(appliedMutations.map((mutation) => mutation.turnId)).toEqual(outcome === 'enqueueFailure' || outcome === 'missingRange'
+                    ? ['host-turn-b'] : ['host-turn-a', 'host-turn-b']);
                 expect(fixture.requests).toContainEqual(outcome === 'methodNotFound'
                     ? { method: 'thread/rollback', params: { threadId: 'fresh-thread', numTurns: 2 } }
-                    : { method: 'thread/revert', params: { threadId: 'fresh-thread', beforeTurnId: 'provider-turn-1' } });
+                    : { method: 'thread/revert', params: { threadId: 'fresh-thread', beforeTurnId: outcome === 'missingRange' ? 'provider-turn-2' : 'provider-turn-1' } });
                 if (outcome === 'applied') expect(fixture.requests.some((request) => request.method === 'thread/turns/list')).toBe(true);
-                if (sessionKeyOnly) expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
-                const ownerMetadata = sessionKeyOnly
-                    ? ownerFactsSentToDaemon.reduce<Metadata>((metadata, facts) => applySessionOwnerRuntimeFacts(metadata, facts), {} as Metadata)
-                    : hostSession.getMetadataSnapshot();
-                const rollbackRanges = readSessionRollbackRangesV1(ownerMetadata);
+                if (outcome === 'publicationFailure' || outcome === 'missingRange' || outcome === 'enqueueFailure') {
+                    expect(result).toMatchObject({ rangePublicationFailure: { code: 'session_rollback_range_not_recorded' } });
+                } else {
+                    expect(result).not.toHaveProperty('rangePublicationFailure');
+                }
+                if (outcome === 'missingRange') {
+                    expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
+                    const mark = appliedMutations[0]!;
+                    persisted = SessionTurnsProjectionV1Schema.parse({
+                        ...persisted,
+                        turns: persisted.turns.map(turn => turn.turnId === mark.turnId ? {
+                            ...turn,
+                            transcriptAnchors: { ...turn.transcriptAnchors, endSeqInclusive: null },
+                            rollback: { ...turn.rollback, state: 'rolled_back', updatedAt: mark.observedAt },
+                        } : turn),
+                    });
+                    await created.operations.resetOrDisposeRuntime();
+                    created = await openHost(true);
+                    expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
+                    expect(rangeWrites).toBe(0);
+                    expect(turnProjectionReads).toBe(1);
+                    return;
+                }
+                if (outcome === 'publicationFailure') {
+                    expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
+                    const rolledBackAt = appliedMutations[0]!.observedAt;
+                    const forkCreatedAt = rolledBackAt + 1;
+                    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(forkCreatedAt));
+                    // The storage boundary returns the host's actual marks with the already-persisted anchors.
+                    persisted = SessionTurnsProjectionV1Schema.parse({
+                        ...persisted,
+                        turns: persisted.turns.map((turn) => {
+                            const mark = appliedMutations.find((mutation) => mutation.turnId === turn.turnId);
+                            if (!mark) throw new Error(`Missing durable rollback mark for ${turn.turnId}`);
+                            return { ...turn, rollback: { ...turn.rollback, state: 'rolled_back', updatedAt: mark.observedAt } };
+                        }),
+                    });
+                    failRangeWrite = false;
+                    await created.operations.resetOrDisposeRuntime();
+                    created = await openHost(true);
+                    expect(hostSession.getMetadataSnapshot()).toMatchObject({
+                        sessionRollbackRangesV1: {
+                            ranges: [{ startSeqInclusive: 10, endSeqInclusive: 25, rolledBackAt }],
+                        },
+                    });
+                    expect(rangeWrites).toBe(2);
+                    expect(turnProjectionReads).toBe(2);
+                    await created.operations.resetOrDisposeRuntime();
+                    created = await openHost(true);
+                    expect(rangeWrites).toBe(2);
+                    expect(turnProjectionReads).toBe(3);
+                    expect(fixture.requests.filter((request) => request.method === 'thread/revert' || request.method === 'thread/rollback')).toHaveLength(1);
+                }
+                const rollbackRanges = readSessionRollbackRangesV1(hostSession.getMetadataSnapshot());
                 expect(rollbackRanges).toEqual([{ startSeqInclusive: 10, endSeqInclusive: 25 }]);
                 for (const seq of [10, 11, 21, 22]) expect(isMessageRolledBack({ message: { seq } as Message, rollbackRanges })).toBe(true);
             } finally {
