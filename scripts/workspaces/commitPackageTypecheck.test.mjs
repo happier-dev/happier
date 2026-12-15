@@ -1512,6 +1512,11 @@ test('report mode alerts only on pre-cut diagnostics still present in a checked 
   await writeFile(headCache, JSON.stringify({ tree: treeOf(checked), package: dir, rows: [] }));
   await reportCommitGateTypecheck({ ...options, commit: introduced });
   assert.equal(posts.length, 1, 'a fully fixed historical diagnostic produces no URGENT');
+  await writeFile(headCache, JSON.stringify({ tree: treeOf(checked), package: dir, rows: [
+    { file: '<global>', line: 0, column: 0, code: 6053, text: 'Missing generated declaration' },
+  ] }));
+  await reportCommitGateTypecheck({ ...options, commit: introduced });
+  assert.match(readFileSync(verdicts, 'utf8').split('\n').findLast(line => line.includes('GATE-REPORT-HEAD')), /HEAD unverified.*TS2769/u);
   await rm(headCache);
   await reportCommitGateTypecheck({ ...options, commit: introduced });
   assert.equal(posts.length, 1, 'missing HEAD rows cannot confirm a current error');
@@ -4234,6 +4239,45 @@ test('rolling HEAD boots and advances the QA cut with inherited diagnostics', as
   assert.equal(verified(), later);
 });
 
+test('rolling HEAD retries only the incomplete workspace on both sides of a global compiler failure', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const state = join(repo, '.git/typecheck-state');
+  const dir = 'apps/cli';
+  const file = 'apps/cli/src/index.ts';
+  const head = await commit('README.md', 'same compiler inputs');
+  const baseTree = git('rev-parse', 'HEAD^^{tree}');
+  const inherited = { file, line: 1, column: 7, code: 2322, text: 'Inherited diagnostic' };
+  const missing = { file: '<global>', line: 0, column: 0, code: 6053, text: 'Missing generated declaration' };
+  // A prior worker cached an incomplete comparison alongside its located rows.
+  const old = join(state, 'results', baseTree, 'apps__cli.json');
+  await mkdir(dirname(old), { recursive: true });
+  await writeFile(old, JSON.stringify({ tree: baseTree, package: dir, rows: [missing, inherited] }));
+  const requests = [];
+  const run = failedSide => runRollingHeadBatches({
+    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, post: () => {}, log: () => {},
+    remoteForScope: () => async (_tree, dirs, side) => {
+      requests.push([side, ...dirs]);
+      return new Map(dirs.map(pkg => [pkg, pkg !== dir ? [] : side === failedSide ? [missing, inherited] : [inherited]]));
+    },
+  });
+  const verified = () => git('for-each-ref', '--format=%(objectname)', 'refs/happier/verified/v0.3');
+  const ledger = () => readFileSync(join(state, 'verdicts.log'), 'utf8');
+  assert.equal(await run('head'), 2);
+  assert.match(ledger(), /apps\/cli: compiler-global-diagnostic/u);
+  assert.equal(verified(), '');
+  requests.length = 0;
+  assert.equal(await run('base'), 2);
+  assert.deepEqual(requests, [['head', dir], ['base', dir]]);
+  assert.match(ledger(), /apps\/cli: baseline-compiler-incomplete/u);
+  assert.equal(verified(), '');
+  requests.length = 0;
+  assert.equal(await run(), 0);
+  assert.deepEqual(requests, [['base', dir]]);
+  assert.equal(verified(), head);
+});
+
 test('rolling HEAD refuses to publish a verdict citing a file absent from the batch tree', async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
@@ -4335,6 +4379,14 @@ test('rolling HEAD records a red batch before bounded attribution and leaves the
   assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), baseline);
   assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=RED base=${baseline} head=${head}`, 'u'));
   assert.ok(!posts.some(text => text.includes('LEAF-OWNER')));
+
+  // An incomplete probe cannot be cached to make progress on the next turn.
+  const unavailable = await attributeRollingRange({ repo, env, post, log, oneProbe: true,
+    remote: async (_tree, dirs) => new Map(dirs.map(dir => [dir, [
+      { file: '<global>', line: 0, column: 0, code: 6053, text: 'Missing generated declaration' },
+    ]])) });
+  assert.deepEqual(unavailable.failures, [{ side: 'head', dir: 'packages/leaf', code: 'compiler-global-diagnostic' }]);
+  assert.equal(unavailable.completed, false);
 
   await attributeRollingRange({ repo, env, post, log, remote });
   assert.deepEqual(new Set(calls.slice(1).map(call => call.tree)), new Set([baseline, first, culprit, head].map(treeOf)));

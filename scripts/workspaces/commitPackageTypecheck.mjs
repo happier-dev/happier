@@ -425,6 +425,10 @@ const resultCachePath = (state, treeId, dir, env = process.env) => {
   return join(state, 'results', treeId, `${dir.replaceAll('/', '__')}${suffix}${compiler}.json`);
 };
 
+// Global diagnostics can reflect missing generated inputs. Keep them in the
+// current verdict, but never let them satisfy a retry, including from old caches.
+const hasGlobalDiagnostic = rows => rows?.some(row => row.file === '<global>');
+
 // Preparation verifies generated outputs even when the dependency installation is current.
 const DEPENDENCY_PREPARATION_INPUT = /(?:^|\/)package\.json$|^pnpm-lock\.yaml$|^pnpm-workspace\.yaml$|^patches\/|^apps\/server\/prisma\/(?:[^/]+\/)?schema\.prisma$/u;
 const MANIFEST_INSTALL_FIELDS = [
@@ -721,6 +725,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
   const readCachedRows = (treeId, dir, side) => {
     try {
       const { rows } = JSON.parse(readFileSync(resultCachePath(state, treeId, dir, env), 'utf8'));
+      if (hasGlobalDiagnostic(rows)) return null;
       return judgeRows(treeId, rows, side, dir);
     } catch (error) {
       if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
@@ -740,6 +745,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
     return { treeId, side, rows, missing };
   };
   const store = (treeId, dir, { rows, ms }) => {
+    if (hasGlobalDiagnostic(rows)) return;
     const path = resultCachePath(state, treeId, dir, env);
     mkdirSync(resolve(path, '..'), { recursive: true });
     const temporary = `${path}.${process.pid}.tmp`;
@@ -895,7 +901,7 @@ async function survivingRollingDiagnostics({ repo, state, scope, rangeHead, rang
     const dirs = packages.split(',').filter(dir => unchecked.has(dir));
     if (!dirs.length) continue;
     const [cached] = await rowsAtMany([{ treeId: tree, packages: dirs, side: 'latest judged' }], { cachedOnly: true });
-    const judged = dirs.filter(dir => cached.get(dir) && !cached.get(dir).some(row => row.file === '<global>'));
+    const judged = dirs.filter(dir => cached.get(dir));
     const fixed = new Set(freshBetween(git, tree, rangeTree, judged, cached, rangeRows).fresh.map(({ row }) => row));
     for (const dir of judged) unchecked.delete(dir);
     for (const { dir, row } of items) {
@@ -1131,7 +1137,7 @@ function diagnosticsStillAtHead({ repo, state, sha, fresh, verdictPath }) {
       if (verdict) continue;
       try {
         const cached = JSON.parse(readFileSync(resultCachePath(state, tree, dir), 'utf8'));
-        if (cached.tree === tree && cached.package === dir && Array.isArray(cached.rows)) {
+        if (cached.tree === tree && cached.package === dir && Array.isArray(cached.rows) && !hasGlobalDiagnostic(cached.rows)) {
           checked.set(dir, { head, locations: new Set(cached.rows.map(key)) });
         }
       } catch (error) {
@@ -1894,7 +1900,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     }
     assertCurrent();
     for (const dir of dirs) {
-      if (isAppScope(dir) && rows.get(dir)?.some(row => row.file === '<global>')) {
+      if (hasGlobalDiagnostic(rows.get(dir))) {
         rows.set(dir, null);
         setTypecheckFailure(rows, dir, 'compiler-global-diagnostic');
       }
@@ -1918,9 +1924,10 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     result.diagnostics = judged.reduce((total, rows) => total + rows.length, 0);
     if (exactApp) result.reportRows = headRows.get(scope);
   }
-  if (isAppScope(scope) && recorded && !headRows.get(scope)) {
-    // A historical compiler cannot recover missing HEAD rows. Keep the last checked checkpoint.
-    result.unavailable = [scope];
+  if (recorded && (isAppScope(scope) || oneProbe) && result.failures.length) {
+    // Missing HEAD rows cannot be recovered by a historical compile. Deferring
+    // a failed probe would keep the same uncached work at the front of the queue.
+    result.unavailable = packages.filter(dir => !headRows.get(dir));
     record('INCOMPLETE');
     return result;
   }
@@ -2040,7 +2047,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   const compared = freshBetween(git, baseTree, headTree, packages, baseRows, headRows);
   result.incomplete = compared.incomplete;
   result.unavailable = compared.unavailable;
-  if (!compared.fresh.length) {
+  if (!compared.fresh.length || (oneProbe && result.failures.length)) {
     record(compared.incomplete.length || compared.unavailable.length ? 'INCOMPLETE' : 'ok');
     return result;
   }
@@ -4284,7 +4291,7 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
         dependencies.push(report);
         log(`[rolling-head-typecheck] ${revision} ${report}`);
       }
-      if (!diagnostics || diagnostics.some(row => row.file === '<global>')) {
+      if (!diagnostics || hasGlobalDiagnostic(diagnostics)) {
         const code = rows.failures?.get(dir) ?? (diagnostics ? 'compiler-global-diagnostic' : 'compiler-incomplete');
         const first = declarationDiagnostics.find(row => files?.has(row.file));
         failures.push(`${dir}: ${code}${first ? ` (${formatRollingDiagnostic(first)})` : ''}`);
