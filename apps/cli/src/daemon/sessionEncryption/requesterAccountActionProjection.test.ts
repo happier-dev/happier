@@ -336,7 +336,7 @@ describe('admitted requester Action projection', () => {
     expect(storedCredentials).not.toHaveBeenCalled();
   });
 
-  it('takes one requester mode observation per parallel admitted request and retains each Settings floor', async () => {
+  it('shares one in-flight requester mode read between parallel admitted requests and retains its Settings floor', async () => {
     let modeReads = 0;
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -353,13 +353,13 @@ describe('admitted requester Action projection', () => {
     })));
     try {
       expect(admitted.every(context => context !== null)).toBe(true);
-      expect(admitted.map(context => context?.accountEncryptionCurrentness.settingsVersion)).toEqual([1, 2, 3]);
-      expect(modeReads).toBe(admitted.length);
+      expect(admitted.map(context => context?.accountEncryptionCurrentness.settingsVersion)).toEqual([1, 1, 1]);
+      expect(modeReads).toBe(1);
       const settingsReadsBeforeCurrentChecks = get.mock.calls.filter(([url]) => String(url).endsWith('/v2/account/settings')).length;
       expect(settingsReadsBeforeCurrentChecks).toBeGreaterThanOrEqual(1);
       expect(settingsReadsBeforeCurrentChecks).toBeLessThanOrEqual(admitted.length);
       for (const context of admitted) for (let read = 0; read < 5; read++) expect(await context!.isCurrent()).toBe(true);
-      expect(modeReads).toBe(admitted.length);
+      expect(modeReads).toBe(1);
       expect(get.mock.calls.filter(([url]) => String(url).endsWith('/v2/account/settings'))).toHaveLength(settingsReadsBeforeCurrentChecks);
     } finally { await Promise.all(admitted.map(context => context?.dispose())); }
   });
@@ -420,7 +420,7 @@ describe('admitted requester Action projection', () => {
     let settingsClosed = false;
     const home = createServer((request, response) => {
       response.setHeader('Content-Type', 'application/json');
-      if (request.url === '/v1/account/profile') response.end(JSON.stringify({ id: 'bob' }));
+      if (request.url === '/v1/account/profile?projection=self') response.end(JSON.stringify({ id: 'bob' }));
       else if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify({ mode: 'plain',
         version: 1, settingsVersion: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }));
       else if (request.url === '/v2/account/settings') {
@@ -629,6 +629,10 @@ describe('admitted requester Action projection', () => {
     // consumer and private requester admission run together before any effect.
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
+      // The encrypted producer proves its content key against Home before it seals the request.
+      if (mode === 'e2ee' && url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode, version: 1,
+        signingKeyFingerprint: 'bob-signing', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+          nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(46))).publicKey), updatedAt: 1 } };
       if (url.endsWith('/v1/account/profile')) {
         if (failure === 'authentication') return { status: 401, data: { error: 'invalid_token' } };
         throw new axios.AxiosError('Home read unavailable', 'ECONNRESET');
@@ -735,11 +739,8 @@ describe('admitted requester Action projection', () => {
       } else expect(machineRead).toEqual({ Authorization: 'Bearer bob-preparation' });
       for (const path of ['/v1/account/project-rows/read', '/v1/account/project-rows/list']) {
         const rowHeaders = await headers('POST', path);
-        if (actionId === 'projects.worktree.ports.reassign') {
-          // Reassign uses physical-root activity and ports; it has no private Account-row read.
-          expect(rowHeaders).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token });
-          expect(rowHeaders).not.toHaveProperty('Authorization');
-        } else expect(rowHeaders).toEqual({ Authorization: 'Bearer bob-preparation' });
+        // Every Project definition root pins to the requester's own accepted checkout, port reassignment included.
+        expect(rowHeaders).toEqual({ Authorization: 'Bearer bob-preparation' });
         expect(await carrier.requesterHttpProjection.createRequestHeaders({ effectActionId: 'projects.open', method: 'POST', path }))
           .toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token });
         expect(await headers('GET', path)).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token });
@@ -858,7 +859,7 @@ describe('admitted requester Action projection', () => {
       requestedPaths.push(request.url ?? '');
       response.setHeader('Content-Type', 'application/json');
       const data = request.url === '/v1/features' ? features
-        : request.url === '/v1/account/profile' ? { id: 'bob' }
+        : request.url === '/v1/account/profile?projection=self' ? { id: 'bob' }
         : request.url === '/v1/account/encryption/currentness' ? currentness
         : request.url === '/v2/account/settings' ? { content: settingsContent, version: 1 }
         : request.url?.endsWith('/verify') ? { ok: true } : null;
@@ -912,10 +913,10 @@ describe('admitted requester Action projection', () => {
       });
       await serverFeaturesSnapshotStore.refresh();
       const resolveOrigin = new Function('createCurrentMachineExecutionOriginContextResolver', 'configuration',
-        'readManagedPolicyServerHttpBaseUrl', 'readMachineRuntimeServerHttpBaseUrl', 'machineId', 'homeTransportCancellation', 'homeTarget', 'serverFeaturesSnapshotStore',
+        'readManagedPolicyServerHttpBaseUrl', 'readMachineRuntimeServerHttpBaseUrl', 'machineId', 'homeTransportCancellation', 'homeTarget', 'homeIrohTransport', 'serverFeaturesSnapshotStore',
         `${homeIdentityHelper}\nreturn ${initializer};`).call({ machine: { id: 'machine' }, lifecycleDependencies: {} },
           createCurrentMachineExecutionOriginContextResolver, configuration, resolveServerHttpBaseUrl, resolveServerHttpBaseUrl, 'machine',
-          homeTransportCancellation, { homeServerIdentityId: null }, serverFeaturesSnapshotStore) as
+          homeTransportCancellation, { homeServerIdentityId: null }, null, serverFeaturesSnapshotStore) as
           ReturnType<typeof createCurrentMachineExecutionOriginContextResolver>;
       const executor = createActionExecutor(createUnavailableActionTransportDeps());
       prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose,
