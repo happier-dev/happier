@@ -34,6 +34,8 @@ export type HomeAdmissionVerdict =
     | Readonly<{ kind: 'refused'; code: 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
         | AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness']['reason']; status?: number; retryable: false }>
     | Readonly<{ kind: 'update_required'; status: number; requirement: AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1; retryable: false }>
+    /** The attempt ended without an answer any other verdict names. */
+    | Readonly<{ kind: 'failed'; code: 'restore_failed'; retryable: true }>
     | Readonly<{ kind: 'transient'; status?: number; code: 'account-encryption-currentness-unavailable'; retryable: true }>;
 
 type HomeAdmissionFailure = Extract<HomeAdmissionVerdict, { retryable: boolean }>;

@@ -12,6 +12,8 @@ export type SidebarFooterTranslation = Readonly<{
     homeUnreachableBody: string;
     /** The unreachable Home page's way out: the Homes chooser, to switch to or add another Home. */
     homeUnreachableUseAnother: string;
+    /** The Home answered, but this device could not open the Account on it. */
+    homeOpenFailedTitle: (params: Readonly<{ home: string }>) => string;
     homeUnreachableLine: (params: Readonly<{ home: string }>) => string;
     availableWhenHomeAnswers: string;
     /** The Usage popover's footer: keys and tokens report no limits, so they are counted there. */
@@ -58,6 +60,7 @@ export const sidebarFooterTranslationsEnglish = { en: {
         homeUnreachableTitle: ({ home }) => `Can't reach ${home}`,
         homeUnreachableBody: 'Your machines and sessions appear here again once it answers.',
         homeUnreachableUseAnother: 'Use another Home',
+        homeOpenFailedTitle: ({ home }) => `Couldn't open ${home}`,
         homeUnreachableLine: ({ home }) => `Can't reach ${home}.`,
         availableWhenHomeAnswers: "Available when this Home answers.",
         usageKeysWithoutLimits: ({ count }) => count === 1 ? '1 key without limits' : `${count} keys without limits`,

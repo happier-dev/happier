@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -181,6 +181,16 @@ describe('switchConnectionToActiveServer', () => {
         homes.answer(serverId, '/v1/account/encryption/currentness', { dispatchThenFail: true });
         homes.answer(serverId, '/v1/auth/ping', { dispatchThenFail: true });
         return { serverId, serverUrl, accountId, credentials };
+    }
+
+    /** What an earlier visit saved on this device: the Account view shown before the Home answers. */
+    async function saveAccountView(home: Readonly<{ serverId: string; accountId: string }>) {
+        const { saveAccountProfile } = await import('@/sync/domains/state/accountProfilePersistence');
+        const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        saveAccountProfile(home, { ...profileDefaults, id: home.accountId });
+        saveAccountSettings(home, settingsParse({}), 1);
     }
 
     it('reaches Account currentness on cold restore with a stored data-key refresh credential', async () => {
@@ -509,6 +519,73 @@ describe('switchConnectionToActiveServer', () => {
         await vi.waitFor(() => expect(homes.requestsFor('/v1/auth/ping')).toEqual([
             expect.objectContaining({ serverUrl: home.serverUrl, token: home.credentials.token }),
         ]));
+    });
+
+    it('unlocks the saved Account view when Retry opens a Home whose cold restore failed', async () => {
+        const home = await addHomeWithFailedAdmission('saved-view-retry');
+        await saveAccountView(home);
+        await expect(restoreHome(home)).rejects.toThrow('Failed to fetch');
+        // The saved view is what the person sees, with its input held, until the Account is admitted.
+        expect(scope.readLocalAccountPresentation()?.profile.id).toBe(home.accountId);
+
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials(home.credentials),
+        });
+        homes.answer(home.serverId, '/v1/auth/ping', { body: { ok: true } });
+        await connection.retryActiveServerConnection();
+
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+        expect(scope.readLocalAccountPresentation()).toBeNull();
+    });
+
+    it('ends a cold restore with an error and Retry when the Home answers but this device cannot open the Account', async () => {
+        const home = await addHomeWithFailedAdmission('changed-account-key');
+        // The key was replaced on another device, so the Home names a key this device does not hold.
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials({
+                token: home.credentials.token, secret: encodeBase64(new Uint8Array(32).fill(8)),
+            }),
+        });
+        await expect(restoreHome(home)).rejects.toThrow();
+
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+        const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+        const { resolveHomeAdmissionConnectionSummary } = await import('@/components/navigation/connectionStatus/resolveHomeConnectionSummary');
+        const verdict = readHomeAdmission(runtime.getActiveServerSnapshot())?.verdict;
+        expect(verdict && resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('retry');
+    });
+
+    it('keeps the Home’s own refusal on screen when the cold restore then throws', async () => {
+        const home = await addHomeWithFailedAdmission('refusal-then-throw');
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', { status: 400, body: { error: 'migration-required',
+            recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } } });
+        await expect(restoreHome(home)).rejects.toThrow();
+
+        const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+        // The generic error never replaces a verdict the Home gave.
+        expect(readHomeAdmission(runtime.getActiveServerSnapshot())?.verdict).toMatchObject({
+            kind: 'refused', code: 'encryption_setup_required', retryable: false,
+        });
+    });
+
+    it('never shows one Account’s saved view while another Account’s Home is running', async () => {
+        const homeA = await addHomeWithFailedAdmission('saved-view-a');
+        const homeB = await addHomeWithFailedAdmission('running-b');
+        await saveAccountView(homeA);
+        await expect(restoreHome(homeA)).rejects.toThrow('Failed to fetch');
+        expect(scope.readLocalAccountPresentation()?.profile.id).toBe(homeA.accountId);
+
+        homes.answer(homeB.serverId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials(homeB.credentials),
+        });
+        homes.answer(homeB.serverId, '/v1/auth/ping', { body: { ok: true } });
+        await selectHome(homeB);
+        expect(scope.readLocalAccountPresentation()).toBeNull();
+        await connection.switchConnectionToActiveServer();
+
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+        expect(runtime.getActiveServerSnapshot().serverId).toBe(homeB.serverId);
+        expect(scope.readLocalAccountPresentation()).toBeNull();
     });
 
     it('ends the held admission read when Retry is pressed again and starts a fresh one', async () => {

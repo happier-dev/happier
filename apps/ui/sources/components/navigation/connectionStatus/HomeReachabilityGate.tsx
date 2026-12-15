@@ -33,6 +33,7 @@ import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines
 import { resolveHomeAdmissionConnectionSummary, resolveHomeConnectionSummary, type HomeConnectionSummary } from './resolveHomeConnectionSummary';
 import { resolveConnectionHealth } from './resolveConnectionHealth';
 import { HomeUnreachablePane } from './HomeUnreachablePane';
+import { presentHomesChooserSheet } from '@/components/navigation/accountPopover/presentHomesChooserSheet';
 
 function subscribeApplied(listener: () => void): () => void {
     return subscribeAppliedActiveServer(() => listener());
@@ -301,6 +302,11 @@ function HomeAdmissionRecoveryCard(props: Readonly<{
             // The same Home that does not answer as the signed-in pane: one page, Retry and another Home.
             return <HomeUnreachablePane home={props.unreachableHome} onRetry={props.retry.onPress}
                 detail={verdict.kind === 'unavailable' && verdict.carrier === 'iroh' ? t('systemStatus.transport.irohCurrent') : undefined} />;
+        case 'failed':
+            return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"
+                title={t('sidebarFooter.homeOpenFailedTitle', { home: props.unreachableHome })} diagnosticCode={verdict.code}
+                action={props.retry} secondaryAction={{ testID: 'home-unreachable-use-another',
+                    label: t('sidebarFooter.homeUnreachableUseAnother'), onPress: () => { presentHomesChooserSheet(); } }} />;
         case 'fail_closed':
         case 'refused':
             return <SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable"

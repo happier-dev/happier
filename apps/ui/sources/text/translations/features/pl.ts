@@ -18456,6 +18456,7 @@ const sidebarFooterTranslations = { pl: {
         homeUnreachableTitle: ({ home }) => `Nie można połączyć się z ${home}`,
         homeUnreachableBody: 'Twoje maszyny i sesje pojawią się tu ponownie, gdy odpowie.',
         homeUnreachableUseAnother: 'Użyj innego Home',
+        homeOpenFailedTitle: ({ home }) => `Nie udało się otworzyć ${home}`,
         homeUnreachableLine: ({ home }) => `Nie można połączyć się z ${home}.`,
         availableWhenHomeAnswers: "Dostępne, gdy ten Home odpowie.",
         usageKeysWithoutLimits: ({ count }) => `Klucze bez limitów: ${count}`,

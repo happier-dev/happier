@@ -18238,6 +18238,7 @@ const sidebarFooterTranslations = { de: {
         homeUnreachableTitle: ({ home }) => `${home} ist nicht erreichbar`,
         homeUnreachableBody: 'Deine Rechner und Sitzungen erscheinen hier wieder, sobald es antwortet.',
         homeUnreachableUseAnother: 'Ein anderes Home verwenden',
+        homeOpenFailedTitle: ({ home }) => `${home} konnte nicht geöffnet werden`,
         homeUnreachableLine: ({ home }) => `${home} ist nicht erreichbar.`,
         availableWhenHomeAnswers: "Verfügbar, sobald dieses Home antwortet.",
         usageKeysWithoutLimits: ({ count }) => count === 1 ? '1 Schlüssel ohne Limits' : `${count} Schlüssel ohne Limits`,

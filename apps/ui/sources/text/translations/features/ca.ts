@@ -18442,6 +18442,7 @@ const sidebarFooterTranslations = { ca: {
         homeUnreachableTitle: ({ home }) => `No es pot connectar amb ${home}`,
         homeUnreachableBody: 'Les teves màquines i sessions tornaran a aparèixer aquí quan respongui.',
         homeUnreachableUseAnother: 'Utilitza un altre Home',
+        homeOpenFailedTitle: ({ home }) => `No s’ha pogut obrir ${home}`,
         homeUnreachableLine: ({ home }) => `No es pot connectar amb ${home}.`,
         availableWhenHomeAnswers: "Disponible quan aquest Home respongui.",
         usageKeysWithoutLimits: ({ count }) => count === 1 ? '1 clau sense límits' : `${count} claus sense límits`,

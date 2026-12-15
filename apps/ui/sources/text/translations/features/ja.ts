@@ -18364,6 +18364,7 @@ const sidebarFooterTranslations = { ja: {
         homeUnreachableTitle: ({ home }) => `${home} に接続できません`,
         homeUnreachableBody: '応答があり次第、マシンとセッションがここに再び表示されます。',
         homeUnreachableUseAnother: '別の Home を使用',
+        homeOpenFailedTitle: ({ home }) => `${home} を開けませんでした`,
         homeUnreachableLine: ({ home }) => `${home} に接続できません。`,
         availableWhenHomeAnswers: "この Home が応答すると利用できます。",
         usageKeysWithoutLimits: ({ count }) => `上限なしのキー ${count} 件`,

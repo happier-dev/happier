@@ -574,6 +574,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
             // the captured bootstrap without changing the Home generation.
             const currentCredentials = await resolveCredentialsForActiveServer(snapshot);
             if (readCredentialScopeKey(currentCredentials) !== readCredentialScopeKey(credentials)) continue;
+            admission?.fail();
             throw error;
         } finally {
             const lease = handoffLease;
@@ -585,6 +586,8 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         lastAppliedGeneration = targetGeneration;
         appliedCredentialScopeKey = readCredentialScopeKey(credentials);
         publishAppliedActiveServerSnapshot(syncTarget);
+        // The running Account replaces the saved view a failed cold restore left on screen.
+        retireLocalAccountPresentation(snapshot);
         if (credentials) clearHomeAdmission();
         stopFailedApplyRecovery?.();
         bootstrapAppliedCredentials(credentials, syncTarget);
@@ -700,6 +703,11 @@ function observeRestoreAdmission(
             controller.abort();
         },
         read: { isCurrent: attemptIsCurrent, publish, signal: controller.signal },
+        /** An attempt that ended without a refusal or outage of its own still ends in an error with Retry. */
+        fail: () => {
+            const verdict = readHomeAdmission(target)?.verdict;
+            if (!verdict || !('retryable' in verdict)) publish({ kind: 'failed', code: 'restore_failed', retryable: true });
+        },
         onCarrier: (selection: AcquiredHomeCarrier) => publish(homeAdmissionCarrierVerdict(selection)),
     };
 }
@@ -836,6 +844,10 @@ async function restoreTransportToActiveServer(
         syncTarget = prepared;
         publishApplyingActiveServerId(prepared.serverId, prepared.generation);
         await syncRestore(credentials, { ...prepared, onHomeAdmission: admission.read });
+    } catch (error) {
+        // An aborted discovery was replaced by a newer attempt, which reports for itself.
+        if (!discovery.signal.aborted) admission.fail();
+        throw error;
     } finally {
         const lease = handoffLease;
         handoffLease = null;

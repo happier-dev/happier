@@ -104,6 +104,7 @@ export function resolveHomeAdmissionConnectionSummary(verdict: HomeAdmissionVerd
         case 'update_required':
             return buildSummary('unavailable', 'update');
         case 'fail_closed':
+        case 'failed':
         case 'refused':
             return resolveHomeConnectionSummary({ healthKind: 'server_error', syncErrorRetryable: verdict.retryable });
     }

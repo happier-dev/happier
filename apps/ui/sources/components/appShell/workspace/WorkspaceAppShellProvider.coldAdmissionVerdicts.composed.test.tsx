@@ -1,6 +1,9 @@
 /** @vitest-environment jsdom */
 import { it } from 'vitest';
 
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+
 import { expectColdHomeLaunch } from './coldHomeLaunchTestHarness';
 
 it.each([
@@ -28,6 +31,10 @@ it.each([
     { title: 'known-outage', retryPending: true, code: 'server_unreachable', action: 'retry' },
     { title: 'rate-limited-currentness', respond: () => Response.json({ error: 'retry_later' }, { status: 429, headers: { 'Retry-After': '30' } }),
         code: 'account-encryption-currentness-unavailable', status: 429, action: 'retry' },
+    // The key was replaced on another device: the Home answers, and this device cannot open the Account.
+    { title: 'replaced-account-key', respond: () => Response.json(createAccountEncryptionCurrentnessFixtureForCredentials({
+        token: createAccountTokenForTests('cold-replaced-account-key-home'), secret: Buffer.alloc(32, 8).toString('base64url') })),
+        code: 'restore_failed', action: 'retry' },
 ] as const)('shows the owner’s $title verdict and permitted action', async fixture => {
     await expectColdHomeLaunch('home', fixture);
 });

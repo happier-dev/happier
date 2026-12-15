@@ -18414,6 +18414,7 @@ const sidebarFooterTranslations = { pt: {
         homeUnreachableTitle: ({ home }) => `Não foi possível acessar ${home}`,
         homeUnreachableBody: 'Suas máquinas e sessões voltarão a aparecer aqui quando ele responder.',
         homeUnreachableUseAnother: 'Usar outro Home',
+        homeOpenFailedTitle: ({ home }) => `Não foi possível abrir ${home}`,
         homeUnreachableLine: ({ home }) => `Não foi possível acessar ${home}.`,
         availableWhenHomeAnswers: "Disponível quando este Home responder.",
         usageKeysWithoutLimits: ({ count }) => count === 1 ? '1 chave sem limites' : `${count} chaves sem limites`,

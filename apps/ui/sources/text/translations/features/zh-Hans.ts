@@ -18304,6 +18304,7 @@ const sidebarFooterTranslations = { 'zh-Hans': {
         homeUnreachableTitle: ({ home }) => `无法连接 ${home}`,
         homeUnreachableBody: '它响应后，你的机器和会话会重新显示在这里。',
         homeUnreachableUseAnother: '使用另一个 Home',
+        homeOpenFailedTitle: ({ home }) => `无法打开 ${home}`,
         homeUnreachableLine: ({ home }) => `无法连接 ${home}。`,
         availableWhenHomeAnswers: "此 Home 响应后可用。",
         usageKeysWithoutLimits: ({ count }) => `${count} 个无限额的密钥`,
