@@ -2562,8 +2562,8 @@ export function affectsCoherenceProjects({ closureRoots, packetPaths, paths }) {
 
 /** Run full coherence on a worker against both unpublished Git trees. */
 export function workerCommitTypeCoherence({ repo, state, env = process.env,
-  workers = ['nl3', 'nl1'], transport, log = console.error }) {
-  const dispatch = gitTreeWorker({ repo, state, env, log, workers, transport,
+  workers = ['nl3', 'nl1'], transport, log = console.error, measureFullCoherenceMemory = false }) {
+  const dispatch = gitTreeWorker({ repo, state, env, log, workers: measureFullCoherenceMemory ? ['nl3'] : workers, transport,
     lane: COHERENCE_LANE, entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
     resourceClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS,
     rankingScope: 'packages',
@@ -2589,16 +2589,18 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
       unavailable: (code, worker) => ({ failure: { code }, worker }),
       args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${projects.join('\n')}`,
         ...(queueFirst ? ['--queue-first'] : []),
+        ...(measureFullCoherenceMemory ? ['--measure-full-coherence-memory'] : []),
         ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`]),
         ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
       retry: attempt => {
         if (readVerdict(attempt)) return false;
+        if (measureFullCoherenceMemory) return false;
         log(`[commit-coherence] ${attempt.worker} returned no exact verdict; trying another eligible worker`);
         return true;
       },
     });
     const head = git(['rev-parse', 'HEAD']).trim();
-    const followsHead = git(['rev-parse', `${head}^{tree}`]).trim() === baseTree;
+    const followsHead = !measureFullCoherenceMemory && git(['rev-parse', `${head}^{tree}`]).trim() === baseTree;
     let projectClosure;
     let packetPaths;
     const compilerHead = () => {
@@ -3135,6 +3137,7 @@ async function workerCoherence(argv, entry) {
   const roots = option('diagnostic-roots');
   const bundledPluginSources = argv.includes('--bundled-plugin-sources');
   const queueFirst = argv.includes('--queue-first');
+  const measureFullCoherenceMemory = argv.includes('--measure-full-coherence-memory');
   const projects = option('projects') ?? '';
   if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, COHERENCE_LANE)
     || ![base, tree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
@@ -3164,6 +3167,7 @@ async function workerCoherence(argv, entry) {
     const child = spawn(launcher, ['--heavyweight-admission', `--class=${COMMIT_TYPE_COHERENCE_ADMISSION_CLASS}`,
       '--machine=worker', `--projects=${projects}`, `--repo-dir=${worktree}`,
       ...(queueFirst ? ['--queue-first'] : []),
+      ...(measureFullCoherenceMemory ? ['--measure-full-coherence-memory', `--judged-trees=${base},${tree}`] : []),
       `--identity-arg=${process.execPath}`, `--identity-arg=${COHERENCE_CHECKER}`,
       '--exec-admitted', '--', process.execPath, join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
       `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`]),

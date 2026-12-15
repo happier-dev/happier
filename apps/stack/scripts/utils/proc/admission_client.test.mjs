@@ -1305,6 +1305,9 @@ test('worker compiler sends its compiler-scope host memory floor so the broker q
   { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
     const fixture = await restartFixture(t);
     const gib = 1024 * 1024;
+    const measuredIdentity = { component: '.', entry: 'node scripts/workspaces/checkCommitTypeCoherence.mjs', projects: ['apps/server'] };
+    const measuredKey = JSON.stringify(['gate-type-coherence', measuredIdentity.component, measuredIdentity.entry, measuredIdentity.projects]);
+    await writeFile(join(fixture.native.admissionRoot, 'identity-kernel-peaks.json'), JSON.stringify({ [measuredKey]: [37_739_112] }));
     let hostAvailable = 54 * gib;
     let onSample;
     const broker = createAdmissionBroker({
@@ -1357,7 +1360,8 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       if (path === '/proc/self/cgroup') return `0::${scope}\n`;
       if (path === '/proc/meminfo') return `MemAvailable: ${hostAvailable} kB\n`;
       if (path === `/sys/fs/cgroup${scope}/memory.max`) return read(limitFile, 'utf8');
-      if (path === `/sys/fs/cgroup${scope}/memory.events.local`) return 'oom 0\n';
+      if (path === `/sys/fs/cgroup${scope}/memory.peak`) return String(43 * gib * 1024);
+      if (path === `/sys/fs/cgroup${scope}/memory.events.local`) return 'max 0\noom 0\noom_kill 0\n';
       return read(path, ...args);
     });
     syncBuiltinESMExports();
@@ -1505,4 +1509,31 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     });
     assert.equal(validationStatus, 0);
     assert.equal(acquires[3]?.autoHostMemoryFloorKiB, 25 * gib);
+
+    // The failed exact run's learned peak was censored at 36 GiB. Keep the
+    // measured run's whole 56 GiB budget charged even with that warm identity.
+    await writeFile(limitFile, 'max');
+    hostAvailable = 82 * gib;
+    const measurementStatus = await runAdmissionCommand({
+      root: fixture.native.admissionRoot,
+      className: 'gate-type-coherence',
+      floorKiB: 36 * gib,
+      ...measuredIdentity,
+      measureFullCoherenceMemory: true,
+      machine: 'fixture',
+      repoDir: fixture.root,
+      cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    });
+    assert.equal(measurementStatus, 0);
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 56 * gib * 1024, 'apply the one-run compiler cap');
+    assert.equal(acquires.at(-1)?.autoHostMemoryFloorKiB, 81 * gib, 'reserve the worker host floor in addition to the compiler cap');
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 56 * gib, 'reserve the whole compiler budget despite censored history');
+    const measurementPrefix = 'HSTACK_COHERENCE_MEMORY_MEASUREMENT ';
+    const measurement = JSON.parse(stderrLines.find(line => line.startsWith(measurementPrefix)).slice(measurementPrefix.length));
+    assert.equal(measurement.peakBytes, 43 * gib * 1024);
+    assert.deepEqual(measurement.events, { max: 0, oom: 0, oom_kill: 0 });
   });

@@ -403,6 +403,11 @@ test('full coherence transfers both unpublished trees and rejects a verdict for 
   assert.deepEqual(calls, ['nl3', 'nl1']);
   assert.deepEqual(result.fresh, [diagnostic]);
   assert.equal(git('rev-parse', 'HEAD^{tree}').trim(), base);
+
+  calls.length = 0;
+  const measure = workerCommitTypeCoherence({ repo, state, transport, log: () => {}, measureFullCoherenceMemory: true });
+  await assert.rejects(() => measure({ base, tree }), /Full coherence unavailable on nl3/u);
+  assert.deepEqual(calls, ['nl3'], 'a measurement with no exact verdict does not try a second worker');
 });
 
 test('a live coherence comparison releases its worker when compiler inputs reach HEAD', { timeout: 10_000 }, async t => {

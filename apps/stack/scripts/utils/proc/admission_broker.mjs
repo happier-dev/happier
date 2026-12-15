@@ -518,7 +518,8 @@ export function createAdmissionBroker({ root,
         const peaks = recordedIdentityPeaks().get(identityKey(item));
         if (peaks?.length) return roundPeak(Math.max(...peaks) * 1.5);
       }
-      return Math.max(floor, HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB);
+      const declaredFloor = isFullCoherence(item) ? item.requestedFloorKiB ?? item.floorKiB : 0;
+      return Math.max(floor, declaredFloor, HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB);
     }
     const minimum = HEAVYWEIGHT_COMMAND_RESOURCES[item.resourceClass ?? item.className]?.minimumMemoryKiB ?? 0;
     return Math.max(floor, minimum);
@@ -1984,7 +1985,7 @@ export function createAdmissionBroker({ root,
         return;
       }
       item = { ...request, socket, queueFirst: request.queueFirst === true, judgment: queueJudgment(request.judgment),
-        locks: request.locks ?? [], env: request.env ?? {}, settled: false,
+        locks: request.locks ?? [], env: request.env ?? {}, settled: false, requestedFloorKiB: request.floorKiB,
         arrivedAt: request.arrivedAt ?? Date.now(), arrivalOrder: ++arrivalOrder, ownPriority: headPriorityRank(request),
         preparedPriority: preparedRank(request) };
       item.headPriority = Math.max(item.ownPriority, item.preparedPriority);

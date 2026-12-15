@@ -160,6 +160,17 @@ export function readProcessJobScopeOomCount(pid, read = readFileSync) {
   } catch { return null; }
 }
 
+export function readOwnJobScopeMemoryMeasurement(read = readFileSync) {
+  try {
+    const peak = readJobScopeStat(undefined, 'memory.peak', read)?.trim() ?? '';
+    const events = readJobScopeStat(undefined, 'memory.events.local', read) ?? '';
+    return {
+      peakBytes: /^\d+$/u.test(peak) && Number.isSafeInteger(Number(peak)) ? Number(peak) : null,
+      events: Object.fromEntries([...events.matchAll(/^(\w+) +(\d+)$/gm)].map(([, event, count]) => [event, Number(count)])),
+    };
+  } catch { return { peakBytes: null, events: null }; }
+}
+
 export function readLinuxHostAvailableMemoryKiB(memory = readFileSync('/proc/meminfo', 'utf8')) {
   return Number(/^MemAvailable:\s+(\d+)/m.exec(memory)?.[1]);
 }

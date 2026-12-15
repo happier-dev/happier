@@ -435,6 +435,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
         heavyweight_forwarded_options="$heavyweight_forwarded_options '$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")'" ;;
       --no-wait) heavyweight_no_wait=1 ;;
       --queue-first) heavyweight_forwarded_options="$heavyweight_forwarded_options --queue-first" ;;
+      --measure-full-coherence-memory) heavyweight_forwarded_options="$heavyweight_forwarded_options --measure-full-coherence-memory" ;;
       --exec-admitted) heavyweight_exec_admitted=1 ;;
       --require-inherited) heavyweight_require_inherited=1 ;;
       --)

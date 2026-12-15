@@ -832,6 +832,11 @@ async function main(argv) {
   const diagnosticRoots = option('diagnostic-roots');
   const bundledPluginSources = argv.includes('--bundled-plugin-sources');
   const diagnostics = argv.includes('--diagnostics');
+  const measureFullCoherenceMemory = argv.includes('--measure-full-coherence-memory');
+  if (measureFullCoherenceMemory && (!diagnostics || diagnosticRoots || bundledPluginSources
+    || process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION === '1')) {
+    throw new Error('Memory measurement requires one full diagnostic comparison dispatched from the Linux controller');
+  }
   if ((diagnostics || diagnosticRoots || bundledPluginSources) && (!option('base') || !option('tree') || messageFile || argv.some(arg => !arg.startsWith('--'))))
     throw new Error('Diagnostic comparisons require one explicit --base and --tree pair');
   if (messageFile && (!option('tree') || !option('base') || argv.some(arg => !arg.startsWith('--'))))
@@ -905,6 +910,9 @@ async function main(argv) {
   const remoteResult = argv.includes('--worker-coherence-result');
   for (const target of targets) {
     const request = prepareCoherence({ repo, ...target, rootPaths, bundledPluginSources });
+    if (measureFullCoherenceMemory && (request.scope !== 'full' || compilerAdmitted)) {
+      throw new Error('Memory measurement requires an unadmitted full coherence comparison');
+    }
     let result;
     const needsAdmission = request.scope && (request.scope !== 'tooling' || request.projects.length);
     if (needsAdmission && process.platform !== 'win32' && !compilerAdmitted) {
@@ -915,7 +923,7 @@ async function main(argv) {
       const controller = process.platform === 'linux' && !onWorker && existsSync(join(repo, 'apps/stack/bin/hstack-exec'));
       const measuredScope = !queueFirst && controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, admission, checker);
       if (controller && request.scope !== 'tooling' && !measuredScope) {
-        const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo) });
+        const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo), measureFullCoherenceMemory });
         result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, queueFirst });
       } else {
         if (queueFirst && !onWorker) throw new Error('--queue-first requires a Linux worker');

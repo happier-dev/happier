@@ -9,9 +9,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
-import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { brokerAddress } from './admission_socket.mjs';
-import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const brokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
@@ -183,12 +183,18 @@ export function assertPinnedHostMemoryFloor(floorKiB, { machine, availableMemory
     `host below memory floor${host} (${observed}, ${floor} KiB required), retry or pick another host`);
 }
 
-function resolveWorkerCompilerScopeBudget(className, hostFloorKiB) {
+const COHERENCE_MEASUREMENT_MEMORY_KIB = 56 * 1024 * 1024;
+
+function resolveWorkerCompilerScopeBudget(className, hostFloorKiB, measureFullCoherenceMemory) {
   const scope = readOwnJobScopeMemoryMax();
   // Use the measured cold envelope. Learned working-set history sizes broker
   // reservations, but lowering memory.max to that history can kill a valid run.
-  const ceiling = HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB * 1024;
+  const ceiling = (measureFullCoherenceMemory
+    ? COHERENCE_MEASUREMENT_MEMORY_KIB : HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB) * 1024;
   const bytes = scope ? Math.min(scope.bytes, ceiling) : ceiling;
+  if (measureFullCoherenceMemory && (!scope || bytes !== ceiling)) {
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'coherence measurement requires a jobs scope that can hold 56 GiB');
+  }
   return { bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024) };
 }
 
@@ -248,7 +254,7 @@ async function runPayload({ command, args, env, signal, onProgress }) {
 export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, readJobPeakKiB,
-  treeIds = [], selectedFiles = [], commandArgs = process.argv,
+  treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal, settleStalledPayload = false } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // The explicitly prioritized run carries its priority through its own
@@ -281,6 +287,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   const coherenceLocks = coherence ? [{ path: resolve(root,
     coherenceSlot === 1 ? 'commit-type-coherence.lock' : `commit-type-coherence-${coherenceSlot}.lock`) }] : [];
   const resourceClass = coherence ? COMMIT_TYPE_COHERENCE_ADMISSION_CLASS : className;
+  if (measureFullCoherenceMemory && (className !== COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
+    || projects?.includes(COMMIT_TYPE_COHERENCE_SCOPED_PROJECT)
+    || process.platform !== 'linux' || env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || requireInherited
+    || env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT || env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN)) {
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'measurement requires a standalone full coherence run on a Linux worker');
+  }
+  if (measureFullCoherenceMemory) floorKiB = COHERENCE_MEASUREMENT_MEMORY_KIB;
   if (resourceClass !== className) {
     floorKiB = Math.max(floorKiB ?? 0, HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB);
     cpuCost = resolveAdmissionCpuCost(resourceClass);
@@ -382,7 +395,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ? Number(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB ?? 0) : 0;
     const hostFloorKiB = Math.max(pinnedHostFloorKiB, Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0));
     const compilerScopeBudget = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
-      ? resolveWorkerCompilerScopeBudget(resourceClass, hostFloorKiB) : null;
+      ? resolveWorkerCompilerScopeBudget(resourceClass, hostFloorKiB, measureFullCoherenceMemory) : null;
     const autoHostMemoryFloorKiB = compilerScopeBudget?.requiredHostMemoryFloorKiB ?? hostFloorKiB;
     const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
     const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
@@ -454,6 +467,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
             }
             selectedFloorKiB = response.floorKiB;
+            if (measureFullCoherenceMemory && selectedFloorKiB !== floorKiB) {
+              throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'broker must reserve 56 GiB for the coherence measurement');
+            }
             selectedWorkers = response.workers;
             if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS
               && (!Number.isSafeInteger(selectedWorkers) || selectedWorkers < 1 || selectedWorkers !== response.cpuCores)) {
@@ -520,6 +536,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               ...(compilerScopeBudget || pinnedHostFloorKiB > 0 ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
+            if (measureFullCoherenceMemory) {
+              throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'coherence measurement requires its own reservation');
+            }
             priorityScope?.dispose();
             priorityScope = null;
             const inheritedEnv = { ...env, HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root,
@@ -560,6 +579,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               ? await limitWorkerCompilerScope(compilerScopeBudget, { env: acquiredEnv, machine, signal: cancellation.signal,
                 hostMemoryFloorChecked: response.hostMemoryFloorChecked === true })
               : null;
+            if (measureFullCoherenceMemory && compilerScope.bytes !== compilerScopeBudget.bytes) {
+              throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'effective coherence measurement cap is below 56 GiB');
+            }
             if (ownsWorkerScope) {
               const jobScope = compilerScope ?? readOwnJobScopeMemoryMax();
               // Size the heap only under a real cgroup ceiling; a class envelope alone is a reservation.
@@ -579,6 +601,12 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               if (initialOomCount !== null && readProcessJobScopeOomCount() > initialOomCount) {
                 console.error(`[preferred-execution] HSTACK_COMPILER_MEMORY_LIMIT: ${compilerScope.unit} hit MemoryMax=${compilerScope.bytes}`);
                 result = 137;
+              }
+              if (measureFullCoherenceMemory) {
+                console.error('HSTACK_COHERENCE_MEMORY_MEASUREMENT ' + JSON.stringify({
+                  unit: compilerScope.unit, capBytes: compilerScope.bytes, reservedKiB: selectedFloorKiB,
+                  hostRequiredKiB: autoHostMemoryFloorKiB, treeIds, status: result, ...readOwnJobScopeMemoryMeasurement(),
+                }));
               }
               if (result === 134 && isTypeScriptCompilationClass(className)) {
                 console.error('[preferred-execution] compiler not run to completion (exit 134); no typecheck verdict');
@@ -991,6 +1019,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     selectedFiles,
     repoDir, locks: JSON.parse(value('workspace-locks') ?? '[]'),
     noWait: options.includes('--no-wait'), queueFirst: options.includes('--queue-first'),
+    measureFullCoherenceMemory: options.includes('--measure-full-coherence-memory'),
     arrivedAt: value('arrived-at'),
     requireInherited: options.includes('--require-inherited'),
     failureId: value('failure-id'), command: argv[delimiter + 1], args: argv.slice(delimiter + 2),
