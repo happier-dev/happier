@@ -17,7 +17,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -118,10 +118,15 @@ export function useComputerSessionControl(input: Readonly<{
         return readDisplayedMachineName(resolveServerScopedMachine(state, serverId, machineId));
     }, [accountLifetime, machineId, serverId, store]);
     const subscribeCachedMachineName = React.useCallback((listener: () => void) =>
-        enabled && accountLifetime && machineId ? store.subscribe(listener, {
-            machines: true, machineListByServerId: true, machineListStatusByServerId: true, profileScope: true,
-        }) : () => {},
-    [accountLifetime, enabled, machineId, store]);
+        enabled && accountLifetime && machineId
+            ? subscribeServerScopedMachineTargets(
+                store.getState,
+                [{ serverId, machineId }],
+                listener,
+                { includeProfileScope: true },
+            )
+            : () => {},
+    [accountLifetime, enabled, machineId, serverId, store]);
     const cachedMachineName = React.useSyncExternalStore(subscribeCachedMachineName, readCachedMachineName, readCachedMachineName);
     const projection = React.useMemo(
         () => (controlScope && accountLifetime !== null ? getComputerSessionProjection(controlScope, execute, accountLifetime) : null),

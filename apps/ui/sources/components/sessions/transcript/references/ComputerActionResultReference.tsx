@@ -8,8 +8,8 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 import { openComputerTargetPickerForSession } from '@/components/computer/openComputerTargetPickerForSession';
 import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessionComputerScreen';
 import { noteSessionComputerMachine } from '@/sync/domains/computer/sessionComputerMachines';
-import { useStorage } from '@/sync/domains/state/storage';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachine, type ServerScopedMachineTarget } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -191,6 +191,8 @@ function ComputerActionLine(props: Readonly<{
     );
 }
 
+const EMPTY_SERVER_SCOPED_MACHINE_TARGETS: readonly ServerScopedMachineTarget[] = Object.freeze([]);
+
 function MountedComputerActionReference(props: Readonly<{
     reference: TranscriptComputerActionReference;
     sessionId: string;
@@ -204,7 +206,18 @@ function MountedComputerActionReference(props: Readonly<{
     const serverId = props.serverId ?? accountLifetime?.scope.serverId ?? null;
     const identity = useBrowserSessionAgentIdentity({ sessionId, serverId });
     const [shared, setShared] = React.useState<ComputerApprovalDisplayV1 | null>(null);
-    const cachedMachineName = useStorage(state => readDisplayedMachineName(resolveServerScopedMachine(state, serverId, reference.machineId)));
+    const machineTargets = React.useMemo<readonly ServerScopedMachineTarget[]>(
+        () => (reference.kind === 'choose' || !reference.machineId
+            ? EMPTY_SERVER_SCOPED_MACHINE_TARGETS
+            : [{ serverId, machineId: reference.machineId }]),
+        [reference.kind, reference.machineId, serverId],
+    );
+    const cachedMachineName = useServerScopedMachineRecordSelection(
+        machineTargets,
+        state => (reference.kind === 'choose' || !reference.machineId
+            ? null
+            : readDisplayedMachineName(resolveServerScopedMachine(state, serverId, reference.machineId))),
+    );
     const machineName = reference.kind === 'choose' ? reference.machineName : cachedMachineName;
     // The row is where this device learns the Session uses this machine for computer use.
     React.useEffect(() => {
