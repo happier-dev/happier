@@ -617,9 +617,10 @@ export function SessionRunningProgramsPill(
     );
 
     const runningCount = props.summary?.runningCount ?? runningPrograms.length;
-    const reportedCount = props.summary?.runningCount ?? props.programs.length;
+    const exitedCount = props.summary ? (props.summary.exitedCount ?? 0) : errorPrograms.length;
+    const reportedCount = props.summary ? runningCount + exitedCount : props.programs.length;
     const hasVisibleItems = runningCount > 0
-        || errorPrograms.length > 0
+        || exitedCount > 0
         || (disconnected && props.programs.length > 0);
 
     if (!hasVisibleItems && !props.forceOpenEmpty) {
@@ -631,7 +632,7 @@ export function SessionRunningProgramsPill(
 
     const pillDotStatus: ServiceRowStatus = disconnected
         ? 'stale'
-        : errorPrograms.length > 0
+        : exitedCount > 0
             ? 'failed'
             : 'running';
 
@@ -646,7 +647,13 @@ export function SessionRunningProgramsPill(
                     accessibilityLabel={
                         disconnected
                             ? formatDisconnectedSummary(reportedCount, props.lastSeenAt)
-                            : portsSummary
+                            : exitedCount > 0
+                                ? [
+                                      ...(runningCount > 0 ? [t('localServices.pane.running', { count: runningCount })] : []),
+                                      `${exitedCount} ${t('localServices.runningPrograms.exited', { count: exitedCount })}`,
+                                      ...(portsSummary ? [portsSummary] : []),
+                                  ].join(' · ')
+                                : portsSummary
                                 ? t('localServices.runningPrograms.runningWithPortsA11y', {
                                       count: reportedCount,
                                       ports: portsSummary,
@@ -668,7 +675,7 @@ export function SessionRunningProgramsPill(
                         <Text style={styles.pillMuted}>
                             {formatDisconnectedSummary(reportedCount, props.lastSeenAt)}
                         </Text>
-                    ) : errorPrograms.length > 0 ? (
+                    ) : exitedCount > 0 ? (
                         <>
                             <View style={styles.pillLabelRow}>
                                 {runningCount > 0 ? (
@@ -677,8 +684,8 @@ export function SessionRunningProgramsPill(
                                         <Text style={styles.pillWord}>{t('localServices.runningPrograms.running')} ·</Text>
                                     </>
                                 ) : null}
-                                <Text style={styles.pillCount}>{String(errorPrograms.length)}</Text>
-                                <Text style={styles.pillWord}>{t('localServices.runningPrograms.exited', { count: errorPrograms.length })}</Text>
+                                <Text style={styles.pillCount}>{String(exitedCount)}</Text>
+                                <Text style={styles.pillWord}>{t('localServices.runningPrograms.exited', { count: exitedCount })}</Text>
                             </View>
                             {portsSummary ? (
                                 <Text style={styles.pillPorts}>{portsSummary}</Text>

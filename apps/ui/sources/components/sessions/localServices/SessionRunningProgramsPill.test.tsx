@@ -63,6 +63,15 @@ const exitedErrorProgram: SessionRunningProgramItem = {
 };
 
 describe('SessionRunningProgramsPill', () => {
+    it.each([0, 1])('presents passive recorded exits alongside %i live programs without mounting details', async runningCount => {
+        const screen = await renderScreen(<SessionRunningProgramsPill programs={[]}
+            summary={{ runningCount, exitedCount: 1, ports: [] }} />);
+        expect(screen.findByTestId('session-running-programs-pill')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('exited');
+        expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel).toContain('1 exited');
+        expect(screen.findByTestId('session-running-programs-popover')).toBeNull();
+    });
+
     it('renders hidden when no programs are running', async () => {
         const screen = await renderScreen(
             <SessionRunningProgramsPill programs={[]} />,

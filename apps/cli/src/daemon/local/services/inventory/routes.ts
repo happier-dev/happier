@@ -119,19 +119,25 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
         },
         watchSessionProgramSummary(request) {
             let previousPrograms: ReturnType<typeof input.registry.getSnapshot>['backgroundPrograms'];
+            let previousFailures: ReturnType<typeof input.registry.getSnapshot>['recordedProgramFailures'];
             let summary: LocalServiceSessionProgramSummaryV1 = { runningCount: 0, ports: [] };
             const isNewer = () => {
-                const programs = input.registry.getSnapshot().backgroundPrograms;
-                if (programs !== previousPrograms) {
+                const { backgroundPrograms: programs, recordedProgramFailures: failures } = input.registry.getSnapshot();
+                if (programs !== previousPrograms || failures !== previousFailures) {
                     previousPrograms = programs;
+                    previousFailures = failures;
                     let runningCount = 0;
+                    let exitedCount = 0;
                     const ports = new Set<number>();
                     for (const program of programs ?? []) {
                         if (program.sessionId !== request.sessionId) continue;
                         runningCount += 1;
                         for (const port of program.ports) ports.add(port.port);
                     }
-                    summary = { runningCount, ports: [...ports].sort((a, b) => a - b) };
+                    for (const failure of failures ?? []) {
+                        if (failure.sessionId === request.sessionId) exitedCount += 1;
+                    }
+                    summary = { runningCount, ...(exitedCount > 0 ? { exitedCount } : {}), ports: [...ports].sort((a, b) => a - b) };
                 }
                 return !sameStrictJsonValue(summary, request.held);
             };

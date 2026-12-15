@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Socket } from 'socket.io-client';
 import { expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { DaemonLocalServiceInventoryLauncherWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { DaemonLocalServiceInventoryLauncherWatchResponseV1Schema, DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -141,8 +141,12 @@ it('pushes only the requested Session program count and ports without requesting
         registry.replaceSnapshot({ ...snapshot, generatedAt: 1_100, backgroundPrograms: [other] });
         await Promise.resolve();
         expect(settled).toBe(false);
-        registry.replaceSnapshot({ ...snapshot, generatedAt: 1_200, backgroundPrograms: [other, program] });
-        expect(await observing).toEqual({ protocolVersion: 1, changed: true, summary: { runningCount: 1, ports: [5173, 9090] } });
+        registry.replaceSnapshot({ ...snapshot, generatedAt: 1_200, backgroundPrograms: [other, program], recordedProgramFailures: [
+            { terminalId: 'failed-build', terminalKey: 'build', cwd: '/repo', sessionId, ended: true, exit: { exitCode: 17, signal: null } },
+            { terminalId: 'foreign-build', terminalKey: 'build', cwd: '/repo', sessionId: 'session-unrelated', ended: true, exit: { exitCode: 19, signal: null } },
+        ] });
+        expect(DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse(await observing))
+            .toEqual({ protocolVersion: 1, changed: true, summary: { runningCount: 1, exitedCount: 1, ports: [5173, 9090] } });
         expect(routes.watcherCount()).toBe(0);
         expect(onWatcherCountChanged).not.toHaveBeenCalled();
         expect(ensureFreshSnapshot).not.toHaveBeenCalled();

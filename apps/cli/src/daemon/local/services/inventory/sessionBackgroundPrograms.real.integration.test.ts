@@ -231,6 +231,9 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publis
         const options = { machineId, accountId, terminalRegistry, inventoryEnabled: () => true,
             readRecordedProgramFailures: manager.readRecordedProgramFailures, startLoop: false };
         const runtime = createLocalServicesDaemonRuntime(options);
+        const abort = new AbortController();
+        const releaseSummary = runtime.subscribeSummary(() => {});
+        let workerPid: number | undefined;
         async function launch(terminalKey: string, requesterAccountId: string, exitCode: number) {
             const terminal = await manager.ensure({ sessionId, terminalKey, cwd, requesterAccountId,
                 launchProcess: { file: process.execPath, args: ['-e', `console.log('program outcome'); process.exit(${exitCode});`],
@@ -240,7 +243,25 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publis
             return terminal.terminalId;
         }
         try {
+            const worker = await manager.ensure({ sessionId, terminalKey: 'continuing-worker', cwd, requesterAccountId: accountId,
+                launchProcess: { file: process.execPath, args: ['-e', `
+                    const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+                    require('node:fs').writeFileSync('continuing-worker.pid', String(worker.pid));
+                    process.stdin.resume();
+                `] } });
+            if (!worker.ok) throw new Error(worker.errorCode);
+            workerPid = await vi.waitFor(async () => Number(await readFile(join(cwd, 'continuing-worker.pid'), 'utf8')));
+            await runtime.refreshInventoryNow();
+            const initial = await runtime.inventoryRoutes.watchSessionProgramSummary({ sessionId });
+            expect(initial).toMatchObject({ changed: true, snapshot: { runningCount: 1, ports: [] } });
+            if (!initial.changed) throw new Error('missing initial summary');
+            const passive = runtime.inventoryRoutes.watchSessionProgramSummary({ sessionId, held: initial.snapshot, signal: abort.signal });
+            let observed: Awaited<typeof passive> | undefined;
+            void passive.then(value => { observed = value; });
             const terminalId = await launch('failed-recorded-command', accountId, 17);
+            await vi.waitFor(() => expect(observed).toEqual({ changed: true, snapshot: { runningCount: 1, exitedCount: 1, ports: [] } }));
+            expect(runtime.inventoryRoutes.watcherCount()).toBe(0);
+            expect(isPidAlive(workerPid)).toBe(true);
             await launch('successful-recorded-command', accountId, 0);
             await launch('other-account-command', 'other-program-account', 19);
             const snapshot = await runtime.refreshInventoryNow();
@@ -253,8 +274,11 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publis
             expect(manager.close({ terminalId })).toEqual({ ok: true });
             expect((await runtime.refreshInventoryNow()).recordedProgramFailures).toBeUndefined();
         } finally {
+            abort.abort();
+            releaseSummary();
             manager.dispose();
             await runtime.stop();
+            if (workerPid && isPidAlive(workerPid)) process.kill(workerPid, 'SIGKILL');
             vi.unstubAllEnvs();
         }
     });

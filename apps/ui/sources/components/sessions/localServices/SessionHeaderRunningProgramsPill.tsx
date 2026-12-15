@@ -99,7 +99,7 @@ export const SessionHeaderRunningProgramsPill = React.memo(function SessionHeade
         machineId,
         enabled: available && reachable && !open,
     });
-    if (!available || !serverId || !machineId || (!open && !summary?.runningCount)) return null;
+    if (!available || !serverId || !machineId || (!open && !summary?.runningCount && !summary?.exitedCount)) return null;
 
     return (
         <SessionHeaderRunningProgramsPillActive

@@ -57,19 +57,41 @@ it('renders exact received Services counts in the passive rail badge and overflo
     } finally { await signal.unmount(); await badge.unmount(); }
 });
 
-it('keeps the Session header mounted when a received running summary precedes its launcher rows', async () => {
+it('keeps the closed Session header reachable when the passive RPC summary has only recorded exits', async () => {
     const { SessionHeaderRunningProgramsPill } = await import('@/components/sessions/localServices/SessionHeaderRunningProgramsPill');
     const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
     const serverId = await homes.addHome({ name: 'Session header', serverUrl: 'https://session-header.example.test', accountId: 'owner', currentAccount: true });
     storage.setState({ profileScope: { serverId, accountId: 'owner' } });
     const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', daemonStateVersion: 1,
-        daemonState: { status: 'running', localServices: { v: 1, state: 'ready', runningCount: 1 } } });
+        activeAt: Date.now(), daemonState: { status: 'running', localServices: { v: 1, state: 'ready', runningCount: 1 } } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    let publishExitOnly: (() => void) | undefined;
+    rpc.mockResolvedValueOnce({ protocolVersion: 1, changed: true, summary: { runningCount: 1, exitedCount: 1, ports: [] } });
+    rpc.mockImplementationOnce(() => new Promise(resolve => {
+        publishExitOnly = () => resolve({ protocolVersion: 1, changed: true, summary: { runningCount: 0, exitedCount: 1, ports: [] } });
+    }));
+    rpc.mockImplementation((request: { signal?: AbortSignal }) => new Promise(resolve => {
+        const cancel = () => resolve({ protocolVersion: 1, changed: false });
+        if (request.signal?.aborted) cancel();
+        else request.signal?.addEventListener('abort', cancel, { once: true });
+    }));
+    const onOpenChange = vi.fn();
     const screen = await renderScreen(React.createElement(AppPaneProvider, {
-        children: React.createElement(SessionHeaderRunningProgramsPill, { sessionId: 'session-a', paneScopeId: 'session:session-a', serverId, machineId: machine.id }),
+        children: React.createElement(SessionHeaderRunningProgramsPill, { sessionId: 'session-a', paneScopeId: 'session:session-a', serverId,
+            machineId: machine.id, available: true, open: false, fromOverflow: false, onOpenChange }),
     }));
     try {
-        expect(screen.findHostByTestId('session-running-programs-pill')).toBeNull();
+        await waitForHomeGovernance(() => expect(rpc).toHaveBeenCalled());
+        await waitForHomeGovernance(() => expect(publishExitOnly).toBeTypeOf('function'));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toBe('1 running · 1 exited'));
+        await act(async () => publishExitOnly?.());
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toBe('1 exited'));
+        expect(screen.findHostByTestId('session-running-programs-popover')).toBeNull();
+        expect(rpc.mock.calls.every(([request]) => request.payload?.sessionProgramSummary?.sessionId === 'session-a')).toBe(true);
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(true);
     } finally { await screen.unmount(); }
 });
 

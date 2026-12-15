@@ -306,6 +306,8 @@ export type LocalServiceInventoryUpdateEventV1 = z.infer<typeof LocalServiceInve
 /** Private Session presentation facts. Machine daemon state carries only its existing aggregate. */
 export const LocalServiceSessionProgramSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   runningCount: z.number().check(z.int(), z.nonnegative()),
+  /** Recorded failures in this Session; absent when none remain. */
+  exitedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   ports: z.array(SessionBackgroundProgramPortV1Schema.shape.port),
 }));
 export type LocalServiceSessionProgramSummaryV1 = z.infer<typeof LocalServiceSessionProgramSummaryV1Schema>;

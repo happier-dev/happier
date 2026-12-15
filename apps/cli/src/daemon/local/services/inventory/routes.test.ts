@@ -37,6 +37,29 @@ function snapshotAt(generatedAt: number, entryId = 'entry-1') {
 }
 
 describe('createLocalServiceInventoryRoutes', () => {
+    it('wakes a passive Session summary for recorded exits without acquiring native demand', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        registry.replaceSnapshot(snapshotAt(1_000));
+        const demand = vi.fn();
+        const routes = createLocalServiceInventoryRoutes({ registry, onWatcherCountChanged: demand });
+        const abort = new AbortController();
+        const initial = await routes.watchSessionProgramSummary({ sessionId: 'session-a' });
+        expect(initial.changed).toBe(true);
+        if (!initial.changed) throw new Error('missing initial summary');
+        const pending = routes.watchSessionProgramSummary({ sessionId: 'session-a', held: initial.snapshot, signal: abort.signal });
+        let changed: Awaited<typeof pending> | undefined;
+        void pending.then(result => { changed = result; });
+        try {
+            registry.replaceSnapshot({ ...snapshotAt(2_000), recordedProgramFailures: [
+                { terminalId: 'failure', terminalKey: 'build', cwd: '/repo', sessionId: 'session-a', ended: true, exit: { exitCode: 17, signal: null } },
+                { terminalId: 'foreign', terminalKey: 'build', cwd: '/repo', sessionId: 'session-b', ended: true, exit: { exitCode: 19, signal: null } },
+            ] });
+            await vi.waitFor(() => expect(changed).toEqual({ changed: true, snapshot: { runningCount: 0, exitedCount: 1, ports: [] } }));
+            expect(demand).not.toHaveBeenCalled();
+            expect(routes.watcherCount()).toBe(0);
+        } finally { abort.abort(); await pending; }
+    });
+
     afterEach(() => {
         vi.useRealTimers();
     });
