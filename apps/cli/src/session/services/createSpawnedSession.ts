@@ -135,8 +135,12 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   admittedAccount?: Pick<RequesterAccountActionTransportContext, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>;
   /** Local launch log correlation, available before the Session ID is settled. */
   launchOperationId?: string;
-  /** Host-admitted requester Account fact; never accepted from public spawn input. */
-  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+  /**
+   * Host-admitted requester Account fact; never accepted from public spawn input. `null`: this
+   * Machine may not read the requester's Account (another person's Restricted start), so nothing
+   * reads it here, and above all not with the installed credentials.
+   */
+  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse | null;
   /** Authenticated target Home used by qualified Context preparation; never persisted in spawn input. */
   serverId?: string;
   /** Portable Home identity already observed by the authenticated Action owner. */
@@ -374,6 +378,10 @@ async function readKnownSessionAccountEncryptionCurrentness(
   const finish = startSessionLaunchPhase('spawn_requester_account_currentness', {
     sessionId, operationId: params.launchOperationId,
   });
+  if (params.accountEncryptionCurrentness === null) {
+    finish('completed', { source: 'withheld' });
+    return null;
+  }
   if (params.accountEncryptionCurrentness) {
     finish('completed', { source: 'supplied' });
     return params.accountEncryptionCurrentness;

@@ -42,7 +42,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/
 import type { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import type { createStableSpawnNonce } from '@/session/shared/spawnNonce';
 import { configuration } from '@/configuration';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { logger } from '@/ui/logger';
 import type { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
@@ -603,9 +603,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const readSpawnAccountCurrentness = (request: Parameters<typeof fetchAccountEncryptionCurrentness>[0]) =>
         measureSessionLaunchPhase('spawn_requester_account_currentness_preflight', { operationId: launchOperationId },
           () => fetchAccountEncryptionCurrentness(request));
-      let accountEncryptionCurrentness = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization)
-        ?.accountEncryptionCurrentness;
-      if (externalRequest && !accountEncryptionCurrentness) {
+      // Another person's Restricted start: Home signed their Account mode into this root, and this
+      // Machine may not read their Account. The start consumes that mode and reads nothing.
+      const restrictedSpawnAuthorization = context?.externalActionExecutionAuthorization
+        && matchesInstalledRestrictedSpawnScope(readRestrictedMachineCredentialScope(params.credentials.token),
+          context.externalActionExecutionAuthorization) ? context.externalActionExecutionAuthorization : undefined;
+      let accountEncryptionCurrentness = restrictedSpawnAuthorization ? null
+        : readRequesterAccountActionContext(context?.externalActionExecutionAuthorization)?.accountEncryptionCurrentness;
+      if (externalRequest && accountEncryptionCurrentness === undefined) {
         const authorizationHeaders = requesterHttpAuthorization
           ? requesterHttpAuthorization({ method: 'GET', path: '/v1/account/encryption/currentness' })
           : onboardingInput ? { Authorization: `Bearer ${params.credentials.token}` }
@@ -629,11 +634,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // New Sessions use persisted Account mode, never the parent's mode or
         // credential key presence. Existing Session sends read their own mode.
         const { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } = await import("@/session/services/sessionInputAdmissionIdentity");
-        accountEncryptionCurrentness ??= await readSpawnAccountCurrentness({
-          credentials: params.credentials, token: params.credentials.token,
-          ...(params.serverHttpBaseUrl ? { serverBaseUrl: params.serverHttpBaseUrl } : {}),
-          ...(signal ? { signal } : {}),
-        });
+        const accountEncryptionMode = restrictedSpawnAuthorization
+          ? restrictedSpawnAuthorization.binding.accountEncryptionMode
+          : (accountEncryptionCurrentness ??= await readSpawnAccountCurrentness({
+            credentials: params.credentials, token: params.credentials.token,
+            ...(params.serverHttpBaseUrl ? { serverBaseUrl: params.serverHttpBaseUrl } : {}),
+            ...(signal ? { signal } : {}),
+          })).mode;
         const { inputAdmission } = onboardingInput?.buildInitialInputHandoff?.(sessionCreationTag)
           ?? buildSessionSpawnInitialInputAdmissionForLocalIdV1({
           actionCaller,
@@ -646,7 +653,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         });
         if (requiresMachineAdmissionForSessionInput({
           request: inputAdmission.request,
-          mode: accountEncryptionCurrentness.mode,
+          mode: accountEncryptionMode,
           ...(context?.externalActionExecutionAuthorization
             ? { callerInputAuthorization: context.externalActionExecutionAuthorization }
             : {}),
@@ -1523,7 +1530,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(admittedRequester ? { admittedAccount: admittedRequester } : {}),
           ...(launchOperationId ? { launchOperationId } : {}),
           ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
-          ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
+          ...(accountEncryptionCurrentness !== undefined ? { accountEncryptionCurrentness } : {}),
           serverId: executionTarget.serverId,
           serverIdentityId: context?.serverIdentityId ?? params.serverIdentityId,
           accountSettings: defaultsSettings,

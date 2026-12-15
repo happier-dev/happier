@@ -22,6 +22,8 @@ import { classifyServerEndpointError } from './classifyServerEndpointError';
 import { admitCliReportedAccountMode } from './accountModeAdmission';
 import { requestOriginHeaders } from './requestOrigin';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 const CURRENTNESS_ORIGIN = {
   owner: 'account-encryption', purpose: 'read-currentness',
@@ -35,13 +37,15 @@ export class AccountEncryptionCurrentnessUnavailableError extends Error {
   constructor(
     message = 'Account encryption currentness is unavailable',
     readonly recipientEnvelopeReadiness?: AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness'],
-    options?: ErrorOptions & Readonly<{ presentUserApprovalRequired?: true }>,
+    options?: ErrorOptions & Readonly<{ presentUserApprovalRequired?: true; refusal?: ActionExecuteFailure }>,
   ) {
     // Keep the observation phase and original transport cause together.
     // A failed read does not establish that the Home is offline.
     super(message, options);
     this.name = 'AccountEncryptionCurrentnessUnavailableError';
     if (options?.presentUserApprovalRequired) this.presentUserApprovalRequired = true;
+    // Home's typed refusal is the read's result: Action executors return it unchanged.
+    if (options?.refusal) Object.assign(this, options.refusal);
   }
 }
 
@@ -421,13 +425,16 @@ export function parseAccountEncryptionCurrentnessResponse(response: Readonly<{ s
       ? AccountEncryptionCurrentnessErrorResponseSchema.safeParse(response.data)
       : null;
     const message = `Account encryption currentness is unavailable (${response.status})`;
+    const refusal = response.status === 401 || response.status === 403
+      ? ExternalActionHttpErrorSchema.safeParse(response.data) : null;
     throw new AccountEncryptionCurrentnessUnavailableError(
       message,
       parsedError?.success ? parsedError.data.recipientEnvelopeReadiness : undefined,
       // `validateStatus` suppresses Axios' own rejection, so carry the status
       // on the canonical minimal Axios-like error the status policies read.
       { cause: createHttpStatusError(response.status, message),
-        ...(isPresentUserApprovalRefusal(response.status, response.data) ? { presentUserApprovalRequired: true as const } : {}) },
+        ...(isPresentUserApprovalRefusal(response.status, response.data) ? { presentUserApprovalRequired: true as const } : {}),
+        ...(refusal?.success ? { refusal: { effectAttempted: false, ...projectExternalActionHttpFailureV1(refusal.data) } } : {}) },
     );
   }
   const parsed = AccountEncryptionCurrentnessResponseSchema.safeParse(
