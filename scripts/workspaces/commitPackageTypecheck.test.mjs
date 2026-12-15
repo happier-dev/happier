@@ -28,7 +28,7 @@ async function extractWorkerTools(repo, target) {
   }
 }
 
-test('a linked checkout ranks coherence workers at the gate memory class from the primary checkout', { skip: process.platform === 'win32' }, async t => {
+test('a linked checkout reaches the ranked gate and rolling app workers through their distinct resource classes', { skip: process.platform === 'win32' }, async t => {
   const { workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
   const root = await mkdtemp(join(tmpdir(), 'happier-linked-gate-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -44,12 +44,23 @@ test('a linked checkout ranks coherence workers at the gate memory class from th
   git('commit', '--allow-empty', '-qm', 'basis');
   git('worktree', 'add', '--detach', linked, 'HEAD');
   const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  const commandPolicy = 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+  await mkdir(dirname(join(repo, commandPolicy)), { recursive: true });
+  await symlink(fileURLToPath(new URL('../../' + commandPolicy, import.meta.url)), join(repo, commandPolicy));
   await mkdir(dirname(launcher), { recursive: true });
   await writeFile(launcher, `#!/bin/sh
 case "$1" in
   --execution-workers-with-memory-floor=gate-type-coherence)
     printf '%s\\000' nl3 fixture-worker-a /dev/null /tmp /usr/bin 0 nl1 fixture-worker-b /dev/null /tmp /usr/bin 0 ;;
+  --execution-workers-with-memory-floor=compilation)
+    printf '%s\\000' linux1 fixture-generic /dev/null /tmp /usr/bin 0 ;;
+  --execution-workers-with-memory-floor=compilation-cli|--execution-workers-with-memory-floor=compilation-server)
+    printf '%s\\000' windows2-linux fixture-app /dev/null /tmp /usr/bin 0 ;;
   --select-git-worker)
+    case "$*" in
+      '--select-git-worker --cwd=apps/cli -- pnpm run typecheck'|'--select-git-worker --cwd=apps/server -- pnpm run typecheck')
+        printf 'windows2-linux\\n'; exit 0 ;;
+    esac
     for arg do [ "$arg" != '--class=gate-type-coherence' ] || { printf 'nl1\\n'; exit 0; }; done
     exit 64 ;;
 esac
@@ -70,6 +81,18 @@ esac
   await assert.rejects(() => compare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}') }),
     /Full coherence unavailable on nl1 \(worker-git-push-failed\)/u);
   assert.match((await readFile(sshAttempts, 'utf8')).split('\n', 1)[0], /fixture-worker-b/u);
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  for (const [scope, lane, expected] of [
+    ['apps/cli', '', 'fixture-app'],
+    ['apps/server', '', 'fixture-app'],
+    ['apps/cli', 'replay', 'fixture-generic'],
+  ]) {
+    await writeFile(sshAttempts, '');
+    const readRows = workerTreeRows({ repo: linked, state: join(root, 'state'), scope, lane, log: () => {},
+      env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 windows2-linux' } });
+    await readRows(tree, [scope], 'head');
+    assert.match(await readFile(sshAttempts, 'utf8'), new RegExp(expected), lane || scope);
+  }
 });
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {

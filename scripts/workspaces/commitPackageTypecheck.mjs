@@ -2110,12 +2110,20 @@ const completeTypecheckRows = (byTree, trees, packages) => trees.every(
   tree => packages.every(dir => Array.isArray(byTree[tree]?.[dir])),
 );
 
+const APP_TYPECHECK_COMMAND = ['pnpm', 'run', 'typecheck'];
+
 // The executor owns the command pool, exclusions and connection addresses.
-function typecheckWorkerConnections(repo, env, resourceClass, includeDiskFloor = false) {
+async function typecheckWorkerConnections(primary, env, resourceClass, includeDiskFloor, rankingScope) {
   if (process.platform === 'win32') return new Map();
-  const primary = gitAt(repo)(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   if (!existsSync(launcher)) return new Map();
+  // The primary launcher ranks by the app's compiler class. A host may accept
+  // that class but exclude generic compilation. Resolve its policy there too.
+  if (isAppScope(rankingScope)) {
+    const { resolvePackageCommandPolicy } = await import(pathToFileURL(join(primary, 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs')).href);
+    const policy = await resolvePackageCommandPolicy(APP_TYPECHECK_COMMAND, { repoRoot: primary, cwd: join(primary, rankingScope), env });
+    resourceClass = policy.placementHeavyClass || policy.heavyClass;
+  }
   const resourceFloors = includeDiskFloor || resourceClass === 'gate-entry-loads';
   const query = resourceFloors ? '--execution-workers-with-resource-floors' : '--execution-workers-with-memory-floor';
   const output = execFileSync(launcher, [`${query}=${resourceClass}`], { cwd: primary, env, encoding: 'utf8' });
@@ -2135,8 +2143,7 @@ function typecheckWorkerConnections(repo, env, resourceClass, includeDiskFloor =
   return connections;
 }
 
-function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log, resourceClass, lockScope, exact) {
-  const primary = gitAt(repo)(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact) {
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   // Rank the remote admission envelope. The direct coherence command owns a
   // private index on the primary checkout and has a different placement policy.
@@ -2145,7 +2152,7 @@ function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log, r
       ...(exact.requiredTools ? [`--required-tools=${exact.requiredTools}`] : []),
       `--identity-cwd=${exact.component}`, '--projects=.', ...exact.entry.map(arg => `--identity-arg=${arg}`), '--', 'true']
     : isAppScope(scope)
-    ? [`--cwd=${scope}`, '--', 'pnpm', 'run', 'typecheck']
+    ? [`--cwd=${scope}`, '--', ...APP_TYPECHECK_COMMAND]
     : ['--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${resourceClass}`,
       '--', 'node', 'scripts/workspaces/commitPackageTypecheck.mjs', '--compiler-admitted'];
   const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
@@ -2396,7 +2403,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
   return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request }) => {
     const exactTests = lane === EXACT_TESTS_LANE;
     if (!transport) workerSsh ??= await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
-    const connections = transport ? undefined : typecheckWorkerConnections(repo, env, resourceClass, exactTests);
+    const primary = transport ? undefined : git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+    const connections = transport ? undefined : await typecheckWorkerConnections(primary, env, resourceClass, exactTests, rankingScope);
     // An explicit typecheck worker list restricts the executor pool.
     const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? [...connections?.keys() ?? []];
     const rollingCli = activeWorkers && rankingScope === 'apps/cli';
@@ -2417,7 +2425,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [] };
     }
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
-      selectGitTypecheckWorker(repo, env, rankingScope, eligible, excluded, log, resourceClass, lockScope, exact));
+      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, resourceClass, lockScope, exact));
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();
