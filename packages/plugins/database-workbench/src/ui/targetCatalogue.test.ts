@@ -56,7 +56,6 @@ function makeWorkbenchTarget(overrides: Partial<WorkbenchTarget> = {}): Workbenc
         connectedBy: null,
         foundIn: null,
         endpointLabel: '127.0.0.1:5432',
-        relationCount: null,
         ...overrides,
     };
 }
@@ -91,7 +90,6 @@ describe('targetCatalogue', () => {
         expect(equivalentTargetCatalogue(base, makeCatalogue({ targets: [makeWorkbenchTarget({ facts: 'SQLite' })] }))).toBe(false);
         expect(equivalentTargetCatalogue(base, makeCatalogue({ targets: [makeWorkbenchTarget({ connectedBy: '.env' })] }))).toBe(false);
         expect(equivalentTargetCatalogue(base, makeCatalogue({ targets: [makeWorkbenchTarget({ endpointLabel: 'localhost:5433' })] }))).toBe(false);
-        expect(equivalentTargetCatalogue(base, makeCatalogue({ targets: [makeWorkbenchTarget({ relationCount: '12' })] }))).toBe(false);
         expect(equivalentTargetCatalogue(base, makeCatalogue({
             targets: [makeWorkbenchTarget({ target: makeWorktreeTarget({ variable: 'REPLICA_URL' }) })],
         }))).toBe(false);

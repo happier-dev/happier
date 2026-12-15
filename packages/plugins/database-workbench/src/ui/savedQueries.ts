@@ -79,7 +79,7 @@ export type SavedQueryPage = Readonly<{
 
 export async function listSavedQueries(
   hostApi: Pick<PluginUiHostApi, 'executeAction'>,
-  input: Readonly<{ teamId?: string; cursor?: string }>,
+  input: Readonly<{ teamId?: string; cursor?: string; connectionRef?: SavedQuery['connectionRef'] }>,
   signal: AbortSignal,
 ): Promise<SavedQueryPage> {
   const result: unknown = await hostApi.executeAction(

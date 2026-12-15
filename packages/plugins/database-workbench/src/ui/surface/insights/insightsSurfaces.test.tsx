@@ -975,6 +975,11 @@ describe('Database Insights surfaces', () => {
       } else {
         expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(0);
       }
+      for (const shown of [false, true, false, true]) {
+        active = shown;
+        await act(async () => page.updateSurface(surfaceContext));
+        await settle();
+      }
       expect(list).toHaveBeenCalledTimes(1);
       expect(detail).not.toHaveBeenCalled();
       await page.press(await page.getByRole('button', { name: lines }));

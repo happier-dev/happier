@@ -46,14 +46,16 @@ import { databaseConnections } from '../../databaseConnections.js';
 import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from '../../actionIdsSavedQueries.js';
 import { plugin } from '../../manifest.js';
 import { savedDatabaseQueries } from '../../savedQueries.js';
-import { WorkbenchProvider } from '../hooks.js';
+import { useDatabaseSavedQuery, WorkbenchProvider } from '../hooks.js';
 import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
+import * as savedQueryProjection from '../savedQueries.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
 import { SavedQueriesRailGroup, useSavedQueryList, useSavedQueryMenu } from './SavedQueries.js';
 import { decodeWorkbenchSubPath } from './subPath.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
+import { WorkbenchRail } from './WorkbenchRail.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -211,7 +213,8 @@ function connectionDescriptor(): DatabaseDescriptorV1 {
 const headerBarMenu: { current: ReactNode } = { current: null };
 function HeaderBarProbe(props: Readonly<{ targetKey: string }>) {
   const bridge = usePluginUiSurfaceBridge();
-  headerBarMenu.current = bridge(useSavedQueryMenu({ targetKey: props.targetKey, onShare() {}, onEditDefaults() {}, onNew() {} }));
+  const savedQuery = useDatabaseSavedQuery(props.targetKey);
+  headerBarMenu.current = bridge(useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare() {}, onEditDefaults() {}, onNew() {} }));
   return null;
 }
 
@@ -222,7 +225,7 @@ async function mountConsole(
     onHeaderCommit?: () => void;
     teams?: readonly { id: string; name: string }[];
     showRail?: boolean;
-    readRailPage?: (cursor?: string) => Promise<JsonValue>;
+    readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
     setupDatabase?: Parameters<typeof daemon>[0];
     createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
     invokeAnalyticsView?: (localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) => Promise<JsonValue>;
@@ -280,7 +283,7 @@ async function mountConsole(
     return (
       mounted && (
         <WorkbenchProvider instance={mounted}>
-          {options.showRail || options.readRailPage
+          {options.readRailPage ? <WorkbenchRail targetKey={targetKey} /> : options.showRail
             ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={() => {}} />
             : null}
           {options.readRailPage ? null : <DatabaseConsole targetKey={targetKey} />}
@@ -291,6 +294,7 @@ async function mountConsole(
       )
     );
   }
+  let consoleReads = 0;
   let consoleText: JsonValue = { sql: options.sql, history: [] };
   const page = await createPluginUiTestkit({
     identity: {
@@ -321,6 +325,7 @@ async function mountConsole(
       deviceState: (request) => {
         if (!request.key?.includes('database-console'))
           return { status: 'ready', value: null };
+        if (request.operation === 'read') consoleReads++;
         if (request.operation === 'write') consoleText = request.value;
         return {
           status: 'ready',
@@ -339,7 +344,7 @@ async function mountConsole(
           return options.invokeAnalyticsView(request.action.localId, request.input, remote);
         }
         if (request.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 && options.readRailPage) {
-          return options.readRailPage((request.input as { cursor?: string }).cursor);
+          return options.readRailPage(request.input as { cursor?: string; connectionRef?: typeof connectionRef });
         }
         // The core Team directory is Home's; the workbench only reads names and ids from it.
         if (request.action === TEAM_LIST_ACTION_ID_V1) {
@@ -359,7 +364,7 @@ async function mountConsole(
   await settle();
   if (!mounted) throw new Error('The workbench mount must be live');
   const instance: WorkbenchInstance = mounted;
-  return { page, control, remote, instance, targetKey };
+  return { consoleReads: () => consoleReads, page, control, remote, instance, targetKey };
 }
 
 function typeInto(label: string, value: string) {
@@ -376,6 +381,24 @@ function typeInto(label: string, value: string) {
 }
 
 describe('saved queries in the Console', () => {
+  it('projects one saved-query badge per Console keystroke', async () => {
+    const sql = 'SELECT 1';
+    const { remote, instance, targetKey } = await mountConsole({ sql });
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Counted query', connectionRef, sql, parameters: [],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...saved, sql }); });
+    await act(async () => console.setEditorText('SELECT 2'));
+    const badge = vi.spyOn(savedQueryProjection, 'savedQueryBadge');
+    try {
+      for (let value = 3; value < 23; value++) {
+        await act(async () => console.setEditorText(`SELECT ${value}`));
+      }
+      expect(badge).toHaveBeenCalledTimes(20);
+    } finally { badge.mockRestore(); }
+  });
+
   it('saves a default-only edit as a draft without changing the prior verified revision', async () => {
     const sql = 'SELECT ?1 AS answer';
     const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
@@ -801,6 +824,8 @@ describe('saved queries in the Databases catalogue', () => {
     let finishPage!: (page: JsonValue) => void;
     const pendingPage = new Promise<JsonValue>((resolve) => { finishPage = resolve; });
     const commits: string[] = [];
+    let active = true;
+    const executeAction = vi.fn(() => pendingPage);
     function List() {
       const { status } = useSavedQueryList();
       return (
@@ -810,14 +835,16 @@ describe('saved queries in the Databases catalogue', () => {
       );
     }
 
+    const surface = defineUiSurface(List);
+    const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'pending-saved-query-list', mountNonce: 'pending-saved-query-list' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: defineUiSurface(List),
-      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
-        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      surface: context => surface({ ...context, activity: { active } }),
+      surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-      handlers: { executeAction: () => pendingPage },
+      handlers: { executeAction },
     });
     cleanups.push(() => page.dispose());
     await settle(1);
@@ -827,27 +854,36 @@ describe('saved queries in the Databases catalogue', () => {
     await act(async () => { finishPage({ queries: [] }); });
     expect(await page.getByText('ready')).toBeTruthy();
     expect(commits).toEqual(['loading', 'ready']);
+    for (const shown of [false, true, false, true, false, true]) {
+      active = shown;
+      await act(async () => page.updateSurface(surfaceContext));
+      await settle(1);
+    }
+    expect(executeAction).toHaveBeenCalledTimes(1);
   });
 
-  it('lets the rail advance when its connection has no matches on the first Account page', async () => {
-    const calls: Array<string | undefined> = [];
+  it('lets the rail advance using only its connection’s saved-query pages', async () => {
+    const calls: unknown[] = [];
     const query = {
       ownerAccountId: owner, rowId: 'owner-query:1', queryId: 'owner-query', revision: 1,
       label: 'Matching query', connectionRef, visibility: 'private', status: 'draft', access: 'owner',
       parameters: [], contentDigest: 'a'.repeat(64),
     };
-    const { page } = await mountConsole({ sql: '', readRailPage: async cursor => {
-      calls.push(cursor);
+    const { page, consoleReads } = await mountConsole({ sql: '', readRailPage: async input => {
+      calls.push(input);
+      const { cursor } = input;
       return cursor === undefined
-        ? { queries: [{ ...query, rowId: 'other-query:1', queryId: 'other-query', label: 'Other connection',
-            connectionRef: { ...connectionRef, connectionId: 'other' } }], nextCursor: 'second' }
+        ? { queries: [], nextCursor: 'second' }
         : { queries: [query] };
     } });
-    expect(calls).toEqual([undefined]);
+    expect.soft(consoleReads()).toBe(0);
+    const current = [...document.querySelectorAll('[role="button"][aria-current="page"]')];
+    expect.soft(current.map(row => row.getAttribute('aria-label') ?? row.textContent)).toContain('Console');
+    expect(calls).toEqual([{ connectionRef }]);
     expect(await page.queryByText('Other connection')).toBeUndefined();
     await act(async () => page.press(await page.getByRole('button', { name: 'More saved queries' })));
     await settle();
-    expect(calls).toEqual([undefined, 'second']);
+    expect(calls).toEqual([{ connectionRef }, { connectionRef, cursor: 'second' }]);
     expect(await page.getByRole('button', { name: 'Matching query' })).toBeTruthy();
     expect(await page.queryByRole('button', { name: 'More saved queries' })).toBeUndefined();
   });
@@ -998,5 +1034,12 @@ describe('saved queries in the Databases catalogue', () => {
     expect(calls.filter(c => c === TEAM_LIST_ACTION_ID_V1)).toHaveLength(1);
     expect(calls.filter(c => c === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1)).toHaveLength(1);
     expect(await page.getByText('Active users')).toBeTruthy();
+    const firstReveal = [...calls];
+    for (const shown of [false, true, false, true]) {
+      active = shown;
+      await act(async () => page.updateSurface(surfaceContext));
+      await settle();
+    }
+    expect(calls).toEqual(firstReveal);
   });
 });

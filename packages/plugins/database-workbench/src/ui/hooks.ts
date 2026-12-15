@@ -341,7 +341,7 @@ export function useDatabaseConsole(targetKey: string) {
 
 /** The rail marks the open query and refreshes its list after a successful Console mutation. */
 export function useDatabaseSavedQueryRecord(targetKey: string) {
-    const controller = useWorkbenchInstance().console(targetKey);
+    const controller = useWorkbenchInstance().consoleSavedState(targetKey);
     const subscribe = useCallback((listener: () => void) => controller.saved.subscribe('saved', listener), [controller]);
     const getSaved = useCallback(() => controller.saved.get('saved'), [controller]);
     const query = useSyncExternalStore(subscribe, getSaved, getSaved);

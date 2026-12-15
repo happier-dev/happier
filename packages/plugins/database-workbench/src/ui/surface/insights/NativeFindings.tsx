@@ -19,9 +19,11 @@ import {
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { Action, Button, ContentInset, ErrorState, Icon, IconButton, LoadingState, Row, ScrollArea, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { type PluginActionExecution, useExecutePluginAction, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
+import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { useDatabaseInsights, useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
+import { createResource } from '../../resource.js';
+import { useResource } from '../../resourceHooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
 import { FindingBrief } from './FindingBrief.js';
 import { formatCount, formatDuration, formatMoment } from './format.js';
@@ -37,37 +39,25 @@ function useFindingAction(action: typeof listAction | typeof readAction,
   target: DatabaseTargetV1, request: DatabaseStatsReadV1, recordKey?: string) {
   const instance = useWorkbenchInstance();
   const { client } = instance;
-  const { active } = usePluginSurfaceActivity();
-  const { execute, execution } = useExecutePluginAction(action);
-  const [demandError, setDemandError] = React.useState<{ details?: string } | null>(null);
-  const [revision, reread] = React.useReducer(value => value + 1, 0);
-  const refresh = React.useCallback(() => {
+  const { execute } = useExecutePluginAction(action);
+  const resource = React.useMemo(() => createResource(async signal => {
+    const subscriptionId = await client.readDemandSubscriptionId?.(target, signal);
+    signal.throwIfAborted();
+    return execute(projectNativeJsonValueForTransport({ target, request,
+      ...(recordKey === undefined ? {} : { recordKey }),
+      ...(subscriptionId === undefined ? {} : { subscriptionId }),
+    }), { signal });
+  }, undefined, () => {
     instance.renewStatisticsDemand(workbenchTargetKey(target), request.group);
-    reread();
-  }, [instance, target, request.group]);
-  React.useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    setDemandError(null);
-    async function read() {
-      try {
-        const subscriptionId = await client.readDemandSubscriptionId?.(target, signal);
-        if (signal.aborted) return;
-        await execute(projectNativeJsonValueForTransport({ target, request,
-          ...(recordKey === undefined ? {} : { recordKey }),
-          ...(subscriptionId === undefined ? {} : { subscriptionId }),
-        }), { signal });
-      } catch (error) {
-        if (!signal.aborted) setDemandError({
-          details: isPluginError(error) ? `${error.code} (${error.message})` : error instanceof Error ? error.message : undefined,
-        });
-      }
-    }
-    void read();
-    return () => controller.abort();
-  }, [active, client, execute, target, request, recordKey, revision]);
-  return { execution, refresh, demandError };
+  }), [instance, client, execute, target, request, recordKey]);
+  const snapshot = useResource(resource);
+  React.useEffect(() => () => resource.cancel(), [resource]);
+  const execution = snapshot.data ?? { status: 'idle' as const };
+  const error = snapshot.error;
+  const demandError = snapshot.status !== 'failed' ? null : {
+    details: isPluginError(error) ? `${error.code} (${error.message})` : error instanceof Error ? error.message : undefined,
+  };
+  return { execution, refresh: resource.refresh, demandError };
 }
 
 function Failure({ details, retry }: Readonly<{ details?: string; retry: () => void }>) {

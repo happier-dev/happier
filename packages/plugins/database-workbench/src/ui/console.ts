@@ -27,7 +27,15 @@ export type ConsoleExecution = Readonly<{
         range?: ConsoleSelection; positionedIn?: string; statementRange?: ConsoleSelection;
     }>;
 }>;
+export function createConsoleSavedState() {
+    return {
+        saved: createKeyedState<SavedQuery | null>(() => null),
+        savedListRevision: createKeyedState(() => 0),
+    };
+}
+
 export type WorkbenchConsoleHost = Readonly<{
+    consoleSavedState(targetKey: string): ReturnType<typeof createConsoleSavedState>;
     consoleState(targetKey: string): ReturnType<typeof createConsoleState>;
     target(targetKey: string): DatabaseDescriptorV1;
     statementRanges: WorkbenchOptions['statementRanges'];
@@ -39,8 +47,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
     const execution = createKeyedState<ConsoleExecution>(() => ({ mode: 'read', running: false }));
     const parameterInputs = createKeyedState<readonly (readonly ConsoleParameterInput[])[]>(() => []);
     // The saved query the Console holds, with its SQL; a page-local leaf, never a setting.
-    const saved = createKeyedState<SavedQuery | null>(() => null);
-    const savedListRevision = createKeyedState(() => 0);
+    const { saved, savedListRevision } = instance.consoleSavedState(targetKey);
     let cancellation = new AbortController();
     let closed = false;
     function flushDraft() {

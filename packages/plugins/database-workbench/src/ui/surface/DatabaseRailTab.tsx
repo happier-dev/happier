@@ -286,11 +286,6 @@ function RailTab(
   );
 }
 
-/** The details tab: the same relation view the page shows, at the location the rail opened. */
-function DetailsTab(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope'] }>) {
-  return <WorkbenchMain targetKey={props.targetKey} scope={props.scope} />;
-}
-
 /**
  * The Database rail tab (D23/D24). In the right rail it is the picker and the workbench list; in the details
  * pane it is the relation or Console the rail opened. One renderer, two containers (UILOGIC placements).
@@ -338,7 +333,7 @@ function DatabaseRailSurface(context: RenderContext) {
       {insightsDetails && !chooseTable ? (
         <InsightsDetailsTab context={context} targetKey={targetKey} statementKey={place} />
       ) : inDetails && !chooseTable ? (
-        <DetailsTab targetKey={targetKey} scope={launch.scope} />
+        <WorkbenchMain targetKey={targetKey} />
       ) : (
         <RailTab context={context} launch={launch} chooseTable={chooseTable} />
       )}

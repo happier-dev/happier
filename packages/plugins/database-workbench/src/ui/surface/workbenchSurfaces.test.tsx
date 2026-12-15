@@ -1370,7 +1370,7 @@ describe('Database workbench surfaces', () => {
       if (!instance) return null;
       return <WorkbenchProvider instance={instance}>
         <workbenchRailComponents.WorkbenchRail targetKey={targetKey} />
-        <workbenchPageComponents.WorkbenchMain targetKey={targetKey} scope={scope} />
+        <workbenchPageComponents.WorkbenchMain targetKey={targetKey} />
         <insightsComponents.InsightsPane targetKey={targetKey} />
       </WorkbenchProvider>;
     }
@@ -2635,12 +2635,13 @@ describe('Database workbench surfaces', () => {
 
   it('heads the Overview with where the database is, not the engine the rail already says', async () => {
     const located = { ...descriptor, endpointLabel: 'localhost:5432' };
+    const executeAction = daemonAnswers([located]);
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'page-overview-facts', mountNonce: 'page-overview-facts' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: located }), subPath: 'overview',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([located]), replacePageLocation: async ({ subPath }) => subPath },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: { ...connectionResourceHandlers(), executeAction, replacePageLocation: async ({ subPath }) => subPath },
     });
     try {
       await settle(20);
@@ -2652,6 +2653,8 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Editing from Happier')).toBeTruthy();
       // The section promises agents only when it can say their level (review D-2c); before any access read it doesn't.
       expect(await fixture.getByText('Who can change data here.')).toBeTruthy();
+      expect(executeAction.mock.calls.filter(([call]) =>
+        call.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1))).toHaveLength(0);
     } finally { await fixture.dispose(); }
   });
 
@@ -2757,8 +2760,12 @@ describe('Database workbench surfaces', () => {
       await act(async () => { await fixture.updateSurface(surfaceContext); });
       expect(activityReads()).toHaveLength(1);
       expect(await fixture.getByRole('group', { name: sampleName })).toBeTruthy();
-      expect(statementSample).toMatchObject({ request: { selection: { page: { rows: 1 } } } });
+      expect(statementSample).toMatchObject({ request: { selection: { page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS } } } });
       await fixture.updatePageLocation('insights');
+      await settle();
+      expect(executeAction.mock.calls.filter(([call]) =>
+        call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
+        && (call.input as { request?: { group?: string } }).request?.group === 'statements')).toHaveLength(1);
       retainAutoRefresh.mockClear();
       await fixture.press(await fixture.getByRole('tab', { name: 'Activity' }));
       expect(retainAutoRefresh.mock.calls).toEqual([[{ intervalMs: 5_000 }]]);
@@ -2938,7 +2945,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it.each([false, true])('loads the initial catalogue before Overview size and statements (catalogue failure: %s)', async failCatalogue => {
+  it.each([false, true])('starts Overview size and statements while the catalogue is pending (catalogue failure: %s)', async failCatalogue => {
     const schemas = databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1);
     const relations = databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1);
     const stats = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
@@ -2960,7 +2967,7 @@ describe('Database workbench surfaces', () => {
     });
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
     const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'overview-catalogue-first', mountNonce: String(failCatalogue) },
+      identity: { instanceId: 'overview-parallel', mountNonce: String(failCatalogue) },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: renderPage, subPath: savedDatabasePath,
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
@@ -2978,7 +2985,7 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       expect(executeAction.mock.calls.filter(([request]) => request.action === schemas)).toHaveLength(1);
       expect(relationReads()).toHaveLength(1);
-      expect(overviewReads()).toHaveLength(0);
+      expect(overviewReads().sort()).toEqual(['size', 'statements']);
       releaseRelations();
       await settle(20);
       expect(overviewReads().sort()).toEqual(['size', 'statements']);

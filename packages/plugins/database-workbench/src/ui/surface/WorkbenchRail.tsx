@@ -642,7 +642,7 @@ function SavedQueryRail({ onOpenedSaved, consoleOpen, ...rail }: Parameters<type
   onOpenedSaved(): void; consoleOpen: boolean;
 }>) {
   const record = useDatabaseSavedQueryRecord(rail.targetKey);
-  const savedQueryOpen = consoleOpen && record !== null;
+  const savedQueryOpen = consoleOpen && record.query !== null;
   return <WorkbenchRailList {...rail} savedQueryOpen={savedQueryOpen}
     savedQueries={<SavedQueriesRailGroup targetKey={rail.targetKey} selected={consoleOpen} onOpened={onOpenedSaved} />} />;
 }

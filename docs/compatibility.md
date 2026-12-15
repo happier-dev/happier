@@ -12848,6 +12848,13 @@ types. Existing positional requests keep their behavior. The Analytics Views
 series Action and Workbench must use matching 0.3 builds because earlier strict
 statement input schemas reject the field.
 
+In unreleased 0.3, the Database Workbench `queries/list` Action accepts an
+optional `connectionRef`. The Workbench filters each authorized Collection page
+after decryption and returns its continuation cursor even when no revision in
+the page matches. Omitting the field preserves the account-wide or Team list.
+Use the matching Workbench UI, daemon and bundled Action declaration for scoped
+requests. Saved Collection rows and their indexes keep their formats.
+
 The unreleased 0.3 `database.statement.run` result includes optional
 `durationMs` for each statement. The executor measures the statement call
 before projecting its rows. Console can still display results that omit the

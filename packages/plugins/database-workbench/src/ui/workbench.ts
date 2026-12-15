@@ -18,7 +18,7 @@ import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { inspectCell } from './cellInspection.js';
 import { createConsoleState } from './consoleState.js';
-import { createConsole, type WorkbenchConsole } from './console.js';
+import { createConsole, createConsoleSavedState, type WorkbenchConsole } from './console.js';
 import type { DatabaseCompletionMetadata } from './completions.js';
 import { createStagedEdits } from './drafts.js';
 import { projectRelationPage } from './projections.js';
@@ -80,6 +80,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     const applyControls = new Map<string, WorkbenchControlBinding>();
     const consoleStores = new Map<string, ReturnType<typeof createConsoleState>>();
     const consoles = new Map<string, WorkbenchConsole>();
+    const consoleSaved = createKeyedState(createConsoleSavedState);
     let closed = false;
     if (options.selectedTarget) targets.set(workbenchTargetKey(options.selectedTarget.target), options.selectedTarget);
     function retryReadDemand(targetKey: string) {
@@ -335,6 +336,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             return options.lastLook(target(targetKey).target);
         },
         consoleState,
+        consoleSavedState: consoleSaved.get,
         statementRanges: options.statementRanges,
         client,
         targets(scope: DatabaseTargetsListInputV1['scope']) {

@@ -34,7 +34,7 @@ import {
   SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsSavedQueries.js';
 import {
-  useDatabaseSavedQuery,
+  type useDatabaseSavedQuery,
   useDatabaseSavedQueryRecord,
   useWorkbenchInstance,
 } from '../hooks.js';
@@ -54,6 +54,8 @@ import {
   type SavedQueryTeam,
 } from '../savedQueries.js';
 import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
+import { createResource } from '../resource.js';
+import { useResource } from '../resourceHooks.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { SavedQueryViewForm } from './SavedQueryViewForm.js';
@@ -99,24 +101,10 @@ function settleQuery(
 
 export function useSavedQueryTeams(open: boolean) {
   const host = usePluginHostApi();
-  const { active } = usePluginSurfaceActivity();
-  const [teams, setTeams] = React.useState<
-    readonly SavedQueryTeam[] | 'loading' | 'unavailable'
-  >('loading');
-  React.useEffect(() => {
-    if (!open || !active) return;
-    const controller = new AbortController();
-    void listSavedQueryTeams(host, controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setTeams(value);
-      },
-      () => {
-        if (!controller.signal.aborted) setTeams('unavailable');
-      },
-    );
-    return () => controller.abort();
-  }, [host, open, active]);
-  return teams;
+  const resource = React.useMemo(() => createResource(signal => listSavedQueryTeams(host, signal)), [host]);
+  const snapshot = useResource(resource, { demand: open });
+  React.useEffect(() => () => resource.cancel(), [resource]);
+  return snapshot.status === 'failed' ? 'unavailable' : snapshot.data ?? 'loading';
 }
 
 const ONLY_YOU = 'only-you';
@@ -126,12 +114,12 @@ const ONLY_YOU = 'only-you';
  * owner's choice: only them, or view-only for a Team, which shares the saved revision after the save.
  */
 export function SaveQueryFlow(
-  props: Readonly<{ targetKey: string; onClose(): void }>,
+  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onClose(): void }>,
 ) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const descriptor = instance.target(props.targetKey);
-  const { saved, adoptSaved } = useDatabaseSavedQuery(props.targetKey);
+  const { saved, adoptSaved } = props.savedQuery;
   const console = instance.console(props.targetKey);
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
@@ -471,11 +459,11 @@ export function ShareSavedQuery(
  * needs only the surface contexts the bar re-provides. Its plain buttons also fold into the bar's rows.
  */
 export function useSavedQueryMenu(
-  props: Readonly<{ targetKey: string; onShare(): void; onEditDefaults(): void; onNew(): void }>,
+  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(): void; onNew(): void }>,
 ): React.ReactElement | null {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
-  const { saved, badge, adoptSaved } = useDatabaseSavedQuery(props.targetKey);
+  const { saved, badge, adoptSaved } = props.savedQuery;
   const [open, setOpen] = React.useState(false);
   const [creatingView, setCreatingView] = React.useState(false);
   const [execution, setExecution] = React.useState<PluginActionExecution>({
@@ -583,69 +571,68 @@ export function useSavedQueryMenu(
   );
 }
 
-type QueryListState = Readonly<
-  | { status: 'loading' }
-  | { status: 'ready'; queries: readonly SavedQuery[]; nextCursor?: string;
-      continuation?: { status: 'loading' } | { status: 'unavailable'; error: unknown } }
-  | { status: 'unavailable'; error: unknown }
->;
+type QueryListContinuation = { status: 'loading' } | { status: 'unavailable'; error: unknown };
 
 /** Read the first page of the selected audience, then advance only on request. */
-export function useSavedQueryList(teamId?: string, enabled = true, listRevision?: number) {
+export function useSavedQueryList(teamId?: string, enabled = true, listRevision?: number, connection?: SavedQuery['connectionRef']) {
   const host = usePluginHostApi();
   const { active } = usePluginSurfaceActivity();
-  const [state, setState] = React.useState<QueryListState>({
-    status: 'loading',
-  });
-  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
-  const readyPage = React.useRef<{ signal: AbortSignal; nextCursor?: string } | null>(null);
+  const ownerAccountId = connection?.ownerAccountId;
+  const connectionId = connection?.connectionId;
+  const selection = React.useMemo(() => ({
+    teamId,
+    connectionRef: ownerAccountId && connectionId ? { ownerAccountId, connectionId } : undefined,
+  }), [teamId, ownerAccountId, connectionId]);
+  const resource = React.useMemo(() => createResource(async signal => {
+    const page = await listSavedQueries(host, selection, signal);
+    return { ...page, queries: latestSavedQueries(page.queries) };
+  }), [host, selection]);
+  const snapshot = useResource(resource, { demand: enabled });
+  const pending = React.useRef<AbortController | null>(null);
+  const [more, setMore] = React.useState<{ page: typeof snapshot.data; state: QueryListContinuation }>();
+  const cancelMore = React.useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+  }, []);
+  React.useEffect(() => () => resource.cancel(), [resource]);
+  React.useEffect(() => () => {
+    cancelMore();
+  }, [active, enabled, resource, cancelMore]);
+  const retry = React.useCallback(() => {
+    cancelMore();
+    setMore(undefined);
+    resource.invalidate();
+  }, [cancelMore, resource]);
+  const lastRevision = React.useRef(listRevision);
   React.useEffect(() => {
-    readyPage.current = null;
-    if (!enabled || !active) return;
-    const controller = new AbortController();
-    // A refresh keeps the last list on screen until the new page arrives.
-    setState(held => (held.status === 'unavailable' ? { status: 'loading' } : held));
-    void listSavedQueries(
-      host,
-      teamId ? { teamId } : {},
-      controller.signal,
-    ).then(
-      (page) => {
-        if (!controller.signal.aborted) {
-          readyPage.current = { signal: controller.signal, nextCursor: page.nextCursor };
-          setState({
-            status: 'ready',
-            queries: latestSavedQueries(page.queries),
-            nextCursor: page.nextCursor,
-          });
-        }
-      },
-      (error) => {
-        if (!controller.signal.aborted)
-          setState({ status: 'unavailable', error });
-      },
-    );
-    return () => controller.abort();
-  }, [host, teamId, attempt, enabled, active, listRevision]);
+    if (lastRevision.current === listRevision) return;
+    lastRevision.current = listRevision;
+    retry();
+  }, [listRevision, retry]);
 
+  if (snapshot.status === 'failed') return { status: 'unavailable' as const, error: snapshot.error, retry };
+  if (!snapshot.data) return { status: 'loading' as const, retry };
+  const page = snapshot.data;
   const loadMore = async () => {
-    const pending = readyPage.current;
-    if (state.status !== 'ready' || !pending?.nextCursor || pending.nextCursor !== state.nextCursor || pending.signal.aborted) return;
-    const { signal, nextCursor: cursor } = pending;
-    readyPage.current = null;
-    setState({ ...state, continuation: { status: 'loading' } });
+    if (!active || !enabled || !page.nextCursor || pending.current || resource.get().data !== page) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    pending.current = controller;
+    setMore({ page, state: { status: 'loading' } });
     try {
-      const page = await listSavedQueries(host, { ...(teamId ? { teamId } : {}), cursor }, signal);
-      if (signal.aborted) return;
-      readyPage.current = { signal, nextCursor: page.nextCursor };
-      setState({ status: 'ready', queries: latestSavedQueries([...state.queries, ...page.queries]), nextCursor: page.nextCursor });
+      const next = await listSavedQueries(host, { ...selection, cursor: page.nextCursor }, signal);
+      if (!signal.aborted) {
+        resource.accept({ ...next, queries: latestSavedQueries([...page.queries, ...next.queries]) });
+        setMore(undefined);
+      }
     } catch (error) {
-      if (signal.aborted) return;
-      readyPage.current = pending;
-      setState({ ...state, continuation: { status: 'unavailable', error } });
+      if (!signal.aborted) setMore({ page, state: { status: 'unavailable', error } });
+    } finally {
+      if (pending.current === controller) pending.current = null;
     }
   };
-  return { ...state, retry, loadMore };
+  const continuation = more?.page === page && (more.state.status !== 'loading' || pending.current !== null) ? more.state : undefined;
+  return { status: 'ready' as const, ...page, continuation, retry, loadMore };
 }
 
 /** Open a saved revision into this database's Console: its SQL, its badge, then the Console. */
@@ -681,7 +668,7 @@ export function SavedQueriesRailGroup(
   const { target } = descriptor;
   const { query: saved, listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
   const savable = target.kind === 'connection' && !isOneTimeConnectionTarget(target);
-  const list = useSavedQueryList(undefined, savable, listRevision);
+  const list = useSavedQueryList(undefined, savable, listRevision, savable ? target : undefined);
   const { open, failure } = useOpenSavedQuery(props.targetKey, props.onOpened);
   if (!savable || list.status === 'loading') return null;
   const title = t('plugins.database.savedQuery.railTitle', 'Saved queries');
@@ -690,11 +677,7 @@ export function SavedQueriesRailGroup(
       <CatalogueReadFailure error={list.error} refresh={list.retry} />
     </NavigationList.Group>
   );
-  const queries = list.queries.filter(
-    (query) =>
-      query.connectionRef.ownerAccountId === target.ownerAccountId &&
-      query.connectionRef.connectionId === target.connectionId,
-  );
+  const { queries } = list;
   if (queries.length === 0 && !list.nextCursor) return null;
   return (
     <NavigationList.Group

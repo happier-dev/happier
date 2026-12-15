@@ -130,15 +130,6 @@ function DatabaseRows(
           icon={<Icon name="database" tone="secondary" />}
           showChevron
           subtitle={targetSubtitle(target, translate, narrow)}
-          {...(target.relationCount
-            ? {
-                detail: translate(
-                  'plugins.database.target.tables',
-                  '{count} tables',
-                  { count: target.relationCount },
-                ),
-              }
-            : {})}
           onPress={() => open(target)}
         />
       ))}

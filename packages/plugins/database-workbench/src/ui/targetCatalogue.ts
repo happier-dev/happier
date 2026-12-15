@@ -25,7 +25,7 @@ export async function readTargetCatalogue(
             connectedBy: source?.kind === 'service' || source?.kind === 'env_file' ? null : descriptor.origin.label,
             foundIn: source?.kind === 'service' || source?.kind === 'env_file'
                 ? { variable: source.variable, place: descriptor.origin.label } : null,
-            endpointLabel: descriptor.endpointLabel ?? null, relationCount: null };
+            endpointLabel: descriptor.endpointLabel ?? null };
     });
     return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness, dotenvUnavailable: result.dotenvUnavailable };
 }
@@ -73,7 +73,6 @@ function equalWorkbenchTarget(previous: WorkbenchTarget, next: WorkbenchTarget):
         && previous.foundIn?.variable === next.foundIn?.variable
         && previous.foundIn?.place === next.foundIn?.place
         && previous.endpointLabel === next.endpointLabel
-        && previous.relationCount === next.relationCount
         && equalJsonStructure(previous.target, next.target);
 }
 

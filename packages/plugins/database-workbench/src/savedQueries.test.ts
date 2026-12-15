@@ -12,6 +12,7 @@ import {
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import { plugin as workbenchPlugin } from './manifest.js';
 import { databaseAccountStorageAccess } from './storageAccess.js';
@@ -19,6 +20,7 @@ import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import {
     readSavedDatabaseQueryAction, savedDatabaseQueries, saveSavedDatabaseQueryAction,
     createVerifySavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, shareSavedDatabaseQueryAction,
+    listSavedDatabaseQueriesAction,
 } from './savedQueries.js';
 
 const plugin = definePlugin({
@@ -31,6 +33,7 @@ const plugin = definePlugin({
         [SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1]: saveSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1]: deprecateSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1]: shareSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction,
     },
 });
 
@@ -297,4 +300,34 @@ describe('saved database query read Action', () => {
         }
     });
 
+});
+
+it('returns only revisions for the requested connection while keeping account-wide listing', async () => {
+    const { collection } = createWorkbenchAccountCollectionFixture({
+        definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
+    });
+    const connectionRef = { ownerAccountId: 'owner', connectionId: 'sales' };
+    const value = SavedDatabaseQueryV1Schema.parse({
+        ownerAccountId: 'owner', rowId: 'sales-v1', revision: 1, queryId: 'sales', label: 'Sales',
+        connectionRef, sql: 'select count(*) from sales', parameters: [], visibility: 'private',
+    });
+    await storeRevision(collection, value);
+    await storeRevision(collection, { ...value, rowId: 'inventory-v1', queryId: 'inventory',
+        connectionRef: { ...connectionRef, connectionId: 'inventory' } });
+    const storage: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Saved queries must not read account KV'); },
+        collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
+            return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection);
+        },
+    };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+        services: { storage: { ...createMemoryDaemonStorageFixture().storage, account: storage } } });
+    try {
+        const action = SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1;
+        const request = { requesterAccount: { accountId: value.ownerAccountId } };
+        await expect(kit.invokeAction(action, {}, request)).resolves.toMatchObject({ queries: [expect.anything(), expect.anything()] });
+        await expect(kit.invokeAction(action, { connectionRef }, request)).resolves.toMatchObject({
+            queries: [{ rowId: value.rowId }],
+        });
+    } finally { await kit.dispose(); }
 });

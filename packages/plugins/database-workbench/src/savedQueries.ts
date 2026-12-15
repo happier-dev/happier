@@ -185,7 +185,11 @@ const saveQueryInput = defineProtocolObject({
     ...editableFields,
     previous: SavedDatabaseQueryRefV1Schema.optional(),
 }, closed);
-const listQueriesInput = defineProtocolObject({ teamId: text.optional(), cursor: text.optional() }, closed);
+const listQueriesInput = defineProtocolObject({
+    teamId: text.optional(),
+    cursor: text.optional(),
+    connectionRef: DatabaseConnectionRefV1Schema.optional(),
+}, closed);
 const listQueriesResult = defineProtocolObject({
     queries: defineProtocolArray(SavedDatabaseQueryReadResultV1Schema),
     nextCursor: text.optional(),
@@ -285,7 +289,7 @@ export const listSavedDatabaseQueriesAction = {
 
 
 export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQueriesInput.parse>, context: PluginInvocationContext) {
-    const { teamId, cursor } = input;
+    const { teamId, cursor, connectionRef } = input;
     const { collection, accountId } = queryAccount(context);
     const query = { index: kindIndex, order: 'desc', cursor } as const;
     const options = { signal: context.signal };
@@ -293,6 +297,11 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
         ? await collection.sharing.sharedWithMe({ sharedWithTeamId: teamId, query }, options)
         : await collection.query(query, options);
     const queries = page.rows.flatMap(row => {
+        if (connectionRef) {
+            const savedAgainst = row.value.body.connectionRef;
+            if (savedAgainst.ownerAccountId !== connectionRef.ownerAccountId
+                || savedAgainst.connectionId !== connectionRef.connectionId) return [];
+        }
         const shared = 'ownerAccountId' in row;
         const ownerAccountId = shared ? row.ownerAccountId : accountId;
         const revision = assembleRevision(row, ownerAccountId, shared ? sharedQueryAccess(row) : 'owner');

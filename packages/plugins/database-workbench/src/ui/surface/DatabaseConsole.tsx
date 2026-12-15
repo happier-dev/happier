@@ -350,14 +350,15 @@ function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mod
 export function DatabaseConsole(props: Readonly<{ targetKey: string }>) {
   const [flow, setFlow] = React.useState<'save' | 'share' | null>(null);
   const close = React.useCallback(() => setFlow(null), []);
-  const { saved } = useDatabaseSavedQuery(props.targetKey);
+  const savedQuery = useDatabaseSavedQuery(props.targetKey);
+  const { saved } = savedQuery;
   // Save and Share are flows over the Console's own pane; Cancel returns to the statement where it was.
-  if (flow === 'save') return <SaveQueryFlow targetKey={props.targetKey} onClose={close} />;
+  if (flow === 'save') return <SaveQueryFlow targetKey={props.targetKey} savedQuery={savedQuery} onClose={close} />;
   if (flow === 'share' && saved) return <ShareSavedQuery query={saved} onDone={close} onCancel={close} />;
-  return <DatabaseConsoleBody targetKey={props.targetKey} onFlow={setFlow} />;
+  return <DatabaseConsoleBody targetKey={props.targetKey} savedQuery={savedQuery} onFlow={setFlow} />;
 }
 
-function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: 'save' | 'share'): void }>) {
+function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onFlow(flow: 'save' | 'share'): void }>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const sql = useDatabaseConsole(props.targetKey);
@@ -374,8 +375,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
   const errorMessage = readModeRefusal
     ? translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
     : error?.message;
-  const savedQuery = useDatabaseSavedQuery(props.targetKey);
-  const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, onShare: () => props.onFlow('share'),
+  const { savedQuery } = props;
+  const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare: () => props.onFlow('share'),
     onEditDefaults: () => props.onFlow('save'), onNew: () => sql.setText('') });
   const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
     if (error) sql.dismissError(error);

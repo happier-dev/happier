@@ -453,7 +453,7 @@ it('projects target facts without looking up Machine names until a selected head
         const resource = instance.targets(scope);
         await resource.demand();
         expect(resource.get().data?.targets[0]).toMatchObject({ engineLabel: 'PostgreSQL', endpointLabel: 'localhost:5432',
-            relationCount: null });
+        });
         expect(machineReads).toHaveLength(0);
         const firstHeader = instance.machineDisplayName(workbenchTargetKey(sameMachine[0]!.target));
         await firstHeader.demand();
@@ -477,7 +477,7 @@ it('projects target facts without looking up Machine names until a selected head
         resource.invalidate();
         await resource.demand();
         expect(resource.get().data?.targets[0]).toMatchObject({ engineLabel: 'PostgreSQL', endpointLabel: null,
-            relationCount: null });
+        });
         expect(machineReads).toHaveLength(2);
         expect(publications).toEqual([resource.get()]);
     } finally { instance.close(); }

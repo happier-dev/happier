@@ -49,7 +49,7 @@ export type WorkbenchTarget = Readonly<{
     connectedBy: string | null;
     /** Where discovery found a service's or an env file's database ("DATABASE_URL in web"); null otherwise. */
     foundIn: Readonly<{ variable: string; place: string }> | null;
-    endpointLabel: string | null; relationCount: string | null;
+    endpointLabel: string | null;
 }>;
 export type DatabaseTargets = Readonly<{
     targets: readonly WorkbenchTarget[];

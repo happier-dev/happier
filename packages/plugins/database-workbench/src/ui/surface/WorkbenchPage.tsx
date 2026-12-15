@@ -26,13 +26,14 @@ import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev
 import {
   WorkbenchProvider,
   useDatabaseMachineDisplayName,
-  useDatabaseTargets,
   useWorkbenchInstance,
   useWorkbenchMode,
   useWorkbenchPlace,
 } from '../hooks.js';
 import type { WorkbenchClient, WorkbenchLocation } from '../models.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
+import { createResource } from '../resource.js';
+import { useResource } from '../resourceHooks.js';
 import { InsightsPane } from './insights/InsightsPane.js';
 import { RelationData } from './RelationData.js';
 import { RelationHeader } from './RelationHeader.js';
@@ -63,17 +64,13 @@ import { openWorkbenchPage } from './openWorkbenchPage.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
-function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope']; onForgot?: () => void }>) {
+function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void }>) {
   const translate = usePluginTranslation();
   const descriptor = useWorkbenchInstance().target(props.targetKey);
-  // The rail beside says the engine and where the database came from; the page says where it is and what it holds,
-  // from the target facts the workbench projects (DBW-UILOGIC), never worked out here (lab dbBrowse overview).
-  const facts = useDatabaseTargets(props.scope).targets.find((candidate) => candidate.targetKey === props.targetKey);
   const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
   const meta = [
-    ...(facts?.endpointLabel ? [{ key: 'endpoint', text: facts.endpointLabel }] : []),
+    ...(descriptor.endpointLabel ? [{ key: 'endpoint', text: descriptor.endpointLabel }] : []),
     ...(machineLabel ? [{ key: 'machine', text: translate('plugins.database.overview.machine', 'on {machine}', { machine: machineLabel }) }] : []),
-    ...(facts?.relationCount ? [{ key: 'tables', text: translate('plugins.database.target.tables', '{count} tables', { count: facts.relationCount }) }] : []),
   ];
   return (
     <Stack gap="large">
@@ -82,7 +79,7 @@ function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunc
         meta={meta.length > 0 ? meta : [{ key: 'engine', text: databaseEngineName(descriptor.engine) }]}
       />
       <OverviewFacts targetKey={props.targetKey} />
-      <OverviewSource descriptor={descriptor} endpointLabel={facts?.endpointLabel ?? null} />
+      <OverviewSource descriptor={descriptor} endpointLabel={descriptor.endpointLabel ?? null} />
       <OverviewAccess targetKey={props.targetKey} />
       <TableDirectory targetKey={props.targetKey} />
       {/* The database's own Automations (lab automations-v-database), on the subject its admitted read projected. */}
@@ -101,7 +98,6 @@ function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunc
 
 export function WorkbenchMain(props: Readonly<{
   targetKey: string;
-  scope: WorkbenchLaunchInput['scope'];
   root?: boolean;
   /** The page's own Overview offers Forget database; a rail's details never do. */
   onForgot?: () => void;
@@ -135,7 +131,7 @@ export function WorkbenchMain(props: Readonly<{
   if (!relation || mode === 'overview')
     return (
       <ScrollArea>
-        <OverviewPane targetKey={props.targetKey} scope={props.scope} {...(props.onForgot ? { onForgot: props.onForgot } : {})} />
+        <OverviewPane targetKey={props.targetKey} {...(props.onForgot ? { onForgot: props.onForgot } : {})} />
       </ScrollArea>
     );
   if (reviewing)
@@ -185,26 +181,27 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
   const client = React.useMemo(() => createHostTargetCatalogueClient(hostApi), [hostApi]);
   const teams = useSavedQueryTeams(active);
   const [teamId, setTeamId] = React.useState<string>();
-  const [cursor, setCursor] = React.useState<string>();
-  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
-  const [page, setPage] = React.useState<Awaited<ReturnType<typeof client.targets>>>();
-  const [error, setError] = React.useState<unknown>();
-  React.useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    setError(undefined);
-    void client.targets({ scope: { kind: 'catalog', teamId, cursor } }, controller.signal).then(result => {
-      if (!controller.signal.aborted) setPage(result);
-    }, failure => {
-      if (!controller.signal.aborted) setError(failure);
-    });
-    return () => controller.abort();
-  }, [active, client, teamId, cursor, attempt]);
+  const { resource, readPage } = React.useMemo(() => {
+    let cursor: string | undefined;
+    const resource = createResource(signal => client.targets({ scope: { kind: 'catalog', teamId, cursor } }, signal));
+    return { resource, readPage(next: string) {
+      if (next === cursor) return;
+      cursor = next;
+      resource.invalidate();
+    } };
+  }, [client, teamId]);
+  const { data: page, error: readError } = useResource(resource);
+  const nextCursor = page?.nextCursor;
+  const [openError, setOpenError] = React.useState<unknown>();
+  const error = openError ?? readError;
+  React.useEffect(() => () => resource.cancel(), [resource]);
+  const retry = () => {
+    setOpenError(undefined);
+    resource.invalidate();
+  };
   const changeTeam = (nextTeamId: string | undefined) => {
     if (nextTeamId === teamId) return;
-    setPage(undefined);
-    setError(undefined);
-    setCursor(undefined);
+    setOpenError(undefined);
     setTeamId(nextTeamId);
   };
   const filter = Array.isArray(teams) && teams.length > 0 ? (
@@ -228,9 +225,9 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
         description={teamId ? undefined : t('plugins.database.catalogue.emptyDetail', 'Connect a database from Dev servers to add it here.')} /> : null}
       {page?.targets.map(descriptor => <Item key={workbenchTargetKey(descriptor.target)} title={descriptor.label}
         icon={<Icon name="database" tone="secondary" />} subtitle={databaseFacts(descriptor)} showChevron
-        onPress={() => { void openWorkbenchPage(hostApi, descriptor).catch(setError); }} />)}
-      {page?.nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
-        onPress={() => setCursor(page.nextCursor)} /> : null}
+        onPress={() => { void openWorkbenchPage(hostApi, descriptor).catch(setOpenError); }} />)}
+      {nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
+        onPress={() => { setOpenError(undefined); readPage(nextCursor); }} /> : null}
     </ItemGroup>
     <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} client={client} connections={page?.targets} teamId={teamId} />
   </Stack>;
@@ -363,8 +360,8 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
     <WorkbenchProvider instance={instance} targetKey={targetKey}>
       {savedQuery ? <OpenSavedQueryIntent targetKey={targetKey} savedQuery={savedQuery} /> : null}
       {filePreview
-        ? <FileWorkbenchLayout targetKey={targetKey} scope={launch.scope} />
-        : <WorkbenchLayout targetKey={targetKey} scope={launch.scope} root={root} place={place} />}
+        ? <FileWorkbenchLayout targetKey={targetKey} />
+        : <WorkbenchLayout targetKey={targetKey} root={root} place={place} />}
     </WorkbenchProvider>
   );
 }
@@ -417,11 +414,9 @@ function UnreachedWorkbenchLayout({ context, target, display, place, state }: Re
   );
 }
 
-type WorkbenchLayoutScope = Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope'] }>;
-
-function FileWorkbenchLayout(props: WorkbenchLayoutScope) {
+function FileWorkbenchLayout({ targetKey }: Readonly<{ targetKey: string }>) {
   const mode = useWorkbenchMode();
-  return <WorkbenchLayout {...props} root={mode === 'overview'} filePreview />;
+  return <WorkbenchLayout targetKey={targetKey} root={mode === 'overview'} filePreview />;
 }
 
 function FileWorkbenchBack() {
@@ -460,7 +455,7 @@ function WorkbenchPageHistory({ root, place }: Readonly<{ root: boolean; place: 
   return null;
 }
 
-function WorkbenchLayout(props: WorkbenchLayoutScope & Readonly<{ root: boolean; filePreview?: boolean; place?: WorkbenchPlace }>) {
+function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; filePreview?: boolean; place?: WorkbenchPlace }>) {
   const translate = usePluginTranslation();
   const label = useWorkbenchInstance().target(props.targetKey).label;
   const [forgotten, setForgotten] = React.useState(false);
@@ -484,11 +479,11 @@ function WorkbenchLayout(props: WorkbenchLayoutScope & Readonly<{ root: boolean;
       detail={props.filePreview
         ? <Stack grow gap="small">
             {!props.root ? <Row><FileWorkbenchBack /></Row> : null}
-            <WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} />
+            <WorkbenchMain targetKey={props.targetKey} root={props.root} />
           </Stack>
         : <>
             {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} /> : null}
-            <WorkbenchMain targetKey={props.targetKey} scope={props.scope} root={props.root} onForgot={forget} />
+            <WorkbenchMain targetKey={props.targetKey} root={props.root} onForgot={forget} />
           </>}
     />
   );
