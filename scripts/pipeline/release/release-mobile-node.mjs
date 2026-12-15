@@ -5,12 +5,11 @@ import { readBoundStoreNotes } from './release-notes/project-release-notes.mjs';
 import { requireGooglePlayCredential } from '../expo/google-play-publish.mjs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { normalizeMobileReleaseEnvironment, resolveMobileNativeArtifactRelativePath } from '../expo/mobile-release-environments.mjs';
+import { normalizeMobileReleaseEnvironment, normalizeMobileReleaseProfile, resolveMobileNativeArtifactRelativePath } from '../expo/mobile-release-environments.mjs';
 import { parseTestflightBuildRequest, readTestflightBuildRequest } from '../expo/testflight-build-request.mjs';
 import { resolveTestflightDistributionConfig } from '../expo/testflight-distribution-config.mjs';
 
 const platforms = ['android', 'ios'];
-const profileFor = (environment, id) => id === 'mobile:build-apk' ? `${environment}-apk` : environment;
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'));
 
 export async function executeMobileNode(node, {
@@ -46,7 +45,7 @@ export async function executeMobileNode(node, {
     requireProductionAppKeys({ environment, env, release: true, source });
     const cwd = await candidate();
     const os = platform ?? 'android';
-    const profile = profileFor(environment, id);
+    const profile = normalizeMobileReleaseProfile(id === 'mobile:build-apk' ? `${environment}-apk` : environment);
     const artifact = resolveMobileNativeArtifactRelativePath({
       environment: normalizeMobileReleaseEnvironment(environment), platform: os, appVersion: version, outDir: '', profile,
     });

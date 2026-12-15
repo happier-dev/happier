@@ -8,7 +8,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { executeDesktopNode } from './release-desktop-node.mjs';
-import { devIosNodeIds, planGraph } from './release-graph.mjs';
+import { executeMobileNode } from './release-mobile-node.mjs';
+import { devIosNodeIds, planGraph, RELEASE_NODES } from './release-graph.mjs';
 import { runRelease } from './release-runner.mjs';
 import { createReleaseNodeExecutor } from './release-node.mjs';
 import { renderHostedReleaseSummary } from './summarize-release-status.mjs';
@@ -68,6 +69,31 @@ test('the local runner publishes an OTA-only release without touching the APK', 
     },
   });
   assert.deepEqual(ran.sort(), ['mobile:prepare-ota', 'mobile:publish-ota']);
+});
+
+test('dev Android and iOS graph builds select profiles accepted by the real EAS build entry point', async (t) => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const nativeBuild = fileURLToPath(new URL('../expo/native-build.mjs', import.meta.url));
+  const admitted = { ...request, uiExpoAction: 'full', desktopMode: 'none' };
+  const apk = planGraph(admitted).find(({ id }) => id === 'mobile:build-apk');
+  const ios = RELEASE_NODES.find(({ id }) => id === devIosNodeIds(false)[0]);
+  for (const [node, profile] of [[apk, 'publicdev-apk'], [ios, 'publicdev']]) {
+    await t.test(node.id, async (t) => {
+      const dir = await directory(t);
+      const result = await executeMobileNode(node, {
+        admitted, dir, controlRoot: root, candidate: async () => root,
+        trusted: async () => ({ env: {} }), readAppKeys: () => ({}),
+        async run(_root, script, args, { cwd, env }) {
+          assert.equal(script, 'expo/native-build');
+          const output = execFileSync(process.execPath, [nativeBuild, ...args, '--dry-run'], { cwd, env, encoding: 'utf8' });
+          assert.match(output, new RegExp(`--profile ${profile}(?: |$)`, 'm'));
+          // The dry run resolves the actual profile without invoking EAS or emitting build metadata.
+          await writeFile(join(dir, 'build.json'), JSON.stringify({ skipped: true }));
+        },
+      });
+      assert.equal(result.skipped, true);
+    });
+  }
 });
 
 test('retrying TestFlight uses the original iOS build identity and does not rebuild or submit', async (t) => {
