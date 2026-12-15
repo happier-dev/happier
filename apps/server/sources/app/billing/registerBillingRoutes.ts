@@ -24,7 +24,7 @@ import { createPolarClient, PolarDisputeWebhookSchema, PolarRefundSchema, PolarR
 import { verifyPolarWebhookSignature } from "./polarWebhookSignature";
 import { readBillingConfig } from "./readBillingConfig";
 import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
-import { polarCheckoutUnavailable, readPolarCheckoutForCustomer } from "./polarCheckoutReceipt";
+import { polarCheckoutUnavailable, readPolarCheckoutForCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
@@ -176,7 +176,10 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
             secret: config.polar.webhookSecret,
             readOrder: polar.getOrder,
             removeRevokedReferralCredits: (orderId) => removeRevokedPolarReferralCredits(polar, orderId),
-            reconcile,
+            reconcile: async (ref, request, paidCheckout) => await reconcileBillingForRef(ref, {
+                polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request), paidCheckout,
+            }),
+            readCheckout: (ref, checkoutId) => readPolarCheckoutForCustomer(polar, ref, checkoutId),
             reconcileTeam: async (teamId, request) =>
                 await reconcileTeamBilling(teamId, { polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request) }),
         });
@@ -276,8 +279,9 @@ function registerRevenueCatWebhookRoute(app: Fastify, authorization: string, rec
 function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
     env?: NodeJS.ProcessEnv;
     secret: string;
-    reconcile: BillingReconcile;
+    reconcile: (ref: string, request: object, paidCheckout?: PaidPolarCheckout) => Promise<unknown>;
     reconcileTeam: BillingReconcile;
+    readCheckout: (ref: string, checkoutId: string) => ReturnType<typeof readPolarCheckoutForCustomer>;
     readOrder: (id: string) => Promise<PolarOrder>;
     removeRevokedReferralCredits: (orderId: string) => Promise<void>;
 }>): void {
@@ -328,7 +332,15 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                     if (typeof teamId === 'string') ref = teamId;
                 }
                 if (typeof ref !== "string") return reply.code(202).send({ ok: true });
-                await (typeof teamId === 'string' ? deps.reconcileTeam : deps.reconcile)(ref, request);
+                if (typeof teamId === 'string') {
+                    await deps.reconcileTeam(ref, request);
+                } else {
+                    // An order's own checkout proves its payer when Polar reused a customer whose external ID names
+                    // another Account, the same proof the receipt route uses, so the first event can settle it alone.
+                    const checkoutId = !order && envelope.type.startsWith('order.') ? envelope.data.checkout_id : undefined;
+                    const checkout = typeof checkoutId === 'string' ? await deps.readCheckout(ref, checkoutId) : undefined;
+                    await deps.reconcile(ref, request, checkout?.status === 'paid' ? checkout : undefined);
+                }
                 if (order) {
                     const env = deps.env ?? await readRequestHomeEnv(request);
                     const revokedOrderId = refund?.success ? await recordVerifiedPolarRefund(order, refund.data,

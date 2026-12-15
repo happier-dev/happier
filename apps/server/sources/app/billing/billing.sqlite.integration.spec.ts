@@ -493,6 +493,61 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
+    it("credits a Voice Pack from its first signed order event alone when Polar reused another Account's customer", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fake = createFakePolar();
+        const checkoutId = randomUUID();
+        const productId = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_FEATURE_VOICE__ENABLED: "true",
+            VOICE_BRIDGE_WS_URL: "wss://voice.example.test/v1/realtime",
+            VOICE_BRIDGE_SIGNING_SECRET: "test-signing-secret",
+            VOICE_BRIDGE_INTERNAL_SECRET: "test-internal-secret",
+            HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
+                { minutes: 200, polarProductId: productId, amountMinor: 1200, currency: "usd" },
+            ] }),
+        };
+        // Polar matched the buyer's email to a customer another Account created, so the nested external ID is stale.
+        const packOrder = {
+            ...order(account.id, "voice_pack", "paid"), paid: true, product_id: productId, checkout_id: checkoutId,
+            customer_id: "cus_reused", customer: { external_id: other.id },
+        };
+        fake.state.orders.push(packOrder);
+        const app = await buildApp(env, async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === `/v1/checkouts/${checkoutId}`) {
+                return Response.json({ status: "succeeded", product_id: productId, external_customer_id: account.id, customer_id: "cus_reused" });
+            }
+            if (pathname === "/v1/disputes/" || pathname === "/v1/events/") {
+                const items = pathname === "/v1/events/" ? [{
+                    name: "order.paid", source: "system", timestamp: packOrder.created_at, metadata: { order_id: packOrder.id },
+                }] : [];
+                return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+            }
+            return fake.fetchImpl(input, init);
+        });
+        const deliver = (ref: string) => {
+            const body = JSON.stringify({ type: "order.paid", data: { id: packOrder.id, checkout_id: checkoutId, metadata: { reference_id: ref } } });
+            return app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(body), payload: body });
+        };
+        const credits = (accountId: string) => db.voicePackCreditEntry.count({ where: { accountId, polarOrderId: String(packOrder.id) } });
+        try {
+            // No browser return and no subscription: the signed event is the only arrival.
+            expect((await deliver(account.id)).statusCode).toBe(200);
+            expect(await credits(account.id)).toBe(1);
+            expect((await deliver(account.id)).statusCode).toBe(200);
+            expect(await credits(account.id)).toBe(1);
+            // The checkout belongs to the buyer, so an event naming another Account proves nothing for it.
+            expect((await deliver(other.id)).statusCode).toBe(200);
+            expect(await credits(other.id)).toBe(0);
+            expect(await db.voicePackCreditEntry.count({ where: { accountId: other.id } })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("only sends eligible Voice Pack checkouts to Polar", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const fake = createFakePolar();
