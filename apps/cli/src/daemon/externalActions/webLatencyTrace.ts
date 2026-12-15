@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { logger } from '@/ui/logger';
 import { resolveFileLogLevel } from '@/ui/logFileLevel';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -156,15 +158,24 @@ export async function timeWebLatencyPhase<T>(phase: string, operation: () => T |
   try { if (webTrace) logger.debugLocalFile('[web-latency]', { phase, status: 'started', ...correlation, ...approvalFacts?.() }); } catch { /* Diagnostic only. */ }
   let status: 'completed' | 'failed' = 'failed';
   let current: boolean | undefined;
+  let errorCode: string | null = null;
   try {
     const result = await (span ? context.run(span, operation) : operation());
     if (typeof result === 'boolean') current = result;
     status = 'completed';
     return result;
-  }
-  finally {
+  } catch (error) {
+    if (webTrace && phase === 'artifact.read.open') {
+      try {
+        errorCode = error instanceof PairingContentRelinkRequiredError
+          ? error.code : projectActionFailureCauseV1(error).errorCode;
+      } catch { /* Diagnostic only. */ }
+    }
+    throw error;
+  } finally {
     writeApprovalPhase(span, phase, status, Math.max(0, performance.now() - started));
     try { if (webTrace) logger.debugLocalFile('[web-latency]', { phase, elapsedMs: performance.now() - started,
-      status, ...(current === undefined ? {} : { current }), ...correlation, ...approvalFacts?.() }); } catch { /* Diagnostic only. */ }
+      status, ...(current === undefined ? {} : { current }), ...(errorCode === null ? {} : { errorCode }),
+      ...correlation, ...approvalFacts?.() }); } catch { /* Diagnostic only. */ }
   }
 }

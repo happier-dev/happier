@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 
 import { logger } from '@/ui/logger';
 import { readWebLatencyTracePoint, timeWebLatencyPhase, withStorageReadTrace, withWebLatencyTrace } from './webLatencyTrace';
@@ -107,6 +109,33 @@ describe('daemon web latency request correlation', () => {
     expect(sink).toHaveBeenCalledWith('[web-latency]', expect.objectContaining({
       phase: 'daemon.action.execute', requestId,
     }));
+  });
+
+  it('records a typed Artifact open refusal while leaving private error content out of the trace', async () => {
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+    const sink = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => undefined);
+    const requestId = '23b2ed82-2ef7-4e4e-af0f-f64d599a08c6';
+    const errorCode = 'artifact_account_mode_mismatch';
+    const message = 'Private ciphertext diagnostic';
+    const refusal = createActionExecuteFailureError({ ok: false, errorCode, error: message });
+    const relink = new PairingContentRelinkRequiredError();
+    const foreign = Object.assign(new Error(message), { code: 'untrusted_private_operand' });
+    const open = (failure: Error) => withWebLatencyTrace(requestId, () =>
+      timeWebLatencyPhase('artifact.read.open', async () => { throw failure; }));
+
+    await expect(open(refusal)).rejects.toBe(refusal);
+    await expect(open(relink)).rejects.toBe(relink);
+    await expect(open(foreign)).rejects.toBe(foreign);
+
+    expect(sink).toHaveBeenCalledWith('[web-latency]', expect.objectContaining({
+      phase: 'artifact.read.open', status: 'failed', requestId, errorCode,
+    }));
+    expect(sink).toHaveBeenCalledWith('[web-latency]', expect.objectContaining({
+      phase: 'artifact.read.open', status: 'failed', requestId, errorCode: relink.code,
+    }));
+    expect(JSON.stringify(sink.mock.calls)).not.toContain(relink.message);
+    expect(JSON.stringify(sink.mock.calls)).not.toContain(message);
+    expect(JSON.stringify(sink.mock.calls)).not.toContain(foreign.code);
   });
 
   it('omits arbitrary input and leaves tracing disabled unless requested', async () => {
