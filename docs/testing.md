@@ -1169,6 +1169,7 @@ group and kernel start identity to that same record. If the wrapper crashes,
 explicit cancellation and the orphan sweep use the surviving worker's recorded
 identity; a missing wrapper alone no longer discards custody. Legacy records
 without a worker start identity retain their existing live-wrapper cancellation.
+Native custody can leave an unconsumed cancellation marker after a 255 exit or a Stop before delivery. The orphan scan skips it, and it affects only that execution ID.
 Workspace captures use the same owner-stamped allocation and
 abandoned-staging reaper as publication staging. The next capture reclaims
 captures whose recorded owner has departed; live, uncertain and foreign-host
